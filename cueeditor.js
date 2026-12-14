@@ -332,7 +332,7 @@
     const no = mk('button', { className: 'ghost', textContent: 'Cancel', autofocus: true });
     const yes = mk('button', { className: 'ceDanger', textContent: 'Replace' });
     const list = mk('ul', { className: 'ceAskList' });
-    had.forEach(([l, n, b]) => list.append(mk('li', {}, mk('b', { textContent: l }), ' ' + (n || 'No name'), b ? mk('span', { textContent: '  bar ' + b }) : null)));
+    had.forEach(([l, n, b]) => list.append(mk('li', {}, mk('b', { textContent: l }), ' ' + (n || 'No name'), b && !(n || '').endsWith('(' + b + ')') ? mk('span', { textContent: '  bar ' + b }) : null)));
     dlg.append(mk('h3', { id: 'ceAskH', textContent: 'Replace all cues on this song?' }),
       mk('p', { textContent: had.length ? 'These go, and The Crate\'s smart cues take their pads:' : 'It has no cues yet: The Crate\'s smart cues go on pads A to H.' }),
       had.length ? list : null,

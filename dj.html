@@ -60,7 +60,7 @@
   .chips { display: inline-flex; gap: 5px; flex-wrap: wrap; vertical-align: middle; }
   .chip { font: 700 12px var(--mono); color: #111; border-radius: 6px; padding: 2px 7px; }
   .setup .ask { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin: 0 0 14px; }
-  .setup .linkish, .opt .linkish { background: none; border: 0; padding: 0; color: var(--dim); text-decoration: underline; font-size: 13px; cursor: pointer; }
+  button.linkish, dialog button.linkish, .setup button.linkish { background: none; border: 0; padding: 0; color: var(--dim); text-decoration: underline; font-size: 13px; cursor: pointer; }
   .look { display: grid; gap: 8px; margin: -4px 0 12px; }
   .look > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; position: relative; }
   .look input { width: 11em; }
@@ -744,7 +744,7 @@ const MENU16 = ['#de44cf', '#b432ff', '#aa72ff', '#6473ff', '#305aff', '#50b4ff'
   '#a5e116', '#b4be04', '#c3af04', '#e0641b', '#e62828', '#ff127b'];
 const phrase = k => { const l = ((S.options || {}).smartLook || {})[k] || {}; return { name: l.name || k, color: l.color || PHRASE_COLOR[k] }; };
 const chips = () => el('span', { className: 'chips' }, ...PHRASES.map(k => { const p = phrase(k), c = el('span', { className: 'chip', textContent: p.name }); c.style.background = p.color; return c; }));
-let lookOpen = false, ask = null;  // ask: the set-up card's choices until saved (a redraw keeps them)
+let lookOpen = false, pick = null;  // pick: the set-up card's choices until saved (a redraw keeps them)
 function customize() { lookOpen = true; drawOpts(); $('opts').showModal(); const l = $('optList').querySelector('.look input'); if (l) l.focus(); }
 // Smart cues, asked once at the start (smartAsked): which songs, and the bar in their names
 function drawSmartAsk() {
@@ -752,19 +752,19 @@ function drawSmartAsk() {
   box.hidden = o.smartAsked !== false;
   if (box.hidden) return;
   box.textContent = '';
-  ask = ask || { how: 'new', bars: o.smartBars !== false };
+  pick = pick || { how: 'new', bars: o.smartBars !== false };
   const seg = el('span', { className: 'seg' }); seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Smart cues on');
   const segs = [['off', 'Off'], ['new', 'New songs'], ['all', 'All songs with no cues']].map(([v, t]) => {
-    const b = el('button', { textContent: t }); b.onclick = () => { ask.how = v; paint(); }; seg.append(b); return [v, b]; });
+    const b = el('button', { textContent: t }); b.onclick = () => { pick.how = v; paint(); }; seg.append(b); return [v, b]; });
   const sw = el('button', { className: 'ghost mini' }); sw.setAttribute('role', 'switch'); sw.setAttribute('aria-label', 'Bar number in cue names');
   const eg = el('code', {});
-  sw.onclick = () => { ask.bars = !ask.bars; paint(); };
-  const paint = () => { segs.forEach(([v, b]) => b.setAttribute('aria-pressed', ask.how === v)); sw.textContent = ask.bars ? 'On' : 'Off';
-    sw.setAttribute('aria-checked', ask.bars); eg.textContent = phrase('Drop').name + (ask.bars ? ' (17.1)' : ''); };
+  sw.onclick = () => { pick.bars = !pick.bars; paint(); };
+  const paint = () => { segs.forEach(([v, b]) => b.setAttribute('aria-pressed', pick.how === v)); sw.textContent = pick.bars ? 'On' : 'Off';
+    sw.setAttribute('aria-checked', pick.bars); eg.textContent = phrase('Drop').name + (pick.bars ? ' (17.1)' : ''); };
   paint();
   const go = el('button', { textContent: 'Save' }), cust = el('button', { className: 'linkish', textContent: 'Customize' });
-  go.onclick = () => setOpt({ smartCues: ask.how, smartBars: ask.bars, smartAsked: true },
-    ask.how === 'off' ? 'No smart cues. Turn them on in Options any time.' : ask.how === 'new' ? 'Smart cues go on new songs.' : 'Smart cues go on every song with no cues of its own.');
+  go.onclick = () => setOpt({ smartCues: pick.how, smartBars: pick.bars, smartAsked: true },
+    pick.how === 'off' ? 'No smart cues. Turn them on in Options any time.' : pick.how === 'new' ? 'Smart cues go on new songs.' : 'Smart cues go on every song with no cues of its own.');
   cust.onclick = customize;
   box.append(el('span', { className: 'badge', textContent: 'Set-up · smart cues' }),
     el('h2', { id: 'smartAskHead', textContent: 'Let The Crate set cues for you?' }),
