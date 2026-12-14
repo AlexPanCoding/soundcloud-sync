@@ -213,10 +213,12 @@ def analyse(path, pssi=None):
     late = beats.LATE + g["lead"]
     starts, P = bars(g)
     at = [s + late for s in starts]
+    bar = 4 * P
     downs = [t for t, k in rb if k == 1] if rb else []
     if len(downs) > 8:  # rekordbox's downbeats, on its clock: its grid is the one its decks play by
         at = downs
         starts = [t - late for t in downs]
+        bar = 4 * (rb[-1][0] - rb[0][0]) / max(len(rb) - 1, 1)  # (its bar too: its tempo can be half the detector's)
     keep = [i for i, s in enumerate(starts) if s < g["secs"] - P]
     starts, at = [starts[i] for i in keep], [at[i] for i in keep]
     F = profile(W, starts, g["secs"]) if starts else np.zeros((0, 4))
@@ -227,7 +229,7 @@ def analyse(path, pssi=None):
             frac = (t - at[i]) / (at[i + 1] - at[i]) if len(at) > 1 and at[i + 1] > at[i] else 0
             marks.append((i + float(frac), name))
     return {"F": F, "at": at, "parts": marks, "named": bool(parts) and all(n for _, n in parts),
-            "bar": round(4 * P, 4), "lead": g["lead"]}
+            "bar": round(bar, 4), "lead": g["lead"]}
 
 
 def place(song, step=None):

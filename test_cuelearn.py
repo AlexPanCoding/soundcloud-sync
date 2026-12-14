@@ -103,6 +103,23 @@ class Score(unittest.TestCase):
             self.assertEqual(cuelearn.step(d), {"gap": 8})
 
 
+class Grid(unittest.TestCase):
+    def test_bar_from_rekordboxs_grid(self):
+        """rekordbox plays the song at 70 BPM where the detector hears 140: the bar is rekordbox's (3.43 s)."""
+        from unittest import mock
+        import beats
+        rb = [(i * 60 / 70, i % 4 + 1) for i in range(200)]  # (70 BPM, a beat every 0.857 s)
+        g = {"lead": 0.0, "secs": 170.0}
+        with mock.patch.object(smartcues, "rb_grid", return_value=rb), \
+                mock.patch.object(beats, "analyse", return_value=(g, None)), \
+                mock.patch.object(smartcues, "bars", return_value=([i * 60 / 140 * 4 for i in range(99)], 60 / 140)), \
+                mock.patch.object(smartcues, "profile", side_effect=lambda W, st, secs: np.zeros((len(st), 4))), \
+                mock.patch.object(smartcues.os.path, "isfile", side_effect=lambda f: f == "x.DAT"):
+            got = smartcues.analyse("x.mp3", ("x.EXT", "x.DAT"))
+        self.assertAlmostEqual(got["bar"], 4 * 60 / 70, places=3)
+        self.assertAlmostEqual(got["at"][1] - got["at"][0], got["bar"], places=3)
+
+
 class Again(unittest.TestCase):
     """A song worked out again (a new version, or settings learnt): the cues The Crate put move to the new parts;
     yours, and ones you renamed or moved, stay."""
