@@ -230,12 +230,11 @@ def view(dir, rel, truth):
     e = _read(dir).get(rel)
     out = {k: v for k, v in (truth or {}).items() if v}
     if e:
-        for k, v in e["cues"].items():
-            if e["base"].get(k) != v:
-                if v:
-                    out[k] = v
-                else:
-                    out.pop(k, None)
+        for k, v in changed(e).items():  # (an undo of an edit some places already have: touch, still to go)
+            if v:
+                out[k] = v
+            else:
+                out.pop(k, None)
     return out
 
 

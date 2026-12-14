@@ -229,6 +229,8 @@ class Through(unittest.TestCase):
         self.run_sync(ps)
         self.assertNotIn("hot:B", ps[1].cues("a.mp3"))
         self.edit([A, B] + [None] * 6)  # Undo
+        truth = cues.load(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})["tracks"]["a.mp3"]["truth"]
+        self.assertEqual(cueedit.view(self.dir, "a.mp3", truth), have)  # the page shows it back before the run too
         ps[0].writable = True
         self.run_sync(ps)
         for p in ps:

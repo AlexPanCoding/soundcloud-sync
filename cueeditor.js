@@ -327,7 +327,12 @@
     Object.assign(D, { pads: u.pads, mem: u.mem, sel: u.sel, naming: -1 }); D.dirty = true;
     drawPads(D); drawTools(D); save(D);
   }
-  async function save(D) {
+  async function save(D) {  // one at a time per deck, the newest last: an older save never lands after a newer one
+    if (D.sending) { D.again = true; return; }
+    D.sending = true;
+    try { do { D.again = false; await send(D); } while (D.again); } finally { D.sending = false; }
+  }
+  async function send(D) {
     const s = D.song; if (!s) return;
     // base: what the last save left (the queue keeps the first base while an edit waits; once the decks took it,
     // an undo back to the song as it loaded is still a change)
