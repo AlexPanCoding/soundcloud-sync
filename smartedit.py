@@ -31,6 +31,35 @@ def mode(v):
 COLORS = {"Intro": "#00e0ff", "Build-up": "#ffa000", "Drop": "#e62828", "Breakdown": "#305aff", "Outro": "#b432ff"}
 
 
+# the colours a phrase can be given (Customize, in Settings): rekordbox's 16 hot cue colours (cueeditor.js MENU)
+MENU = ("#de44cf", "#b432ff", "#aa72ff", "#6473ff", "#305aff", "#50b4ff", "#00e0ff", "#1fa392", "#10b176", "#28e214",
+        "#a5e116", "#b4be04", "#c3af04", "#e0641b", "#e62828", "#ff127b")
+
+
+def look(v):
+    """Your names and colours for the five phrases (Settings, Customize), as {phrase: {"name", "color"}}: only the
+    ones you changed, and only what's valid (a name of up to 24 characters, a colour of MENU); None if v isn't one."""
+    if not isinstance(v, dict):
+        return None
+    out = {}
+    for k, x in v.items():
+        if k not in COLORS or not isinstance(x, dict):
+            return None
+        nm, c = " ".join(str(x.get("name") or "").split())[:24], str(x.get("color") or "").lower()
+        if c and c not in MENU and c != COLORS[k]:
+            return None
+        got = {**({"name": nm} if nm and nm != k else {}), **({"color": c} if c and c != COLORS[k] else {})}
+        if got:
+            out[k] = got
+    return out
+
+
+def color(p, lk=None):
+    """The colour a point's cue gets: its phrase's, or the one you gave the phrase."""
+    head = p["label"].split(" ")[0]
+    return ((lk or {}).get(head) or {}).get("color") or COLORS.get(head, "#28e214")
+
+
 def placed(song):
     """The ids of the points The Crate has put on a deck (a song cued before these were noted: all of them)."""
     if "put" in song:
@@ -38,8 +67,44 @@ def placed(song):
     return {p["id"] for p in ids(song)} if song.get("done") else set()
 
 
-def name(p):
-    return p.get("name") or p["label"]
+def name(p, lk=None):
+    """The point's own name: the part it marks (by the name you gave that phrase, lk), or what you renamed it to."""
+    if p.get("name"):
+        return p["name"]
+    head, _, rest = p["label"].partition(" ")
+    nm = ((lk or {}).get(head) or {}).get("name") or head
+    return f"{nm} {rest}" if rest else nm
+
+
+def bar(song, s):
+    """Where a time is in the song's bars, as rekordbox counts them ("17.1": bar 17, beat 1), or "" without bars.
+    Bar 1 starts at the first downbeat (the same bars snap() puts points on)."""
+    pts, size = song.get("points") or [], float(song.get("bar") or 0)
+    if not pts or size <= 0:
+        return ""
+    first = min(p["s"] for p in pts)
+    while first - size >= -0.02:  # (as the Cue Editor counts: cueeditor.js firstDown)
+        first -= size
+    beats = max(int(round((s - first) / size * 4)), 0)
+    return f"{beats // 4 + 1}.{beats % 4 + 1}"
+
+
+def shown(song, p, bars=None):
+    """The name a point's cue gets on the decks: with "Bar number in cue names" on (song["bars"], from the run that put it
+    there), the bar it starts on after it ("Drop (17.1)"). One you renamed keeps your name as you wrote it."""
+    at = bar(song, p["s"]) if (song.get("bars") if bars is None else bars) and not p.get("name") else ""
+    nm = name(p, song.get("look"))
+    return f"{nm} ({at})" if at else nm
+
+
+def forms(song, s, nm):
+    """The names a cue The Crate put at s may have on a deck: with and without the bar (the switch may have been
+    flipped since)."""
+    at = bar(song, s)
+    out = {nm}
+    if at:
+        out.add(nm[:-len(f" ({at})")] if nm.endswith(f" ({at})") else f"{nm} ({at})")
+    return out
 
 
 def ids(song):
@@ -72,7 +137,7 @@ def _off(song):
     gone, mine = song.setdefault("gone", []), placed(song)
     for p in ids(song):
         if p["id"] in mine:  # (a point never put on a deck has no cue to take off: a cue there is yours)
-            gone += [[p["s"], name(p)]] + [list(w) for w in p.get("was") or []]
+            gone += [[p["s"], shown(song, p)]] + [list(w) for w in p.get("was") or []]
     song["points"], song["placed"], song["off"], song["put"] = [], 0, True, []
     song["rev"] = song.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
     song.pop("asked", None)
@@ -89,7 +154,7 @@ def apply(data, ops):
             p = next((p for p in ids(song or {}) if p["id"] == op.get("id") and p["id"] in placed(song)), None)
             if p is None:
                 continue
-            was = [p["s"], name(p)]
+            was = [p["s"], shown(song, p)]
             if kind == "rename":
                 new = " ".join(str(op.get("name") or "").split())[:40]
                 if not new or new == name(p):

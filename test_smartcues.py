@@ -9,7 +9,7 @@ import os, tempfile, unittest, wave
 
 import numpy as np
 
-import cues, serato, smartcues, smartedit
+import cueedit, cues, serato, smartcues, smartedit
 
 BPM, RATE = 128.0, 44100
 BAR = 4 * 60 / BPM
@@ -198,10 +198,10 @@ class Aim(unittest.TestCase):
         cues.gather, cues.apply, cues.smart_find = self.old
         self.tmp.cleanup()
 
-    def run_sync(self, places, smart="all", keep=False):
+    def run_sync(self, places, smart="all", keep=False, bars=False, look=None):
         cues.gather = lambda src, usb, rels, mac_db, is_open, problems: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart=smart, keep=keep,
-                         is_open=lambda: False)
+                         is_open=lambda: False, bars=bars, look=look)
 
     def seed(self, **extra):
         data = {"songs": {r: {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, **extra}
@@ -387,6 +387,63 @@ class Aim(unittest.TestCase):
             cues.smart_serato = old
         self.assertEqual(seen, [[]])
         self.assertEqual(smartcues.load(self.dir)["songs"]["a.mp3"]["put"], ["0", "1", "2"])
+
+    def test_bar_in_names_and_switching_it_renames_without_duplicates(self):
+        """"Bar number in cue names" on: Drop (25.1). Switched off and on: each cue is renamed in place, never put twice."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac, usb], bars=True)
+        for p in (mac, usb):
+            self.assertEqual(sorted(v["name"] for v in p.cues("a.mp3").values()),
+                             ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"], p.name)
+        self.run_sync([mac, usb], bars=False)
+        for p in (mac, usb):
+            self.assertEqual(sorted(v["name"] for v in p.cues("a.mp3").values()), ["Build-up", "Drop", "Intro"], p.name)
+        self.run_sync([mac, usb], bars=True)
+        self.run_sync([mac, usb], bars=True)
+        for p in (mac, usb):
+            self.assertEqual(sorted(v["name"] for v in p.cues("a.mp3").values()),
+                             ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"], p.name)
+
+    def test_phrase_names_and_colours_follow_customize_without_duplicates(self):
+        """Customize: Drop renamed Peak and made pink: The Crate's cues follow, in place; Reset puts them back."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], bars=True)
+        look = smartedit.look({"Drop": {"name": "Peak", "color": "#ff127b"}})
+        self.run_sync([mac], bars=True, look=look)
+        got = {v["name"]: v for v in mac.cues("a.mp3").values()}
+        self.assertEqual(sorted(got), ["Build-up (17.1)", "Intro (1.1)", "Peak (25.1)"])
+        self.assertEqual(cueedit.code(got["Peak (25.1)"]["color"]), cueedit.code("#ff127b"))
+        self.run_sync([mac], bars=True, look={})
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()),
+                         ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"])
+
+    def test_look_keeps_only_rekordbox_colours_and_known_parts(self):
+        self.assertEqual(smartedit.look({"Drop": {"name": "  Peak ", "color": "#FF127B"}}),
+                         {"Drop": {"name": "Peak", "color": "#ff127b"}})
+        self.assertEqual(smartedit.look({"Drop": {"name": "Drop", "color": smartedit.COLORS["Drop"]}}), {})
+        self.assertIsNone(smartedit.look({"Drop": {"color": "#123456"}}))
+        self.assertIsNone(smartedit.look({"Chorus": {"name": "x"}}))
+        self.assertIsNone(smartedit.look("pink"))
+
+    def test_renamed_point_keeps_your_name_without_the_bar(self):
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], bars=True)
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pid, "name": "Big drop"})
+        self.run_sync([mac], bars=True)
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()),
+                         ["Big drop", "Build-up (17.1)", "Intro (1.1)"])
+
+    def test_bar_counts_from_the_first_downbeat(self):
+        song = {"points": [{"s": 2.0, "label": "Intro"}], "bar": 2.0}
+        self.assertEqual(smartedit.bar(song, 2.0), "2.1")  # 0.0 is a whole bar earlier: bar 1
+        self.assertEqual(smartedit.bar(song, 3.5), "2.4")
+        self.assertEqual(smartedit.bar({"points": []}, 3.0), "")
+        self.assertEqual(smartedit.forms(song, 2.0, "Drop (2.1)"), {"Drop (2.1)", "Drop"})
 
     def test_failed_edit_write_waits(self):
         """rekordbox opened between reading and writing: the rename is tried again."""

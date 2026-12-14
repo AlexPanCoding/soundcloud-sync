@@ -1458,17 +1458,45 @@ def song_cues(rel):
     """One song's cues for the player's waveform: yours (cues-seen.json, from cues.py) and The Crate's smart ones,
     in seconds on the player's clock (an MP3 or M4A starts later in rekordbox, by its encoder's lead)."""
     song = smartedit.view(DIR)["songs"].get(rel) or {}
+    lk = song.get("look")
     try:
         with open(os.path.join(DIR, "cues-seen.json")) as f:
             own = json.load(f).get(rel) or []
     except (OSError, ValueError, AttributeError):
         own = []
     shift = song.get("lead", 0) if os.path.splitext(rel)[1].lower() in (".mp3", ".m4a") else 0
-    pts = [{"id": p["id"], "s": round(p["s"] - shift, 3), "label": p.get("label", ""), "name": smartedit.name(p),
-            "color": smartedit.COLORS.get(p.get("label", "").split(" ")[0], "#9aa0a6")}
+    pts = [{"id": p["id"], "s": round(p["s"] - shift, 3), "label": p.get("label", ""), "name": smartedit.shown(song, p),
+            "color": smartedit.color(p, lk) if p.get("label") else "#9aa0a6"}
            for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)]
     return {"own": [{"s": round(c[0] - shift, 3), "name": c[1], "color": c[2]} for c in own if isinstance(c, list)],
             "smart": pts, "bar": song.get("bar") or 0, "shift": shift}
+
+
+def smart_for(rel):
+    """The smart cues a song gets on pads A-H (Replace all cues, in the Cue Editor), named and coloured as they'd be
+    placed, in seconds on the player's clock: the parts already worked out, else worked out now (smartcues.points,
+    on The Crate's own python; nothing is saved). {"cues": [{s, name, color}]} or {"error": ...}."""
+    song = dict(smartedit.view(DIR)["songs"].get(rel) or {})
+    if not song.get("points"):
+        code = ("import json, sys, smartcues; print(json.dumps(smartcues.points(sys.argv[1])))")
+        try:
+            r = subprocess.run([dj.PY, "-c", code, song_path(rel)], capture_output=True, text=True, timeout=300,
+                               cwd=os.path.dirname(os.path.abspath(__file__)))
+            song.update(json.loads(r.stdout.strip().splitlines()[-1]))
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            return {"error": "The Crate couldn't work out this song's parts."}
+    if not song.get("points"):
+        return {"error": "The Crate couldn't find this song's parts."}
+    o = dj.options(DIR)
+    song["bars"], song["look"] = o["smartBars"], o["smartLook"]
+    shift = song.get("lead", 0) if os.path.splitext(rel)[1].lower() in (".mp3", ".m4a") else 0
+    pts = sorted(song["points"], key=lambda p: p["s"])[:8]
+    out = []
+    for p in pts:
+        code = cueedit.code(smartedit.color(p, song.get("look")))
+        out.append({"s": round(p["s"] - shift, 4), "name": smartedit.shown(song, p), "code": code,
+                    "color": cueedit.color(code)})
+    return {"cues": out}
 
 
 def jload(name):
@@ -1514,10 +1542,12 @@ def pad_cues(rel):
         notes.append("rekordbox is open: it gets these once you close it.")
     if os.path.splitext(rel)[1].lower() in (".mp3", ".m4a"):
         notes.append("Engine DJ doesn't take cues on MP3 or M4A songs.")
-    smart = [(m["s"], m["name"]) for m in song_cues(rel)["smart"]]  # cues The Crate set: marked on their pads
-    pads = [show(c) for c in cueedit.pads_of(truth)]
+    sm = smartedit.view(DIR)["songs"].get(rel) or {}
+    sc = song_cues(rel)
+    smart = [(m["s"], smartedit.forms(sm, m["s"] + sc["shift"], m["name"])) for m in sc["smart"]]
+    pads = [show(c) for c in cueedit.pads_of(truth)]  # cues The Crate set: marked on their pads
     for c in pads:
-        if c and any(abs(c["s"] - s) < 0.01 and c.get("name") == n for s, n in smart):
+        if c and any(abs(c["s"] - s) < 0.01 and c.get("name") in n for s, n in smart):
             c["smart"] = True
     return {"pads": pads,
             "mem": sorted((show(c) for k, c in truth.items() if k.startswith("mem:") and c), key=lambda c: c["ms"]),
@@ -2225,6 +2255,10 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
             return self.send(200, pad_cues(rel)) if song_path(rel) else self.send(404, {"error": "not found"})
+        if self.path.split("?")[0] == "/api/dj/smartfor":  # the Cue Editor's Replace: the song's smart cues, A-H
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            rel = (q.get("f") or [""])[0]
+            return self.send(200, smart_for(rel)) if song_path(rel) else self.send(404, {"error": "not found"})
         if self.path.split("?")[0] == "/api/dj/songcues":  # a song's cues, on the player's waveform
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]

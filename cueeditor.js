@@ -37,6 +37,12 @@
     const rel = Math.floor((s - firstDown(g)) / per(g) + 0.02);
     return (Math.floor(rel / 4) + 1) + '.' + (((rel % 4) + 4) % 4 + 1);
   }
+  // "Bar number in cue names" (Settings, on unless switched off): a cue's name ends in the bar it starts on, "Drop (17.1)"
+  const barsOn = () => ((typeof S !== 'undefined' && S && S.options) || {}).smartBars !== false;
+  const withBar = (name, s, g) => { const at = barBeat(s, g); return at ? (name ? name + ' (' + at + ')' : '(' + at + ')') : name; };
+  // a cue that moved: the bar at the end of its name moves with it (only a name that ends in one; yours stay)
+  const renumber = (c, g) => { const m = /^(.*?) ?\((\d+\.\d)\)$/.exec(c.name || ''); if (!m) return c;
+    const at = barBeat(c.s, g); return at && at !== m[2] ? { ...c, name: withBar(m[1], c.s, g) } : c; };
   const clock = (s, tenths) => { s = Math.max(0, s); const m = Math.floor(s / 60), r = s - m * 60;
     return m + ':' + (tenths ? r.toFixed(1).padStart(4, '0') : String(Math.floor(r)).padStart(2, '0')); };
   const now = D => D.audio ? D.audio.currentTime || 0 : 0;
@@ -244,9 +250,9 @@
     const s = quant ? snap(now(D), D.grid) : Math.round(now(D) * 1000) / 1000;
     const at = D.pads.indexOf(null);  // no gaps: an empty pad's cue goes on the first empty letter
     D.sel = at;
-    change(D, () => { D.pads[at] = fresh(s); });
+    change(D, () => { D.pads[at] = fresh(s, D); });
   }
-  const fresh = s => ({ s, name: '', code: NEW_CODE, color: HEX[NEW_CODE] });
+  const fresh = (s, D) => ({ s, name: barsOn() ? withBar('', s, D.grid) : '', code: NEW_CODE, color: HEX[NEW_CODE] });
   // Add before / after the picked pad: the new cue takes that letter (or the next) and the others move down one, to
   // the first empty pad. With all eight full nothing is pushed off H: delete or move one first.
   const FULL = 'All 8 pads are full: delete or move one first.';
@@ -259,7 +265,7 @@
     change(D, () => {
       const p = D.pads.slice(); const gap = p.indexOf(null, at);
       for (let j = gap; j > at; j--) p[j] = p[j - 1];
-      p[at] = fresh(s); D.pads = p;
+      p[at] = fresh(s, D); D.pads = p;
       D.sel = at; D.naming = at;
     });
   }
@@ -302,7 +308,52 @@
       btn('Rename', () => { D.naming = D.sel; drawPads(D); }, !c),
       moveSel(D, c),
       btn('Delete', () => del(D), !c),
-      btn('↶', () => undo(D), !D.undo.length, 'Undo'));
+      btn('↶', () => undo(D), !D.undo.length, 'Undo'),
+      smartSel(D));
+  }
+  // Smart cues for this song, on purpose: in its empty pads (yours stay), or in place of every cue it has (asked first)
+  function smartSel(D) {
+    const m = mk('select', { className: 'ceSmall', disabled: !D.song }); m.setAttribute('aria-label', 'Smart cues');
+    m.append(mk('option', { value: '', textContent: 'Smart cues' }), mk('option', { value: 'fill', textContent: 'Fill empty pads' }),
+      mk('option', { value: 'replace', textContent: 'Replace all cues…' }));
+    m.onchange = () => { const v = m.value; m.value = ''; if (v === 'fill') fill(D); if (v === 'replace') askReplace(D); };
+    return m;
+  }
+  async function fill(D) {
+    if (!D.song) return;
+    if (!D.pads.includes(null)) return say(D, FULL, true);
+    const r = await fetch('/api/dj/smart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'add', files: [D.song.file] }) }).catch(() => null);
+    say(D, r && r.ok ? 'Smart cues go in its empty pads at the next update. Yours stay.' : 'That didn\'t work. Try again.', !(r && r.ok));
+  }
+  function askReplace(D) {
+    if (!D.song) return;
+    const had = D.pads.map((c, i) => c && [LET[i], c.name || '', barBeat(c.s, D.grid)]).filter(Boolean);
+    const dlg = mk('dialog', { className: 'ceAsk' }); dlg.setAttribute('aria-labelledby', 'ceAskH');
+    const no = mk('button', { className: 'ghost', textContent: 'Cancel', autofocus: true });
+    const yes = mk('button', { className: 'ceDanger', textContent: 'Replace' });
+    const list = mk('ul', { className: 'ceAskList' });
+    had.forEach(([l, n, b]) => list.append(mk('li', {}, mk('b', { textContent: l }), ' ' + (n || 'No name'), b ? mk('span', { textContent: '  bar ' + b }) : null)));
+    dlg.append(mk('h3', { id: 'ceAskH', textContent: 'Replace all cues on this song?' }),
+      mk('p', { textContent: had.length ? 'These go, and The Crate\'s smart cues take their pads:' : 'It has no cues yet: The Crate\'s smart cues go on pads A to H.' }),
+      had.length ? list : null,
+      mk('p', { className: 'ceAskNote', textContent: 'Memory cues stay. Undo (↶) brings your cues back.' }),
+      mk('div', { className: 'ceAskBtns' }, no, yes));
+    const close = () => { dlg.close(); dlg.remove(); };
+    no.onclick = close; dlg.oncancel = close;
+    dlg.onkeydown = e => { if (e.key === 'Enter' && document.activeElement !== no) { e.preventDefault(); e.stopPropagation(); } e.stopPropagation(); };
+    yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working out its parts…'; await replace(D); close(); };
+    $('cueEditor').append(dlg); dlg.showModal(); no.focus();
+  }
+  async function replace(D) {
+    const file = D.song && D.song.file;
+    const got = await fetch('/api/dj/smartfor?f=' + encodeURIComponent(file)).then(r => r.json()).catch(() => ({}));
+    if (!D.song || D.song.file !== file) return;  // another song was loaded meanwhile
+    if (!got.cues || !got.cues.length) return say(D, got.error || 'The Crate couldn\'t find this song\'s parts.', true);
+    change(D, () => {
+      D.pads = Array.from({ length: 8 }, (_, i) => { const c = got.cues[i]; return c ? { s: c.s, name: c.name, code: c.code, color: c.color } : null; });
+      D.sel = 0; D.naming = -1;
+    });
+    say(D, 'Replaced with ' + got.cues.length + ' smart cues. Undo (↶) brings yours back.');
   }
   function moveSel(D, c) {
     const m = mk('select', { className: 'ceSmall', disabled: !c }); m.setAttribute('aria-label', 'Move to letter');
@@ -440,7 +491,7 @@
           if (!moved) { D.sel = hit; drawPads(D); drawTools(D); return; }
           const c = D.pads[hit], to = c.s; c.s = was;  // back for the undo copy, then forward as a change
           if (Math.abs(to - was) < 0.0005) { D.dirty = true; return; }
-          change(D, () => { const n = { ...c, s: to }; delete n.ms; delete n.smart;  // a loop's end moves with it
+          change(D, () => { const n = renumber({ ...c, s: to }, D.grid); delete n.ms; delete n.smart;  // a loop's end moves with it
             if (c.end != null) n.end = c.end + Math.round((to - was) * 1000); D.pads[hit] = n; D.sel = hit; });
         } else if (playing) D.audio.play().catch(() => {});
       };

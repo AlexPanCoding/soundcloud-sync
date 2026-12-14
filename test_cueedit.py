@@ -275,6 +275,16 @@ class Through(unittest.TestCase):
         self.run_sync(ps, keep=False)
         self.assertIn("a.mp3", cueedit.pending(self.dir))  # waits for one that has it
 
+    def test_replace_all_cues_then_undo_changes_nothing(self):
+        """Replace all cues (the Cue Editor's Smart cues menu), then Undo before the next run: your cues as they were."""
+        smart = {"hot:A": {**A, "name": "Intro (1.1)"}, "hot:B": {**B, "name": "Drop (17.1)"}, "hot:C": {**C, "name": "Outro (49.1)"}}
+        mine = {"hot:A": A, "hot:B": B, "hot:C": None}
+        cueedit.queue(self.dir, "a.mp3", mine, smart)
+        self.assertEqual(set(cueedit.changed(cueedit.pending(self.dir)["a.mp3"])), {"hot:A", "hot:B", "hot:C"})
+        cueedit.queue(self.dir, "a.mp3", smart, mine)  # the undo, saved against what the replace left
+        self.assertEqual(cueedit.changed(cueedit.pending(self.dir)["a.mp3"]), {})
+        self.assertEqual(cueedit.view(self.dir, "a.mp3", {"hot:A": A, "hot:B": B}), {"hot:A": A, "hot:B": B})
+
     def test_deleting_the_last_cue_takes_it_off_serato_too(self):
         import layout, place, serato
         usb = os.path.join(self.dir, "usb")

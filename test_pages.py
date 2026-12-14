@@ -30,9 +30,14 @@ class PagesParse(unittest.TestCase):
 
 def bar_beat(times, grid):
     """The Cue Editor's own bar.beat readout (cueeditor.js barBeat) for each time, run in node."""
+    return cue_js("%s.map(s => barBeat(s, %s))" % (json.dumps(times), json.dumps(grid)))
+
+
+def cue_js(expr):
+    """An expression run on cueeditor.js's time helpers in node (S: the page's options)."""
     js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
-    part = js[js.index("  const per = g =>"):js.index("  const clock =")]
-    code = part + "\nconsole.log(JSON.stringify(%s.map(s => barBeat(s, %s))));" % (json.dumps(times), json.dumps(grid))
+    part = js[js.index("  const per = g =>"):js.index("  const now =")]
+    code = "let S = null;\n" + part + "\nconsole.log(JSON.stringify(%s));" % expr
     r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-400:]
     return json.loads(r.stdout)
@@ -48,6 +53,84 @@ class Bars(unittest.TestCase):
         g = {"bpm": 128, "t0": 0.2 + 4 * 1.875 + 0.46875, "b0": 2}  # rekordbox's first marker on bar 5, beat 2
         self.assertEqual(bar_beat([0.2, 0.2 + 16 * 1.875], g), ["1.1", "17.1"])
 
+    def test_the_editor_and_smart_cues_count_bars_alike(self):
+        import smartedit
+        g = {"bpm": 128, "t0": 0.2 + 4 * 1.875 + 0.46875, "b0": 2}
+        song = {"points": [{"s": 0.2 + 8 * 1.875}, {"s": 0.2 + 40 * 1.875}], "bar": 1.875}
+        times = [0.2, 0.2 + 16 * 1.875, 0.2 + 40 * 1.875, 0.2 + 33 * 1.875 + 0.46875 * 2]
+        self.assertEqual(bar_beat(times, g), [smartedit.bar(song, t) for t in times])
+
+    def test_a_moved_cue_takes_its_new_bar_and_yours_stay(self):
+        g = {"bpm": 128, "t0": 0.2, "b0": 1}
+        got = cue_js("[renumber({name: 'Drop (17.1)', s: 0.2 + 24 * 1.875}, %s).name,"
+                     " renumber({name: '(1.1)', s: 0.2 + 4 * 1.875}, %s).name,"
+                     " renumber({name: 'Big drop', s: 9}, %s).name,"
+                     " withBar('', 0.2 + 16 * 1.875, %s), barsOn()]" % ((json.dumps(g),) * 4))
+        self.assertEqual(got, ["Drop (25.1)", "(5.1)", "Big drop", "(17.1)", True])
+
+
+class Replace(unittest.TestCase):
+    """Replace all cues only from its own dialog: Cancel first and focused, Enter never replaces."""
+    js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+
+    def test_replace_runs_only_from_the_dialogs_button(self):
+        import re
+        self.assertEqual(len(re.findall(r"(?<!function )\breplace\(D\)", self.js)), 1)
+        self.assertIn("yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working out its parts…'; await replace(D)", self.js)
+        self.assertIn("if (v === 'replace') askReplace(D)", self.js)
+
+    def test_cancel_is_the_default_and_enter_does_not_replace(self):
+        self.assertIn("textContent: 'Cancel', autofocus: true", self.js)
+        self.assertIn("dlg.showModal(); no.focus();", self.js)
+        self.assertIn("if (e.key === 'Enter' && document.activeElement !== no) { e.preventDefault();", self.js)
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SmartSetup(unittest.TestCase):
+    """Smart cues: asked once at the start (unless you already chose), the bar switch and Customize in Options."""
+    def setUp(self):
+        self.html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+
+    def test_setup_card_shows_only_until_answered(self):
+        self.assertIn("box.hidden = o.smartAsked !== false;", self.html)
+        self.assertIn("smartAsked: true }", self.html)
+
+    def test_customize_offers_rekordboxs_16_colours(self):
+        import sys; sys.path.insert(0, HERE)
+        import smartedit
+        menu = re.search(r"const MENU16 = \[([^\]]*)\]", self.html).group(1)
+        self.assertEqual(tuple(re.findall(r"#[0-9a-f]{6}", menu)), smartedit.MENU)
+        for k, c in smartedit.COLORS.items():
+            self.assertIn("%s: '%s'" % (k if k.isalpha() else "'%s'" % k, c), self.html)
+
+
+class SmartOptions(unittest.TestCase):
+    def setUp(self):
+        import sys; sys.path.insert(0, HERE)
+        import dj
+        self.dj, self.tmp = dj, tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def save(self, d):
+        json.dump(d, open(os.path.join(self.tmp.name, self.dj.OPTS), "w"))
+
+    def test_bars_on_and_asked_once_by_default(self):
+        o = self.dj.options(self.tmp.name)
+        self.assertEqual((o["smartBars"], o["smartAsked"], o["smartLook"]), (True, False, {}))
+
+    def test_someone_who_already_chose_is_not_asked(self):
+        self.save({"smartCues": "all"})
+        o = self.dj.options(self.tmp.name)
+        self.assertEqual((o["smartCues"], o["smartAsked"], o["smartBars"]), ("all", True, True))
+
+    def test_look_is_checked_before_it_is_saved(self):
+        self.assertIsNotNone(self.dj.set_options(self.tmp.name, {"smartLook": {"Drop": {"color": "#123456"}}}))
+        self.assertIsNone(self.dj.set_options(self.tmp.name, {"smartLook": {"Drop": {"name": "Peak"}}}))
+        self.assertEqual(self.dj.options(self.tmp.name)["smartLook"], {"Drop": {"name": "Peak"}})
+        self.assertIsNone(self.dj.set_options(self.tmp.name, {"smartBars": False}))
+        self.assertFalse(self.dj.options(self.tmp.name)["smartBars"])
