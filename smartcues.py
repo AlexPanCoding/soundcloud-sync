@@ -18,15 +18,22 @@ import numpy as np
 
 import beats
 
-VERSION = 1   # raise it to work every song out again after a change here
+VERSION = 2   # raise it to work every song out again after a change here (the cues it put move with them)
 NAMES = ("Intro", "Build-up", "Drop", "Breakdown", "Outro")
 # rekordbox's phrase kinds in its "high" mood (the one it picks for EDM): 1 Intro, 2 Up, 3 Down, 5 Chorus, 6 Outro.
 HIGH = {1: "Intro", 2: "Build-up", 3: "Breakdown", 5: "Drop", 6: "Outro"}
 # its "mid" and "low" moods: Intro and Outro are sure, the rest (Verse, Bridge, Chorus) is judged by the sound
 MIDLOW = {1: "Intro", 10: "Outro"}
 # how big a change starts a new part (dB of bass, loudness, highs), and how near the loudest a drop is (dB)
-# (tuned on 31 bass songs against rekordbox's phrases, checked on 31 others)
-STEP = {"bass": 4.0, "loud": 4.0, "high": 4.0, "on8": 0.7, "on4": 1.3, "drop_bass": 3.0, "drop_loud": 2.5}
+# (tuned on 31 bass songs against rekordbox's phrases, checked on 31 others). names: which of rekordbox's phrase
+# names are kept ("all", "ends": Intro and Outro, the rest judged by the sound, as Michael's own cues bear out: it
+# calls a pulsing build-up a Chorus; "none"); cuts: where parts may start ("rb": rekordbox's phrases, "both": the
+# sound's too); intro "entry": the Intro where the beat comes in after a beatless start; outro: bars before the end of
+# the full sound (0: where the last 8 bars fade); snap: bars within which a phrase goes onto the 4-bar grid;
+# number: "Drop 1", "Drop 2" (else "Drop", "Drop 2"). cuelearn.py learns them from songs you cued.
+STEP = {"bass": 4.0, "loud": 4.0, "high": 4.0, "on8": 0.7, "on4": 1.3, "drop_bass": 3.0, "drop_loud": 2.5,
+        "on16": 0.7, "gap": 4, "kick_drop": 99.0, "names": "ends", "cuts": "rb", "intro": "first", "outro": 0,
+        "snap": 0.0, "number": False}
 from smartedit import COLORS  # noqa: E402,F401 (each kind's colour)
 
 
@@ -55,71 +62,85 @@ def profile(W, starts, secs):
     return np.array(out, float)
 
 
-def boundaries(F):
-    """The bars where a new part starts: on the 8-bar phrase grid that changes most, every step where the bass,
-    the loudness or the highs move a lot (4 bars each side, by their median, so one fill bar doesn't count); on a
-    4-bar step only when the change is big."""
+def boundaries(F, step=None):
+    """The bars where a new part starts, and the bar the phrases count from: on the 8-bar phrase grid that changes
+    most, every step where the bass, the loudness or the highs move a lot (4 bars each side, by their median, so one
+    fill bar doesn't count); on a 4-bar step only when the change is big; on the 16-bar grid a little more readily."""
+    st = {**STEP, **(step or {})}
     n = len(F)
     if n < 12:
-        return [0]
+        return [0], 0
     D = np.maximum(F[:, :3], F[:, :3].max(0) - 40)  # silence counts as 40 dB down, no lower
     nov = np.zeros(n)
     for b in range(1, n - 1):
         w = min(4, b, n - b)
         d = np.abs(np.median(D[b:b + w], 0) - np.median(D[b - w:b], 0))
-        nov[b] = max(d[1] / STEP["bass"], d[0] / STEP["loud"], d[2] / STEP["high"])
+        nov[b] = max(d[1] / st["bass"], d[0] / st["loud"], d[2] / st["high"])
     best = max(range(8), key=lambda o: nov[o::8].mean() if len(nov[o::8]) else 0)
+    b16 = max((best, best + 8), key=lambda o: nov[o::16].mean() if len(nov[o::16]) else 0)
     out = [0]
     for b in range(1, n):
-        if nov[b] >= (STEP["on8"] if (b - best) % 8 == 0 else STEP["on4"] if (b - best) % 4 == 0 else 99):
-            if b - out[-1] >= 4:
+        need = (min(st["on16"], st["on8"]) if (b - b16) % 16 == 0 else st["on8"] if (b - best) % 8 == 0
+                else st["on4"] if (b - best) % 4 == 0 else 99)
+        if nov[b] >= need:
+            if b - out[-1] >= st["gap"]:
                 out.append(b)
             elif out[-1] and nov[b] > nov[out[-1]]:
                 out[-1] = b
-    return out
+    return out, best
 
 
-def label(F, cuts, sure=None):
+def label(F, cuts, sure=None, step=None):
     """A part's name for each stretch between cuts (sure: names already known, None where not)."""
+    st = {**STEP, **(step or {})}
     n = len(F)
     spans = [(a, b) for a, b in zip(cuts, cuts[1:] + [n])]
-    mean = [F[a:b].mean(0) for a, b in spans]
-    loud = np.array([m[0] for m in mean])
-    bass = np.array([m[1] for m in mean])
-    kick = np.array([m[3] for m in mean])
+    # each stretch by its median bar (a fill or a gap bar at a phrase's end doesn't count)
+    mid = np.array([np.median(F[a:b], 0) for a, b in spans])
+    loud, bass, kick = mid[:, 0], mid[:, 1], mid[:, 3]
     top_bass, top_loud = np.percentile(bass, 90), np.percentile(loud, 90)
+    is_sure = [bool(sure and sure[i]) for i in range(len(spans))]
     names = []
     for i, (a, b) in enumerate(spans):
-        if sure and sure[i]:
+        if is_sure[i]:
             names.append(sure[i])
             continue
-        full = bass[i] >= top_bass - STEP["drop_bass"] and loud[i] >= top_loud - STEP["drop_loud"]
+        full = (bass[i] >= top_bass - st["drop_bass"] and loud[i] >= top_loud - st["drop_loud"]
+                and kick[i] <= st["kick_drop"])
         names.append("Drop" if full else "Breakdown")
-    # a build-up: the part (8 bars or fewer of rising sound, or simply the one) right before a drop that isn't one
+    # a build-up: the part (16 bars or fewer, rising, or with the low end pulsing) right before a drop that isn't one
     for i in range(len(spans) - 1):
-        if names[i] != "Drop" and names[i + 1] == "Drop" and not (sure and sure[i]):
+        if names[i] != "Drop" and names[i + 1] == "Drop" and not is_sure[i]:
             a, b = spans[i]
             rise = F[b - 1, 0] - F[a, 0] if b - a > 1 else 0
-            if b - a <= 16 or rise > 2 or kick[i] < kick[i + 1] * 0.8:
+            if b - a <= 16 or rise > 2 or kick[i] < kick[i + 1] * 0.8 or kick[i] > st["kick_drop"]:
                 names[i] = "Build-up"
     # the start, before anything loud, is the Intro; the end, after the last drop, the Outro
     first = next((i for i, x in enumerate(names) if x in ("Drop", "Build-up")), len(names))
     for i in range(first):
-        if not (sure and sure[i]):
+        if not is_sure[i]:
             names[i] = "Intro"
-    if names and not (sure and sure[0]):
+    if names and not is_sure[0]:
         names[0] = "Intro"
+    if st["intro"] == "entry" and first >= 2 and not any(is_sure[:first]):
+        names[0] = "Start"  # bar 1 has its own cue: the Intro is where the beat comes in
     last = max((i for i, x in enumerate(names) if x == "Drop"), default=-1)
     if 0 <= last < len(names) - 1:
         for i in range(last + 1, len(names)):
-            if not (sure and sure[i]) and names[i] != "Build-up":
+            if not is_sure[i] and names[i] != "Build-up":
                 names[i] = "Outro"
     elif last == len(names) - 1 and len(spans) > 3 and spans[-1][1] - spans[-1][0] >= 16:
         a, b = spans[-1]
-        if F[b - 8:b, 0].mean() < loud[last] - 2:  # a long last drop that fades: its last 8 bars are the outro
-            spans.append((b - 8, b))
+        if st["outro"]:  # the song ends on its drop: the Outro is its last phrase of full sound
+            full = [j for j in range(a, b) if F[j, 0] >= loud[last] - 3]
+            cut = (full[-1] + 1 if full else b) - st["outro"]
+            cut = a + int(round((cut - a) / 8)) * 8
+        else:
+            cut = b - 8 if F[b - 8:b, 0].mean() < loud[last] - 2 else None  # a long last drop that fades
+        if cut is not None and a + 8 <= cut < b:
+            spans.append((cut, b))
             names.append("Outro")
-            cuts = cuts + [b - 8]
+            cuts = cuts + [cut]
     return names, cuts
 
 
@@ -149,67 +170,108 @@ def pssi_parts(ext, grid):
     return sorted(out), int(tag.mood)
 
 
-def merge(names, starts):
-    """One point where each part starts (the same part twice in a row is one); numbered: Drop, Drop 2..."""
+def merge(names, starts, number=False):
+    """One point where each part starts (the same part twice in a row is one); numbered: Drop, Drop 2... (number:
+    Drop 1, Drop 2 where the song has more than one)."""
     out, seen, prev = [], {}, None
     for name, s in zip(names, starts):
         if name == prev:
             continue
         prev = name
+        if name not in NAMES:  # (the song's start: the 1.1 Bars cue marks it)
+            continue
         seen[name] = seen.get(name, 0) + 1
         if name in ("Intro", "Outro") and seen[name] > 1:
             continue
         out.append({"s": round(float(s), 3), "label": name if seen[name] == 1 else f"{name} {seen[name]}"})
+    if number:
+        many = {p["label"].split(" ")[0] for p in out if " " in p["label"]}
+        for p in out:
+            if p["label"] in many:
+                p["label"] += " 1"
     return out
 
 
-def points(path, pssi=None):
-    """The song's parts in time order, on rekordbox's clock: {"points", "bar": a bar in seconds, "lead": rekordbox's
-    clock less ffmpeg's, "from": "rekordbox" (its phrases) or "sound"}. pssi: (ext, dat), rekordbox's analysis
-    files for the song. With rekordbox's grid the parts start on its downbeats."""
+def analyse(path, pssi=None):
+    """What placing the parts needs from a song, worked out once (place() is quick, so settings can be tried on it):
+    each bar's sound ("F", from bars(): rekordbox's own downbeats where it has the song's grid, as your cues are on
+    them), where each bar starts on rekordbox's clock ("at"), rekordbox's phrases as [(bar, name or None)]. pssi:
+    (ext, dat), rekordbox's analysis files for the song."""
     rb = None
     if pssi and pssi[1] and os.path.isfile(pssi[1]):
         try:
             rb = rb_grid(pssi[1]) or None
         except Exception:
             rb = None
-    parts, mood = [], 0
+    parts = []
     if rb and pssi[0] and os.path.isfile(pssi[0]):
         try:
-            parts, mood = pssi_parts(pssi[0], rb)
+            parts, _ = pssi_parts(pssi[0], rb)
         except Exception:
             parts = []
-    if parts and all(n for _, n in parts):  # rekordbox named every part: its own phrases, as they are
-        bar = 4 * (rb[-1][0] - rb[0][0]) / max(len(rb) - 1, 1)
-        return {"points": merge([n for _, n in parts], [t for t, _ in parts]), "bar": round(bar, 4),
-                "lead": beats.lead(path), "from": "rekordbox"}
     g, W = beats.analyse(path)
     late = beats.LATE + g["lead"]
     starts, P = bars(g)
-    starts = [s for s in starts if s < g["secs"] - P]
-    if not starts:
-        return {"points": [], "bar": 4 * P, "lead": g["lead"], "from": "sound"}
-    F = profile(W, starts, g["secs"])
-    if parts:  # rekordbox's phrase starts, with the names it didn't give worked out from the sound
-        cuts, sure, at = [], [], []
-        for t, name in parts:
-            b = int(np.argmin([abs(s + late - t) for s in starts]))
-            if cuts and b <= cuts[-1]:
+    at = [s + late for s in starts]
+    downs = [t for t, k in rb if k == 1] if rb else []
+    if len(downs) > 8:  # rekordbox's downbeats, on its clock: its grid is the one its decks play by
+        at = downs
+        starts = [t - late for t in downs]
+    keep = [i for i, s in enumerate(starts) if s < g["secs"] - P]
+    starts, at = [starts[i] for i in keep], [at[i] for i in keep]
+    F = profile(W, starts, g["secs"]) if starts else np.zeros((0, 4))
+    marks = []
+    for t, name in parts:  # each phrase on the bar it starts in (a fraction of a bar where the grid moved since)
+        if at:
+            i = max(0, min(int(np.searchsorted(at, t + 1e-3)) - 1, len(at) - 2)) if len(at) > 1 else 0
+            frac = (t - at[i]) / (at[i + 1] - at[i]) if len(at) > 1 and at[i + 1] > at[i] else 0
+            marks.append((i + float(frac), name))
+    return {"F": F, "at": at, "parts": marks, "named": bool(parts) and all(n for _, n in parts),
+            "bar": round(4 * P, 4), "lead": g["lead"]}
+
+
+def place(song, step=None):
+    """The parts of an analysed song (analyse()), with these settings (STEP's where not given): [{"s", "label"}]."""
+    st = {**STEP, **(step or {})}
+    F, at, parts = song["F"], song["at"], song["parts"]
+    if not len(F):
+        return []
+    cuts, best = boundaries(F, st)
+    sure = None
+    if parts:  # rekordbox's phrase starts, onto the 4-bar grid where one is near (its phrases count from its grid)
+        rb, names = [], []
+        for x, name in parts:
+            b = int(round(x))
+            on = best + 4 * int(round((x - best) / 4))
+            if abs(on - x) <= st["snap"]:
+                b = on
+            b = max(0, min(b, len(F) - 1))
+            if rb and b <= rb[-1]:
                 continue
-            cuts.append(b), sure.append(name), at.append(t)
-        if cuts[0] != 0:
-            cuts, sure, at = [0] + cuts, [None] + sure, [starts[0] + late] + at
-        names, cuts2 = label(F, cuts, sure)
-        at += [starts[c] + late for c in cuts2[len(cuts):]]  # an Outro split off a long last drop
-        return {"points": merge(names, at), "bar": round(4 * P, 4), "lead": g["lead"], "from": "rekordbox"}
-    cuts = boundaries(F)
-    names, cuts = label(F, cuts)
-    at = [starts[c] + late for c in cuts]
-    if rb:  # onto rekordbox's own downbeats, where they're near (its grid is the one its decks play by)
-        downs = np.array([t for t, k in rb if k == 1])
-        if len(downs):
-            at = [float(downs[np.argmin(np.abs(downs - t))]) if np.min(np.abs(downs - t)) < 2 * P else t for t in at]
-    return {"points": merge(names, at), "bar": round(4 * P, 4), "lead": g["lead"], "from": "sound"}
+            rb.append(b), names.append(name)
+        if rb[0] != 0:
+            rb, names = [0] + rb, [None] + names
+        if st["cuts"] == "both":
+            near = lambda c: any(abs(c - r) < st["gap"] for r in rb)
+            rb2 = sorted(set(rb) | {c for c in cuts if not near(c)})
+            names = [names[rb.index(c)] if c in rb else None for c in rb2]
+            rb = rb2
+        cuts = rb
+        keep = {"all": NAMES, "ends": ("Intro", "Outro"), "none": ()}[st["names"]]
+        sure = [n if n in keep else None for n in names]
+        if song.get("named") and st["names"] == "all" and st["cuts"] == "rb":
+            return merge(names, [at[c] for c in cuts], st["number"])  # rekordbox named every part: as they are
+    names, cuts = label(F, cuts, sure, st)
+    return merge(names, [at[c] for c in cuts], st["number"])
+
+
+def points(path, pssi=None, step=None):
+    """The song's parts in time order, on rekordbox's clock: {"points", "bar": a bar in seconds, "lead": rekordbox's
+    clock less ffmpeg's, "from": "rekordbox" (its phrases) or "sound"}. pssi: (ext, dat), rekordbox's analysis
+    files for the song. With rekordbox's grid the parts start on its downbeats."""
+    song = analyse(path, pssi)
+    return {"points": place(song, step), "bar": song["bar"], "lead": song["lead"],
+            "from": "rekordbox" if song["parts"] else "sound"}
 
 
 FILE = "smart-cues.json"
@@ -231,14 +293,91 @@ def save(dir, data):
     os.replace(tmp, os.path.join(dir, FILE))
 
 
+def learnt(dir):
+    """The settings and cue names learnt from songs you cued (cuelearn.py, Settings → Smart cues): STEP's where
+    nothing was learnt."""
+    import cuelearn
+    st = cuelearn.step(dir)
+    if (cuelearn.load(dir).get("style") or {}).get("number"):
+        st["number"] = True
+    return st
+
+
+def remap(have, got):
+    """A song worked out again whose smart cues The Crate put on the decks: each new point takes the id of the old
+    one it replaces (the nearest of the same part, or another part right there), and notes where that was ("was"), so the cue The Crate
+    put there moves and is renamed with it (cues.smart_fix); an old one with no new point is taken off ("gone"). A
+    cue The Crate put that you then renamed or moved (on a deck or the page) is yours: it never matches, so it
+    stays. New points beyond the old ones wait for a Fill on the page. Returns got, with ids and was."""
+    import smartedit
+    old = smartedit.ids(have)
+    mine = smartedit.placed(have)
+    old = [p for p in old if p["id"] in mine]
+    look = have.get("look") or {}
+
+    def shown(p):  # (the name its cue has: your name for the part where you gave one; the bar is matched either way)
+        if p.get("name"):
+            return p["name"]
+        head, _, rest = p["label"].partition(" ")
+        nm = (look.get(head) or {}).get("name") or head
+        return f"{nm} {rest}" if rest else nm
+
+    head = lambda p: p["label"].split(" ")[0]
+    near = 1.5 * float(got.get("bar") or have.get("bar") or 2.0)  # (another part only where the old one was)
+    pairs = sorted(((head(a) != head(b), abs(a["s"] - b["s"]), i, j) for i, a in enumerate(got["points"])
+                    for j, b in enumerate(old) if head(a) == head(b) or abs(a["s"] - b["s"]) <= near))
+    took, used = {}, set()
+    for _, _, i, j in pairs:
+        if i not in took and j not in used:
+            took[i] = j
+            used.add(j)
+    ids = {p["id"] for p in old} | {p["id"] for p in have.get("points") or [] if "id" in p}
+    n = 0
+    for i, p in enumerate(got["points"]):
+        if i in took:
+            b = old[took[i]]
+            p["id"] = b["id"]
+            if abs(b["s"] - p["s"]) < 0.005:  # (the same place, worked out a hair apart: its cue stays put)
+                p["s"] = b["s"]
+            was = [list(w) for w in b.get("was") or []]
+            if abs(b["s"] - p["s"]) > 0.0005 or shown(b) != p["label"]:
+                was.append([b["s"], shown(b)])
+            if was:
+                p["was"] = was
+            continue
+        while str(n) in ids:
+            n += 1
+        p["id"] = str(n)
+        ids.add(p["id"])
+    gone = [list(w) for w in have.get("gone") or []]
+    for j, b in enumerate(old):
+        if j not in used:
+            gone += [[b["s"], shown(b)]] + [list(w) for w in b.get("was") or []]
+    if gone:
+        got["gone"] = gone
+    got["put"] = sorted(b["id"] for b in old if b["id"] in {p["id"] for p in got["points"]})
+    got["rev"] = have.get("rev", 0) + 1  # (Serato's copies follow an edit)
+    got["moved"] = got["rev"]  # (an edit of yours on the page counts past this)
+    got["lead"], got["bar"] = have.get("lead", got["lead"]), have.get("bar", got["bar"])  # (as its cues were put)
+    return got
+
+
 KEEP = ("placed", "noroom", "asked", "kept", "gone", "off", "rev", "srev")  # what stays when a song is worked out again
+MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate put move with it
 
 
 def find(dir, src, rels, pssi, budget=240.0, data=None):
-    """Works out the parts of the songs not done yet (or changed since), for up to budget seconds; the rest next
-    run. pssi: {rel: (ext, dat)} where rekordbox has analysed the song. Returns the data (saved)."""
+    """Works out the parts of the songs not done yet (or changed since, or worked out with other settings than
+    the ones learnt since), for up to budget seconds; the rest next run. A song whose smart cues are on the decks
+    keeps them, moved to the new parts (remap); one whose smart cues you edited on the page is left as it is.
+    pssi: {rel: (ext, dat)} where rekordbox has analysed the song. Returns the data (saved)."""
     data = data or load(dir)
     songs = data["songs"]
+    try:
+        step = learnt(dir)
+    except Exception:  # (a broken settings file: the built-in settings)
+        step = {}
+    tag = json.dumps(step, sort_keys=True) if step else ""
     t0, changed = time.time(), False
     for rel in rels:
         path = os.path.join(src, rel)
@@ -248,20 +387,31 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
             continue
         have = songs.get(rel) or {}
         rb = bool(pssi.get(rel))
-        if have.get("v") == VERSION and have.get("size") == st.st_size and have.get("rb", rb) == rb:
+        same = have.get("v") == VERSION and have.get("st", "") == tag
+        if same and have.get("size") == st.st_size and have.get("rb", rb) == rb:
             continue
-        if have.get("placed") and have.get("v") == VERSION:  # its cues are in: a new tag or analysis changes nothing
+        if have.get("placed") and same:  # its cues are in: a new tag or analysis changes nothing
             have.update(size=st.st_size, rb=rb)
+            changed = True
+            continue
+        on = have.get("points") and (have.get("put") or have.get("done"))
+        if on and have.get("rev", 0) != have.get("moved", 0):
+            have.update(v=VERSION, st=tag, size=st.st_size, rb=rb)  # you edited them: they stay as you left them
             changed = True
             continue
         if time.time() - t0 > budget:
             break
         try:
-            got = points(path, pssi.get(rel))
+            got = points(path, pssi.get(rel), step)
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
-        songs[rel] = {**{k: v for k, v in have.items() if k in KEEP}, **got,
-                      "v": VERSION, "size": st.st_size, "rb": rb}
+        keep = {k: v for k, v in have.items() if k in KEEP}
+        if on and got["points"]:
+            got = remap(have, got)
+            keep.update({k: have[k] for k in MOVE if k in have})
+        songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb}
+        if tag:
+            songs[rel]["st"] = tag
         changed = True
     if changed:
         save(dir, data)

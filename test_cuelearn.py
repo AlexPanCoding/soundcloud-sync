@@ -1,0 +1,207 @@
+"""Checks for learning from your own cues (cuelearn.py) and for songs worked out again after a change (smartcues.find
+moving the cues The Crate put, never yours). Run with the private Python:
+
+    ~/.local/share/crate-dj/python/bin/python3 -m unittest test_cuelearn
+
+Made-up songs and libraries in memory: nothing of yours is read or written."""
+import os, tempfile, unittest
+
+import numpy as np
+
+import cuelearn, cues, smartcues, smartedit
+from test_smartcues import Fake, fake_apply, PTS
+
+
+class Names(unittest.TestCase):
+    def test_kinds(self):
+        k = cuelearn.kinds
+        self.assertEqual(k("Build up 1"), {"Build-up"})
+        self.assertEqual(k("Build-up 1 (21.1)"), {"Build-up"})
+        self.assertEqual(k("Drop 1 (37.1)"), {"Drop"})
+        self.assertEqual(k("Breakdown 2"), {"Breakdown"})
+        self.assertEqual(k("Breakdown/ Build up/ 49.1"), {"Breakdown", "Build-up"})
+        self.assertEqual(k("1.1 Bars"), {"Start"})
+        self.assertEqual(k("Hit"), {"Hit"})
+        self.assertEqual(k("Gas Pedal"), {"Other"})
+        self.assertEqual(k("(53.1)", 1), {"Breakdown"})  # a bar alone: its colour says the part
+
+    def test_style(self):
+        st = cuelearn.style(["1.1 Bars", "Intro", "Build up 1 (17.1)", "Drop 1 (25.1)", "Drop 2 (57.1)", "Outro (73.1)"])
+        self.assertEqual(st, {"number": True, "bars": True, "start": True})
+        self.assertEqual(cuelearn.style(["Intro", "Drop", "Drop 2"]), {"number": None, "bars": False, "start": False})
+
+    def test_numbered(self):
+        got = smartcues.merge(["Intro", "Drop", "Breakdown", "Drop", "Outro"], [0, 10, 20, 30, 40], number=True)
+        self.assertEqual([p["label"] for p in got], ["Intro", "Drop 1", "Breakdown", "Drop 2", "Outro"])
+        got = smartcues.merge(["Intro", "Drop", "Outro"], [0, 10, 40], number=True)
+        self.assertEqual([p["label"] for p in got], ["Intro", "Drop", "Outro"])  # (one drop: no number)
+
+
+class Score(unittest.TestCase):
+    def test_score(self):
+        tru = [{"bar": 1.0, "kinds": {"Start"}}, {"bar": 9.0, "kinds": {"Intro"}}, {"bar": 25.0, "kinds": {"Drop"}},
+               {"bar": 41.0, "kinds": {"Breakdown"}}, {"bar": 51.0, "kinds": {"Hit"}}]
+        pred = [(1.0, "Intro"), (25.0, "Drop"), (41.0, "Build-up"), (51.0, "Drop"), (60.0, "Outro")]
+        self.assertEqual(cuelearn.score(pred, tru), {"hit": 1, "wrong": 1, "miss": 1, "extra": 1, "n": 3})
+
+    def test_barno(self):
+        at = [0.0, 2.0, 4.0, 6.0]
+        self.assertAlmostEqual(cuelearn.barno(4.0, at), 3.0)
+        self.assertAlmostEqual(cuelearn.barno(5.0, at), 3.5)
+
+    def song(self, drop_at):
+        """An analysed song of 48 bars: quiet, then a drop with a heavy sub from drop_at; rekordbox calls the start
+        of the drop a Build-up (as it does with a pulsing drop)."""
+        F = np.zeros((48, 4))
+        F[:, 0], F[:, 1], F[:, 2], F[:, 3] = -20, -30, -25, 1.5
+        F[drop_at:40, 0], F[drop_at:40, 1], F[drop_at:40, 3] = -6, -8, 4
+        return {"F": F, "at": [i * 2.0 for i in range(49)], "parts": [(0, "Intro"), (drop_at, "Build-up"),
+                                                                       (40, "Outro")], "named": True}
+
+    def test_learns_and_keeps_only_better(self):
+        ex = [(self.song(16), cuelearn.truth([(0.0, "Intro", 9), (32.0, "Drop 1", 42), (80.0, "Outro", 56)],
+                                              self.song(16)["at"]))]
+        with tempfile.TemporaryDirectory() as d:
+            old = smartcues.STEP["names"]
+            smartcues.STEP["names"] = "all"  # (rekordbox's names as they are: its Build-up is the miss here)
+            try:
+                line = cuelearn.learn(d, ex, ["Intro", "Drop 1", "Outro"])
+                self.assertIn("2 → 3 of your 3", line)
+                self.assertEqual(cuelearn.step(d)["names"], "ends")
+                self.assertEqual(cuelearn.load(d)["style"], {"number": True, "bars": False, "start": False})
+                self.assertIn("as good as it gets", cuelearn.learn(d, ex, []))  # nothing better: kept as it is
+                cuelearn.reset(d)
+                self.assertEqual(cuelearn.step(d), {})
+            finally:
+                smartcues.STEP["names"] = old
+
+    def test_held_out(self):
+        ex = [(self.song(n), cuelearn.truth([(0.0, "Intro", 9), (n * 2.0, "Drop", 42)], self.song(n)["at"]))
+              for n in (8, 16, 24)]
+        got, was = cuelearn.held_out(ex, {"names": "all"})
+        self.assertGreaterEqual(got["hit"], was["hit"])
+
+    def test_marks(self):
+        with tempfile.TemporaryDirectory() as d:
+            cuelearn.mark(d, "b.mp3"), cuelearn.mark(d, "a.mp3"), cuelearn.mark(d, "a.mp3")
+            self.assertEqual(cuelearn.marked(d), ["a.mp3", "b.mp3"])
+            cuelearn.save(d, {**cuelearn.load(d), "step": {"gap": 8}})
+            cuelearn.reset(d)
+            self.assertEqual(cuelearn.marked(d), ["a.mp3", "b.mp3"])  # (reset keeps the marks)
+            cuelearn.mark(d, "a.mp3", False)
+            self.assertEqual(cuelearn.marked(d), ["b.mp3"])
+        self.assertEqual(cuelearn.code("#E62828"), 42)
+        self.assertIsNone(cuelearn.code("#123456"))
+
+    def test_bad_settings_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, cuelearn.FILE), "w") as f:
+                f.write('{"step": {"names": "nonsense", "gap": 8}}')
+            self.assertEqual(cuelearn.step(d), {"gap": 8})
+
+
+class Again(unittest.TestCase):
+    """A song worked out again (a new version, or settings learnt): the cues The Crate put move to the new parts;
+    yours, and ones you renamed or moved, stay."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir, self.src = self.tmp.name, os.path.join(self.tmp.name, "lib")
+        os.makedirs(self.src)
+        for n in ("a.mp3", "b.mp3"):
+            open(os.path.join(self.src, n), "wb").close()
+        self.old = cues.gather, cues.apply, cues.smart_find, smartcues.points
+        cues.apply = fake_apply
+        cues.smart_find = lambda dir, src, rels, places, budget, data=None: data
+
+    def tearDown(self):
+        cues.gather, cues.apply, cues.smart_find, smartcues.points = self.old
+        self.tmp.cleanup()
+
+    def run_sync(self, places, keep=False):
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems: (places, [], [])
+        return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=keep,
+                         is_open=lambda: False)
+
+    def again(self, pts):
+        smartcues.points = lambda path, pssi=None, step=None: {"points": [dict(p) for p in pts], "bar": 1.875,
+                                                               "lead": 0, "from": "sound"}
+        data = smartcues.load(self.dir)
+        for s in data["songs"].values():
+            s["v"] = smartcues.VERSION - 1
+        smartcues.find(self.dir, self.src, ["a.mp3", "b.mp3"], {}, data=data)
+
+    def placed(self, keep=False):
+        data = {"songs": {r: {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "v": smartcues.VERSION,
+                              "size": 0, "rb": False} for r in ("a.mp3", "b.mp3")}, "since": 0}
+        smartcues.save(self.dir, data)
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac, usb], keep)
+        return mac, usb
+
+    def check(self, keep):
+        mac, usb = self.placed(keep)
+        # on a deck you rename The Crate's Intro on b: it's yours now
+        k = next(k for k, v in usb.cues("b.mp3").items() if v["name"] == "Intro")
+        usb.have["b.mp3"]["cues"][k] = {**usb.cues("b.mp3")[k], "name": "My intro"}
+        new = [{"s": 0.0, "label": "Intro"}, {"s": 45.0, "label": "Drop"}, {"s": 75.0, "label": "Breakdown"}]
+        self.again(new)  # the Build-up is gone, the Breakdown new
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertEqual(sorted(song["put"]), ["0", "2"])
+        self.assertEqual(song["gone"], [[30.0, "Build-up"]])
+        self.run_sync([mac, usb], keep)
+        for p in (mac, usb):
+            self.assertEqual(sorted((v["ms"], v["name"]) for v in p.cues("a.mp3").values()),
+                             [(0, "Intro"), (45000, "Drop")], p.name)
+        self.assertIn((0, "My intro"), [(v["ms"], v["name"]) for v in usb.cues("b.mp3").values()])
+        self.assertNotIn(30000, [v["ms"] for v in usb.cues("b.mp3").values()])
+        self.run_sync([mac, usb], keep)  # (again: nothing more changes)
+        self.assertEqual(sorted(v["ms"] for v in mac.cues("a.mp3").values()), [0, 45000])
+
+    def test_moves_only_ours(self):
+        self.check(False)
+
+    def test_moves_only_ours_kept_in_step(self):
+        self.check(True)
+
+    def test_moved_and_renamed(self):
+        mac, usb = self.placed()
+        self.again([{"s": 0.0, "label": "Intro"}, {"s": 31.875, "label": "Build-up"}, {"s": 46.875, "label": "Drop"}])
+        self.run_sync([mac, usb])
+        self.assertEqual(sorted((v["ms"], v["name"]) for v in usb.cues("a.mp3").values()),
+                         [(0, "Intro"), (31875, "Build-up"), (46875, "Drop")])
+
+    def test_page_edits_stay(self):
+        self.placed()
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": "2", "name": "Big drop"})
+        data = smartcues.load(self.dir)
+        smartedit.take(self.dir, data, lambda d: smartcues.save(self.dir, d))
+        self.again([{"s": 10.0, "label": "Drop"}])
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertEqual([p.get("name") or p["label"] for p in song["points"]], ["Intro", "Build-up", "Big drop"])
+        self.assertEqual(smartcues.load(self.dir)["songs"]["b.mp3"]["points"][0]["s"], 10.0)
+
+    def test_not_placed_worked_out_fresh(self):
+        smartcues.save(self.dir, {"songs": {"a.mp3": {"points": [dict(p) for p in PTS], "bar": 1.875, "v": 1,
+                                                      "size": 0, "rb": False}}})
+        self.again([{"s": 10.0, "label": "Drop"}])
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertEqual(song["points"], [{"s": 10.0, "label": "Drop"}])
+        self.assertNotIn("put", song)
+
+    def test_learnt_settings_work_songs_out_again(self):
+        self.placed()
+        seen = []
+        smartcues.points = lambda path, pssi=None, step=None: seen.append(step) or {
+            "points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "from": "sound"}
+        smartcues.find(self.dir, self.src, ["a.mp3"], {})
+        self.assertEqual(seen, [])  # nothing learnt: nothing to do
+        cuelearn.save(self.dir, {"step": {"gap": 8}, "style": {"number": True}})
+        smartcues.find(self.dir, self.src, ["a.mp3"], {})
+        self.assertEqual(seen, [{"gap": 8, "number": True}])
+        smartcues.find(self.dir, self.src, ["a.mp3"], {})
+        self.assertEqual(len(seen), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
