@@ -343,7 +343,7 @@ def remap(have, got):
                 p["s"] = b["s"]
             was = [list(w) for w in b.get("was") or []]
             if abs(b["s"] - p["s"]) > 0.0005 or shown(b) != p["label"]:
-                was.append([b["s"], shown(b)])
+                was = smartedit.gone_names(have, b)  # (every name its cue may have: bar on or off, earlier looks)
             if was:
                 p["was"] = was
             continue
@@ -354,7 +354,7 @@ def remap(have, got):
     gone = [list(w) for w in have.get("gone") or []]
     for j, b in enumerate(old):
         if j not in used:
-            gone += [[b["s"], shown(b)]] + [list(w) for w in b.get("was") or []]
+            gone += smartedit.gone_names(have, b)
     if gone:
         got["gone"] = gone
     got["put"] = sorted(b["id"] for b in old if b["id"] in {p["id"] for p in got["points"]})

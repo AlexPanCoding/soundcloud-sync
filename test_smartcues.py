@@ -474,6 +474,17 @@ class Aim(unittest.TestCase):
         smartedit.apply({"songs": {"a.mp3": song}}, [{"op": "move", "f": "a.mp3", "id": "2", "s": 52.5}])
         self.assertEqual(cues.smart_ours(song, "usb", "a.mp3", usb), {"hot:C": "2"})
 
+    def test_cues_again_still_knows_the_old_cues_by_every_name(self):
+        """A song cued again: the old Drop (gone) and the moved Intro are still found by the names they had on a deck
+        that was away, numbered or under an earlier Customize name."""
+        have = {"points": [dict(p, id=str(i)) for i, p in enumerate(PTS)], "bar": 1.875, "bars": True, "done": True,
+                "lead": 0, "look": {}, "looks": [smartedit.look({"Drop": {"name": "Peak"}, "Intro": {"name": "Open"}})]}
+        got = {"points": [{"s": 1.875, "label": "Intro"}], "bar": 1.875, "lead": 0}
+        got = smartcues.remap(have, got)
+        got.update(bars=True, done=True, lead=0, look={}, looks=have["looks"])
+        deck = {"hot:A": {"ms": 0, "name": "Open (1.1)"}, "hot:C": {"ms": 45000, "name": "Peak (25.1)"}}
+        self.assertEqual(cues.smart_ours(got, "usb", "a.mp3", deck), {"hot:A": "0", "hot:C": None})
+
     def test_build_up_is_rekordbox_colour_32(self):
         """Build-up's colour is exactly rekordbox's hot cue colour 32, in the app and on the page."""
         self.assertEqual(smartedit.COLORS["Build-up"].lower(), cues.HOT[32])
