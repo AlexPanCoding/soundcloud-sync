@@ -191,6 +191,53 @@ class Carry(unittest.TestCase):
         self.assertEqual(rekordbox_usb.edited(self.job, {self.rel: {"anlz": self.mac}}), {self.rel: second})
 
 
+    def test_smart_cues_still_let_rekordboxs_analysis_in_keeping_the_cues(self):  # (cues.py's own writes)
+        crate = os.path.join(self.d, "crate", "a.DAT")
+        os.makedirs(os.path.dirname(crate))
+        dat, ext = anlz.files(G, np.zeros((3000, 5), np.float32), "/x/a.mp3")
+        for part, data in (("DAT", dat), ("EXT", ext)):
+            with open(crate[:-3] + part, "wb") as f:
+                f.write(data)
+        self.job["songs"][0]["grid_anlz"] = crate
+        known = {self.rel: dict(rekordbox_usb.BLANK, db=7, id=11, link=1, anlz=crate, ours=True, bpm=12000)}
+        with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {k: dict(v) for k, v in known.items()}):
+            rekordbox_usb.one(self.job, is_open=lambda: False)
+        dat, _ = self.usb_anlz()
+        self.assertEqual(rekordbox_usb.bare(self.read(dat)), rekordbox_usb.bare(rekordbox_usb.repath(
+            self.read(crate), rekordbox_usb.place_of(self.read(dat)))))  # The Crate's own analysis is there
+        self.deck_cue(dat)  # smart cues (cues.py)
+        cued = [cue_lists(self.read(dat[:-3] + p)) for p in ("DAT", "EXT")]
+        with open(self.mac[:-3] + "2EX", "wb") as f:  # rekordbox's own, with its 3-band waveform
+            f.write(self.read(self.mac[:-3] + "EXT"))
+        self.run_once()
+        dat, _ = self.usb_anlz()
+        self.assertTrue(os.path.isfile(dat[:-3] + "2EX"))
+        self.assertEqual([cue_lists(self.read(dat[:-3] + p)) for p in ("DAT", "EXT")], cued)  # the cues stay
+        self.assertEqual(rekordbox_usb.bare(self.read(dat)), rekordbox_usb.bare(self.read(self.mac)))
+
+    def test_a_waveform_changed_on_the_usb_still_isnt_ours(self):  # (only cue lists are set aside)
+        with tempfile.TemporaryDirectory() as d:
+            usb, mac = os.path.join(d, "LEXAR"), os.path.join(d, "ANLZ0000.DAT")
+            os.makedirs(usb)
+            dat, ext = anlz.files(G, np.zeros((3000, 5), np.float32), "/x/a.mp3")
+            for part, data in (("DAT", dat), ("EXT", ext)):
+                with open(mac[:-3] + part, "wb") as f:
+                    f.write(data)
+            made, path = set(), "/Contents/a.mp3"
+            a = rekordbox_usb.analysis(usb, mac, path, made=made)
+            for part in ("DAT", "EXT"):
+                with open(usb + a[:-3] + part, "rb") as f:
+                    data = f.read()
+                with open(usb + a[:-3] + part, "wb") as f:
+                    f.write(cues.anlz_apply(data, {"hot:A": {"ms": 1000, "name": "", "color": 0}}, part == "EXT"))
+            self.assertTrue(rekordbox_usb.ours(usb, a, mac, path, made=made))
+            self.assertTrue(rekordbox_usb.cued(usb, a, mac))
+            _, other = anlz.files(G, np.ones((3000, 5), np.float32), "/x/a.mp3")
+            with open(usb + a[:-3] + "EXT", "wb") as f:
+                f.write(rekordbox_usb.repath(other, path))
+            self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, made=made))
+
+
 class Own(unittest.TestCase):
     def test_a_grid_moved_on_the_usb_in_the_crates_own_analysis_is_not_ours(self):
         with tempfile.TemporaryDirectory() as d:
@@ -232,6 +279,26 @@ class Own(unittest.TestCase):
             self.assertNotEqual(to, a)
             self.assertTrue(rekordbox_usb.ours(usb, to, mac, "/Contents/Dubstep/a.mp3", x2, made))
             self.assertEqual(copied[usb + to], "fp")
+
+    def test_a_moved_song_with_a_grid_a_deck_put_back_stays_left_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            usb, mac = os.path.join(d, "LEXAR"), os.path.join(d, "ANLZ0000.DAT")
+            os.makedirs(usb)
+            dat, ext = anlz.files(G, np.zeros((3000, 5), np.float32), "/x/a.mp3")
+            for part, data in (("DAT", dat), ("EXT", ext)):
+                with open(mac[:-3] + part, "wb") as f:
+                    f.write(data)
+            made, path = set(), "/Contents/a.mp3"
+            a = rekordbox_usb.analysis(usb, mac, path, tempo.fold(G, 2), made=made)
+            with open(usb + a, "rb") as f:
+                back = rekordbox_usb.regrid(f.read(), G)  # a deck puts the Mac's grid back
+            with open(usb + a, "wb") as f:
+                f.write(back)
+            self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, made=made))
+            to, _ = rekordbox_usb.resited(usb, a, "/Contents/Dubstep/a.mp3")
+            rekordbox_usb.resited_marks(usb, a, to, made, {})
+            rekordbox_usb.readdress(usb, to, "/Contents/Dubstep/a.mp3", made)
+            self.assertFalse(rekordbox_usb.ours(usb, to, mac, "/Contents/Dubstep/a.mp3", made=made))
 
     def test_one_written_before_grid_notes_still_counts_as_ours(self):  # (and another song's note changes nothing)
         with tempfile.TemporaryDirectory() as d:
