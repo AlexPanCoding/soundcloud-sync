@@ -231,7 +231,7 @@ class Carry(unittest.TestCase):
                 with open(usb + a[:-3] + part, "wb") as f:
                     f.write(cues.anlz_apply(data, {"hot:A": {"ms": 1000, "name": "", "color": 0}}, part == "EXT"))
             self.assertTrue(rekordbox_usb.ours(usb, a, mac, path, made=made))
-            self.assertTrue(rekordbox_usb.cued(usb, a, mac))
+            self.assertTrue(rekordbox_usb.cues_set(usb, a, mac))
             os.utime(usb + a, (2e9, 2e9))  # (later than anything on the Mac)
             job = {"usb": usb, "dir": d, "songs": [{"rel": "a.mp3", "at": "a.mp3", "grid_anlz": mac}]}
             with mock.patch.object(rekordbox_usb.place, "web", lambda u: "Contents"):
@@ -240,6 +240,18 @@ class Carry(unittest.TestCase):
             with open(usb + a[:-3] + "EXT", "wb") as f:
                 f.write(rekordbox_usb.repath(other, path))
             self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, made=made))
+
+
+    def test_analysis_from_another_usb_still_chosen_by_its_cues(self):  # (rekordbox_usb.cued, one file)
+        friend = os.path.join(self.d, "friend", "ANLZ0000.DAT")
+        os.makedirs(os.path.dirname(friend))
+        for part in ("DAT", "EXT"):
+            with open(friend[:-3] + part, "wb") as f:
+                f.write(self.read(self.mac[:-3] + part))
+        self.deck_cue(friend)
+        known = {self.rel: dict(rekordbox_usb.BLANK, anlz=self.mac)}
+        out = rekordbox_usb.carried({"songs": [{"rel": self.rel, "anlz": friend}]}, known)
+        self.assertEqual(out[self.rel]["anlz"], friend)  # (the Mac's has no cues; the one that came along has)
 
 
 class Own(unittest.TestCase):

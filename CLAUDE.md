@@ -59,7 +59,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   rekordbox on the Mac follows (`newer()`/`carry()`, USB cue lists kept) only where the USB's copy is still the one
   it put there (`dj-rekordbox-copied.json`), never a grid a deck or rekordbox on the USB changed (`ours()` keeps a
   per-track grid mark, `grid:`; cue lists never count, so smart cues don't stop rekordbox's analysis going in, and
-  those cues stay: `cueless`, `cued`); a grid moved in rekordbox on the USB itself is what Engine DJ follows (`edited()`
+  those cues stay: `cueless`, `cues_set`); a grid moved in rekordbox on the USB itself is what Engine DJ follows (`edited()`
   into `tempo.settle`, Engine cues kept); what it wrote is in
   `dj-rekordbox-usb.json`; when the USB also has the older `export.pdb` ("Device Library": CDJ-3000,
   CDJ-2000NXS2 and before), `rekordbox_pdb.py` brings The Crate's rows and playlists there in step in the same run

@@ -320,7 +320,7 @@ def ours(usb, anlz, mine, path, grid=None, made=()):
     fingerprints), or as mine (The Crate's analysis of this song on the Mac) would be? Its beat grid aside where it
     is one The Crate wrote there (counted at double or half since, tempo.fold: grid_mark); with grid, also with that
     beat grid in it. Its cue lists aside too (smart cues, a cue set on a deck: kept when rekordbox's analysis goes
-    in, cued). Any other change since (a grid moved in rekordbox on the USB, rekordbox's own analysis) and it isn't
+    in, cues_set). Any other change since (a grid moved in rekordbox on the USB, rekordbox's own analysis) and it isn't
     ours: left as it is."""
     import anlz as A
     try:
@@ -351,7 +351,7 @@ def cueless(data, p):
     return swap(out, b"PQTZ") if p == "DAT" else out
 
 
-def cued(usb, anlz, mine):
+def cues_set(usb, anlz, mine):
     """Have cues been set in a song's analysis on the USB (anlz) since The Crate put it there: its cue lists unlike
     those of mine (The Crate's analysis of the song on the Mac)?"""
     for p in PARTS:
@@ -1040,7 +1040,7 @@ def one(job, master=None, is_open=running):
                 k, o = known[s["rel"]], own[at[s["rel"]]]
                 was = o["anlz"]
                 over = was if was.startswith(spot(at[s["rel"]]) + "/") and os.path.isfile(usb + was) else None
-                keep = was if was and s.get("grid_anlz") and cued(usb, was, s["grid_anlz"]) else None
+                keep = was if was and s.get("grid_anlz") and cues_set(usb, was, s["grid_anlz"]) else None
                 o["anlz"] = analysis(usb, k["anlz"], at[s["rel"]], k.get("ours") and k.get("grid"), over, mk, keep) or was
                 if was and o["anlz"] != was and was.startswith("/PIONEER/USBANLZ/") and was.count("/") == 5:
                     junk += [usb + was[:-3] + part for part in PARTS]  # (The Crate's, that rekordbox's replaces)
