@@ -378,24 +378,32 @@
     Object.assign(D, { pads: u.pads, mem: u.mem, sel: u.sel, naming: -1 }); D.dirty = true;
     drawPads(D); drawTools(D); save(D);
   }
-  async function save(D) {  // one at a time per deck, the newest last: an older save never lands after a newer one
-    if (D.sending) { D.again = true; return; }
-    D.sending = true;
-    try { do { D.again = false; await send(D); } while (D.again); } finally { D.sending = false; }
+  // One save at a time per deck, in order. Each keeps the song and pads it was made for (loading another song
+  // meanwhile doesn't lose it); a newer save of the same song waiting its turn takes the place of an older one.
+  function save(D) {
+    if (!D.song) return;
+    const job = { s: D.song, sent: snapshot(D), base: D.saved, baseMem: D.savedMem };
+    D.q = D.q || [];
+    const last = D.q[D.q.length - 1];
+    if (last && last.s === job.s) D.q[D.q.length - 1] = { ...job, base: last.base, baseMem: last.baseMem }; else D.q.push(job);
+    if (!D.sending) run(D);
   }
-  async function send(D) {
-    const s = D.song; if (!s) return;
-    // base: what the last save left (the queue keeps the first base while an edit waits; once the decks took it,
-    // an undo back to the song as it loaded is still a change)
-    const sent = snapshot(D);
-    const body = { file: s.file, base: D.saved, baseMem: D.savedMem, pads: sent.pads, mem: sent.mem, quantize: quant };
+  async function run(D) {
+    D.sending = true;
+    try { while (D.q.length) await send(D, D.q.shift()); } finally { D.sending = false; }
+  }
+  async function send(D, job) {
+    const s = job.s, sent = job.sent, ok = D.lastOk && D.lastOk.s === s ? D.lastOk : null;
+    // base: what the last save of this song left (the queue keeps the first base while an edit waits; once the
+    // decks took it, an undo back to the song as it loaded is still a change)
+    const body = { file: s.file, base: ok ? ok.pads : job.base, baseMem: ok ? ok.mem : job.baseMem, pads: sent.pads, mem: sent.mem, quantize: quant };
     D.saving++; say(D, 'Saving…');
     try {
       const r = await fetch('/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || 'Not saved.');
       if (typeof S !== 'undefined') { S = j; if (typeof draw === 'function') draw(); }
-      D.saving--;
+      D.saving--; D.lastOk = { s, pads: sent.pads, mem: sent.mem };
       if (D.song === s) { D.saved = sent.pads; D.savedMem = sent.mem; }
       if (D.song === s && !D.saving) say(D, 'Saved. Your decks get it at the next update.');
     } catch (e) { D.saving--; say(D, e.message || 'Not saved: the app didn\'t answer.', true); }
