@@ -1,0 +1,218 @@
+"""Checks for the Cue Editor tab (cueedit.py, and its edits through cues.py). The pad checks run on any Python; the
+ones through cues.py need the private Python (numpy, mutagen):
+
+    ~/.local/share/crate-dj/python/bin/python3 -m unittest test_cueedit
+
+Made-up songs and libraries in memory stand in: nothing of yours is read or written."""
+import os, tempfile, unittest
+
+import cueedit, cues
+
+A, B, C, D, E, F, G, H = ({"ms": 1000 * (i + 1), "name": n, "color": c} for i, (n, c) in enumerate(
+    [("1.1 Bars", "#28e214"), ("Drop", "#e62828"), ("Breakdown", "#305aff"), ("Build-up", "#c3af04"),
+     ("Drop 2", "#e62828"), ("Build-up 2", "#c3af04"), ("Drop 3", "#e62828"), ("Outro", "#b432ff")]))
+NEW = {"ms": 12472, "name": "", "color": "#c3af04"}
+
+
+class Pads(unittest.TestCase):
+    def test_insert_before_shifts_down_to_the_first_gap(self):
+        pads, pushed = cueedit.insert([A, B, C, None, E, None, None, None], 1, NEW, before=True)
+        self.assertEqual(pads, [A, NEW, B, C, E, None, None, None])  # D's empty pad took C; E stays on E
+        self.assertIsNone(pushed)
+
+    def test_insert_after(self):
+        pads, pushed = cueedit.insert([A, B, C, None, None, None, None, None], 1, NEW, before=False)
+        self.assertEqual(pads, [A, B, NEW, C, None, None, None, None])
+        self.assertIsNone(pushed)
+
+    def test_insert_with_every_pad_full_pushes_h_to_memory(self):
+        """My BubbleGum Flip: pad B, Add before. Every cue keeps its exact time, name and colour, one letter on."""
+        pads, pushed = cueedit.insert([A, B, C, D, E, F, G, H], 1, NEW, before=True)
+        self.assertEqual(pads, [A, NEW, B, C, D, E, F, G])
+        self.assertEqual(pushed, H)
+        keys = cueedit.keys_of(pads, [pushed])
+        self.assertEqual(keys["hot:C"], B)
+        self.assertEqual(keys["mem:8000"], H)
+
+    def test_insert_after_h(self):
+        pads, pushed = cueedit.insert([A] * 8, 7, NEW, before=False)
+        self.assertEqual(pads, [A] * 8)
+        self.assertEqual(pushed, NEW)
+
+    def test_delete_keeps_or_closes_the_gap(self):
+        full = [A, B, C, D, None, F, None, None]
+        self.assertEqual(cueedit.delete(full, 1), [A, None, C, D, None, F, None, None])
+        self.assertEqual(cueedit.delete(full, 1, close=True), [A, C, D, None, None, F, None, None])
+        self.assertEqual(cueedit.delete([A, B, C, D, E, F, G, H], 0, close=True), [B, C, D, E, F, G, H, None])
+        self.assertEqual(full, [A, B, C, D, None, F, None, None])  # (the list given isn't changed)
+
+    def test_colour_codes(self):
+        codes = [m["code"] for m in cueedit.menu()]
+        self.assertEqual(len(codes), 16)
+        self.assertEqual({cueedit.color(c) for c in (9, 32, 42, 1, 56, 22)},
+                         {"#00e0ff", "#c3af04", "#e62828", "#305aff", "#b432ff", "#28e214"})
+        for name, c in (("Intro", 9), ("Build-up", 32), ("Drop", 42), ("Breakdown", 1), ("Outro", 56), ("Bars", 22)):
+            self.assertIn(c, codes, name)
+            self.assertEqual(cueedit.code(cueedit.color(c)), c, name)
+        self.assertEqual(cueedit.code("#ffa000"), 32)  # smart cues' Build-up amber is rekordbox's 32
+        self.assertEqual(cueedit.code("#1aff00"), 22)
+        self.assertIsNone(cueedit.color(34))  # not in rekordbox's menu
+        self.assertIsNone(cueedit.color("x"))
+
+
+class Grid(unittest.TestCase):
+    """My BubbleGum Flip's grid: 154 BPM, rekordbox's first beat at 52.5 ms, an MP3 (rekordbox 48 ms later)."""
+    G = {"bpm": 154.0, "first": -0.0265, "bar": 0, "lead": 0.048}
+
+    def test_grid_on_the_players_clock(self):
+        g = cueedit.grid(self.G, shift=0.048)
+        self.assertAlmostEqual(g["t0"], 0.0045, places=4)
+        self.assertEqual(g["b0"], 1)
+        self.assertAlmostEqual(cueedit.grid(self.G)["t0"], 0.0525, places=4)  # rekordbox's: his "1.1 Bars" cue
+
+    def test_quantize_snaps_to_the_nearest_beat(self):
+        g = cueedit.grid(self.G, shift=0.048)
+        p = 60 / 154
+        self.assertAlmostEqual(cueedit.snap(10.0, g), 0.0045 + 26 * p, places=4)
+        self.assertAlmostEqual(cueedit.snap(0.0045 + 26.4 * p, g), 0.0045 + 26 * p, places=4)
+        self.assertAlmostEqual(cueedit.snap(0.0045 + 26.6 * p, g), 0.0045 + 27 * p, places=4)
+        self.assertAlmostEqual(cueedit.snap(-1, g), 0.0045, places=4)
+        self.assertEqual(cueedit.snap(3.21, None), 3.21)  # no grid: where you put it
+
+    def test_bar_n_1(self):
+        g = cueedit.grid(self.G, shift=0.048)
+        self.assertAlmostEqual(cueedit.bar(1, g), 0.0045, places=4)
+        self.assertAlmostEqual(cueedit.bar(9, g), 0.0045 + 32 * 60 / 154, places=4)  # 12.472 s
+        off = cueedit.grid({"bpm": 120.0, "first": 0.0, "bar": 2, "lead": 0})  # the first downbeat is the 3rd beat
+        self.assertEqual(off["b0"], 3)
+        self.assertAlmostEqual(cueedit.bar(1, off), 0.031 + 1.0, places=4)
+        self.assertIsNone(cueedit.bar(3, None))
+
+    def test_only_set_or_moved_cues_are_quantized(self):
+        g = cueedit.grid(self.G, shift=0.048)
+        base = {"hot:A": {"ms": 53}, "hot:B": {"ms": 24988}}
+        got = cueedit.quantize(base, {"hot:A": {"ms": 53}, "hot:B": {"ms": 24988}, "hot:C": {"ms": 10000}}, g, 0.048)
+        self.assertEqual(got["hot:A"]["ms"], 53)  # where it was: left exactly there
+        self.assertEqual(got["hot:B"]["ms"], 24988)
+        self.assertEqual(got["hot:C"]["ms"], int(round((0.0045 + 26 * 60 / 154 + 0.048) * 1000)))
+
+
+class Queue(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_newer_edit_keeps_the_first_base(self):
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A, "hot:B": None}, {"hot:A": A, "hot:B": B})
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A, "hot:B": B}, {"hot:A": None, "hot:B": B})
+        e = cueedit.pending(self.dir)["a.mp3"]
+        self.assertEqual(cueedit.changed(e), {"hot:A": None, "hot:B": B})
+        self.assertEqual(cueedit.view(self.dir, "a.mp3", {"hot:A": A}), {"hot:B": B})
+
+    def test_take_leaves_a_newer_edit(self):
+        cueedit.queue(self.dir, "a.mp3", {}, {"hot:A": A})
+        t = cueedit.pending(self.dir)["a.mp3"]["t"]
+        cueedit.take(self.dir, {"a.mp3": t - 1})
+        self.assertIn("a.mp3", cueedit.pending(self.dir))
+        cueedit.take(self.dir, {"a.mp3": t})
+        self.assertEqual(cueedit.pending(self.dir), {})
+
+
+try:
+    import numpy  # noqa: F401 (cues.sync loads the smart cues, which need it)
+    import test_smartcues
+except ImportError:
+    test_smartcues = None
+
+
+@unittest.skipIf(test_smartcues is None, "needs the private Python")
+class Through(unittest.TestCase):
+    """The tab's edits through cues.sync: one save reaches every library."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir, self.src = self.tmp.name, os.path.join(self.tmp.name, "lib")
+        os.makedirs(self.src)
+        open(os.path.join(self.src, "a.mp3"), "wb").close()
+        self.old = cues.gather, cues.apply, cues.smart_find
+        cues.apply = test_smartcues.fake_apply
+        cues.smart_find = lambda dir, src, rels, places, budget, data=None: data
+
+    def tearDown(self):
+        cues.gather, cues.apply, cues.smart_find = self.old
+        self.tmp.cleanup()
+
+    def run_sync(self, places, keep=True, is_open=lambda: False):
+        cues.gather = lambda src, usb, rels, mac_db, op, problems: (places, [], [])
+        return cues.sync(self.dir, self.src, "", rels=["a.mp3"], smart="off", keep=keep, is_open=is_open)
+
+    def places(self, have, writable=True):
+        Fake = test_smartcues.Fake
+        return [Fake("mac", "mac", {"a.mp3": dict(have)}, writable),
+                Fake("usbdb@X", "usbdb", {"a.mp3": dict(have)}, writable),
+                Fake("usbanlz@X", "usbanlz", {"a.mp3": dict(have)}, writable)]
+
+    def edit(self, pads, extra=()):
+        truth = cues.load(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})["tracks"]["a.mp3"]["truth"]
+        base = cueedit.keys_of(cueedit.pads_of(truth))
+        cueedit.queue(self.dir, "a.mp3", base, cueedit.keys_of(pads, extra))
+
+    def test_add_before_reaches_every_library_and_undoes(self):
+        have = {f"hot:{x}": c for x, c in zip("ABCDEFGH", [A, B, C, D, E, F, G, H])}
+        ps = self.places(have)
+        self.run_sync(ps)
+        pads, pushed = cueedit.insert([A, B, C, D, E, F, G, H], 1, {**NEW, "name": "Build up 1"})
+        self.edit(pads, [pushed])
+        self.run_sync(ps)
+        for p in ps:
+            got = p.cues("a.mp3")
+            self.assertEqual(got["hot:B"]["name"], "Build up 1", p.name)
+            self.assertEqual(got["hot:B"]["ms"], 12472, p.name)
+            self.assertEqual([got[f"hot:{x}"]["name"] for x in "CDEFGH"],
+                             ["Drop", "Breakdown", "Build-up", "Drop 2", "Build-up 2", "Drop 3"], p.name)
+            self.assertEqual(got["hot:C"]["ms"], B["ms"])
+            self.assertEqual(got["mem:8000"]["ms"], 8000)  # Outro: a memory cue, same time
+        self.assertEqual(cueedit.pending(self.dir), {})
+        cues.gather = lambda src, usb, rels, mac_db, op, problems: (ps, [], [])
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        self.assertEqual(ps[0].cues("a.mp3")["hot:B"]["name"], "Drop")
+
+    def test_delete_and_close_gap(self):
+        have = {"hot:A": A, "hot:B": B, "hot:C": C}
+        ps = self.places(have)
+        self.run_sync(ps)
+        self.edit(cueedit.delete([A, B, C, None, None, None, None, None], 0, close=True))
+        self.run_sync(ps)
+        for p in ps:
+            self.assertEqual(p.cues("a.mp3"), {"hot:A": B, "hot:B": C}, p.name)
+
+    def test_rekordbox_open_waits(self):
+        have = {"hot:A": A, "hot:B": B}
+        ps = self.places(have)
+        self.run_sync(ps)
+        for p in ps:
+            p.writable = False  # rekordbox is open
+        self.edit(cueedit.delete([A, B] + [None] * 6, 1))
+        self.run_sync(ps)
+        self.assertIn("hot:B", ps[0].cues("a.mp3"))
+        self.assertIn("a.mp3", cueedit.pending(self.dir))  # still waiting
+        for p in ps:
+            p.writable = True  # closed
+        self.run_sync(ps)
+        for p in ps:
+            self.assertEqual(p.cues("a.mp3"), {"hot:A": A}, p.name)
+        self.assertEqual(cueedit.pending(self.dir), {})
+
+    def test_cue_sync_off_still_takes_the_edit(self):
+        ps = self.places({"hot:A": A})
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A, "hot:B": None}, {"hot:A": A, "hot:B": B})
+        self.run_sync(ps, keep=False)
+        for p in ps:
+            self.assertEqual(p.cues("a.mp3")["hot:B"]["name"], "Drop", p.name)
+        self.assertEqual(cueedit.pending(self.dir), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -13,7 +13,7 @@ Standard library only. Tempo and key need the private Python dj-setup.sh sets up
 still reach the decks, which then analyse them on load."""
 import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
-import dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, smartedit, tempo, usb_ask, usb_tidy
+import cueedit, dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, smartedit, tempo, usb_ask, usb_tidy
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -707,7 +707,7 @@ def smart_due(dir, src, songs, how="all"):
     """Smart cues have something to do without the USB: your edits on the page, songs your choice (how) names not
     worked out yet, or ones waiting for rekordbox on this Mac (it was open last time, couldn't be read, or wasn't
     installed yet: only once its library is there). smart-cues.json, from cues.py."""
-    if smartedit.pending(dir):
+    if smartedit.pending(dir) or cueedit.pending(dir):  # (cueedit: the Cue Editor tab's)
         return True
     data = smartedit.load(dir)
     lib = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")

@@ -1,0 +1,204 @@
+"""The Cue Editor tab: hot cues A-H you set, move, rename, colour, insert and take out by hand, kept until the next
+cues.py run takes them to every library (rekordbox on this Mac, the USB's library and analysis files, Engine on the
+USB, Serato's tags on the USB's copy). Standard library only (app.py and cues.py use it).
+
+Pads are a list of 8 (A-H), each a cue {"ms", "name"?, "color"?} on rekordbox's clock, or None. Inserting puts the
+new cue on a pad and moves the cues from there down one letter, as far as the first empty pad, each keeping its exact
+time, name and colour; with no empty pad left, the one pushed off H becomes a memory cue at the same time (as smart
+cues do). Taking one out can close the gap: the cues after it move up a letter, as far as the next empty pad.
+
+The edits wait in DIR/cue-edits.json, one per song: {rel: {"base": what the page started from, "cues": what you
+want, "t": when}}. A newer edit of the same song keeps the first base, so cues.py sees every slot you changed."""
+import fcntl, json, os, time
+
+import cues
+
+LETTERS = cues.LETTERS
+EDITS = "cue-edits.json"
+KEEP_DAYS = 30  # an edit still waiting for a library (a cue taken out, the USB not in) is let go after this
+
+
+# ---- colours -----------------------------------------------------------------------------------------------------
+
+def menu():
+    """rekordbox's 16 hot cue colours, in its menu's order: [{"code", "color"}]."""
+    return [{"code": c, "color": cues.HOT[c]} for c in cues.MENU]
+
+
+def color(code):
+    """The colour of a rekordbox colour code, or None when it isn't one of the menu's."""
+    try:
+        code = int(code)
+    except (TypeError, ValueError):
+        return None
+    return cues.HOT[code] if code in cues.MENU else None
+
+
+def code(hex_color):
+    """rekordbox's menu code closest to a colour (None for none)."""
+    return cues.code({"color": hex_color}) if hex_color else None
+
+
+# ---- pads --------------------------------------------------------------------------------------------------------
+
+def pads_of(truth):
+    """A song's shared cues ({key: cue}) as its 8 pads."""
+    return [cues.clean(truth.get(f"hot:{x}")) for x in LETTERS]
+
+
+def keys_of(pads, extra=None):
+    """8 pads (and memory cues pushed off H) as {key: cue}, every pad's key there (None: empty)."""
+    out = {f"hot:{x}": cues.clean(c) for x, c in zip(LETTERS, pads)}
+    for c in extra or []:
+        out[f"mem:{int(c['ms'])}"] = cues.clean(c)
+    return out
+
+
+def insert(pads, i, cue, before=True):
+    """The new cue on pad i (before) or the pad after it (after); the cues from there move down one letter, as far
+    as the first empty pad. Returns (pads, pushed): pushed is the cue that no pad was left for (it goes to rekordbox's
+    memory cues), else None."""
+    pads = list(pads) + [None] * (8 - len(pads))
+    at = i if before else i + 1
+    if not 0 <= at < 8:
+        return pads, cue
+    gap = next((j for j in range(at, 8) if pads[j] is None), None)
+    pushed = pads[7] if gap is None else None
+    for j in range(7 if gap is None else gap, at, -1):
+        pads[j] = pads[j - 1]
+    pads[at] = cue
+    return pads, pushed
+
+
+def delete(pads, i, close=False):
+    """Pad i emptied; close: the cues after it move up one letter, as far as the next empty pad."""
+    pads = list(pads)
+    pads[i] = None
+    if close:
+        for j in range(i, 7):
+            if pads[j + 1] is None:
+                break
+            pads[j], pads[j + 1] = pads[j + 1], None
+    return pads
+
+
+# ---- the beat grid -----------------------------------------------------------------------------------------------
+
+def grid(g, shift=0.0):
+    """A song's grid (dj-tempo.json's "grid") on the player's clock (rekordbox's, less shift):
+    {"bpm", "t0": the first beat at or after 0, "b0": its beat in the bar (1-4)}, or None."""
+    import beats
+    if not g or not g.get("bpm"):
+        return None
+    g = {"bar": 0, "lead": 0, **g, "secs": 60 * 4 / g["bpm"] + 1}
+    got = beats.times(g, "rekordbox")
+    if not got:
+        return None
+    t, b = got[0]
+    t -= shift
+    while t < 0:
+        t, b = t + 60 / g["bpm"], b % 4 + 1
+    return {"bpm": g["bpm"], "t0": round(t, 4), "b0": b}
+
+
+def snap(s, gr):
+    """A time (seconds) moved to the nearest beat of the grid; as it was when there's no grid."""
+    if not gr:
+        return round(max(s, 0.0), 3)
+    p = 60 / gr["bpm"]
+    k = max(round((s - gr["t0"]) / p), 0)  # (t0 is the first beat at or after 0)
+    return round(gr["t0"] + k * p, 4)
+
+
+def bar(n, gr):
+    """Where bar n's first beat (n.1) is, counting the first downbeat as bar 1; None without a grid."""
+    if not gr or n < 1:
+        return None
+    p = 60 / gr["bpm"]
+    first = gr["t0"] + ((1 - gr["b0"]) % 4) * p
+    return round(first + (int(n) - 1) * 4 * p, 4)
+
+
+def quantize(base, want, gr, shift=0.0):
+    """Every cue you set or moved (its time not what it was in base) on the nearest beat. Times are rekordbox's
+    milliseconds; gr is on the player's clock (rekordbox's less shift)."""
+    out = {}
+    was = {c["ms"] for c in base.values() if c}
+    for k, c in want.items():
+        if c and c["ms"] not in was:
+            c = {**c, "ms": int(round((snap(c["ms"] / 1000 - shift, gr) + shift) * 1000))}
+        out[k] = c
+    return out
+
+
+# ---- the waiting edits -------------------------------------------------------------------------------------------
+
+def _lock(dir):
+    f = open(os.path.join(dir, ".cue-edits.lock"), "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
+
+def _read(dir):
+    try:
+        with open(os.path.join(dir, EDITS)) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write(dir, data):
+    tmp = os.path.join(dir, EDITS + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(dir, EDITS))
+
+
+def queue(dir, rel, base, want):
+    """Your edit of one song's pads ({key: cue or None}, rekordbox's clock), kept until a cues.py run takes it."""
+    with _lock(dir):
+        data = _read(dir)
+        old = data.get(rel)
+        first = dict(old["base"]) if old else {}
+        for k, v in base.items():
+            first.setdefault(k, v)
+        data[rel] = {"base": first, "cues": want, "t": time.time()}
+        _write(dir, data)
+
+
+def pending(dir):
+    return _read(dir)
+
+
+def take(dir, done):
+    """cues.py: the edits it carried everywhere ({rel: the "t" it read}) let go; a newer one of the song stays.
+    So do edits older than KEEP_DAYS, whatever is left of them."""
+    with _lock(dir):
+        data = _read(dir)
+        now = time.time()
+        left = {r: e for r, e in data.items()
+                if not (r in done and e.get("t") == done[r]) and now - e.get("t", now) < KEEP_DAYS * 86400}
+        if left != data:
+            _write(dir, left)
+
+
+def view(dir, rel, truth):
+    """One song's cues as the page shows them: the shared ones with your waiting edit in."""
+    e = _read(dir).get(rel)
+    out = {k: v for k, v in (truth or {}).items() if v}
+    if e:
+        for k, v in e["cues"].items():
+            if e["base"].get(k) != v:
+                if v:
+                    out[k] = v
+                else:
+                    out.pop(k, None)
+    return out
+
+
+def changed(edit):
+    """The slots an edit changes: {key: cue, or None to take it out}."""
+    base, want = edit.get("base") or {}, edit.get("cues") or {}
+    return {k: cues.clean(want.get(k)) for k in set(base) | set(want)
+            if cues.clean(want.get(k)) != cues.clean(base.get(k))}

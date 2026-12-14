@@ -995,6 +995,158 @@ def smart_held(data, places, writes, done, marks, rels, want=None, edits=()):
     data["held"] = sorted(waiting & set(rels))
 
 
+# ---- the Cue Editor tab's edits (cueedit.py) ----------------------------------------------------------------------
+
+def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t):
+    """Your edit of a song's pads on the page goes into the shared cues (truth), from where merge() takes it
+    everywhere; a slot a library changed after you made the edit keeps that library's (the newest wins). A cue you
+    took out is taken out of each place here (merge never takes one out). t: this song's state in cues-state.json.
+    Returns True once the edit has reached every place (else it stays for the next run: a cue taken out that a
+    place not here now, or not writable now, still holds)."""
+    import cueedit
+    there = [p for p in places if p.cues(rel) is not None]
+    whole = True
+    for key, want in sorted(cueedit.changed(edit).items()):
+        now = truth.get(key)
+        later = [p for p in there if p.cues(rel).get(key) is not None
+                 and p.cues(rel).get(key) != bases.setdefault(p.name, {}).get(key)
+                 and p.cues(rel).get(key) != (project(p.kind, key, now, rel) if now else None)
+                 and p.time(rel, key) > edit.get("t", 0)]
+        if later:
+            continue
+        if want is None:
+            truth.pop(key, None)
+        else:
+            truth[key] = want
+        for p in there:
+            v = p.cues(rel).get(key)
+            if v is None:
+                continue
+            bases[p.name][key] = v  # (merge mustn't take what's there for an edit of the place's)
+            if want is not None:
+                continue
+            if p.writable:
+                writes.setdefault(p.name, {}).setdefault(rel, {})[key] = None
+                hist.append({"rel": rel, "key": key, "place": p.name, "old": v, "new": None})
+            else:
+                held.add((rel, key))
+                whole = False
+        if want is None and any(key in (t.get(name) or {}) for name in t
+                                if name != "truth" and not name.startswith("serato@")
+                                and name not in {p.name for p in there}):
+            whole = False  # a place that isn't here now (the USB out) still has it
+    return whole
+
+
+def pad_alone(rel, edit, places, writes):
+    """Cues not kept in step (the option is off): your edit goes to each place that has the song, as it is there.
+    Returns True when every one could be written."""
+    import cueedit
+    whole = True
+    for p in places:
+        have = p.cues(rel)
+        if have is None:
+            continue
+        for key, want in cueedit.changed(edit).items():
+            v = project(p.kind, key, want, rel) if want else None
+            if v == have.get(key) or (v is None and want is not None):
+                continue
+            if not p.writable:
+                whole = False
+                continue
+            writes.setdefault(p.name, {}).setdefault(rel, {})[key] = v
+    return whole
+
+
+def pad_take(dir, taken, writes, done):
+    """The page's edits that reached every place are let go (one whose write didn't go through stays)."""
+    import cueedit
+    failed = {rel for name, w in writes.items() if name not in done for rel in w}
+    cueedit.take(dir, {r: t for r, t in taken.items() if r not in failed})
+
+
+def lead_of(dir, rel, songs, memo={}):
+    """How much later rekordbox starts an MP3/M4A than ffmpeg (beats.py): the smart cues' note, else the grid's."""
+    lead = (songs.get(rel) or {}).get("lead")
+    if lead is None:
+        if dir not in memo:
+            memo.clear()
+            memo[dir] = load(os.path.join(dir, "dj-tempo.json"), {})
+        lead = ((memo[dir].get(rel) or {}).get("grid") or {}).get("lead") or 0
+    return lead
+
+
+def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems):
+    """Serato keeps cues in the song file itself: on a USB Serato has used, the USB's copy of each song gets your hot
+    cues A-H, in place and only in its tag's spare room (the file keeps its size and time, as smart_serato does).
+    A pad set in Serato itself is left as it is, unless it's a smart cue of The Crate's or you set that pad in the
+    Cue Editor (force: {rel: {key}}). What each copy was given is kept as "serato@<USB>" in the song's state, so a
+    copy is read only when there's something new for it. Returns the number of copies changed."""
+    if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
+        return 0
+    import layout, place, serato
+    name = "serato@" + os.path.basename(usb.rstrip("/"))
+    folder = place.folder(usb, dir)
+    there = None
+    n = 0
+    for rel in rels:
+        truth = truth_of(rel)
+        t = tracks.get(rel)
+        if t is None or (not truth and not t.get(name)):
+            continue
+        to = smart_clock("serato", rel, lead_of(dir, rel, songs))
+        want = {}
+        for i, x in enumerate(LETTERS):
+            c = clean(truth.get(f"hot:{x}"))
+            if c:
+                c.pop("end", None)
+                c["ms"] = to(c["ms"] / 1000)
+                want[str(i)] = c
+        base = t.get(name)
+        if base == want and not force.get(rel):
+            continue
+        if there is None:
+            there = layout.places(folder, rels)
+        copy = os.path.join(folder, there.get(rel, rel))
+        try:
+            if not os.path.isfile(copy):
+                continue
+            have = serato.cues(copy)
+            if have is None:  # a kind of file Serato's cues can't be put in
+                t[name] = want
+                continue
+            pads = {f"hot:{LETTERS[i]}": v for i, v in have.items() if i < 8}
+            song = songs.get(rel) or {}
+            ours = set(smart_ours(song, "serato", rel, pads)) if song else set()
+            fix = {}
+            for i in range(8):
+                key, cur, new = f"hot:{LETTERS[i]}", have.get(i), want.get(str(i))
+                last = (base or {}).get(str(i))
+                same = cur == new or (cur and new and abs(cur["ms"] - new["ms"]) <= 1
+                                      and cur.get("name", "") == new.get("name", "")
+                                      and cur.get("color") == new.get("color"))
+                if same:
+                    continue
+                if (cur is None or cur == last or key in ours or key in force.get(rel, ())
+                        or (base is not None and cur and last and abs(cur["ms"] - last["ms"]) <= 1
+                            and cur.get("name", "") == last.get("name", ""))):
+                    fix[i] = new
+            if fix:
+                st = os.stat(copy)
+                try:
+                    serato.add_cues(copy, fix, same_size=True, replace=True)
+                    n += 1
+                except serato.NoRoom:
+                    problems.append(f"Serato's cues on {rel} couldn't be changed: no room in its tag")
+                    continue
+                finally:
+                    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
+            t[name] = want
+        except Exception as e:
+            problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
+    return n
+
+
 # ---- the state, the history, and the one-line summary ------------------------------------------------------------
 
 def load(path, empty):
@@ -1216,7 +1368,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     else is synced. Returns {"line": one short line ("" when nothing moved), "in": {place: n}, "out": {place: n},
     "unmapped": [plain words], "waiting": n songs not analysed on the Prime 4 yet, "problems": [...],
     "smart": (songs with smart cues, songs where some had no free pad)}."""
-    import smartcues
+    import cueedit, smartcues
     src = nfc(src).rstrip("/")
     usb = (usb or "").rstrip("/")
     backups = backups or os.path.join(dir, "dj-backups")
@@ -1227,6 +1379,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     try:
         writes, brought, hist, unmapped, saved_bases, memory, held = {}, {}, [], [], {}, [], set()
         old_truth, marks, edits = {}, [], set()
+        pads, taken, force = cueedit.pending(dir), {}, {}  # the Cue Editor tab's edits
         data, want = smart_start(dir, src, rels, places, smart, budget)
         songs = data["songs"]
         serato_of = serato_reader(dir, usb, rels)
@@ -1235,6 +1388,10 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             for rel in rels:
                 song = songs.get(rel) or {}
                 smart_edit(rel, song, places, {}, {}, writes, False, edits)
+                if rel in pads:
+                    if pad_alone(rel, pads[rel], places, writes):
+                        taken[rel] = pads[rel].get("t")
+                    force[rel] = set(cueedit.changed(pads[rel]))
                 if rel in want:
                     smart_place(rel, song, places, {}, writes, marks, False, lambda: serato_of(rel))
                 seen[rel] = smart_seen(rel, song, places, {})
@@ -1244,6 +1401,10 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             smart_serato(dir, src, usb, rels, data, marks, problems,
                          lambda rel, more: smart_own(rel, songs.get(rel) or {}, places, {}, more), want)
             done |= {m[1] for m in marks if m[1].startswith("serato@")}
+            pad_serato(dir, usb, list(force), {r: {} for r in force},
+                       lambda rel: {k: v for k, v in pads[rel]["cues"].items() if v}, force, songs, problems)
+            if pads:
+                pad_take(dir, taken, writes, done)
             smart_mark(data, marks, done, places, writes)
             smart_held(data, places, writes, done, marks, rels, want, smart_undone(edits, writes, done))
             smart_end(dir, data, seen, both)
@@ -1260,6 +1421,10 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             smart_edit(rel, song, places, truth, bases, writes, True, edits)
             if rel in want:
                 smart_place(rel, song, places, truth, writes, marks, True, lambda: serato_of(rel))
+            if rel in pads:
+                if pad_apply(rel, pads[rel], places, truth, bases, writes, hist, held, t):
+                    taken[rel] = pads[rel].get("t")
+                force[rel] = set(cueedit.changed(pads[rel]))
             w, b = merge(rel, places, truth, bases, hist, held)
             if truth != before:
                 old_truth[rel] = before
@@ -1291,6 +1456,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                      lambda rel, more: smart_own(rel, songs.get(rel) or {}, places,
                                                  state["tracks"].get(rel, {}).get("truth", {}), more), want)
         done |= {m[1] for m in marks if m[1].startswith("serato@")}
+        pad_serato(dir, usb, rels, state["tracks"], lambda rel: state["tracks"].get(rel, {}).get("truth") or {},
+                   force, songs, problems)
         smart_mark(data, marks, done | {"truth"}, places, writes)
         smart_held(data, places, writes, done, marks, rels, want, smart_undone(edits, writes, done))
         smart_end(dir, data, seen, both)
@@ -1323,6 +1490,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                          "truth": old_truth})
             save(os.path.join(dir, "cues-history.json"), runs[-50:])
         save(os.path.join(dir, "cues-state.json"), state)
+        if pads:
+            pad_take(dir, taken, writes, done)
         unmapped = list(dict.fromkeys(unmapped))
         with open(os.path.join(dir, "cues-unmapped.txt"), "w") as f:  # for the page: what couldn't be carried
             f.write("".join(u + "\n" for u in unmapped))
