@@ -89,6 +89,27 @@ class Replace(unittest.TestCase):
         self.assertIn("if (e.key === 'Enter' && document.activeElement !== no) { e.preventDefault();", self.js)
 
 
+@unittest.skipUnless(NODE, "needs node")
+class Saves(unittest.TestCase):
+    def test_quick_edits_save_one_at_a_time_newest_last(self):
+        """Three edits fast, the first save slow: the server gets them in order, the last with the newest pads (Codex)."""
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  const snapshot = D =>"):js.index("  // ---- the waveforms")]
+        code = """
+const sent = []; let slow = true; const quant = false; const $ = () => null; function drawPads() {} function drawTools() {} function say() {}
+global.fetch = (u, o) => new Promise(res => { const b = JSON.parse(o.body); sent.push(b.pads[0].n);
+  const wait = slow ? 50 : 1; slow = false;
+  setTimeout(() => res({ ok: true, json: async () => ({}) }), wait); });
+%s
+const D = { song: { file: 'a.mp3' }, ready: true, pads: [null], mem: [], undo: [], saving: 0, saved: [null], savedMem: [] };
+change(D, () => { D.pads = [{ n: 'A1' }]; }); change(D, () => { D.pads = [{ n: 'A2' }]; }); change(D, () => { D.pads = [{ n: 'A3' }]; });
+setTimeout(() => console.log(JSON.stringify([sent, D.saved])), 300);
+""" % part
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), [["A1", "A3"], [{"n": "A3"}]])
+
+
 if __name__ == "__main__":
     unittest.main()
 
