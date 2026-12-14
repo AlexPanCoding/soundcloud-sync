@@ -10,17 +10,18 @@ Crate's folder (small: a few KB a song). Standard library only."""
 import array, hashlib, json, os, subprocess, sys, tempfile, wave
 
 N = 600       # how many slices of the song the page draws
+FINE = 80     # slices a second for the Cue Editor's close-up, which scrolls (about one every 12 ms)
 RATE = 8000   # plenty for loudness, and quick
 KEEP = ".waves"
 
 
-def name(path):
+def name(path, fine=False):
     """The kept waveform's file name: another file (or the same one changed) gets another."""
     st = os.stat(path)
-    return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest() + ".json"
+    return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest() + ("-fine" if fine else "") + ".json"
 
 
-def work(path, n=N):
+def work(path, n=N, fine=False):
     """{"secs", "top": the loudest point of each slice, "avg": its average loudness (both 0 to 255)}. None when
     macOS can't read that kind of file."""
     tmp = tempfile.mkdtemp(prefix="crate-wave-")
@@ -45,6 +46,8 @@ def work(path, n=N):
                 pass
     if not a:
         return None
+    if fine:
+        n = max(1, len(a) * FINE // RATE)
     step = max(1, len(a) // n)
     top, avg = [], []
     for i in range(0, step * n, step):
@@ -58,10 +61,10 @@ def work(path, n=N):
     return {"secs": round(len(a) / RATE, 1), "top": top, "avg": avg}
 
 
-def get(dir, path):
-    """The song's waveform, from the kept one when the file hasn't changed since."""
+def get(dir, path, fine=False):
+    """The song's waveform, from the kept one when the file hasn't changed since. fine: FINE slices a second."""
     try:
-        kept = os.path.join(dir, KEEP, name(path))
+        kept = os.path.join(dir, KEEP, name(path, fine))
     except OSError:
         return None
     try:
@@ -69,7 +72,7 @@ def get(dir, path):
             return json.load(f)
     except (OSError, ValueError):
         pass
-    got = work(path)
+    got = work(path, fine=fine)
     if got:
         try:
             os.makedirs(os.path.dirname(kept), exist_ok=True)

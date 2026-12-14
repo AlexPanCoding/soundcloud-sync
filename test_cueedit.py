@@ -41,10 +41,18 @@ class Pads(unittest.TestCase):
 
     def test_delete_keeps_or_closes_the_gap(self):
         full = [A, B, C, D, None, F, None, None]
-        self.assertEqual(cueedit.delete(full, 1), [A, None, C, D, None, F, None, None])
-        self.assertEqual(cueedit.delete(full, 1, close=True), [A, C, D, None, None, F, None, None])
+        self.assertEqual(cueedit.delete(full, 1), [A, C, D, None, None, F, None, None])  # (closed by default)
+        self.assertEqual(cueedit.delete(full, 1, close=False), [A, None, C, D, None, F, None, None])
         self.assertEqual(cueedit.delete([A, B, C, D, E, F, G, H], 0, close=True), [B, C, D, E, F, G, H, None])
         self.assertEqual(full, [A, B, C, D, None, F, None, None])  # (the list given isn't changed)
+
+    def test_move_to_another_letter(self):
+        """A cue moved to A: the ones before it move down one letter; moved later, the ones between move up."""
+        full = [A, B, C, D, E, F, G, H]
+        self.assertEqual(cueedit.move(full, 3, 0), [D, A, B, C, E, F, G, H])
+        self.assertEqual(cueedit.move(full, 1, 4), [A, C, D, E, B, F, G, H])
+        self.assertEqual(cueedit.move([A, B] + [None] * 6, 0, 1), [B, A] + [None] * 6)
+        self.assertEqual(cueedit.move(full, 2, 2), full)
 
     def test_colour_codes(self):
         codes = [m["code"] for m in cueedit.menu()]

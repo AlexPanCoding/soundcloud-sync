@@ -8,7 +8,7 @@ import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, thr
 import audio, freedl, links, playlists, safety, soulseek, tour
 import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, mp3tools, naming, owncloud, place, smartedit, tempo
+import backup, cueedit, mp3tools, naming, owncloud, place, smartedit, tempo
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1471,6 +1471,94 @@ def song_cues(rel):
             "smart": pts, "bar": song.get("bar") or 0, "shift": shift}
 
 
+def jload(name):
+    """One of The Crate's JSON files ({} when it isn't there or can't be read)."""
+    try:
+        with open(os.path.join(DIR, name)) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def rb_running():
+    try:
+        return subprocess.run(["/usr/bin/pgrep", "-x", "rekordbox"], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def pad_shift(rel):
+    """How much later rekordbox starts this song than the page's player (an MP3 or M4A: its encoder's lead)."""
+    if os.path.splitext(rel)[1].lower() not in (".mp3", ".m4a"):
+        return 0
+    lead = (smartedit.view(DIR)["songs"].get(rel) or {}).get("lead")
+    if lead is None:
+        lead = ((jload("dj-tempo.json").get(rel) or {}).get("grid") or {}).get("lead") or 0
+    return lead
+
+
+def pad_cues(rel):
+    """The Cue Editor tab: one song's hot cues A-H (and memory cues) as every library shares them (cues-state.json,
+    cues.py), with your edit not yet run already in; times in seconds on the player's clock, and its beat grid."""
+    state = jload("cues-state.json")
+    truth = cueedit.view(DIR, rel, ((state.get("tracks") or {}).get(rel) or {}).get("truth"))
+    shift = pad_shift(rel)
+    show = lambda c: c and {**c, "s": round(c["ms"] / 1000 - shift, 4), "code": cueedit.code(c.get("color")),
+                            "color": cueedit.color(cueedit.code(c.get("color"))) or c.get("color")}
+    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    notes = []
+    if rb_running():
+        notes.append("rekordbox is open: it gets these once you close it.")
+    if os.path.splitext(rel)[1].lower() in (".mp3", ".m4a"):
+        notes.append("Engine DJ doesn't take cues on MP3 or M4A songs.")
+    smart = [(m["s"], m["name"]) for m in song_cues(rel)["smart"]]  # cues The Crate set: marked on their pads
+    pads = [show(c) for c in cueedit.pads_of(truth)]
+    for c in pads:
+        if c and any(abs(c["s"] - s) < 0.01 and c.get("name") == n for s, n in smart):
+            c["smart"] = True
+    return {"pads": pads,
+            "mem": sorted((show(c) for k, c in truth.items() if k.startswith("mem:") and c), key=lambda c: c["ms"]),
+            "grid": cueedit.grid(g, shift) if g else None, "shift": shift, "notes": notes,
+            "waiting": rel in cueedit.pending(DIR), "known": rel in (state.get("tracks") or {})}
+
+
+def pad_save(body):
+    """The Cue Editor's save: the pads as they were (base) and as you left them, kept until the next run takes them
+    to every library (cueedit.queue, cues.py). Times come as rekordbox's ms when a cue kept its time, else as
+    seconds on the player's clock; with quantize on, a cue you set or moved lands on the nearest beat."""
+    rel = str(body.get("file", ""))
+    if not song_path(rel):
+        return "That song isn't in your music folder."
+    shift = pad_shift(rel)
+
+    def cue(c):
+        if not isinstance(c, dict):
+            return None
+        ms = c.get("ms") if isinstance(c.get("ms"), int) else int(round((float(c.get("s", 0)) + shift) * 1000))
+        out = {"ms": max(0, ms), "name": str(c.get("name") or "")[:60],
+               "color": cueedit.color(c.get("code")) or cueedit.color(cueedit.code(c.get("color"))) or "#28e214"}
+        if isinstance(c.get("end"), int) and c["end"] > out["ms"]:  # a loop keeps its end (moved with it on the page)
+            out["end"] = c["end"]
+        return out
+
+    def keys(pads, mem):
+        if not isinstance(pads, list) or len(pads) != 8:
+            return None
+        return cueedit.keys_of([cue(c) for c in pads], [cue(c) for c in (mem if isinstance(mem, list) else [])])
+
+    base, want = keys(body.get("base"), body.get("baseMem")), keys(body.get("pads"), body.get("mem"))
+    if base is None or want is None:
+        return "Those cues didn't come through. Load the song again."
+    if body.get("quantize"):
+        g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+        if g:
+            want = cueedit.quantize(base, want, cueedit.grid(g, shift), shift)
+    cueedit.queue(DIR, rel, base, want)
+    dj_run(8)  # (each save waits again: a few edits in a row go out in one run)
+    return None
+
+
 def smart_do(body):
     """The page's edits of smart cues (smartedit.py): kept until the next run takes them to every library."""
     op = body.get("op")
@@ -1965,6 +2053,8 @@ def dj_post(path, body):
         return song_do(body)
     if path == "/api/dj/smart":  # smart cues: added to ticked songs, renamed, moved, taken off (smartedit.py)
         return smart_do(body)
+    if path == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues as you left them (cueedit.py)
+        return pad_save(body)
     if path == "/api/dj/show":  # a song's file in Finder (for a kind of file the browser can't play)
         p = song_path(body.get("file", ""))
         if not p:
@@ -2101,7 +2191,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, state())
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
-        if self.path in ("/review.js", "/songmenu.js"):  # Check new downloads; the ⋯ menu beside each song (both pages)
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js"):  # Check new downloads; the ⋯ menu beside
+            # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
         if self.path in ("/tour.js", "/faq") or self.path.startswith("/faq?"):  # the tour, and the searchable FAQ page
@@ -2126,8 +2217,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] == "/wave":  # a song's waveform, for the player (this page only, as /play)
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             p = song_path((q.get("f") or [""])[0])
-            got = p and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none") and waveform.get(DIR, p)
+            got = p and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none") and waveform.get(DIR, p, (q.get("fine") or [""])[0] == "1")
             return self.send(200, got) if got else self.send(404, {"error": "no waveform"})
+        if self.path.split("?")[0] == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues and beat grid
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            rel = (q.get("f") or [""])[0]
+            return self.send(200, pad_cues(rel)) if song_path(rel) else self.send(404, {"error": "not found"})
         if self.path.split("?")[0] == "/api/dj/songcues":  # a song's cues, on the player's waveform
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]

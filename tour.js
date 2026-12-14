@@ -59,6 +59,10 @@
       { target: () => { const e = q('#doAiff'); return e && e.closest('.doit'); }, title: 'Fix up songs',
         text: 'Tick songs, then Convert to AIFF, Add cover & details, or Put on USB. Every change has Undo on its row.' },
       { target: () => q('#q'), title: 'Find a song', text: 'Search by song, artist, genre, key or format. Press ▶ on a song to hear it.' },
+      { target: () => q('#tabCues'), title: 'Cue Editor', text: 'A tab of its own: two decks with hot cue pads A to H, as on your decks. Fix the cues The Crate set for you (smart cues): a Drop that is really a Build-up, a name, a colour, or one more cue before or after. One save reaches rekordbox, your USB, Engine DJ and Serato.' },
+      { tab: 'cues', target: () => q('#ceDecks'), title: 'Two decks', text: 'Load a song on each: search, or pick a playlist. Space plays and stops. Tap an empty pad to set a cue where you are; tap a full one to jump to it. Quantize (on) puts each cue on the beat.' },
+      { tab: 'cues', target: () => q('#ceTools'), title: 'Edit a cue', text: 'Pick a pad, then rename it (double-click or Enter), pick its colour, or drag it on the waveform. Add before or Add after puts a new cue in that letter and bumps the rest down one, each keeping its time, name and colour. Drag a pad to another letter to move it; delete one and the rest move up.' },
+      { tab: 'cues', target: () => q('#ceSmart'), title: 'Smart cues: your choice', text: 'The Crate marks Intro, Build-up, Drop, Breakdown and Outro by itself, in empty pads only. Not for you? Choose which songs get them here: Off, New songs, or All songs with no cues. Any you edit become yours.' },
       { target: () => q('#run'), title: 'Update decks now', text: 'Sends new songs, genres, tempo and key to your USB and rekordbox. rekordbox has to be closed.' },
       { target: () => q('#optsOpen'), title: 'Options', text: 'Every switch lives here, Soulseek Best or Fast included. Each can be changed back.' },
       { target: () => q('#faqLink'), title: 'Questions?', next: 'Done',
@@ -71,12 +75,20 @@
   const folded = e => { const d = e.closest('details:not([open])'); return !!d && e !== d && !(e.closest('summary') && e.closest('summary').parentElement === d); };
   const shown = e => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0 && !folded(e);
   // A step with `open` names the <details> it sits in: it counts as on screen while that is shut, and opens when the step comes up.
-  const seen = (s, e) => {
+  // The Library Manager has two tabs (dj.html's window.crateTab): a step with `tab: 'cues'` is in the Cue Editor,
+  // every other one in the Library. Its tab is looked at to measure the step, and brought up when the step comes up.
+  const inTab = (s, f) => {
+    const t = window.crateTab, want = (s && s.tab) || 'lib';
+    if (!t || t() === want) return f();
+    const was = t(); t(want);
+    try { return f(); } finally { t(was); }
+  };
+  const seen = (s, e) => inTab(s, () => {
     const d = s && s.open && s.open();
     if (!d || d.open) return shown(e);
     d.open = true; const ok = shown(e); d.open = false; return ok;
-  };
-  const unfold = s => { const d = s && s.open && s.open(); if (d) d.open = true; };
+  });
+  const unfold = s => { if (window.crateTab) window.crateTab((s && s.tab) || 'lib'); const d = s && s.open && s.open(); if (d) d.open = true; };
   const asList = v => (Array.isArray(v) ? v : [v]).filter(Boolean);
   function union(els) {
     let t = Infinity, l = Infinity, b = -Infinity, r = -Infinity;

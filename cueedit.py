@@ -5,7 +5,9 @@ USB, Serato's tags on the USB's copy). Standard library only (app.py and cues.py
 Pads are a list of 8 (A-H), each a cue {"ms", "name"?, "color"?} on rekordbox's clock, or None. Inserting puts the
 new cue on a pad and moves the cues from there down one letter, as far as the first empty pad, each keeping its exact
 time, name and colour; with no empty pad left, the one pushed off H becomes a memory cue at the same time (as smart
-cues do). Taking one out can close the gap: the cues after it move up a letter, as far as the next empty pad.
+cues do). Taking one out closes the gap: the cues after it move up a letter, as far as the next empty pad. A cue can
+also move to another letter, the ones between moving over one (Michael, Dec 14: "move it to A, and then everything
+else gets bumped ... If I delete one, everything gets auto ... set to the correct letter").
 
 The edits wait in DIR/cue-edits.json, one per song: {rel: {"base": what the page started from, "cues": what you
 want, "t": when}}. A newer edit of the same song keeps the first base, so cues.py sees every slot you changed."""
@@ -70,8 +72,9 @@ def insert(pads, i, cue, before=True):
     return pads, pushed
 
 
-def delete(pads, i, close=False):
-    """Pad i emptied; close: the cues after it move up one letter, as far as the next empty pad."""
+def delete(pads, i, close=True):
+    """Pad i emptied, and the cues after it move up one letter, as far as the next empty pad (close=False: left
+    empty)."""
     pads = list(pads)
     pads[i] = None
     if close:
@@ -79,6 +82,17 @@ def delete(pads, i, close=False):
             if pads[j + 1] is None:
                 break
             pads[j], pads[j + 1] = pads[j + 1], None
+    return pads
+
+
+def move(pads, i, j):
+    """The cue on pad i goes to pad j; the cues between move over one letter toward i, each keeping its time, name
+    and colour."""
+    pads = list(pads) + [None] * (8 - len(pads))
+    if i == j or not (0 <= i < 8 and 0 <= j < 8) or pads[i] is None:
+        return pads
+    cue = pads.pop(i)
+    pads.insert(j, cue)
     return pads
 
 

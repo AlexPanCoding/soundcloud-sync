@@ -1,0 +1,497 @@
+/* The Library Manager's Cue Editor tab (dj.html): two decks with hot cue pads A-H, as on rekordbox.
+ *
+ * Each deck plays a song of your music folder (/play), draws its waveform close up with the beat grid (/wave?fine=1)
+ * and whole underneath, and shows its pads (/api/dj/padcues). Every change is saved at once as the pads were and as
+ * you left them (POST /api/dj/padcues): the next run takes it to rekordbox, the USB, Engine DJ and Serato (cues.py).
+ * Times here are on the player's clock; the server turns them into rekordbox's. Quantize (on) puts a cue you set or
+ * move on the nearest beat, here and again on the server.
+ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const mk = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); kids.forEach(k => k != null && e.append(k)); return e; };
+  const LET = 'ABCDEFGH';
+  // rekordbox's 16 hot cue colours (cues.py's MENU), in its menu's order
+  const MENU = [[49, '#de44cf'], [56, '#b432ff'], [60, '#aa72ff'], [62, '#6473ff'], [1, '#305aff'], [5, '#50b4ff'],
+    [9, '#00e0ff'], [14, '#1fa392'], [18, '#10b176'], [22, '#28e214'], [26, '#a5e116'], [30, '#b4be04'],
+    [32, '#c3af04'], [38, '#e0641b'], [42, '#e62828'], [45, '#ff127b']];
+  const HEX = Object.fromEntries(MENU);
+  const NEW_CODE = 22;  // a new cue: rekordbox's green
+  const JUMPS = [1, 2, 4, 8, 16, 32];
+  const ZOOM = [16, 32, 64];  // beats across the close-up
+
+  let quant = true, tab = 'lib', active = 0, raf = 0;
+  const decks = [0, 1].map(n => ({ n, song: null, audio: null, wave: null, grid: null, shift: 0, pads: Array(8).fill(null),
+    mem: [], base: Array(8).fill(null), baseMem: [], sel: -1, undo: [], notes: [], jump: 4, zoom: 1, dirty: true,
+    naming: -1, saving: 0 }));
+
+  // ---- time and the beat grid ------------------------------------------------------------------------------------
+  const per = g => 60 / g.bpm;
+  const firstDown = g => g.t0 + (((1 - g.b0) % 4 + 4) % 4) * per(g);
+  const snap = (s, g) => { if (!g) return Math.round(Math.max(0, s) * 1000) / 1000;
+    const p = per(g); return Math.round((g.t0 + Math.max(0, Math.round((s - g.t0) / p)) * p) * 10000) / 10000; };
+  const barAt = (n, g) => g ? firstDown(g) + (n - 1) * 4 * per(g) : null;
+  function barBeat(s, g) {
+    if (!g || s < g.t0 - 0.02) return '';
+    const rel = Math.floor((s - firstDown(g)) / per(g) + 0.02);
+    return (Math.floor(rel / 4) + 1) + '.' + (((rel % 4) + 4) % 4 + 1);
+  }
+  const clock = (s, tenths) => { s = Math.max(0, s); const m = Math.floor(s / 60), r = s - m * 60;
+    return m + ':' + (tenths ? r.toFixed(1).padStart(4, '0') : String(Math.floor(r)).padStart(2, '0')); };
+  const now = D => D.audio ? D.audio.currentTime || 0 : 0;
+  const length = D => (D.audio && isFinite(D.audio.duration) && D.audio.duration) || (D.wave && D.wave.secs) || 0;
+  const tint = c => c.color || '#28e214';  // a cue saved with no colour shows rekordbox's default green
+  const light = hex => { const v = parseInt((hex || '#28e214').slice(1), 16); return (0.299 * (v >> 16) + 0.587 * ((v >> 8) & 255) + 0.114 * (v & 255)) > 150; };
+
+  // ---- the page --------------------------------------------------------------------------------------------------
+  function build() {
+    const root = $('cueEditor');
+    const qb = mk('button', { id: 'ceQuant', className: 'ceTog', textContent: 'Quantize' });
+    qb.setAttribute('aria-pressed', 'true');
+    qb.onclick = () => { quant = !quant; qb.setAttribute('aria-pressed', quant); };
+    const top = mk('div', { className: 'ceTop' }, qb, mk('div', { id: 'ceSmart' }), mk('span', { id: 'ceSaid', className: 'ceSaid', role: 'status' }));
+    const waves = mk('div', { className: 'ceWaves' });
+    const row = mk('div', { className: 'ceDecks', id: 'ceDecks' });
+    for (const D of decks) {
+      const w = mk('div', { className: 'ceWave' }, mk('b', { className: 'ceNo', textContent: D.n + 1 }),
+        D.cv = mk('canvas', { className: 'ceClose' }), D.ov = mk('canvas', { className: 'ceOver' }),
+        D.zb = mk('span', { className: 'ceZoom' }, zoomBtn(D, -1), zoomBtn(D, 1)));
+      D.cv.setAttribute('aria-label', 'Deck ' + (D.n + 1) + ' waveform: drag to move through the song, drag a cue to move it');
+      D.ov.setAttribute('aria-label', 'Deck ' + (D.n + 1) + ' whole song: tap to jump');
+      waves.append(w);
+      wavePointer(D); overPointer(D);
+      row.append(deckPanel(D));
+    }
+    root.append(top, waves, row);
+    root.addEventListener('pointerdown', e => { const d = e.target.closest('[data-deck]'); if (d) active = +d.dataset.deck; }, true);
+    addEventListener('resize', () => decks.forEach(D => D.dirty = true));
+    document.addEventListener('keydown', keys);
+  }
+  const zoomBtn = (D, dir) => { const b = mk('button', { className: 'ceMini', textContent: dir < 0 ? '−' : '+' });
+    b.setAttribute('aria-label', dir < 0 ? 'Zoom out' : 'Zoom in');
+    b.onclick = () => { D.zoom = Math.max(0, Math.min(ZOOM.length - 1, D.zoom - dir)); D.dirty = true; }; return b; };
+
+  function deckPanel(D) {
+    const p = mk('section', { className: 'ceDeck' }); p.dataset.deck = D.n;
+    p.setAttribute('aria-label', 'Deck ' + (D.n + 1));
+    // the song: search, or a playlist
+    D.find = mk('input', { type: 'search', placeholder: 'Load a song', autocomplete: 'off' });
+    D.find.setAttribute('aria-label', 'Deck ' + (D.n + 1) + ': find a song');
+    D.list = mk('select'); D.list.setAttribute('aria-label', 'Deck ' + (D.n + 1) + ': playlist');
+    D.hits = mk('ul', { className: 'ceHits', hidden: true }); D.hits.setAttribute('role', 'listbox');
+    D.find.oninput = () => hits(D); D.find.onfocus = () => hits(D);
+    D.find.onkeydown = e => {
+      const li = [...D.hits.children]; let i = li.findIndex(x => x.classList.contains('on'));
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); i = Math.max(0, Math.min(li.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
+        li.forEach((x, j) => x.classList.toggle('on', j === i)); }
+      if (e.key === 'Enter' && li.length) { e.preventDefault(); (li[i] || li[0]).onclick(); }
+      if (e.key === 'Escape') { D.hits.hidden = true; D.find.blur(); }
+    };
+    D.find.onblur = () => setTimeout(() => { D.hits.hidden = true; }, 150);
+    D.list.onchange = () => { D.find.focus(); hits(D); };
+    D.title = mk('div', { className: 'ceTitle' });
+    D.meta = mk('div', { className: 'ceMeta' });
+    D.note = mk('div', { className: 'ceNote' });
+    const head = mk('div', { className: 'ceHead' }, mk('div', { className: 'ceLoad' }, D.find, D.list, D.hits), D.title, D.meta, D.note);
+    // the transport: play / pause, stop, the time, beat jump, a bar to go to
+    D.play = mk('button', { className: 'ceBig', textContent: '▶' }); D.play.setAttribute('aria-label', 'Play');
+    D.play.onclick = () => toggle(D);
+    D.stopB = mk('button', { className: 'ceBig', textContent: '■' }); D.stopB.setAttribute('aria-label', 'Stop');
+    D.stopB.onclick = () => stop(D);
+    D.time = mk('span', { className: 'ceTime' });
+    const back = mk('button', { className: 'ceMini', textContent: '◀' }), fwd = mk('button', { className: 'ceMini', textContent: '▶' });
+    back.setAttribute('aria-label', 'Beat jump back'); fwd.setAttribute('aria-label', 'Beat jump forward');
+    back.onclick = () => jump(D, -1); fwd.onclick = () => jump(D, 1);
+    D.jumpSel = mk('select', { className: 'ceSmall' }); D.jumpSel.setAttribute('aria-label', 'Beats to jump');
+    JUMPS.forEach(n => D.jumpSel.append(mk('option', { value: n, textContent: n, selected: n === D.jump })));
+    D.jumpSel.onchange = () => { D.jump = +D.jumpSel.value; };
+    D.bar = mk('input', { type: 'number', min: 1, step: 1, className: 'ceBar', placeholder: '9' });
+    D.bar.setAttribute('aria-label', 'Go to bar (its first beat)');
+    D.bar.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); goBar(D); } };
+    const goB = mk('button', { className: 'ceMini', textContent: 'Go' }); goB.onclick = () => goBar(D);
+    const trans = mk('div', { className: 'ceTrans' }, D.play, D.stopB, D.time,
+      mk('span', { className: 'ceGroup' }, back, D.jumpSel, fwd),
+      mk('span', { className: 'ceGroup' }, mk('label', { textContent: 'Bar', htmlFor: '' }), D.bar, mk('span', { className: 'ceDim', textContent: '.1' }), goB));
+    // the pads, and what can be done to the one picked
+    D.padBox = mk('div', { className: 'cePads' }); D.padBox.setAttribute('role', 'group'); D.padBox.setAttribute('aria-label', 'Hot cues');
+    D.tools = mk('div', { className: 'ceTools' }); if (D.n === 0) D.tools.id = 'ceTools';
+    p.append(head, trans, D.padBox, D.tools);
+    drawPads(D); drawTools(D);
+    return p;
+  }
+
+  // ---- loading a song --------------------------------------------------------------------------------------------
+  function songs() { return (typeof S !== 'undefined' && S && S.songs) || []; }
+  function fillLists(D) {
+    const names = new Set(); songs().forEach(s => (s.lists || []).forEach(n => names.add(n)));
+    const want = ['', ...[...names].sort((a, b) => a.localeCompare(b))];
+    if (D.list.options.length === want.length) return;
+    const was = D.list.value; D.list.textContent = '';
+    want.forEach(n => D.list.append(mk('option', { value: n, textContent: n || 'All songs' })));
+    D.list.value = want.includes(was) ? was : '';
+  }
+  function hits(D) {
+    fillLists(D);
+    const q = D.find.value.trim().toLowerCase(), l = D.list.value;
+    if (!q && !l) { D.hits.hidden = true; return; }
+    const got = songs().filter(s => (!l || (s.lists || []).includes(l)) &&
+      (!q || (s.title + ' ' + (s.artist || '')).toLowerCase().includes(q))).slice(0, 40);
+    D.hits.textContent = '';
+    for (const s of got) {
+      const li = mk('li', {}, mk('b', { textContent: s.title }), mk('small', { textContent: [s.artist, s.bpm ? Math.round(s.bpm * 10) / 10 + ' BPM' : '', s.tone].filter(Boolean).join(' · ') }));
+      li.setAttribute('role', 'option');
+      li.onmousedown = e => e.preventDefault();
+      li.onclick = () => { D.hits.hidden = true; D.find.value = ''; D.find.blur(); load(D, s); };
+      D.hits.append(li);
+    }
+    if (!got.length) D.hits.append(mk('li', { className: 'none', textContent: 'No song matches.' }));
+    D.hits.hidden = false;
+  }
+  async function load(D, s) {
+    if (D.audio) { D.audio.pause(); D.audio.removeAttribute('src'); D.audio.load(); }
+    Object.assign(D, { song: s, wave: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [],
+      sel: -1, undo: [], notes: [], naming: -1, dirty: true });
+    const a = D.audio = new Audio('/play?f=' + encodeURIComponent(s.file)); a.preload = 'auto';
+    a.onplay = a.onpause = a.onended = () => { drawTrans(D); loop(); };
+    a.onloadedmetadata = () => { D.dirty = true; drawTrans(D); };
+    a.onerror = () => { D.note.textContent = 'This kind of file doesn\'t play here.'; };
+    drawHead(D); drawPads(D); drawTools(D); drawTrans(D);
+    const f = encodeURIComponent(s.file);
+    fetch('/wave?fine=1&f=' + f).then(r => r.ok ? r.json() : null).then(w => { if (D.song === s && w) { D.wave = w; D.dirty = true; } }).catch(() => {});
+    await refresh(D);
+  }
+  async function refresh(D) {
+    const s = D.song; if (!s) return;
+    try {
+      const r = await fetch('/api/dj/padcues?f=' + encodeURIComponent(s.file)); if (!r.ok || D.song !== s) return;
+      const c = await r.json();
+      D.pads = c.pads; D.base = c.pads.map(x => x && { ...x }); D.mem = c.mem; D.baseMem = c.mem.map(x => ({ ...x }));
+      D.grid = c.grid; D.shift = c.shift; D.notes = c.notes || [];
+      D.dirty = true; drawHead(D); drawPads(D); drawTools(D);
+    } catch (e) { say(D, 'The app didn\'t answer. Try again in a moment.', true); }
+  }
+  const WHEEL = { C: '8B', G: '9B', D: '10B', A: '11B', E: '12B', B: '1B', 'F#': '2B', 'C#': '3B', Ab: '4B', Eb: '5B', Bb: '6B', F: '7B',
+    Am: '8A', Em: '9A', Bm: '10A', 'F#m': '11A', 'C#m': '12A', Abm: '1A', Ebm: '2A', Bbm: '3A', Fm: '4A', Cm: '5A', Gm: '6A', Dm: '7A' };
+  function drawHead(D) {
+    const s = D.song;
+    D.title.textContent = ''; D.meta.textContent = '';
+    if (!s) { D.title.append(mk('span', { className: 'ceDim', textContent: 'Deck ' + (D.n + 1) + ' is empty' })); D.note.textContent = ''; return; }
+    D.title.append(mk('b', { textContent: s.title }), mk('span', { textContent: s.artist || '' }));
+    const bpm = D.grid ? D.grid.bpm : s.bpm;
+    D.meta.append(mk('span', {}, mk('b', { textContent: bpm ? (Math.round(bpm * 100) / 100).toFixed(bpm % 1 ? 2 : 1) : '—' }), ' BPM'),
+      mk('span', {}, mk('b', { textContent: s.tone ? (WHEEL[s.tone] || '') + ' ' + s.tone : '—' })));
+    D.note.textContent = D.notes.join(' ');
+  }
+  function drawTrans(D) {
+    const on = D.audio && !D.audio.paused;
+    D.play.textContent = on ? '❚❚' : '▶'; D.play.setAttribute('aria-label', on ? 'Pause' : 'Play');
+    D.play.disabled = D.stopB.disabled = !D.song;
+    const t = now(D), bb = barBeat(t, D.grid);
+    D.time.textContent = D.song ? clock(t, true) + (bb ? '  ' + bb : '') + '   −' + clock(length(D) - t, true) : '';
+  }
+
+  // ---- playing ---------------------------------------------------------------------------------------------------
+  function toggle(D) { if (!D.audio) return; D.audio.paused ? D.audio.play().catch(() => {}) : D.audio.pause(); }
+  function stop(D) { if (!D.audio) return; D.audio.pause(); seek(D, 0); }
+  function seek(D, s) { if (!D.audio) return; D.audio.currentTime = Math.max(0, Math.min(length(D) || s, s)); D.dirty = true; drawTrans(D); }
+  function jump(D, dir) { if (!D.audio) return; const p = D.grid ? per(D.grid) : 0.5; seek(D, now(D) + dir * D.jump * p); }
+  function goBar(D) {
+    const n = parseInt(D.bar.value, 10); if (!D.song || !(n >= 1)) return;
+    const at = barAt(n, D.grid);
+    if (at == null) return say(D, 'This song has no beat grid yet.', true);
+    seek(D, at);
+  }
+
+  // ---- the pads --------------------------------------------------------------------------------------------------
+  function drawPads(D) {
+    const typing = D.padBox.querySelector('.ceName');
+    if (typing && D.naming >= 0 && typing === document.activeElement) return;  // a rename is being typed
+    D.padBox.textContent = '';
+    D.pads.forEach((c, i) => {
+      const b = mk('button', { className: 'cePad' + (c ? '' : ' empty') + (i === D.sel ? ' sel' : '') });
+      b.dataset.i = i;
+      if (c) { b.style.setProperty('--c', tint(c)); b.classList.toggle('dark', light(tint(c))); }
+      b.append(mk('span', { className: 'ceL', textContent: LET[i] }));
+      if (c && c.smart) b.append(mk('span', { className: 'ceStar', textContent: '✦', title: 'A smart cue: The Crate set it' }));
+      if (D.naming === i) {
+        const inp = mk('input', { className: 'ceName', value: c ? c.name || '' : '', maxLength: 40 });
+        inp.setAttribute('aria-label', 'Name of cue ' + LET[i]);
+        let done = false;
+        const end = ok => { if (done) return; done = true; D.naming = -1; if (ok && c && inp.value.trim() !== (c.name || '')) change(D, () => { D.pads[i] = { ...c, name: inp.value.trim() }; delete D.pads[i].smart; }); else drawPads(D); };
+        inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); end(true); } if (e.key === 'Escape') { e.preventDefault(); end(false); } };
+        inp.onblur = () => end(true);
+        inp.onclick = e => e.stopPropagation();
+        b.append(inp);
+        setTimeout(() => { inp.focus(); inp.select(); }, 0);
+      } else b.append(mk('span', { className: 'ceN', textContent: c ? c.name || '' : '' }));
+      b.setAttribute('aria-label', 'Cue ' + LET[i] + (c ? ' ' + (c.name || '') + ' at ' + clock(c.s) : ', empty: set a cue here'));
+      b.onclick = () => pad(D, i);
+      if (c) { b.draggable = true; b.ondragstart = e => { e.dataTransfer.setData('text/plain', 'pad' + i); e.dataTransfer.effectAllowed = 'move'; D.dragging = i; }; }
+      b.ondragend = () => { D.dragging = -1; D.padBox.querySelectorAll('.over').forEach(x => x.classList.remove('over')); };
+      b.ondragover = e => { if (D.dragging >= 0 && D.dragging !== i) { e.preventDefault(); b.classList.add('over'); } };
+      b.ondragleave = () => b.classList.remove('over');
+      b.ondrop = e => { e.preventDefault(); b.classList.remove('over'); const from = D.dragging; D.dragging = -1; if (from >= 0) moveTo(D, from, i); };
+      b.ondblclick = () => { if (D.pads[i]) { D.sel = i; D.naming = i; drawPads(D); drawTools(D); } };
+      D.padBox.append(b);
+    });
+  }
+  function pad(D, i) {
+    if (!D.song) return;
+    const c = D.pads[i];
+    if (c) { D.sel = i; seek(D, c.s); drawPads(D); drawTools(D); return; }
+    const s = quant ? snap(now(D), D.grid) : Math.round(now(D) * 1000) / 1000;
+    const at = D.pads.indexOf(null);  // no gaps: an empty pad's cue goes on the first empty letter
+    D.sel = at;
+    change(D, () => { D.pads[at] = fresh(s); });
+  }
+  const fresh = s => ({ s, name: '', code: NEW_CODE, color: HEX[NEW_CODE] });
+  // Add before / after the picked pad: the new cue takes that letter (or the next) and the others move down one, to
+  // the first empty pad; with all eight full, the last goes to the memory cues (rekordbox keeps it there).
+  function add(D, before) {
+    if (D.sel < 0 || !D.song) return;
+    const at = before ? D.sel : D.sel + 1;
+    if (at > 7) return say(D, 'H is the last pad.', true);
+    const s = quant ? snap(now(D), D.grid) : Math.round(now(D) * 1000) / 1000;
+    change(D, () => {
+      const p = D.pads.slice(); let gap = p.indexOf(null, at); let pushed = null;
+      if (gap < 0) { pushed = p[7]; gap = 7; }
+      for (let j = gap; j > at; j--) p[j] = p[j - 1];
+      p[at] = fresh(s); D.pads = p;
+      if (pushed) D.mem = [...D.mem, pushed];
+      D.sel = at; D.naming = at;
+    });
+    if (D.mem.length > D.baseMem.length) say(D, 'H didn\'t fit: it\'s a memory cue now, same time and name.');
+  }
+  // Delete: the cues after it move up a letter, so there's never a gap
+  function del(D) {
+    const i = D.sel; if (i < 0 || !D.pads[i]) return;
+    change(D, () => {
+      const p = D.pads.slice(); p[i] = null; let j = i;
+      while (j < 7 && p[j + 1]) { p[j] = p[j + 1]; p[j + 1] = null; j++; }
+      D.pads = p; D.sel = p[i] ? i : Math.max(-1, i - 1);
+    });
+  }
+  // Move a cue to another letter: the ones between move over one (dragged onto a pad, or Move to)
+  function moveTo(D, i, j) {
+    const last = D.pads.reduce((n, c, k) => c ? k : n, -1);
+    j = Math.min(j, last);
+    if (i === j || !D.pads[i]) return;
+    change(D, () => { const p = D.pads.slice(); const [c] = p.splice(i, 1); p.splice(j, 0, c); D.pads = p; D.sel = j; });
+  }
+  function recolor(D, code) {
+    const i = D.sel; if (i < 0 || !D.pads[i]) return;
+    change(D, () => { D.pads[i] = { ...D.pads[i], code, color: HEX[code] }; });
+  }
+  function drawTools(D) {
+    const t = D.tools; t.textContent = '';
+    const c = D.sel >= 0 ? D.pads[D.sel] : null;
+    const sw = mk('button', { className: 'ceSw', disabled: !c }); sw.setAttribute('aria-label', 'Colour'); sw.setAttribute('aria-haspopup', 'true');
+    if (c) sw.style.background = tint(c);
+    const grid = mk('div', { className: 'ceColors', hidden: true }); grid.setAttribute('role', 'group'); grid.setAttribute('aria-label', 'Colour');
+    MENU.forEach(([code, hex]) => { const b = mk('button'); b.style.background = hex; b.setAttribute('aria-label', 'Colour ' + code);
+      if (c && c.code === code) b.className = 'on';
+      b.onclick = () => { grid.hidden = true; recolor(D, code); }; grid.append(b); });
+    sw.onclick = () => { grid.hidden = !grid.hidden; };
+    const btn = (text, go, off, label) => { const b = mk('button', { className: 'ceBtn ghost', textContent: text, disabled: !!off }); if (label) b.setAttribute('aria-label', label); b.onclick = go; return b; };
+    const any = D.sel >= 0 && !!D.song;
+    t.append(mk('span', { className: 'ceSwBox' }, sw, grid),
+      btn('Add before', () => add(D, true), !any),
+      btn('Add after', () => add(D, false), !any || D.sel >= 7),
+      btn('Rename', () => { D.naming = D.sel; drawPads(D); }, !c),
+      moveSel(D, c),
+      btn('Delete', () => del(D), !c),
+      btn('↶', () => undo(D), !D.undo.length, 'Undo'));
+  }
+  function moveSel(D, c) {
+    const m = mk('select', { className: 'ceSmall', disabled: !c }); m.setAttribute('aria-label', 'Move to letter');
+    m.append(mk('option', { value: '', textContent: 'Move to' }));
+    const last = D.pads.reduce((n, x, k) => x ? k : n, -1);
+    for (let k = 0; k <= last; k++) if (k !== D.sel) m.append(mk('option', { value: k, textContent: LET[k] }));
+    m.onchange = () => { if (m.value !== '') moveTo(D, D.sel, +m.value); };
+    return m;
+  }
+  function say(D, text, bad) { const e = $('ceSaid'); if (!e) return; e.textContent = text || ''; e.classList.toggle('bad', !!bad); clearTimeout(say.t); if (text && !bad) say.t = setTimeout(() => { e.textContent = ''; }, 6000); }
+
+  // ---- saving ----------------------------------------------------------------------------------------------------
+  const snapshot = D => ({ pads: D.pads.map(x => x && { ...x }), mem: D.mem.map(x => ({ ...x })), sel: D.sel });
+  function change(D, f) {
+    D.undo.push(snapshot(D)); if (D.undo.length > 50) D.undo.shift();
+    f(); D.dirty = true; drawPads(D); drawTools(D); save(D);
+  }
+  function undo(D) {
+    const u = D.undo.pop(); if (!u) return;
+    Object.assign(D, { pads: u.pads, mem: u.mem, sel: u.sel, naming: -1 }); D.dirty = true;
+    drawPads(D); drawTools(D); save(D);
+  }
+  async function save(D) {
+    const s = D.song; if (!s) return;
+    const body = { file: s.file, base: D.base, baseMem: D.baseMem, pads: D.pads, mem: D.mem, quantize: quant };
+    D.saving++; say(D, 'Saving…');
+    try {
+      const r = await fetch('/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || 'Not saved.');
+      if (typeof S !== 'undefined') { S = j; if (typeof draw === 'function') draw(); }
+      D.saving--;
+      if (D.song === s && !D.saving) say(D, 'Saved. Your decks get it at the next update.');
+    } catch (e) { D.saving--; say(D, e.message || 'Not saved: the app didn\'t answer.', true); }
+  }
+
+  // ---- the waveforms ---------------------------------------------------------------------------------------------
+  function size(cv) {
+    const k = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+    if (cv.width !== Math.round(w * k) || cv.height !== Math.round(h * k)) { cv.width = Math.round(w * k); cv.height = Math.round(h * k); }
+    const x = cv.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, w, h); return [x, w, h];
+  }
+  const span = D => D.grid ? ZOOM[D.zoom] * per(D.grid) : [6, 12, 24][D.zoom];
+  function drawClose(D) {
+    const [x, w, h] = size(D.cv); if (!w) return;
+    x.fillStyle = '#07070b'; x.fillRect(0, 0, w, h);
+    if (!D.song) return;
+    const t = now(D), pps = w / span(D), mid = w / 2, W = D.wave, top = 16, wh = h - top - 6, cy = top + wh / 2;
+    if (W) {
+      const pr = W.secs / W.top.length;
+      for (let px = 0; px < w; px++) {
+        const a = t + (px - mid) / pps, b = a + 1 / pps; if (b < 0 || a > W.secs) continue;
+        let i0 = Math.max(0, Math.floor(a / pr)), i1 = Math.min(W.top.length - 1, Math.max(i0, Math.floor(b / pr) - 1)), hi = 0, av = 0;
+        for (let i = i0; i <= i1; i++) { hi = Math.max(hi, W.top[i]); av = Math.max(av, W.avg[i]); }
+        const H = hi / 255 * wh, A = Math.min(H, av / 255 * wh * 1.5), done = px < mid;
+        x.fillStyle = done ? '#1b3e72' : '#1f6fd6'; x.fillRect(px, cy - H / 2, 1, Math.max(1, H));
+        x.fillStyle = done ? '#5b86b8' : '#9fd6ff'; x.fillRect(px, cy - A / 2, 1, Math.max(1, A));
+      }
+    }
+    if (D.grid) {  // the beat grid: bars brighter, with their number
+      const g = D.grid, p = per(g), f = firstDown(g), a = t - mid / pps, b = t + mid / pps;
+      const k0 = Math.ceil((Math.max(a, g.t0) - g.t0) / p - 1e-6), every = 4 * p * pps > 34 ? 1 : 4;
+      x.font = '10px ui-monospace, Menlo, monospace'; x.textBaseline = 'top';
+      for (let k = k0; ; k++) {
+        const s = g.t0 + k * p; if (s > b) break;
+        const X = Math.round(mid + (s - t) * pps) + 0.5, rel = Math.round((s - f) / p), down = ((rel % 4) + 4) % 4 === 0;
+        x.fillStyle = down ? 'rgba(255,255,255,.55)' : 'rgba(255,255,255,.16)'; x.fillRect(X, top, down ? 1.5 : 1, wh);
+        const bar = Math.floor(rel / 4) + 1;
+        if (down && (bar - 1) % every === 0) { x.fillStyle = 'rgba(255,255,255,.6)'; x.fillText(bar, X + 3, 2); }
+      }
+    }
+    for (const m of D.mem) { const X = mid + (m.s - t) * pps; if (X < -8 || X > w + 8) continue;
+      x.fillStyle = '#e62828'; x.beginPath(); x.moveTo(X - 5, h); x.lineTo(X + 5, h); x.lineTo(X, h - 7); x.fill(); }
+    D.pads.forEach((c, i) => {  // the hot cues: a line, and a flag with the letter
+      if (!c) return; const X = Math.round(mid + (c.s - t) * pps); if (X < -20 || X > w + 20) return;
+      x.fillStyle = tint(c); x.fillRect(X, top, 2, wh);
+      x.fillRect(X, 0, 15, 14); x.fillStyle = light(tint(c)) ? '#000' : '#fff'; x.font = 'bold 10px -apple-system, sans-serif';
+      x.fillText(LET[i], X + 4, 2);
+      if (c.name) { x.fillStyle = 'rgba(255,255,255,.85)'; x.font = '10px -apple-system, sans-serif'; x.fillText(c.name, X + 18, 2); }
+      if (i === D.sel) { x.strokeStyle = '#fff'; x.lineWidth = 1; x.strokeRect(X - 0.5, -0.5, 16, 15); }
+    });
+    x.fillStyle = '#ffffff'; x.fillRect(Math.round(mid) - 1, 0, 2, h);  // the playhead
+  }
+  function drawOver(D) {
+    const [x, w, h] = size(D.ov); if (!w) return;
+    x.fillStyle = '#0b0b11'; x.fillRect(0, 0, w, h);
+    const W = D.wave, L = length(D); if (!D.song || !L) return;
+    const at = now(D) / L;
+    if (W) {
+      const n = W.top.length, step = n / w;
+      for (let px = 0; px < w; px++) {
+        let hi = 0; for (let i = Math.floor(px * step), e = Math.min(n, Math.floor((px + 1) * step) || 1); i < e; i++) hi = Math.max(hi, W.top[i]);
+        const H = Math.max(1, hi / 255 * (h - 8)); x.fillStyle = px / w < at ? '#55556a' : '#2f7de0'; x.fillRect(px, (h + 6 - H) / 2, 1, H);
+      }
+    }
+    D.pads.forEach(c => { if (!c) return; const X = c.s / L * w; x.fillStyle = tint(c);
+      x.beginPath(); x.moveTo(X - 4, 0); x.lineTo(X + 4, 0); x.lineTo(X, 6); x.fill(); });
+    x.fillStyle = '#fff'; x.fillRect(Math.round(at * w) - 1, 0, 2, h);
+  }
+  // On the close-up: drag a cue's flag to move it (on the beat with Quantize); drag anywhere else to move through
+  // the song, as with a jog wheel.
+  function wavePointer(D) {
+    const cv = D.cv;
+    cv.onpointerdown = e => {
+      if (!D.song) return; active = D.n;
+      const r = cv.getBoundingClientRect(), pps = r.width / span(D), mid = r.width / 2, t = now(D), x0 = e.clientX;
+      const ex = e.clientX - r.left, ey = e.clientY - r.top;
+      let hit = -1;
+      if (ey < 18) D.pads.forEach((c, i) => { if (c && Math.abs(mid + (c.s - t) * pps + 7 - ex) < 10) hit = i; });
+      cv.setPointerCapture(e.pointerId);
+      let moved = false, s = hit >= 0 ? D.pads[hit].s : t;
+      const was = hit >= 0 ? D.pads[hit].s : 0, playing = D.audio && !D.audio.paused;
+      if (hit < 0 && playing) D.audio.pause();
+      cv.onpointermove = e2 => {
+        const dx = e2.clientX - x0; if (Math.abs(dx) > 2) moved = true; if (!moved) return;
+        if (hit >= 0) { s = Math.max(0, Math.min(length(D), was + dx / pps)); D.pads[hit].s = quant ? snap(s, D.grid) : Math.round(s * 1000) / 1000; delete D.pads[hit].ms; }
+        else seek(D, t - dx / pps);
+        D.dirty = true;
+      };
+      cv.onpointerup = cv.onpointercancel = () => {
+        cv.onpointermove = cv.onpointerup = cv.onpointercancel = null;
+        if (hit >= 0) {
+          if (!moved) { D.sel = hit; drawPads(D); drawTools(D); return; }
+          const c = D.pads[hit], to = c.s; c.s = was;  // back for the undo copy, then forward as a change
+          if (Math.abs(to - was) < 0.0005) { D.dirty = true; return; }
+          const ms = D.base.concat(D.baseMem).find(b => b && Math.abs(b.s - was) < 0.0005);
+          change(D, () => { const n = { ...c, s: to }; delete n.ms; delete n.smart;
+            if (ms && ms.end != null && ms.ms != null) n.end = ms.end + Math.round((to - was) * 1000); D.pads[hit] = n; D.sel = hit; });
+        } else if (playing) D.audio.play().catch(() => {});
+      };
+    };
+    cv.onwheel = e => { if (!D.song || Math.abs(e.deltaX) < Math.abs(e.deltaY)) return; e.preventDefault();
+      seek(D, now(D) + e.deltaX / (cv.clientWidth / span(D))); };
+  }
+  function overPointer(D) {
+    const cv = D.ov;
+    cv.onpointerdown = e => {
+      if (!D.song) return; active = D.n; cv.setPointerCapture(e.pointerId);
+      const go = ev => { const r = cv.getBoundingClientRect(); seek(D, (ev.clientX - r.left) / r.width * length(D)); };
+      go(e); cv.onpointermove = go; cv.onpointerup = cv.onpointercancel = () => { cv.onpointermove = cv.onpointerup = cv.onpointercancel = null; };
+    };
+  }
+  function loop() {
+    if (raf) return;
+    const tick = () => {
+      raf = 0; if (tab !== 'cues') return;
+      let more = false;
+      for (const D of decks) {
+        const on = D.audio && !D.audio.paused;
+        if (on || D.dirty) { drawClose(D); drawOver(D); drawTrans(D); D.dirty = false; }
+        more = more || on;
+      }
+      raf = requestAnimationFrame(tick);
+      if (!more && !decks.some(D => D.dirty)) { cancelAnimationFrame(raf); raf = 0; setTimeout(loop, 250); }
+    };
+    raf = requestAnimationFrame(tick);
+  }
+
+  // ---- keys: Space plays the deck you last touched; ← → beat jump; Enter renames the picked pad; Delete; ⌘Z ------
+  function keys(e) {
+    if (tab !== 'cues' || e.target.closest('input, select, textarea, dialog') || e.altKey) return;
+    const D = decks[active];
+    if (e.key === ' ' && !e.metaKey) { e.preventDefault(); toggle(D); }
+    else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey) { e.preventDefault(); jump(D, e.key === 'ArrowLeft' ? -1 : 1); }
+    else if (e.key === 'Enter' && D.sel >= 0 && D.pads[D.sel] && !e.target.closest('button')) { e.preventDefault(); D.naming = D.sel; drawPads(D); }
+    else if ((e.key === 'Backspace' || e.key === 'Delete') && D.sel >= 0 && D.pads[D.sel]) { e.preventDefault(); del(D); }
+    else if (e.key === 'z' && (e.metaKey || e.ctrlKey) && !e.shiftKey) { e.preventDefault(); undo(D); }
+  }
+
+  // ---- the tabs --------------------------------------------------------------------------------------------------
+  function top() {  // which songs get smart cues (dj.html's smartSeg, the same as in Options)
+    const box = $('ceSmart'); if (!box || typeof smartSeg !== 'function' || typeof S === 'undefined' || !S) return;
+    box.textContent = '';
+    box.append(mk('span', { className: 'ceDim', textContent: 'Smart cues on ' }), smartSeg((S.options || {}).smartCues || 'new', true));
+  }
+  function show(name) {
+    tab = name === 'cues' ? 'cues' : 'lib';
+    document.querySelector('main').classList.toggle('cues', tab === 'cues');
+    $('tabLib').setAttribute('aria-selected', tab === 'lib'); $('tabCues').setAttribute('aria-selected', tab === 'cues');
+    $('tabLib').tabIndex = tab === 'lib' ? 0 : -1; $('tabCues').tabIndex = tab === 'cues' ? 0 : -1;
+    if (tab === 'cues') {
+      const pa = $('pAudio'); if (pa && !pa.paused) pa.pause();  // one song at a time: the Library's player stops
+      decks.forEach(D => { D.dirty = true; fillLists(D); }); top(); loop();
+    } else decks.forEach(D => D.audio && D.audio.pause());
+    const want = tab === 'cues' ? '#cues' : '';
+    if (location.hash !== want && !(tab === 'lib' && location.hash && location.hash !== '#cues')) history.replaceState(null, '', location.pathname + location.search + want);
+  }
+  window.crateTab = name => { if (name) show(name); return tab; };
+  build();
+  $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
+  document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };
+  // the Library's state comes in later and changes: the smart cue choice and the playlists follow it
+  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); return r; }; }
+  if (location.hash === '#cues') show('cues');
+})();
