@@ -157,7 +157,7 @@
   async function load(D, s) {
     if (D.audio) { D.audio.pause(); D.audio.removeAttribute('src'); D.audio.load(); }
     Object.assign(D, { song: s, wave: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [], saved: Array(8).fill(null), savedMem: [],
-      sel: -1, undo: [], notes: [], naming: -1, dirty: true });
+      sel: -1, undo: [], notes: [], naming: -1, dirty: true, ready: false });  // ready: its cues have come (no edits before)
     const a = D.audio = new Audio('/play?f=' + encodeURIComponent(s.file)); a.preload = 'auto';
     a.onplay = a.onpause = a.onended = () => { drawTrans(D); loop(); };
     a.onloadedmetadata = () => { D.dirty = true; drawTrans(D); };
@@ -170,12 +170,13 @@
   async function refresh(D) {
     const s = D.song; if (!s) return;
     try {
-      const r = await fetch('/api/dj/padcues?f=' + encodeURIComponent(s.file)); if (!r.ok || D.song !== s) return;
+      const r = await fetch('/api/dj/padcues?f=' + encodeURIComponent(s.file)); if (D.song !== s) return;
+      if (!r.ok) return say(D, 'This song\'s cues didn\'t load. Load it again in a moment.', true);
       const c = await r.json();
       D.pads = c.pads; D.base = c.pads.map(x => x && { ...x }); D.mem = c.mem; D.baseMem = c.mem.map(x => ({ ...x }));
       D.saved = D.base.map(x => x && { ...x }); D.savedMem = D.baseMem.map(x => ({ ...x }));
       D.grid = c.grid; D.shift = c.shift; D.notes = c.notes || [];
-      D.dirty = true; drawHead(D); drawPads(D); drawTools(D);
+      D.ready = true; D.dirty = true; drawHead(D); drawPads(D); drawTools(D);
     } catch (e) { say(D, 'The app didn\'t answer. Try again in a moment.', true); }
   }
   const WHEEL = { C: '8B', G: '9B', D: '10B', A: '11B', E: '12B', B: '1B', 'F#': '2B', 'C#': '3B', Ab: '4B', Eb: '5B', Bb: '6B', F: '7B',
@@ -214,7 +215,7 @@
   function drawPads(D) {
     const typing = D.padBox.querySelector('.ceName');
     if (typing && D.naming >= 0 && typing === document.activeElement) return;  // a rename is being typed
-    D.padBox.textContent = '';
+    D.padBox.textContent = ''; D.padBox.inert = D.tools.inert = !!D.song && !D.ready;
     D.pads.forEach((c, i) => {
       const b = mk('button', { className: 'cePad' + (c ? '' : ' empty') + (i === D.sel ? ' sel' : '') });
       b.dataset.i = i;
@@ -368,6 +369,7 @@
   // ---- saving ----------------------------------------------------------------------------------------------------
   const snapshot = D => ({ pads: D.pads.map(x => x && { ...x }), mem: D.mem.map(x => ({ ...x })), sel: D.sel });
   function change(D, f) {
+    if (!D.ready) return;  // its cues haven't come yet: an edit now would be on empty pads
     D.undo.push(snapshot(D)); if (D.undo.length > 50) D.undo.shift();
     f(); D.dirty = true; drawPads(D); drawTools(D); save(D);
   }
