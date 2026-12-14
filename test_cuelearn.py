@@ -259,3 +259,134 @@ class Again(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Learning(unittest.TestCase):
+    """Settings › Smart cues: songs marked in the Cue Editor, Learn on them, Reset; the 1.1 Bars start cue."""
+
+    def test_marks_survive_a_learn_running(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            cuelearn.mark(d, "a.mp3")
+            sg = Score().song(16)
+            ex = [(sg, cuelearn.truth([(0.0, "Intro", 9), (32.0, "Drop 1", 42)], sg["at"]))]
+
+            def fit(examples, start=None):  # (marked meanwhile, as you might on the page)
+                cuelearn.mark(d, "b.mp3")
+                return {**{k: smartcues.STEP[k] for k in cuelearn.CHOICES}, "gap": 8}, {"hit": 9, "wrong": 0, "miss": 0, "extra": 0, "n": 9}
+            with mock.patch.object(cuelearn, "fit", side_effect=fit):
+                line = cuelearn.learn(d, ex, ["Intro", "Drop 1 (17.1)", "1.1 Bars"])
+            self.assertEqual(cuelearn.marked(d), ["a.mp3", "b.mp3"])
+            self.assertEqual(cuelearn.load(d)["last"]["line"], line)
+            self.assertTrue(cuelearn.load(d)["style"]["start"])
+            cuelearn.reset(d)
+            self.assertEqual(cuelearn.step(d), {})
+            self.assertEqual(cuelearn.marked(d), ["a.mp3", "b.mp3"])  # (marks stay)
+            cuelearn.mark(d, "a.mp3", False)
+            self.assertEqual(cuelearn.marked(d), ["b.mp3"])
+
+    def test_yours_leaves_out_the_smart_cues_the_crate_put(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            smartedit_song = {"points": [{"id": "0", "s": 10.0, "label": "Drop 1"}], "put": ["0"], "bar": 2.0}
+            with open(os.path.join(d, smartedit.FILE), "w") as f:
+                json.dump({"songs": {"a.mp3": smartedit_song}}, f)
+            truth = {"hot:A": {"ms": 10000, "name": "Drop 1", "color": "#e62828"},
+                     "hot:B": {"ms": 20000, "name": "Drop 2 (11.1)", "color": "#e62828"},
+                     "mem:1": {"ms": 30000, "name": "", "color": None}}
+            with open(os.path.join(d, "cues-state.json"), "w") as f:
+                json.dump({"tracks": {"a.mp3": {"truth": truth}}}, f)
+            self.assertEqual(sorted(c["ms"] for c in cuelearn.yours(d, "a.mp3")), [20000, 30000])
+            self.assertEqual(cuelearn.yours(d, "nothing.mp3"), [])
+
+    def test_learn_with_nothing_marked_says_so(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("Mark songs", cuelearn.run(d, d))
+            self.assertIn("Mark songs", cuelearn.load(d)["last"]["line"])
+
+    def test_learn_runs_on_the_marked_songs(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "a.mp3"), "w").close()
+            cuelearn.mark(d, "a.mp3")
+            cuelearn.mark(d, "gone.mp3")  # (a song no longer there is left out)
+            with mock.patch.object(cuelearn, "pssi_of", return_value={}) as ps, \
+                    mock.patch.object(cuelearn, "examples", return_value=(["x"], ["Drop"])) as ex, \
+                    mock.patch.object(cuelearn, "learn", return_value="Learnt") as le:
+                self.assertEqual(cuelearn.run(d, d), "Learnt")
+            ps.assert_called_once_with(d, ["a.mp3"])
+            self.assertEqual(ex.call_args[0][1], ["a.mp3"])
+            le.assert_called_once_with(d, ["x"], ["Drop"])
+
+    def test_start_cue_when_learnt(self):
+        from unittest import mock
+        song = Score().song(16)
+        song.update({"bar": 2.0, "lead": 0.0})
+        with mock.patch.object(smartcues, "analyse", return_value=song):
+            plain = smartcues.points("x.mp3", None, {})["points"]
+            got = smartcues.points("x.mp3", None, {"start": True})["points"]
+        self.assertNotIn("Start", [p["label"] for p in plain])
+        if plain[0]["s"] < 1.0:  # (a part already on the first downbeat: no second cue there)
+            self.assertEqual(got, plain)
+        else:
+            self.assertEqual(got[0], {"s": 0.0, "label": "Start"})
+        p = {"s": 0.0, "label": "Start"}
+        self.assertEqual(smartedit.shown({"bars": True, "bar": 2.0, "points": [p]}, p), "1.1 Bars")
+        self.assertEqual(cuelearn.code(smartedit.color(p)), 22)
+
+    def test_learnt_style_turns_the_start_cue_on(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, cuelearn.FILE), "w") as f:
+                json.dump({"style": {"start": True, "number": True}}, f)
+            self.assertTrue(smartcues.learnt(d)["start"])
+            self.assertTrue(smartcues.learnt(d)["number"])
+
+    def test_replace_works_out_with_what_was_learnt(self):
+        """Replace in the Cue Editor: stored parts when they're current, else worked out now with the learnt settings."""
+        import json
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            stored = {"points": [{"s": 4.0, "label": "Drop"}], "bar": 2.0, "lead": 0.0, "v": smartcues.VERSION, "rb": True,
+                      "pst": ""}
+            smartcues.save(d, {"songs": {"a.mp3": stored}})
+            new = {"points": [{"s": 8.0, "label": "Drop"}], "bar": 2.0, "lead": 0.0, "from": "rekordbox"}
+            with mock.patch.object(smartcues, "points", return_value=new) as pt, \
+                    mock.patch.object(cuelearn, "pssi_of", return_value={"a.mp3": ("e", "d")}):
+                self.assertEqual(smartcues.fresh(d, d, "a.mp3")["points"], stored["points"])
+                pt.assert_not_called()
+                with open(os.path.join(d, cuelearn.FILE), "w") as f:
+                    json.dump({"step": {"gap": 8}}, f)
+                self.assertEqual(smartcues.fresh(d, d, "a.mp3")["points"], new["points"])
+                pt.assert_called_once_with(os.path.join(d, "a.mp3"), ("e", "d"), smartcues.learnt(d))
+            self.assertEqual(smartcues.load(d)["songs"]["a.mp3"], stored)  # (nothing saved)
+
+    def test_replace_after_learn_on_a_cued_song_works_it_out_again(self):
+        """find() moves a cued song's settings tag on without working it out: Replace still works it out anew."""
+        import json
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, cuelearn.FILE), "w") as f:
+                json.dump({"step": {"gap": 8}}, f)
+            tag = json.dumps(smartcues.learnt(d), sort_keys=True)
+            stored = {"points": [{"s": 4.0, "label": "Drop"}], "bar": 2.0, "lead": 0.0, "v": smartcues.VERSION,
+                      "rb": True, "st": tag, "pst": ""}
+            smartcues.save(d, {"songs": {"a.mp3": stored}})
+            new = {"points": [{"s": 8.0, "label": "Drop"}], "bar": 2.0, "lead": 0.0}
+            with mock.patch.object(smartcues, "points", return_value=new), \
+                    mock.patch.object(cuelearn, "pssi_of", return_value={"a.mp3": ("e", "d")}):
+                self.assertEqual(smartcues.fresh(d, d, "a.mp3")["points"], new["points"])
+
+    def test_yours_reads_what_the_cue_editor_shows(self):
+        """Cues not kept in step: rekordbox's own; and an edit not carried yet is already in."""
+        import json, cueedit
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "dj-settings.json"), "w") as f:
+                json.dump({"cues": False}, f)
+            alone = {"hot:A": {"ms": 10000, "name": "Intro", "color": "#00e0ff"}}
+            with open(os.path.join(d, "cues-state.json"), "w") as f:
+                json.dump({"tracks": {"a.mp3": {"truth": {}, "alone": alone}}}, f)
+            self.assertEqual([c["ms"] for c in cuelearn.yours(d, "a.mp3")], [10000])
+            edit = {"base": alone, "cues": {**alone, "hot:B": {"ms": 20000, "name": "Drop 1", "color": "#e62828"}}}
+            cueedit._write(d, {"a.mp3": edit})
+            self.assertEqual(sorted(c["ms"] for c in cuelearn.yours(d, "a.mp3")), [10000, 20000])

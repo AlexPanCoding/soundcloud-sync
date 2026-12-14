@@ -315,12 +315,27 @@
       smartSel(D));
   }
   // Smart cues for this song, on purpose: in its empty pads (yours stay), or in place of every cue it has (asked first)
+  // or marked as cued the way you want, for the smart cues to learn from (Options › Smart cues › Learn)
   function smartSel(D) {
     const m = mk('select', { className: 'ceSmall', disabled: !D.song }); m.setAttribute('aria-label', 'Smart cues');
+    const on = learning(D);
     m.append(mk('option', { value: '', textContent: 'Smart cues' }), mk('option', { value: 'fill', textContent: 'Fill empty pads' }),
-      mk('option', { value: 'replace', textContent: 'Replace all cues…' }));
-    m.onchange = () => { const v = m.value; m.value = ''; if (v === 'fill') fill(D); if (v === 'replace') askReplace(D); };
+      mk('option', { value: 'replace', textContent: 'Replace all cues…' }),
+      mk('option', { value: 'learn', textContent: (on ? '✓ ' : '') + 'Learn from this song' }));
+    m.onchange = () => { const v = m.value; m.value = ''; if (v === 'fill') fill(D); if (v === 'replace') askReplace(D); if (v === 'learn') learnMark(D, !on); };
     return m;
+  }
+  function learning(D) {
+    const l = (typeof S !== 'undefined' && S && S.learn) || {};
+    return !!(D.song && (l.songs || []).includes(D.song.file));
+  }
+  async function learnMark(D, on) {
+    const file = D.song && D.song.file; if (!file) return;
+    const r = await fetch('/api/dj/learn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: on ? 'mark' : 'unmark', f: file }) }).catch(() => null);
+    const j = r && await r.json().catch(() => null);
+    if (!(r && r.ok && j)) return say(D, 'That didn\'t work. Try again.', true);
+    if (typeof S !== 'undefined') S = j;
+    if (D.song && D.song.file === file) { drawTools(D); say(D, on ? 'Marked. Press Learn in Options › Smart cues to teach the smart cues your way.' : 'Not learning from this song now.'); }
   }
   async function fill(D) {
     if (!D.song) return;

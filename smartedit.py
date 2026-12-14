@@ -28,6 +28,7 @@ def mode(v):
 
 
 # each kind of point's colour (smartcues.py, the page): here, so the web app needn't load the analysis (NumPy)
+START = "1.1 Bars"  # the cue on the song's first downbeat, in rekordbox's colour 22 (#28e214: color()'s own)
 COLORS = {"Intro": "#00e0ff", "Build-up": "#c3af04", "Drop": "#e62828", "Breakdown": "#305aff", "Outro": "#b432ff"}
 
 
@@ -71,6 +72,8 @@ def name(p, lk=None):
     """The point's own name: the part it marks (by the name you gave that phrase, lk), or what you renamed it to."""
     if p.get("name"):
         return p["name"]
+    if p.get("label") == "Start":  # the song's first downbeat, as you mark it (cuelearn.py learns it)
+        return START
     head, _, rest = p["label"].partition(" ")
     nm = ((lk or {}).get(head) or {}).get("name") or head
     return f"{nm} {rest}" if rest else nm
@@ -92,7 +95,7 @@ def bar(song, s):
 def shown(song, p, bars=None):
     """The name a point's cue gets on the decks: with "Bar number in cue names" on (song["bars"], from the run that put it
     there), the bar it starts on after it ("Drop (17.1)"). One you renamed keeps your name as you wrote it."""
-    at = bar(song, p["s"]) if (song.get("bars") if bars is None else bars) and not p.get("name") else ""
+    at = bar(song, p["s"]) if (song.get("bars") if bars is None else bars) and not p.get("name") and p.get("label") != "Start" else ""
     nm = name(p, song.get("look"))
     return f"{nm} ({at})" if at else nm
 
