@@ -1032,7 +1032,7 @@ def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t):
                 held.add((rel, key))
                 whole = False
         if want is None and any(key in (t.get(name) or {}) for name in t
-                                if name != "truth" and not name.startswith("serato@")
+                                if name not in ("truth", "alone") and not name.startswith("serato@")
                                 and name not in {p.name for p in there}):
             whole = False  # a place that isn't here now (the USB out) still has it
     return whole
@@ -1057,6 +1057,27 @@ def pad_alone(rel, edit, places, writes):
                 continue
             writes.setdefault(p.name, {}).setdefault(rel, {})[key] = v
     return whole and reached
+
+
+def alone_seen(state, rels, places, writes, done):
+    """Cues not kept in step: each song's cues as rekordbox has them (this Mac's library, else the USB's), once this
+    run's writes are in, kept as "alone" in its state for the Cue Editor to show. Returns True when any changed."""
+    order = {"mac": 0, "usbdb": 1, "usbanlz": 2}
+    changed = False
+    for rel in rels:
+        for p in sorted((p for p in places if p.kind in order), key=lambda p: order[p.kind]):
+            have = p.cues(rel)
+            if have is None:
+                continue
+            cur = dict(have)
+            if p.name in done:
+                cur.update((writes.get(p.name) or {}).get(rel) or {})
+            cur = {k: v for k, v in cur.items() if v and (k.startswith("hot:") or k.startswith("mem:"))}
+            t = state["tracks"].setdefault(rel, {"truth": {}})
+            if t.get("alone") != cur:
+                t["alone"], changed = cur, True
+            break
+    return changed
 
 
 def pad_take(dir, taken, writes, done, failed=()):
@@ -1399,7 +1420,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                     if pad_alone(rel, pads[rel], places, writes):
                         taken[rel] = pads[rel].get("t")
                     force[rel] = set(cueedit.changed(pads[rel]))
-                if rel in want:
+                if rel in want and rel not in pads:  # (a song you're cueing in the Cue Editor is yours)
                     smart_place(rel, song, places, {}, writes, marks, False, lambda: serato_of(rel))
                 seen[rel] = smart_seen(rel, song, places, {})
                 if smart_both(data, rel, song, places, {}):
@@ -1412,16 +1433,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             pad_serato(dir, usb, list(force), {r: {} for r in force},
                        lambda rel: {k: v for k, v in pads[rel]["cues"].items() if v}, force, songs, problems, sfail)
             if pads:
-                gone = pad_take(dir, taken, writes, done, sfail)
-                for rel, e in gone.items():  # the Cue Editor reads cues-state.json: what it saved shows next time
-                    truth = state["tracks"].setdefault(rel, {"truth": {}})["truth"]
-                    for k, v in cueedit.changed(e).items():
-                        if v:
-                            truth[k] = v
-                        else:
-                            truth.pop(k, None)
-                if gone:
-                    save(os.path.join(dir, "cues-state.json"), state)
+                pad_take(dir, taken, writes, done, sfail)
+            if alone_seen(state, rels, places, writes, done):  # what the Cue Editor shows while cues aren't in step
+                save(os.path.join(dir, "cues-state.json"), state)
             smart_mark(data, marks, done, places, writes)
             smart_held(data, places, writes, done, marks, rels, want, smart_undone(edits, writes, done))
             smart_end(dir, data, seen, both)
@@ -1436,7 +1450,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             before = json.loads(json.dumps(truth))
             bases = {p.name: dict(t.get(p.name, {})) for p in places}
             smart_edit(rel, song, places, truth, bases, writes, True, edits)
-            if rel in want:
+            if rel in want and rel not in pads:
                 smart_place(rel, song, places, truth, writes, marks, True, lambda: serato_of(rel))
             if rel in pads:
                 if pad_apply(rel, pads[rel], places, truth, bases, writes, hist, held, t):

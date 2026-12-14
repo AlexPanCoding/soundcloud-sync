@@ -26,12 +26,14 @@
 
   // ---- time and the beat grid ------------------------------------------------------------------------------------
   const per = g => 60 / g.bpm;
-  const firstDown = g => g.t0 + (((1 - g.b0) % 4 + 4) % 4) * per(g);
+  // Bar 1 starts on the song's first downbeat (the grid carried back to the start), as smartedit.bar() counts it
+  const firstDown = g => { const bar = 4 * per(g); let f = g.t0 + (((1 - g.b0) % 4 + 4) % 4) * per(g);
+    if (f - bar >= -0.02) f -= Math.floor((f + 0.02) / bar) * bar; return f; };
   const snap = (s, g) => { if (!g) return Math.round(Math.max(0, s) * 1000) / 1000;
     const p = per(g); return Math.round((g.t0 + Math.max(0, Math.round((s - g.t0) / p)) * p) * 10000) / 10000; };
   const barAt = (n, g) => g ? firstDown(g) + (n - 1) * 4 * per(g) : null;
   function barBeat(s, g) {
-    if (!g || s < g.t0 - 0.02) return '';
+    if (!g || s < firstDown(g) - 0.02) return '';
     const rel = Math.floor((s - firstDown(g)) / per(g) + 0.02);
     return (Math.floor(rel / 4) + 1) + '.' + (((rel % 4) + 4) % 4 + 1);
   }
@@ -366,14 +368,18 @@
     }
     if (D.grid) {  // the beat grid: bars brighter, with their number
       const g = D.grid, p = per(g), f = firstDown(g), a = t - mid / pps, b = t + mid / pps;
-      const k0 = Math.ceil((Math.max(a, g.t0) - g.t0) / p - 1e-6), every = 4 * p * pps > 34 ? 1 : 4;
+      // as many numbers as fit: every bar close up, every 4, 8 or 16 further out; every 16th (17, 33...) brighter
+      const k0 = Math.ceil((Math.max(a, g.t0) - g.t0) / p - 1e-6), every = [1, 4, 8, 16].find(n => n * 4 * p * pps > 34) || 32;
       x.font = '10px ui-monospace, Menlo, monospace'; x.textBaseline = 'top';
       for (let k = k0; ; k++) {
         const s = g.t0 + k * p; if (s > b) break;
         const X = Math.round(mid + (s - t) * pps) + 0.5, rel = Math.round((s - f) / p), down = ((rel % 4) + 4) % 4 === 0;
-        x.fillStyle = down ? 'rgba(255,255,255,.55)' : 'rgba(255,255,255,.16)'; x.fillRect(X, top, down ? 1.5 : 1, wh);
-        const bar = Math.floor(rel / 4) + 1;
-        if (down && (bar - 1) % every === 0) { x.fillStyle = 'rgba(255,255,255,.6)'; x.fillText(bar, X + 3, 2); }
+        const bar = Math.floor(rel / 4) + 1, phrase = down && (bar - 1) % 16 === 0;
+        if (!down && p * pps < 4) continue;  // beat ticks only where they don't blur together
+        x.fillStyle = phrase ? 'rgba(255,255,255,.7)' : down ? 'rgba(255,255,255,.42)' : 'rgba(255,255,255,.14)';
+        x.fillRect(X, top, down ? 1.5 : 1, wh);
+        if (down && bar >= 1 && (bar - 1) % every === 0) {
+          x.fillStyle = phrase ? 'rgba(255,255,255,.95)' : 'rgba(255,255,255,.55)'; x.fillText(bar, X + 3, 2); }
       }
     }
     for (const m of D.mem) { const X = mid + (m.s - t) * pps; if (X < -8 || X > w + 8) continue;
@@ -399,6 +405,10 @@
         let hi = 0; for (let i = Math.floor(px * step), e = Math.min(n, Math.floor((px + 1) * step) || 1); i < e; i++) hi = Math.max(hi, W.top[i]);
         const H = Math.max(1, hi / 255 * (h - 8)); x.fillStyle = px / w < at ? '#55556a' : '#2f7de0'; x.fillRect(px, (h + 6 - H) / 2, 1, H);
       }
+    }
+    if (D.grid) {  // a faint line every 16 bars (where phrases usually turn)
+      const g = D.grid, step = 64 * per(g); x.fillStyle = 'rgba(255,255,255,.14)';
+      for (let s = firstDown(g); s < L; s += step) x.fillRect(Math.round(s / L * w), 0, 1, h);
     }
     D.pads.forEach(c => { if (!c) return; const X = c.s / L * w; x.fillStyle = tint(c);
       x.beginPath(); x.moveTo(X - 4, 0); x.lineTo(X + 4, 0); x.lineTo(X, 6); x.fill(); });

@@ -1502,7 +1502,9 @@ def pad_cues(rel):
     """The Cue Editor tab: one song's hot cues A-H (and memory cues) as every library shares them (cues-state.json,
     cues.py), with your edit not yet run already in; times in seconds on the player's clock, and its beat grid."""
     state = jload("cues-state.json")
-    truth = cueedit.view(DIR, rel, ((state.get("tracks") or {}).get(rel) or {}).get("truth"))
+    track = (state.get("tracks") or {}).get(rel) or {}
+    # cues kept in step: the cues every library shares; not: rekordbox's own (cues.alone_seen)
+    truth = cueedit.view(DIR, rel, track.get("truth") if dj.options(DIR)["cues"] else track.get("alone"))
     shift = pad_shift(rel)
     show = lambda c: c and {**c, "s": round(c["ms"] / 1000 - shift, 4), "code": cueedit.code(c.get("color")),
                             "color": cueedit.color(cueedit.code(c.get("color"))) or c.get("color")}

@@ -211,7 +211,25 @@ class Through(unittest.TestCase):
             self.assertEqual(p.cues("a.mp3")["hot:B"]["name"], "Drop", p.name)
         self.assertEqual(cueedit.pending(self.dir), {})
         state = cues.load(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})
-        self.assertEqual(state["tracks"]["a.mp3"]["truth"]["hot:B"]["name"], "Drop")  # the editor shows it next time
+        self.assertEqual(state["tracks"]["a.mp3"]["alone"]["hot:B"]["name"], "Drop")  # the editor shows it next time
+
+    def test_cue_sync_off_shows_rekordbox_cues_it_already_had(self):
+        ps = self.places({"hot:A": A, "hot:C": C})
+        self.run_sync(ps, keep=False)
+        state = cues.load(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})
+        self.assertEqual(state["tracks"]["a.mp3"]["alone"], {"hot:A": A, "hot:C": C})
+
+    def test_smart_cues_wait_while_you_cue_the_song(self):
+        """A first save in the Cue Editor and the song's first smart cues in one run: your pad wins, no smart cues."""
+        import smartcues
+        smartcues.save(self.dir, {"songs": {"a.mp3": {"points": [{"s": 45.0, "label": "Drop"}], "bar": 1.875,
+                                                      "lead": 0}}, "since": 0})
+        for keep in (False, True):
+            ps = self.places({})
+            cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
+            cues.gather = lambda src, usb, rels, mac_db, op, problems: (ps, [], [])
+            cues.sync(self.dir, self.src, "", rels=["a.mp3"], smart="all", keep=keep, is_open=lambda: False)
+            self.assertEqual(ps[0].cues("a.mp3"), {"hot:A": A}, keep)
 
 
     def test_cue_sync_off_with_no_library_keeps_the_edit(self):
