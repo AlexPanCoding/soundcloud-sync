@@ -420,6 +420,19 @@ class Aim(unittest.TestCase):
         self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()),
                          ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"])
 
+    def test_a_colour_you_gave_one_smart_cue_stays(self):
+        """Drop recoloured purple in the Cue Editor: next sync keeps it; Customize's colours still reach the rest."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], bars=True)
+        drop = next(v for v in mac.cues("a.mp3").values() if v["name"] == "Drop (25.1)")
+        drop["color"] = "#6473ff"
+        self.run_sync([mac], bars=True)
+        self.run_sync([mac], bars=True, look=smartedit.look({"Intro": {"color": "#ff127b"}}))
+        got = {v["name"]: v for v in mac.cues("a.mp3").values()}
+        self.assertEqual(cueedit.code(got["Drop (25.1)"]["color"]), cueedit.code("#6473ff"))
+        self.assertEqual(cueedit.code(got["Intro (1.1)"]["color"]), cueedit.code("#ff127b"))
+
     def test_a_song_worked_out_for_the_first_time_gets_the_bar_and_your_names(self):
         def find(dir, src, rels, places, budget, data=None):  # (like smartcues.find: records made afresh)
             for r in rels:

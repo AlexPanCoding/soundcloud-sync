@@ -758,6 +758,10 @@ def smart_fix(song, place, rel, cues):
             out[key] = None
             continue
         want = smart_want(song, p, place, key, rel, song.get("lead", 0))
+        if want is not None and v.get("color") and want.get("color") and code(v) != code(want) and \
+                code(v) not in {code({"color": smartedit.color(p, lk)}) for lk in
+                                [song.get("look")] + list(song.get("looks") or []) + [None]}:
+            want = dict(want, color=v["color"])  # a colour The Crate never gave it: yours, for this song; it stays
         if want is None or (want["ms"] == v["ms"] and want.get("name") == v.get("name")
                             and (not v.get("color") or not want.get("color") or code(v) == code(want))):
             continue
