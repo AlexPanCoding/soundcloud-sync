@@ -125,6 +125,86 @@ class Carry(unittest.TestCase):
         self.assertEqual(self.read(dat), was)
         self.assertIn("beat grid updated on 1 song", self.run_once())
 
+    def test_deck_putting_back_an_older_copy_is_left_alone(self):  # (only the last copy counts)
+        self.run_once()
+        dat, _ = self.usb_anlz()
+        first = self.read(dat)
+        self.write_mac(tempo.fold(G, 2))
+        self.assertIn("beat grid updated on 1 song", self.run_once())
+        with open(dat, "wb") as f:
+            f.write(first)  # the grid moved back on a deck to the one first copied
+        self.assertNotIn("beat grid updated", self.run_once())
+        self.assertEqual(self.read(dat), first)
+
+    def test_a_failed_change_takes_off_new_files_too(self):
+        self.run_once()
+        dat, _ = self.usb_anlz()
+        os.remove(dat[:-3] + "EXT")  # the USB's copy had no .EXT; the Mac's newer analysis has one
+        self.run_once()  # (learned as The Crate's: the Mac has every file the USB has)
+        made, seen = rekordbox_usb.copies(self.job)
+        made[dat] = rekordbox_usb.print_files(dat)
+        rekordbox_usb.keep_copies(self.job, made, seen, None)
+        was = self.read(dat)
+        self.write_mac(tempo.fold(G, 2))
+        carry, grid, after = rekordbox_usb.carry, tempo.grid, []
+
+        def then_fail(*a):  # the library change fails once the files are written
+            after.append(1)
+            return carry(*a)
+        with mock.patch.object(rekordbox_usb, "carry", then_fail), mock.patch.object(
+                tempo, "grid", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk")) if after else grid(*a, **k)):
+            with self.assertRaises(RuntimeError):
+                self.run_once()
+        self.assertTrue(after)
+        self.assertEqual(self.read(dat), was)
+        self.assertFalse(os.path.exists(dat[:-3] + "EXT"))
+
+    def test_edited_in_rekordbox_on_the_usb_engine_follows_and_nothing_is_written_over(self):
+        self.run_once()
+        dat, _ = self.usb_anlz()
+        mine = rekordbox_usb.edited(self.job, {self.rel: {"anlz": self.mac}})
+        self.assertEqual(mine, {})  # as The Crate copied it
+        moved = rekordbox_usb.regrid(self.read(dat), tempo.fold(G, 0.5))  # you move the grid in rekordbox, Devices
+        with open(dat, "wb") as f:
+            f.write(moved)
+        self.assertEqual(rekordbox_usb.edited(self.job, {self.rel: {"anlz": self.mac}}), {self.rel: dat})
+        os.utime(self.mac)  # rekordbox on this Mac analysed it again since: that one is newer
+        os.utime(dat, (1, 1))
+        self.assertEqual(rekordbox_usb.edited(self.job, {self.rel: {"anlz": self.mac}}), {})
+        self.write_mac(tempo.fold(G, 2))
+        os.utime(dat, (2e9, 2e9))
+        self.assertNotIn("beat grid updated", self.run_once())
+        self.assertEqual(self.read(dat), moved)
+        song = {"rel": self.rel, "size": 1, "mtime": 1, "own_grid": G}
+        with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {
+                self.rel: dict(rekordbox_usb.BLANK, anlz=self.mac, bpm=tempo.grid(self.mac))}):
+            note = tempo.settle(dict(self.job, songs=[song]))[0]
+        self.assertAlmostEqual(tempo.grid_said(note, song)["bpm"], 60, 1)  # Engine DJ gets the USB's grid
+
+
+class Own(unittest.TestCase):
+    def test_a_grid_moved_on_the_usb_in_the_crates_own_analysis_is_not_ours(self):
+        with tempfile.TemporaryDirectory() as d:
+            usb, mac = os.path.join(d, "LEXAR"), os.path.join(d, "ANLZ0000.DAT")
+            os.makedirs(usb)
+            dat, ext = anlz.files(G, np.zeros((3000, 5), np.float32), "/x/a.mp3")
+            for part, data in (("DAT", dat), ("EXT", ext)):
+                with open(mac[:-3] + part, "wb") as f:
+                    f.write(data)
+            made, path = set(), "/Contents/a.mp3"
+            a = rekordbox_usb.analysis(usb, mac, path, G, made=made)
+            self.assertTrue(rekordbox_usb.ours(usb, a, mac, path, made=made))
+            self.assertTrue(rekordbox_usb.ours(usb, a, mac, path, G, made))
+            self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, tempo.fold(G, 2), made))  # The Crate's own: x2
+            rekordbox_usb.analysis(usb, mac, path, tempo.fold(G, 2), a, made)
+            self.assertTrue(rekordbox_usb.ours(usb, a, mac, path, tempo.fold(G, 2), made))
+            with open(usb + a, "rb") as f:
+                moved = rekordbox_usb.regrid(f.read(), G)  # you put it back in rekordbox, on the USB
+            with open(usb + a, "wb") as f:
+                f.write(moved)
+            self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, made=made))  # left as it is
+            self.assertEqual(rekordbox_usb.edited({"usb": usb, "dir": d, "songs": []}, {}), {})
+
 
 class Engine(unittest.TestCase):
     def test_engine_goes_by_the_fixed_grid(self):  # (engine.py rewrites only rows whose grid is The Crate's)

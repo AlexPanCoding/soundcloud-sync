@@ -203,13 +203,16 @@ def settle(job, master=None):
     dir, songs = job["dir"], job["songs"]
     old = load(dir)
     mac = rekordbox_usb.mac(job, master)
+    moved = rekordbox_usb.edited(job, mac)  # (a beat grid you moved in rekordbox on the USB itself)
     deck = decks(job.get("usb") or "", songs, dir)
     import anlz
     out = {}
     for s in songs:
         rel, now, rb = s["rel"], (0, ""), ""
         m = mac.get(rel)
-        if m and m.get("bpm"):
+        if grid(moved.get(rel, "")):
+            now, rb = (grid(moved[rel]) / 100, "rekordbox"), moved[rel]
+        elif m and m.get("bpm"):
             now, rb = (m["bpm"] / 100, "rekordbox"), m.get("anlz") or ""
         if not now[0]:
             came = (grid(s["anlz"]) if s.get("anlz") else 0) or int(s.get("friend_bpm") or 0)

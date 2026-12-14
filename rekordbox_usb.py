@@ -247,6 +247,20 @@ def mark(data, part):
     return hashlib.sha1(swap(data, b"PQTZ") if part == "DAT" else data).hexdigest()
 
 
+GRID = "grid:"  # (in the marks once The Crate keeps the beat grids it writes too: grid_mark)
+
+
+def grid_mark(usb, anlz, data):
+    """A fingerprint of the beat grid in an analysis file The Crate wrote onto a USB (anlz: the track's first file
+    there), for that track: only the last one written counts (keep_grid)."""
+    return f"{GRID}{os.path.basename(usb.rstrip('/'))}{anlz}|{hashlib.sha1(part(data, b'PQTZ')).hexdigest()}"
+
+
+def keep_grid(made, m):
+    made.difference_update([x for x in made if x.startswith(m.rsplit("|", 1)[0] + "|")])
+    made.update((m, GRID))
+
+
 def marks(job):
     """The fingerprints of every analysis file The Crate has put on a USB (kept on the Mac)."""
     try:
@@ -279,9 +293,10 @@ def part(data, four):
 
 def ours(usb, anlz, mine, path, grid=None, made=()):
     """Is a USB row's analysis The Crate's own, every file of it as The Crate put it there (made: their
-    fingerprints), or as mine (The Crate's analysis of this song on the Mac) would be? Its beat grid aside (counted
-    at double or half since, tempo.fold); with grid, also with that beat grid in it. Any file changed since (a cue
-    set in rekordbox, rekordbox's own analysis) and it isn't ours: left as it is."""
+    fingerprints), or as mine (The Crate's analysis of this song on the Mac) would be? Its beat grid aside where it
+    is one The Crate wrote there (counted at double or half since, tempo.fold: grid_mark); with grid, also with that
+    beat grid in it. Any file changed since (a cue set in rekordbox, a grid moved in rekordbox on the USB,
+    rekordbox's own analysis) and it isn't ours: left as it is."""
     import anlz as A
     try:
         for p in PARTS:
@@ -293,9 +308,10 @@ def ours(usb, anlz, mine, path, grid=None, made=()):
                 have = f.read()
             if mark(have, p) not in made:
                 with open(mine[:-3] + p, "rb") as f:
-                    want = repath(f.read(), path)
-                if (swap(have, b"PQTZ") != swap(want, b"PQTZ")) if p == "DAT" else have != want:
-                    return False
+                    if have != repath(f.read(), path):
+                        return False
+            elif p == "DAT" and GRID in made and grid_mark(usb, anlz, have) not in made:
+                return False  # (its beat grid isn't one The Crate put there: moved in rekordbox, on the USB)
             if p == "DAT" and grid and part(have, b"PQTZ") != A.pqtz(grid):
                 return False
         return True
@@ -319,7 +335,8 @@ def swap(data, four, part=b""):
     return data
 
 
-CUES = (b"PCOB", b"PCO2")  # an analysis file's cue lists (hot cues, memory cues, loops): cues.py keeps them in step
+CUES = (b"PCOB", b"PCO2", b"PCPT", b"PCP2")  # an analysis file's cue lists (hot cues, memory cues, loops: cues.py
+# keeps them in step), and a cue rekordbox left outside its list
 COPIED = "dj-rekordbox-copied.json"  # rekordbox's analyses as The Crate copied them onto USBs (newer())
 
 
@@ -387,21 +404,23 @@ def print_files(dat, seen=None):
 
 
 def copies(job):
-    """({fingerprints of rekordbox analyses as The Crate copied them onto a USB}, {file: [stat, fingerprint]})."""
+    """({a USB track's analysis file: the fingerprint of rekordbox's analysis as The Crate last copied it there},
+    {file: [stat, fingerprint]}). Only the last copy counts: a deck that puts an older grid back has changed it."""
     try:
         with open(os.path.join(job["dir"], COPIED)) as f:
             d = json.load(f)
-        return set(d.get("copied") or []), dict(d.get("seen") or {})
+        made = d.get("copied") or {}
+        return (dict(made) if isinstance(made, dict) else {}), dict(d.get("seen") or {})
     except (KeyError, TypeError, OSError, ValueError, AttributeError):
-        return set(), {}
+        return {}, {}
 
 
 def keep_copies(job, made, seen, was):
     seen = {f: v for f, v in seen.items() if os.path.isfile(f) or not os.path.isdir(os.path.dirname(f))}
-    if job.get("dir") and [sorted(made), seen] != was:
+    if job.get("dir") and [made, seen] != was:
         file = os.path.join(job["dir"], COPIED)
         with open(file + ".tmp", "w") as f:
-            json.dump({"copied": sorted(made), "seen": seen}, f)
+            json.dump({"copied": made, "seen": seen}, f)
         os.replace(file + ".tmp", file)
 
 
@@ -418,17 +437,73 @@ def newer(usb, songs, own, at, known, made, seen):
         if not there or not mine:
             continue
         if there == mine:
-            made.add(there)
-        elif there in made and all(os.path.isfile(k["anlz"][:-3] + p) for p in PARTS
+            made[usb + o["anlz"]] = there
+        elif made.get(usb + o["anlz"]) == there and all(os.path.isfile(k["anlz"][:-3] + p) for p in PARTS
                                    if os.path.isfile(usb + o["anlz"][:-3] + p)):
             out.append(s)
     return out
 
 
+def place_of(dat):
+    """The track's place written in its analysis file (PPTH), as the USB's library names it; "" when unreadable."""
+    try:
+        with open(dat, "rb") as f:
+            d = f.read(4096)
+        i = struct.unpack(">I", d[4:8])[0]
+        while i + 16 <= len(d):
+            head, size = struct.unpack(">II", d[i + 4:i + 12])
+            if d[i:i + 4] == b"PPTH":
+                n = struct.unpack(">I", d[i + 12:i + 16])[0]
+                return nfc(d[i + head:i + head + n].decode("utf-16-be").rstrip("\0"))
+            if size < 12:
+                break
+            i += size
+    except (OSError, ValueError, struct.error, UnicodeDecodeError):
+        pass
+    return ""
+
+
+def edited(job, mac):
+    """The songs whose analysis on the USB rekordbox itself changed there (a beat grid you moved in rekordbox, the
+    USB under Devices): {song: its analysis file there}. Not one The Crate put there (its own, its beat grid as it
+    wrote it; or rekordbox's as last copied from this Mac, dj-rekordbox-copied.json), nor one older than this Mac's
+    (mac: rekordbox's here, its own later fix follows onto the USB: newer()). Engine DJ goes by these (tempo.settle).
+    Reads only, and not the USB's library (rekordbox may have it open): each track's place is in its own file."""
+    usb = (job.get("usb") or "").rstrip("/")
+    root = usb + "/PIONEER/USBANLZ"
+    if not usb or not os.path.isdir(root):
+        return {}
+    music = place.web(usb)
+    want = {device(s.get("at") or s["rel"], music): s["rel"] for s in job["songs"]}
+    made, seen = copies(job)
+    mk, out = marks(job), {}
+    for a in sorted(os.listdir(root)):
+        for b in sorted(os.listdir(os.path.join(root, a))) if os.path.isdir(os.path.join(root, a)) else ():
+            dat = os.path.join(root, a, b, "ANLZ0000.DAT")
+            rel = want.get(place_of(dat))
+            if not rel or rel in out:
+                continue
+            m = (mac.get(rel) or {}).get("anlz") or ""
+            try:
+                if m and os.path.getmtime(dat) <= os.path.getmtime(m):
+                    continue
+                with open(dat, "rb") as f:
+                    d = f.read()
+                if mark(d, "DAT") in mk and (GRID not in mk or grid_mark(usb, dat[len(usb):], d) in mk):
+                    continue  # (The Crate's own analysis, as it wrote it)
+            except (OSError, ValueError, struct.error):
+                continue
+            there = print_files(dat, seen)
+            if there and there != made.get(dat) and there != (print_files(m, seen) if m else None):
+                out[rel] = dat
+    return out
+
+
 def carry(usb, anlz, dat, path):
     """rekordbox's newer analysis (dat, on the Mac) onto the USB's copy of a track's (anlz), keeping the cue lists
-    the USB's copy holds. Each file is written beside its place first and put in place once all are."""
-    new = []
+    the USB's copy holds. Each file is written beside its place first and put in place once all are. Returns the
+    files that weren't there before (taken off again if the library change fails: put_back)."""
+    new, added = [], []
     try:
         for p in PARTS:
             if not os.path.isfile(dat[:-3] + p):
@@ -439,18 +514,23 @@ def carry(usb, anlz, dat, path):
             if os.path.isfile(to):
                 with open(to, "rb") as f:
                     data = with_cues(data, f.read())
+            else:
+                added.append(to)
             new.append((to + ".new", to))
             with open(new[-1][0], "wb") as f:
                 f.write(data)
         for tmp, final in new:
             os.replace(tmp, final)
+        return added
     except Exception:
         clear([t for t, _ in new if os.path.isfile(t)])
         raise
 
 
-def put_back(usb, saved):
-    """The analysis files copied aside before a change (cues.anlz_backup), back where they were."""
+def put_back(usb, saved, added=()):
+    """The analysis files copied aside before a change (cues.anlz_backup), back where they were; added (files the
+    change made that weren't there before) taken off."""
+    clear(list(added))
     for d, _, files in os.walk(saved) if saved else ():
         for f in files:
             shutil.copy2(os.path.join(d, f), os.path.join(usb, os.path.relpath(os.path.join(d, f), saved)))
@@ -595,15 +675,18 @@ def analysis(usb, dat, path, grid=None, to=None, made=None):
                 new.append((usb + rel[:-3] + p + ".new", usb + rel[:-3] + p, mark(data, p)))
                 with open(new[-1][0], "wb") as f:
                     f.write(data)
+                if p == "DAT":
+                    new.append((None, None, grid_mark(usb, rel, data)))
         if not new:
             raise ValueError("no analysis there")
         for tmp, final, m in new:
-            os.replace(tmp, final)
+            if tmp:
+                os.replace(tmp, final)
             if grid and made is not None:
-                made.add(m)
+                keep_grid(made, m) if m.startswith(GRID) else made.add(m)
         return rel
     except Exception:  # an analysis file this can't read: the track goes on without, and the deck draws its own
-        clear([t for t, _, _ in new] + ([] if to else [f for _, f, _ in new if os.path.isfile(f)]))
+        clear([t for t, _, _ in new if t] + ([] if to else [f for _, f, _ in new if f and os.path.isfile(f)]))
         return ""
 
 
@@ -691,7 +774,7 @@ def one(job, master=None, is_open=running):
     mk = marks(job)
     mk0 = set(mk)
     cp, seen = copies(job)
-    cp0 = [sorted(cp), json.loads(json.dumps(seen))]
+    cp0 = json.loads(json.dumps([cp, seen]))
     if not os.path.isfile(db_file):
         if os.path.isfile(os.path.join(os.path.dirname(db_file), "export.pdb")):
             return OLDER
@@ -828,7 +911,7 @@ def one(job, master=None, is_open=running):
             return n
         junk = []  # files of rows that go, taken off the USB once the library is safely written
         copied, sited = [], 0  # analysis copied to its own folder; taken back if the library isn't written
-        grids = ""  # where the analysis files a fixed beat grid goes into were copied first (put back on a failure)
+        grids, added = "", []  # where the analysis files a fixed beat grid goes into were copied first (put back on a failure)
         try:
             for p, s in moved:  # (or another kind of file with the same sound: a FLAC that is now an AIFF, aiff.py)
                 run("UPDATE content SET path = :p, fileName = :f, fileType = :t, fileSize = :n, "
@@ -906,7 +989,7 @@ def one(job, master=None, is_open=running):
                                          job["backups"], "grids")
             for s in fixed:  # (the cue lists on the USB's copy stay: cues set on a deck, or sent there by cues.py)
                 k, o = known[s["rel"]], own[at[s["rel"]]]
-                carry(usb, o["anlz"], k["anlz"], at[s["rel"]])
+                added += carry(usb, o["anlz"], k["anlz"], at[s["rel"]])
                 b = tempo.grid(usb + o["anlz"]) or k["bpm"]
                 if b:
                     run("UPDATE content SET bpmx100 = :b WHERE content_id = :i", b=b, i=o["id"])
@@ -915,7 +998,7 @@ def one(job, master=None, is_open=running):
                 if k.get("anlz") and not k.get("ours") and o.get("anlz"):
                     there = print_files(usb + o["anlz"], seen)
                     if there and there == print_files(k["anlz"], seen):
-                        cp.add(there)
+                        cp[usb + o["anlz"]] = there
             for i, b in retempo:
                 run("UPDATE content SET bpmx100 = :b WHERE content_id = :i", b=b, i=i)
             for rel in old_covers:
@@ -958,7 +1041,7 @@ def one(job, master=None, is_open=running):
         except Exception:
             lib.session.rollback()
             clear(copied)
-            put_back(usb, grids)
+            put_back(usb, grids, added)
             keep_marks(job, mk, mk0)  # (files written over in place stay, and stay The Crate's)
             raise
         keep_marks(job, mk, mk0)
@@ -966,7 +1049,7 @@ def one(job, master=None, is_open=running):
         if run("PRAGMA integrity_check").scalar() != "ok":
             lib.close()
             clear(copied)
-            put_back(usb, grids)
+            put_back(usb, grids, added)
             if saved:
                 restore(saved, db_file)
             raise RuntimeError("the USB's rekordbox library didn't pass its check after the change, so it was put "
