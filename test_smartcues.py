@@ -5,7 +5,7 @@ private Python (it has numpy, mutagen and pyrekordbox):
 
 A made-up bass song (intro, build-up, drop, breakdown, build-up, drop, outro) stands in for music: nothing of yours
 is read or written."""
-import os, tempfile, unittest, wave
+import json, os, tempfile, unittest, wave
 
 import numpy as np
 
@@ -445,6 +445,22 @@ class Aim(unittest.TestCase):
         usb = {"hot:C": {"ms": 45000, "name": "Drop (25.1)"}, "hot:D": {"ms": 45000, "name": "Peak (25.1)"},
                "hot:E": {"ms": 45000, "name": "Peak"}}
         self.assertEqual(cues.smart_ours(song, "usb", "a.mp3", usb), {"hot:C": None, "hot:D": None, "hot:E": None})
+
+    def test_a_usb_away_for_many_customize_changes_still_knows_its_cues(self):
+        """Ten phrase renames while a USB is out: its cue under the first name is still The Crate's (Codex)."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        first = smartedit.look({"Drop": {"name": "First peak"}})
+        self.run_sync([mac], look=first)
+        for i in range(10):
+            self.run_sync([mac], look=smartedit.look({"Drop": {"name": "Peak %d" % i}}))
+        self.run_sync([mac], look=smartedit.look({"Drop": {"name": "Peak 3"}}))  # (one used before: kept once)
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertIn(first, song["looks"])
+        self.assertEqual(len(song["looks"]), len({json.dumps(x, sort_keys=True) for x in song["looks"]}))
+        drop = next(p for p in song["points"] if p["label"].startswith("Drop"))
+        ours = cues.smart_ours(song, "usb", "a.mp3", {"hot:C": {"ms": int(drop["s"] * 1000), "name": "First peak"}})
+        self.assertEqual(ours, {"hot:C": drop["id"]})
 
     def test_build_up_is_rekordbox_colour_32(self):
         """Build-up's colour is exactly rekordbox's hot cue colour 32, in the app and on the page."""

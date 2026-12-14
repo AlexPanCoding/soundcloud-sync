@@ -1399,7 +1399,10 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None):
                 song["rev"] = song.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
     look = smartedit.look(look) or {}
     if data.get("look", {}) != look:  # a phrase renamed or recoloured (Customize): the same, for every song
-        data["looks"] = ((data.get("looks") or []) + [data.get("look", {})])[-8:]
+        # every earlier look is kept (each different one once): a library away for a while still knows its cues by
+        # the names and colours they got then (they are a few words each)
+        had = [lk for lk in (data.get("looks") or []) + [data.get("look", {})] if lk and lk != look]
+        data["looks"] = [lk for i, lk in enumerate(had) if lk not in had[:i]]
         data["look"] = look
         for song in data["songs"].values():
             if isinstance(song, dict):
