@@ -355,6 +355,11 @@ class Own(unittest.TestCase):
             with open(usb + a, "wb") as f:
                 f.write(moved)
             self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, made=old))  # a grid unlike its own: left alone
+            os.utime(usb + a, (2e9, 2e9))
+            job = {"usb": usb, "dir": d, "songs": [{"rel": "a.mp3", "at": "a.mp3", "grid_anlz": mac}]}
+            rekordbox_usb.keep_marks(job, old, set())
+            with mock.patch.object(rekordbox_usb.place, "web", lambda u: "Contents"):
+                self.assertEqual(list(rekordbox_usb.edited(job, {})), ["a.mp3"])  # and Engine DJ follows it
 
 
 class Engine(unittest.TestCase):

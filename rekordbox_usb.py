@@ -551,8 +551,9 @@ def edited(job, mac):
                 continue
             with open(dat, "rb") as f:
                 d = f.read()
-            if mark(d, "DAT") in mk and grid_noted(usb, dat[len(usb):], d, mk) is not False:
-                continue  # (The Crate's own analysis, as it wrote it)
+            said = grid_noted(usb, dat[len(usb):], d, mk)
+            if mark(d, "DAT") in mk and (said or (said is None and not own.get(rel))):
+                continue  # (The Crate's own analysis, as it wrote it; from before grid notes, its grid checked below)
             if own.get(rel) and ours(usb, dat[len(usb):], own[rel], place_of(dat), made=mk):
                 continue  # (and with cues written since: smart cues, a cue set on a deck)
         except (OSError, ValueError, struct.error):
