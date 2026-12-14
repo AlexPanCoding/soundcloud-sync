@@ -254,6 +254,26 @@ class Carry(unittest.TestCase):
         self.assertEqual(out[self.rel]["anlz"], friend)  # (the Mac's has no cues; the one that came along has)
 
 
+    def test_an_ext_file_new_to_the_usb_gets_the_usbs_cues(self):  # (not the Mac's, which would win)
+        usb = os.path.join(self.usb, "PIONEER", "USBANLZ", "P001", "00000001", "ANLZ0000.DAT")
+        os.makedirs(os.path.dirname(usb))
+        with open(usb, "wb") as f:
+            f.write(self.read(self.mac))
+        with open(usb, "rb") as f:
+            data = f.read()
+        with open(usb, "wb") as f:
+            f.write(cues.anlz_apply(data, {"hot:A": {"ms": 4321, "name": "", "color": 0}}, False))
+        for part in ("DAT", "EXT"):  # the Mac's own hot cue A, elsewhere
+            with open(self.mac[:-3] + part, "rb") as f:
+                data = f.read()
+            with open(self.mac[:-3] + part, "wb") as f:
+                f.write(cues.anlz_apply(data, {"hot:A": {"ms": 1000, "name": "", "color": 0}}, part == "EXT"))
+        added = rekordbox_usb.carry(self.usb, usb[len(self.usb):], self.mac, "/Contents/House/a.mp3")
+        self.assertEqual(added, [usb[:-3] + "EXT"])
+        got = cues.anlz_read(self.usb, {"a": {"anlz": usb[len(self.usb):]}})["a"]["cues"]
+        self.assertEqual(got["hot:A"]["ms"], 4321)
+
+
 class Own(unittest.TestCase):
     def test_a_grid_moved_on_the_usb_in_the_crates_own_analysis_is_not_ours(self):
         with tempfile.TemporaryDirectory() as d:

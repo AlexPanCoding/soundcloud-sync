@@ -412,6 +412,24 @@ def bare(data):
     return joined(head, [(n, p) for n, p in ps if n not in CUES and n != b"PPTH"])
 
 
+def usb_cues(data, p, old):
+    """data (part p of rekordbox's analysis from the Mac) with the cues of the USB's copy (old: its first file, in
+    full): that file's own lists, and a file the USB's copy lacks made from the cues its other files hold, so no
+    list from the Mac's side wins over them (cues.anlz_read)."""
+    if os.path.isfile(old[:-3] + p):
+        with open(old[:-3] + p, "rb") as f:
+            return with_cues(data, f.read())
+    if p not in ("DAT", "EXT"):
+        return data
+    import cues
+    have = {}
+    for q in ("DAT", "EXT"):
+        if os.path.isfile(old[:-3] + q):
+            with open(old[:-3] + q, "rb") as f:
+                have.update(cues.anlz_cues(f.read()))
+    return cues.anlz_apply(data, have, p == "EXT")
+
+
 def with_cues(new, old):
     """new (rekordbox's newer analysis) with old's cue lists in place of its own: the cues on the USB stay."""
     head, ps = parts(new)
@@ -557,11 +575,9 @@ def carry(usb, anlz, dat, path):
             to = usb + anlz[:-3] + p
             with open(dat[:-3] + p, "rb") as f:
                 data = repath(f.read(), path)
-            if os.path.isfile(to):
-                with open(to, "rb") as f:
-                    data = with_cues(data, f.read())
-            else:
+            if not os.path.isfile(to):
                 added.append(to)
+            data = usb_cues(data, p, usb + anlz)
             new.append((to + ".new", to))
             with open(new[-1][0], "wb") as f:
                 f.write(data)
@@ -719,11 +735,8 @@ def analysis(usb, dat, path, grid=None, to=None, made=None, cues=None):
                     data = repath(f.read(), path)
                 if grid and p == "DAT":
                     data = regrid(data, grid)
-                if cues and os.path.isfile(usb + cues[:-3] + p):
-                    with open(usb + cues[:-3] + p, "rb") as f:
-                        old = f.read()
-                    if any(n in CUES for n, _ in parts(old)[1]):
-                        data = with_cues(data, old)
+                if cues:
+                    data = usb_cues(data, p, usb + cues)
                 new.append((usb + rel[:-3] + p + ".new", usb + rel[:-3] + p, mark(data, p)))
                 with open(new[-1][0], "wb") as f:
                     f.write(data)
