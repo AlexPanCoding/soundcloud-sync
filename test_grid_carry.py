@@ -1,0 +1,147 @@
+"""A beat grid fixed in rekordbox on this Mac reaches the USB's copy of the song's analysis (rekordbox_usb.newer,
+carry), keeping the cues set on a deck, and never where a deck changed the grid itself. Run with:
+
+    ~/.local/share/crate-dj/python/bin/python3 -m unittest test_grid_carry"""
+import os, shutil, tempfile, unittest
+from unittest import mock
+
+import numpy as np
+
+import anlz, cues, place, rekordbox_usb, tempo
+
+G = {"bpm": 120.0, "first": 0.1, "bar": 0, "lead": 0.0, "secs": 20.0, "samples": 20 * 44100, "rate": 44100}
+
+
+def cue_lists(data):
+    return [p for n, p in rekordbox_usb.parts(data)[1] if n in rekordbox_usb.CUES]
+
+
+class Parts(unittest.TestCase):
+    def test_bare_and_with_cues(self):
+        dat, _ = anlz.files(G, np.zeros((3000, 5), np.float32), "/Contents/a.mp3")
+        cued = cues.anlz_apply(dat, {"hot:A": {"ms": 1000, "name": "", "color": 0}}, False)
+        self.assertNotEqual(cued, dat)
+        self.assertEqual(rekordbox_usb.bare(cued), rekordbox_usb.bare(dat))  # cues aside, the same analysis
+        moved = rekordbox_usb.regrid(dat, tempo.fold(G, 2))
+        both = rekordbox_usb.with_cues(moved, cued)
+        self.assertEqual(cue_lists(both), cue_lists(cued))
+        self.assertEqual(rekordbox_usb.bare(both), rekordbox_usb.bare(moved))
+        self.assertEqual(int.from_bytes(both[8:12], "big"), len(both))
+
+
+class Carry(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.usb, self.src = os.path.join(self.d, "LEXAR"), os.path.join(self.d, "music")
+        self.mac = os.path.join(self.d, "share", "PIONEER", "USBANLZ", "abc", "def", "ANLZ0000.DAT")
+        for p in (self.usb, self.src, os.path.dirname(self.mac)):
+            os.makedirs(p)
+        self.rel = "House/a.mp3"
+        song = os.path.join(place.folder(self.usb), self.rel)
+        os.makedirs(os.path.dirname(song))
+        with open(song, "wb") as f:
+            f.write(b"\0" * 1000)
+        self.write_mac(G)
+        self.job = {"usb": self.usb, "src": self.src, "dir": self.d, "backups": os.path.join(self.d, "dj-backups"),
+                    "songs": [{"rel": self.rel, "bpm": 120}], "lists": []}
+
+    def write_mac(self, g):
+        dat, ext = anlz.files(g, np.zeros((3000, 5), np.float32), "/x/a.mp3")
+        for part, data in (("DAT", dat), ("EXT", ext)):
+            with open(self.mac[:-3] + part, "wb") as f:
+                f.write(data)
+
+    def run_once(self, is_open=lambda: False):
+        known = {self.rel: dict(rekordbox_usb.BLANK, db=7, id=11, link=1, anlz=self.mac, bpm=tempo.grid(self.mac))}
+        with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {k: dict(v) for k, v in known.items()}):
+            return rekordbox_usb.one(self.job, is_open=is_open)
+
+    def usb_anlz(self):
+        from sqlalchemy import text
+        lib = rekordbox_usb.opened(os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db"))
+        try:
+            a, b = lib.session.execute(text("SELECT analysisDataFilePath, bpmx100 FROM content")).fetchone()
+        finally:
+            lib.close()
+        return self.usb + a, b
+
+    def deck_cue(self, dat):  # a hot cue set on a deck, in the USB's copy
+        for part in ("DAT", "EXT"):
+            with open(dat[:-3] + part, "rb") as f:
+                data = f.read()
+            with open(dat[:-3] + part, "wb") as f:
+                f.write(cues.anlz_apply(data, {"hot:A": {"ms": 4321, "name": "", "color": 0}}, part == "EXT"))
+
+    def read(self, p):
+        with open(p, "rb") as f:
+            return f.read()
+
+    def test_fix_on_the_mac_reaches_the_usb_and_deck_cues_stay(self):
+        self.run_once()
+        dat, b = self.usb_anlz()
+        self.assertEqual(b, 12000)
+        self.deck_cue(dat)
+        before = {p: cue_lists(self.read(dat[:-3] + p)) for p in ("DAT", "EXT")}
+        self.assertEqual(self.run_once(), "")  # nothing to do: a cue set on a deck is not a change to carry
+        self.write_mac(tempo.fold(G, 2))  # you fix the grid in rekordbox on this Mac
+        said = self.run_once()
+        self.assertIn("beat grid updated on 1 song", said)
+        self.assertEqual(tempo.grid(dat), 24000)
+        self.assertEqual(self.usb_anlz()[1], 24000)
+        self.assertEqual({p: cue_lists(self.read(dat[:-3] + p)) for p in ("DAT", "EXT")}, before)
+        self.assertEqual(rekordbox_usb.bare(self.read(dat)),
+                         rekordbox_usb.bare(rekordbox_usb.repath(self.read(self.mac), rekordbox_usb.device(
+                             self.rel, place.web(self.usb)))))
+        self.assertTrue(any(f.startswith("grids-anlz-") for f in os.listdir(self.job["backups"])))
+        self.assertEqual(self.run_once(), "")  # and once is enough
+
+    def test_grid_moved_on_a_deck_is_left_alone(self):
+        self.run_once()
+        dat, _ = self.usb_anlz()
+        deck = rekordbox_usb.regrid(self.read(dat), tempo.fold(G, 0.5))  # a deck re-gridded it on the USB
+        with open(dat, "wb") as f:
+            f.write(deck)
+        self.write_mac(tempo.fold(G, 2))
+        said = self.run_once()
+        self.assertNotIn("beat grid updated", said)
+        self.assertEqual(self.read(dat), deck)
+
+    def test_copy_from_before_this_is_learned_then_followed(self):
+        self.run_once()
+        os.remove(os.path.join(self.d, rekordbox_usb.COPIED))  # a USB filled before The Crate kept fingerprints
+        self.run_once()  # the USB's copy matches the Mac's: noted as The Crate's
+        dat, _ = self.usb_anlz()
+        self.write_mac(tempo.fold(G, 2))
+        self.assertIn("beat grid updated on 1 song", self.run_once())
+        self.assertEqual(tempo.grid(dat), 24000)
+
+    def test_not_while_rekordbox_is_open(self):
+        self.run_once()
+        dat, _ = self.usb_anlz()
+        was = self.read(dat)
+        self.write_mac(tempo.fold(G, 2))
+        self.assertEqual(self.run_once(is_open=lambda: True), rekordbox_usb.OPEN)
+        self.assertEqual(self.read(dat), was)
+        self.assertIn("beat grid updated on 1 song", self.run_once())
+
+
+class Engine(unittest.TestCase):
+    def test_engine_goes_by_the_fixed_grid(self):  # (engine.py rewrites only rows whose grid is The Crate's)
+        with tempfile.TemporaryDirectory() as d:
+            mac = os.path.join(d, "ANLZ0000.DAT")
+            song = {"rel": "a.mp3", "size": 1, "mtime": 1, "own_grid": G}
+            job = {"dir": d, "songs": [song]}
+
+            def fix(g):
+                with open(mac, "wb") as f:
+                    f.write(anlz.files(g, np.zeros((3000, 5), np.float32), "/x/a.mp3")[0])
+                with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {
+                        "a.mp3": dict(rekordbox_usb.BLANK, anlz=mac, bpm=tempo.grid(mac))}):
+                    return tempo.grid_said(tempo.settle(job)[0], song)
+            self.assertAlmostEqual(fix(G)["bpm"], 120, 1)
+            self.assertAlmostEqual(fix(tempo.fold(G, 2))["bpm"], 240, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

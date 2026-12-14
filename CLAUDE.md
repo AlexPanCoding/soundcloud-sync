@@ -55,7 +55,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   XDJ-AZ, OPUS-QUAD and OMNIS-DUO read and rekordbox shows under the USB; only its own `/SoundCloud Sync/` rows and
   "The Crate" folder, made fresh on a USB without one, left alone on a USB with only the older `export.pdb`, never
   while rekordbox is open, backed up first, the Mac's analysis files and covers carried along, each analysis in
-  the folder rekordbox itself would pick (`spot()`: the CDJ-3000 looks there without asking); what it wrote is in
+  the folder rekordbox itself would pick (`spot()`: the CDJ-3000 looks there without asking); a grid fixed later in
+  rekordbox on the Mac follows (`newer()`/`carry()`, USB cue lists kept) only where the USB's copy is still the one
+  it put there (`dj-rekordbox-copied.json`), never a grid a deck changed; what it wrote is in
   `dj-rekordbox-usb.json`; when the USB also has the older `export.pdb` ("Device Library": CDJ-3000,
   CDJ-2000NXS2 and before), `rekordbox_pdb.py` brings The Crate's rows and playlists there in step in the same run
   (pure Python, its own rows only, copy kept first, written beside and swapped in, and a loud failure when the two
