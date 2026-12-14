@@ -255,14 +255,17 @@ def shut(db):
     db.engine.dispose()
 
 
-def anlz_move(usb, old, newpath, made):
-    """A track's analysis copied to where a CDJ-3000 looks for its new name, told its new place. The new address."""
+def anlz_move(usb, old, newpath, made, marks=None, copied=None):
+    """A track's analysis copied to where a CDJ-3000 looks for its new name, told its new place. The new address.
+    marks, copied: The Crate's notes of what it wrote there (rekordbox_usb), which go along."""
     import rekordbox_usb as rbu
     to, files = rbu.resited(usb, old, newpath)
     made += files
     if not to:
         raise OSError("its analysis couldn't be copied")
-    rbu.readdress(usb, to, newpath)
+    if marks is not None:
+        rbu.resited_marks(usb, old, to, marks, copied if copied is not None else {})
+    rbu.readdress(usb, to, newpath, marks)
     return to
 
 
@@ -279,6 +282,9 @@ def swap(dir, usb, songs):
     fcntl.flock(lock, fcntl.LOCK_EX)
     put, made, old_anlz = [], [], []
     keep_lib = keep_pdb = keep_m = None
+    job = {"dir": dir}
+    mk, (cp, seen) = rbu.marks(job), rbu.copies(job)  # (The Crate's notes of what it wrote there go along)
+    mk0, cp0 = set(mk), json.loads(json.dumps([cp, seen]))
     try:
         if rbu.running():
             raise RuntimeError("rekordbox is open")
@@ -316,7 +322,7 @@ def swap(dir, usb, songs):
                     cid, anlz = rb[nfc(rel)]
                     new_anlz = ""
                     if anlz and anlz.startswith("/PIONEER/USBANLZ/") and os.path.isfile(usb + anlz):
-                        new_anlz = anlz_move(usb, anlz, nfc(s["mp3"]), made)
+                        new_anlz = anlz_move(usb, anlz, nfc(s["mp3"]), made, mk, cp)
                         old_anlz.append(anlz)
                     moves[nfc(rel)] = {"path": nfc(s["mp3"]), "rate": s["rate"], "size": s["size"], "anlz_new": new_anlz}
                     if db and cid is not None:
@@ -367,6 +373,8 @@ def swap(dir, usb, songs):
                 if os.path.isfile(f):
                     os.remove(f)
             raise
+        rbu.keep_marks(job, mk, mk0)
+        rbu.keep_copies(job, cp, seen, cp0)
         for a in old_anlz:  # the old analysis, now that nothing points at it
             for part in rbu.PARTS:
                 if os.path.isfile(usb + a[:-3] + part):

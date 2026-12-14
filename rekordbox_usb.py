@@ -724,17 +724,35 @@ def resited(usb, anlz, path):
         return "", []
 
 
-def readdress(usb, dat, path):
-    """A track that moved on the USB: its analysis files there are told the new place."""
+def readdress(usb, dat, path, made=None):
+    """A track that moved on the USB: its analysis files there are told the new place. made: The Crate's marks,
+    where a file that was its own stays its own."""
     for part in PARTS:
         p = usb + dat[:-3] + part
         try:
             with open(p, "rb") as f:
-                data = repath(f.read(), path)
+                was = f.read()
+            data = repath(was, path)
             with open(p, "wb") as f:
                 f.write(data)
+            if made is not None and mark(was, part) in made:
+                made.add(mark(data, part))
         except (OSError, ValueError, struct.error):
             pass
+
+
+def resited_marks(usb, anlz, to, made, copied):
+    """The Crate's notes for a track's analysis copied from anlz to to on the USB (resited): its beat grid there,
+    and rekordbox's analysis as copied from this Mac, go along."""
+    try:
+        with open(usb + anlz[:-3] + "DAT", "rb") as f:
+            data = f.read()
+        if grid_noted(usb, anlz, data, made):
+            keep_grid(made, grid_mark(usb, to, data))
+    except (OSError, ValueError, struct.error):
+        pass
+    if usb + anlz in copied:
+        copied[usb + to] = copied[usb + anlz]
 
 
 def pictures(src, s, known, tmp):
@@ -937,11 +955,12 @@ def one(job, master=None, is_open=running):
                     f=os.path.basename(p), t=KINDS[os.path.splitext(p)[1].lower()], b=int(s.get("bitrate") or 0),
                     n=os.path.getsize(on(s)), i=own[p]["id"])
                 if own[p]["anlz"]:
-                    readdress(usb, own[p]["anlz"], p)
+                    readdress(usb, own[p]["anlz"], p, mk)
             for p in resite:
                 o = own[p]
                 to, files = resited(usb, o["anlz"], p)
                 if to:
+                    resited_marks(usb, o["anlz"], to, mk, cp)
                     junk += [usb + o["anlz"][:-3] + part for part in PARTS]
                     copied += files
                     sited += 1

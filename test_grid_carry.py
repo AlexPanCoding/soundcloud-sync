@@ -214,6 +214,25 @@ class Own(unittest.TestCase):
             self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, made=made))  # left as it is
             self.assertEqual(rekordbox_usb.edited({"usb": usb, "dir": d, "songs": []}, {}), {})
 
+    def test_a_moved_song_stays_ours(self):  # (a layout change, or its MP3 in its place, is no deck edit)
+        with tempfile.TemporaryDirectory() as d:
+            usb, mac = os.path.join(d, "LEXAR"), os.path.join(d, "ANLZ0000.DAT")
+            os.makedirs(usb)
+            dat, ext = anlz.files(G, np.zeros((3000, 5), np.float32), "/x/a.mp3")
+            for part, data in (("DAT", dat), ("EXT", ext)):
+                with open(mac[:-3] + part, "wb") as f:
+                    f.write(data)
+            made, path, x2 = set(), "/Contents/a.mp3", tempo.fold(G, 2)
+            a = rekordbox_usb.analysis(usb, mac, path, x2, made=made)
+            rekordbox_usb.readdress(usb, a, "/Contents/Dubstep/a.mp3", made)
+            self.assertTrue(rekordbox_usb.ours(usb, a, mac, "/Contents/Dubstep/a.mp3", x2, made))
+            to, _ = rekordbox_usb.resited(usb, a, "/Contents/Dubstep/a.mp3")
+            copied = {usb + a: "fp"}
+            rekordbox_usb.resited_marks(usb, a, to, made, copied)
+            self.assertNotEqual(to, a)
+            self.assertTrue(rekordbox_usb.ours(usb, to, mac, "/Contents/Dubstep/a.mp3", x2, made))
+            self.assertEqual(copied[usb + to], "fp")
+
     def test_one_written_before_grid_notes_still_counts_as_ours(self):  # (and another song's note changes nothing)
         with tempfile.TemporaryDirectory() as d:
             usb, mac = os.path.join(d, "LEXAR"), os.path.join(d, "ANLZ0000.DAT")
