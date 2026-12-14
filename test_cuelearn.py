@@ -271,7 +271,7 @@ class Learning(unittest.TestCase):
             sg = Score().song(16)
             ex = [(sg, cuelearn.truth([(0.0, "Intro", 9), (32.0, "Drop 1", 42)], sg["at"]))]
 
-            def fit(examples, start=None):  # (marked meanwhile, as you might on the page)
+            def fit(examples, start=None, tick=None):  # (marked meanwhile, as you might on the page)
                 cuelearn.mark(d, "b.mp3")
                 return {**{k: smartcues.STEP[k] for k in cuelearn.CHOICES}, "gap": 8}, {"hit": 9, "wrong": 0, "miss": 0, "extra": 0, "n": 9}
             with mock.patch.object(cuelearn, "fit", side_effect=fit):
@@ -284,6 +284,61 @@ class Learning(unittest.TestCase):
             self.assertEqual(cuelearn.marked(d), ["a.mp3", "b.mp3"])  # (marks stay)
             cuelearn.mark(d, "a.mp3", False)
             self.assertEqual(cuelearn.marked(d), ["b.mp3"])
+
+    def test_learn_says_how_far_it_has_got(self):
+        """Reading the songs (one of N each), then trying settings (to the end even when it settles early): the page
+        shows it while it learns (app.learn_state "progress"), and nothing once it's done (Michael, Dec 14)."""
+        from unittest import mock
+        import app
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as src:
+            for r in ("a.mp3", "b.mp3", "c.mp3"):
+                open(os.path.join(src, r), "w").close()
+                cuelearn.mark(d, r)
+            seen = []
+            sg = Score().song(16)
+            ex = [(sg, cuelearn.truth([(0.0, "Intro", 9), (32.0, "Drop 1", 42)], sg["at"]))]
+
+            def examples(src_, rels, pssi, mine, tick=None):
+                for n in range(len(rels)):
+                    tick(n, len(rels))
+                    seen.append(cuelearn.how_far(d))
+                return ex, ["Intro", "Drop 1"]
+            with mock.patch.object(cuelearn, "examples", side_effect=examples), \
+                    mock.patch.object(cuelearn, "pssi_of", return_value={}):
+                cuelearn.run(d, src)
+            reading = [p for p in seen if p and p["step"] == "Reading your songs"]
+            self.assertEqual([(p["done"], p["total"]) for p in reading], [(0, 3), (1, 3), (2, 3)])
+            got = cuelearn.how_far(d)
+            self.assertEqual(got["step"], "Trying settings")
+            self.assertEqual(got["done"], got["total"])  # (it settled: the bar ends full)
+            self.assertGreater(got["total"], 0)
+            with mock.patch.object(app, "DIR", d):
+                self.assertIsNone(app.learn_state()["progress"])  # (done: no bar)
+                app._learning.acquire()
+                try:
+                    self.assertEqual(app.learn_state()["progress"], got)
+                finally:
+                    app._learning.release()
+
+    def test_fit_ticks_up_to_the_most_it_could_try(self):
+        sg = Score().song(16)
+        ex = [(sg, cuelearn.truth([(0.0, "Intro", 9), (32.0, "Drop 1", 42)], sg["at"]))]
+        ticks = []
+        cuelearn.fit(ex, None, lambda done, most: ticks.append((done, most)))
+        most = ticks[0][1]
+        self.assertEqual(most, cuelearn.ROUNDS * sum(len(v) - 1 for v in cuelearn.CHOICES.values()))
+        self.assertEqual([t[0] for t in ticks], sorted(t[0] for t in ticks))  # (never goes back)
+        self.assertEqual(ticks[-1], (most, most))
+        self.assertTrue(all(m == most for _, m in ticks))
+
+    def test_a_progress_file_that_cant_be_read_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(cuelearn.how_far(d))
+            with open(os.path.join(d, cuelearn.PROGRESS), "w") as f:
+                f.write("{not json")
+            self.assertIsNone(cuelearn.how_far(d))
+            cuelearn.progress(d, "Reading your songs", 2, 5)
+            self.assertEqual(cuelearn.how_far(d), {"step": "Reading your songs", "done": 2, "total": 5})
 
     def test_yours_leaves_out_the_smart_cues_the_crate_put(self):
         import json

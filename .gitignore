@@ -172,3 +172,7 @@ smart-cues.json.tmp
 marked-ok.json
 marked-ok.json.*.tmp
 marked-ok.lock
+smart-learn.json
+smart-learn.json.tmp
+smart-learn-progress.json
+smart-learn-progress.json.tmp

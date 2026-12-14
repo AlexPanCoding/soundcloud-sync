@@ -1485,10 +1485,11 @@ def log_line(text):
 
 
 def learn_state():
-    """Settings, Smart cues: the songs marked to learn from, whether it's learning now, and how the last Learn went."""
-    got = cuelearn.load(DIR)
-    return {"songs": cuelearn.marked(DIR), "busy": _learning.locked(), "line": (got.get("last") or {}).get("line", ""),
-            "learnt": bool(got.get("step") or got.get("style"))}
+    """Settings, Smart cues: the songs marked to learn from, whether it's learning now and how far it has got
+    (progress: {step, done, total}, cuelearn.how_far), and how the last Learn went."""
+    got, busy = cuelearn.load(DIR), _learning.locked()
+    return {"songs": cuelearn.marked(DIR), "busy": busy, "line": (got.get("last") or {}).get("line", ""),
+            "learnt": bool(got.get("step") or got.get("style")), "progress": cuelearn.how_far(DIR) if busy else None}
 
 
 def learn_go():
@@ -1496,6 +1497,8 @@ def learn_go():
     library, never writes it); new songs get what it learnt at the next update. False if it's learning already."""
     if not _learning.acquire(blocking=False):
         return False
+
+    cuelearn.progress(DIR, "Starting", 0, 0)  # (not the last Learn's numbers)
 
     def go():
         try:
