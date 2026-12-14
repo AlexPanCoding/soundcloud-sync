@@ -1104,17 +1104,33 @@ def lead_of(dir, rel, songs, memo={}):
     return lead
 
 
-def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=None):
+def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=None, later=None):
     """Serato keeps cues in the song file itself: on a USB Serato has used, the USB's copy of each song gets your hot
     cues A-H, in place and only in its tag's spare room (the file keeps its size and time, as smart_serato does).
     A pad set in Serato itself is left as it is, unless it's a smart cue of The Crate's or you set that pad in the
     Cue Editor (force: {rel: {key}}). What each copy was given is kept as "serato@<USB>" in the song's state, so a
     copy is read only when there's something new for it. Returns the number of copies changed. failed: gets the
-    songs whose copy couldn't be changed (their Cue Editor edit stays, to be tried again)."""
-    if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
+    songs whose copy couldn't be changed (their Cue Editor edit stays, to be tried again). later: {"serato@<USB>":
+    {rel: [keys]}}, the pads you set while a USB Serato has used was out; they go to its copies when it's back."""
+    failed = set() if failed is None else failed
+    here = ("serato@" + os.path.basename(usb.rstrip("/"))
+            if usb and os.path.isfile(os.path.join(usb, "_Serato_", "database V2")) else None)
+    extra = {}
+    if later is not None:
+        known = set(later) | {k for t in tracks.values() for k in t if k.startswith("serato@")}
+        for gone in known - {here}:
+            for rel, keys in force.items():
+                if keys:
+                    w = later.setdefault(gone, {})
+                    w[rel] = sorted(set(w.get(rel, ())) | set(keys))
+        extra = later.pop(here, {}) if here else {}
+        if extra:
+            force = {r: set(force.get(r, ())) | set(extra.get(r, ())) for r in set(force) | set(extra)}
+            rels = list(dict.fromkeys(list(rels) + list(extra)))
+    if not here:
         return 0
     import layout, place, serato
-    name = "serato@" + os.path.basename(usb.rstrip("/"))
+    name = here
     folder = place.folder(usb, dir)
     there = None
     n = 0
@@ -1167,16 +1183,17 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
                     n += 1
                 except serato.NoRoom:
                     problems.append(f"Serato's cues on {rel} couldn't be changed: no room in its tag")
-                    if failed is not None:
-                        failed.add(rel)
+                    failed.add(rel)
                     continue
                 finally:
                     os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
             t[name] = want
         except Exception as e:
             problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
-            if failed is not None:
-                failed.add(rel)
+            failed.add(rel)
+    back = {r: k for r, k in extra.items() if r in failed}
+    if back:
+        later[here] = back
     return n
 
 
@@ -1498,7 +1515,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         done |= {m[1] for m in marks if m[1].startswith("serato@")}
         sfail = set()
         pad_serato(dir, usb, rels, state["tracks"], lambda rel: state["tracks"].get(rel, {}).get("truth") or {},
-                   force, songs, problems, sfail)
+                   force, songs, problems, sfail, state.setdefault("seratoLater", {}))
+        if not state["seratoLater"]:
+            state.pop("seratoLater")
         smart_mark(data, marks, done | {"truth"}, places, writes)
         smart_held(data, places, writes, done, marks, rels, want, smart_undone(edits, writes, done))
         smart_end(dir, data, seen, both)

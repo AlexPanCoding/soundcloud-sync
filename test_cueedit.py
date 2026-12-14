@@ -293,6 +293,30 @@ class Through(unittest.TestCase):
             place.folder, layout.places, serato.cues, serato.add_cues = saved
         self.assertEqual(got, [{0: None}])
 
+    def test_a_pad_set_while_the_serato_usb_is_out_reaches_it_when_its_back(self):
+        """Cue sync on, the Serato USB out: the edit is done on this Mac, and the USB's copy still gets your pad when
+        it's back, over a cue set in Serato itself."""
+        import layout, place, serato
+        usb = os.path.join(self.dir, "usb")
+        os.makedirs(os.path.join(usb, "_Serato_"))
+        open(os.path.join(usb, "_Serato_", "database V2"), "w").close()
+        open(os.path.join(self.dir, "a.mp3"), "w").close()
+        tracks, later, got = {"a.mp3": {"truth": {"hot:A": A}, "serato@usb": {}}}, {}, []
+        saved = place.folder, layout.places, serato.cues, serato.add_cues
+        try:
+            place.folder = lambda u, d: self.dir
+            layout.places = lambda f, rels: {}
+            serato.cues = lambda path: {0: {"ms": 90000, "name": "Mine"}}
+            serato.add_cues = lambda path, fix, same_size=False, replace=False: got.append(fix)
+            truth = lambda rel: tracks[rel]["truth"]
+            cues.pad_serato(self.dir, "", ["a.mp3"], tracks, truth, {"a.mp3": {"hot:A"}}, {}, [], set(), later)
+            self.assertEqual(later, {"serato@usb": {"a.mp3": ["hot:A"]}})
+            cues.pad_serato(self.dir, usb, ["a.mp3"], tracks, truth, {}, {}, [], set(), later)
+        finally:
+            place.folder, layout.places, serato.cues, serato.add_cues = saved
+        self.assertEqual([f[0]["name"] for f in got], [A["name"]])
+        self.assertEqual(later, {})
+
     def test_an_edit_serato_couldnt_take_stays(self):
         cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
         t = cueedit.pending(self.dir)["a.mp3"]["t"]
