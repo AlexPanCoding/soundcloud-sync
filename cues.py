@@ -1038,16 +1038,17 @@ def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t):
     return whole
 
 
-def pad_alone(rel, edit, places, writes):
-    """Cues not kept in step (the option is off): your edit goes to each place that has the song, as it is there.
-    Returns True when every one could be written (False when none has the song now: it waits for one that does)."""
+def pad_alone(rel, edit, places, writes, t=None):
+    """Cues not kept in step (the option is off): your edit goes to each place that has the song, as it is there,
+    once (edit["got"]: the places that have it already). t: the song's state, whose places (a USB out now) it waits
+    for. Returns (True when every place has it now, the places here that could take all of it)."""
     import cueedit
-    whole, reached = True, False
+    got, ok = set(edit.get("got") or []), set()
     for p in places:
         have = p.cues(rel)
-        if have is None:
+        if have is None or p.name in got:
             continue
-        reached = True
+        whole = True
         for key, want in cueedit.changed(edit).items():
             v = project(p.kind, key, want, rel) if want else None
             if v == have.get(key) or (v is None and want is not None):
@@ -1056,7 +1057,11 @@ def pad_alone(rel, edit, places, writes):
                 whole = False
                 continue
             writes.setdefault(p.name, {}).setdefault(rel, {})[key] = v
-    return whole and reached
+        if whole:
+            ok.add(p.name)
+    away = {n for n in t or {} if n not in ("truth", "alone") and not n.startswith("serato@")
+            and n not in got and n not in ok}
+    return bool(got | ok) and not away and all(p.name in got | ok for p in places if p.cues(rel) is not None), ok
 
 
 def alone_seen(state, rels, places, writes, done):
@@ -1413,11 +1418,13 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         serato_of = serato_reader(dir, usb, rels)
         seen, both = {}, []
         if not keep:  # cues not kept in step: smart cues only, each place on its own
+            reached = {}
             for rel in rels:
                 song = songs.get(rel) or {}
                 smart_edit(rel, song, places, {}, {}, writes, False, edits)
                 if rel in pads:
-                    if pad_alone(rel, pads[rel], places, writes):
+                    whole, reached[rel] = pad_alone(rel, pads[rel], places, writes, state["tracks"].get(rel))
+                    if whole:
                         taken[rel] = pads[rel].get("t")
                     force[rel] = set(cueedit.changed(pads[rel]))
                 if rel in want and rel not in pads:  # (a song you're cueing in the Cue Editor is yours)
@@ -1434,6 +1441,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                        lambda rel: {k: v for k, v in pads[rel]["cues"].items() if v}, force, songs, problems, sfail)
             if pads:
                 pad_take(dir, taken, writes, done, sfail)
+                cueedit.got(dir, {rel: (pads[rel].get("t"), {n for n in ok if n in done or rel not in (writes.get(n) or {})})
+                                  for rel, ok in reached.items() if rel not in taken})
             if alone_seen(state, rels, places, writes, done):  # what the Cue Editor shows while cues aren't in step
                 save(os.path.join(dir, "cues-state.json"), state)
             smart_mark(data, marks, done, places, writes)

@@ -200,6 +200,23 @@ def take(dir, done):
         return {r: e for r, e in data.items() if r in done and e.get("t") == done[r]}
 
 
+def got(dir, reached):
+    """Cues not kept in step: the places each waiting edit reached this run ({rel: (its "t", {place})}), so it goes to
+    the others (a USB plugged in later) and not twice to these."""
+    if not any(names for _, names in reached.values()):
+        return
+    with _lock(dir):
+        data = _read(dir)
+        hit = False
+        for rel, (t, names) in reached.items():
+            e = data.get(rel)
+            if e and e.get("t") == t and names - set(e.get("got") or []):
+                e["got"] = sorted(set(e.get("got") or []) | names)
+                hit = True
+        if hit:
+            _write(dir, data)
+
+
 def view(dir, rel, truth):
     """One song's cues as the page shows them: the shared ones with your waiting edit in."""
     e = _read(dir).get(rel)

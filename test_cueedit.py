@@ -232,6 +232,21 @@ class Through(unittest.TestCase):
             self.assertEqual(ps[0].cues("a.mp3"), {"hot:A": A}, keep)
 
 
+    def test_cue_sync_off_edit_waits_for_the_usb_and_goes_once(self):
+        """Saved with the USB out: this Mac gets it now, the USB when it's plugged in, and neither gets it twice."""
+        ps = self.places({"hot:A": A})
+        self.run_sync(ps, keep=True)  # (The Crate has seen the song on the USB before)
+        cueedit.queue(self.dir, "a.mp3", {"hot:B": None}, {"hot:B": B})
+        self.run_sync(ps[:1], keep=False)  # the USB out
+        self.assertEqual(ps[0].cues("a.mp3")["hot:B"]["name"], "Drop")
+        self.assertEqual(cueedit.pending(self.dir)["a.mp3"]["got"], ["mac"])
+        ps[0].cues("a.mp3")["hot:B"] = dict(B, name="Mine")  # changed in rekordbox since: stays
+        self.run_sync(ps, keep=False)  # plugged in
+        for p in ps[1:]:
+            self.assertEqual(p.cues("a.mp3")["hot:B"]["name"], "Drop", p.name)
+        self.assertEqual(ps[0].cues("a.mp3")["hot:B"]["name"], "Mine")
+        self.assertEqual(cueedit.pending(self.dir), {})
+
     def test_cue_sync_off_with_no_library_keeps_the_edit(self):
         ps = [test_smartcues.Fake("mac", "mac", {}, True)]  # the song isn't in any library here now
         cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
