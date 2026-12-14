@@ -433,6 +433,12 @@ class Aim(unittest.TestCase):
         self.assertEqual(cueedit.code(got["Drop (25.1)"]["color"]), cueedit.code("#6473ff"))
         self.assertEqual(cueedit.code(got["Intro (1.1)"]["color"]), cueedit.code("#ff127b"))
 
+    def test_build_up_is_rekordbox_colour_32(self):
+        """Build-up's colour is exactly rekordbox's hot cue colour 32, in the app and on the page."""
+        self.assertEqual(smartedit.COLORS["Build-up"].lower(), cues.HOT[32])
+        page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8").read()
+        self.assertIn("'Build-up': '" + cues.HOT[32] + "'", page)
+
     def test_a_smart_memory_cue_follows_customize_in_its_own_palette(self):
         """A smart cue on a memory cue keeps rekordbox's 8 memory colours: Drop blue there, then made cyan in
         Customize, still changes (it's The Crate's colour, not yours) (Codex)."""

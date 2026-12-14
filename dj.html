@@ -740,7 +740,7 @@ function listen(song) {
 }
 // The five parts smart cues mark, by the names and colours you gave them (Options, Customize: smartedit.look)
 const PHRASES = ['Intro', 'Build-up', 'Drop', 'Breakdown', 'Outro'];
-const PHRASE_COLOR = { Intro: '#00e0ff', 'Build-up': '#ffa000', Drop: '#e62828', Breakdown: '#305aff', Outro: '#b432ff' };
+const PHRASE_COLOR = { Intro: '#00e0ff', 'Build-up': '#c3af04', Drop: '#e62828', Breakdown: '#305aff', Outro: '#b432ff' };
 const MENU16 = ['#de44cf', '#b432ff', '#aa72ff', '#6473ff', '#305aff', '#50b4ff', '#00e0ff', '#1fa392', '#10b176', '#28e214',
   '#a5e116', '#b4be04', '#c3af04', '#e0641b', '#e62828', '#ff127b'];
 const phrase = k => { const l = ((S.options || {}).smartLook || {})[k] || {}; return { name: l.name || k, color: l.color || PHRASE_COLOR[k] }; };

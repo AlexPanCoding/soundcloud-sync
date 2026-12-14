@@ -28,7 +28,7 @@ def mode(v):
 
 
 # each kind of point's colour (smartcues.py, the page): here, so the web app needn't load the analysis (NumPy)
-COLORS = {"Intro": "#00e0ff", "Build-up": "#ffa000", "Drop": "#e62828", "Breakdown": "#305aff", "Outro": "#b432ff"}
+COLORS = {"Intro": "#00e0ff", "Build-up": "#c3af04", "Drop": "#e62828", "Breakdown": "#305aff", "Outro": "#b432ff"}
 
 
 # the colours a phrase can be given (Customize, in Settings): rekordbox's 16 hot cue colours (cueeditor.js MENU)
