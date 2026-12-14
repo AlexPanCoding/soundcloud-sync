@@ -203,6 +203,21 @@ class Through(unittest.TestCase):
             self.assertEqual(p.cues("a.mp3"), {"hot:A": A}, p.name)
         self.assertEqual(cueedit.pending(self.dir), {})
 
+    def test_a_cue_added_while_rekordbox_is_open_and_the_usb_out_waits(self):
+        """rekordbox open, no USB: a new cue stays waiting (so the sync runs again) and reaches the Mac once it's closed
+        (Codex)."""
+        mac = self.places({"hot:A": A})[0]
+        self.run_sync([mac])
+        mac.writable = False
+        self.edit([A, B] + [None] * 6)
+        self.run_sync([mac])
+        self.assertNotIn("hot:B", mac.cues("a.mp3"))
+        self.assertIn("a.mp3", cueedit.pending(self.dir))
+        mac.writable = True
+        self.run_sync([mac])
+        self.assertEqual(mac.cues("a.mp3"), {"hot:A": A, "hot:B": B})
+        self.assertEqual(cueedit.pending(self.dir), {})
+
     def test_undo_of_an_edit_that_reached_some_libraries_puts_the_cue_back_there(self):
         """A cue deleted while rekordbox on this Mac is open reaches the USB; Undo before rekordbox closes puts it back
         on the USB too (Codex)."""
