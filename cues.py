@@ -1059,10 +1059,10 @@ def pad_alone(rel, edit, places, writes):
 
 
 def pad_take(dir, taken, writes, done):
-    """The page's edits that reached every place are let go (one whose write didn't go through stays)."""
+    """The page's edits that reached every place are let go (one whose write didn't go through stays). Returns them."""
     import cueedit
     failed = {rel for name, w in writes.items() if name not in done for rel in w}
-    cueedit.take(dir, {r: t for r, t in taken.items() if r not in failed})
+    return cueedit.take(dir, {r: t for r, t in taken.items() if r not in failed})
 
 
 def lead_of(dir, rel, songs, memo={}):
@@ -1404,7 +1404,16 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             pad_serato(dir, usb, list(force), {r: {} for r in force},
                        lambda rel: {k: v for k, v in pads[rel]["cues"].items() if v}, force, songs, problems)
             if pads:
-                pad_take(dir, taken, writes, done)
+                gone = pad_take(dir, taken, writes, done)
+                for rel, e in gone.items():  # the Cue Editor reads cues-state.json: what it saved shows next time
+                    truth = state["tracks"].setdefault(rel, {"truth": {}})["truth"]
+                    for k, v in cueedit.changed(e).items():
+                        if v:
+                            truth[k] = v
+                        else:
+                            truth.pop(k, None)
+                if gone:
+                    save(os.path.join(dir, "cues-state.json"), state)
             smart_mark(data, marks, done, places, writes)
             smart_held(data, places, writes, done, marks, rels, want, smart_undone(edits, writes, done))
             smart_end(dir, data, seen, both)

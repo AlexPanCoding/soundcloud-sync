@@ -21,7 +21,7 @@
 
   let quant = true, tab = 'lib', active = 0, raf = 0;
   const decks = [0, 1].map(n => ({ n, song: null, audio: null, wave: null, grid: null, shift: 0, pads: Array(8).fill(null),
-    mem: [], base: Array(8).fill(null), baseMem: [], sel: -1, undo: [], notes: [], jump: 4, zoom: 1, dirty: true,
+    mem: [], base: Array(8).fill(null), baseMem: [], saved: Array(8).fill(null), savedMem: [], sel: -1, undo: [], notes: [], jump: 4, zoom: 1, dirty: true,
     naming: -1, saving: 0 }));
 
   // ---- time and the beat grid ------------------------------------------------------------------------------------
@@ -148,7 +148,7 @@
   }
   async function load(D, s) {
     if (D.audio) { D.audio.pause(); D.audio.removeAttribute('src'); D.audio.load(); }
-    Object.assign(D, { song: s, wave: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [],
+    Object.assign(D, { song: s, wave: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [], saved: Array(8).fill(null), savedMem: [],
       sel: -1, undo: [], notes: [], naming: -1, dirty: true });
     const a = D.audio = new Audio('/play?f=' + encodeURIComponent(s.file)); a.preload = 'auto';
     a.onplay = a.onpause = a.onended = () => { drawTrans(D); loop(); };
@@ -165,6 +165,7 @@
       const r = await fetch('/api/dj/padcues?f=' + encodeURIComponent(s.file)); if (!r.ok || D.song !== s) return;
       const c = await r.json();
       D.pads = c.pads; D.base = c.pads.map(x => x && { ...x }); D.mem = c.mem; D.baseMem = c.mem.map(x => ({ ...x }));
+      D.saved = D.base.map(x => x && { ...x }); D.savedMem = D.baseMem.map(x => ({ ...x }));
       D.grid = c.grid; D.shift = c.shift; D.notes = c.notes || [];
       D.dirty = true; drawHead(D); drawPads(D); drawTools(D);
     } catch (e) { say(D, 'The app didn\'t answer. Try again in a moment.', true); }
@@ -245,21 +246,20 @@
   }
   const fresh = s => ({ s, name: '', code: NEW_CODE, color: HEX[NEW_CODE] });
   // Add before / after the picked pad: the new cue takes that letter (or the next) and the others move down one, to
-  // the first empty pad; with all eight full, the last goes to the memory cues (rekordbox keeps it there).
+  // the first empty pad. With all eight full nothing is pushed off H: delete or move one first.
+  const FULL = 'All 8 pads are full: delete or move one first.';
+  const room = (D, at) => at <= 7 && D.pads.indexOf(null, at) >= 0;
   function add(D, before) {
     if (D.sel < 0 || !D.song) return;
     const at = before ? D.sel : D.sel + 1;
-    if (at > 7) return say(D, 'H is the last pad.', true);
+    if (!room(D, at)) return say(D, FULL, true);
     const s = quant ? snap(now(D), D.grid) : Math.round(now(D) * 1000) / 1000;
     change(D, () => {
-      const p = D.pads.slice(); let gap = p.indexOf(null, at); let pushed = null;
-      if (gap < 0) { pushed = p[7]; gap = 7; }
+      const p = D.pads.slice(); const gap = p.indexOf(null, at);
       for (let j = gap; j > at; j--) p[j] = p[j - 1];
       p[at] = fresh(s); D.pads = p;
-      if (pushed) D.mem = [...D.mem, pushed];
       D.sel = at; D.naming = at;
     });
-    if (D.mem.length > D.baseMem.length) say(D, 'H didn\'t fit: it\'s a memory cue now, same time and name.');
   }
   // Delete: the cues after it move up a letter, so there's never a gap
   function del(D) {
@@ -291,11 +291,12 @@
       if (c && c.code === code) b.className = 'on';
       b.onclick = () => { grid.hidden = true; recolor(D, code); }; grid.append(b); });
     sw.onclick = () => { grid.hidden = !grid.hidden; };
-    const btn = (text, go, off, label) => { const b = mk('button', { className: 'ceBtn ghost', textContent: text, disabled: !!off }); if (label) b.setAttribute('aria-label', label); b.onclick = go; return b; };
+    const btn = (text, go, off, label, tip) => { const b = mk('button', { className: 'ceBtn ghost', textContent: text, disabled: !!off }); if (label) b.setAttribute('aria-label', label); if (tip) b.title = tip; b.onclick = go; return b; };
     const any = D.sel >= 0 && !!D.song;
+    const roomB = any && room(D, D.sel), roomA = any && room(D, D.sel + 1);
     t.append(mk('span', { className: 'ceSwBox' }, sw, grid),
-      btn('Add before', () => add(D, true), !any),
-      btn('Add after', () => add(D, false), !any || D.sel >= 7),
+      btn('Add before', () => add(D, true), !roomB, null, any && !roomB ? FULL : ''),
+      btn('Add after', () => add(D, false), !roomA, null, any && !roomA ? FULL : ''),
       btn('Rename', () => { D.naming = D.sel; drawPads(D); }, !c),
       moveSel(D, c),
       btn('Delete', () => del(D), !c),
@@ -324,7 +325,10 @@
   }
   async function save(D) {
     const s = D.song; if (!s) return;
-    const body = { file: s.file, base: D.base, baseMem: D.baseMem, pads: D.pads, mem: D.mem, quantize: quant };
+    // base: what the last save left (the queue keeps the first base while an edit waits; once the decks took it,
+    // an undo back to the song as it loaded is still a change)
+    const sent = snapshot(D);
+    const body = { file: s.file, base: D.saved, baseMem: D.savedMem, pads: sent.pads, mem: sent.mem, quantize: quant };
     D.saving++; say(D, 'Saving…');
     try {
       const r = await fetch('/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -332,6 +336,7 @@
       if (!r.ok) throw new Error(j.error || 'Not saved.');
       if (typeof S !== 'undefined') { S = j; if (typeof draw === 'function') draw(); }
       D.saving--;
+      if (D.song === s) { D.saved = sent.pads; D.savedMem = sent.mem; }
       if (D.song === s && !D.saving) say(D, 'Saved. Your decks get it at the next update.');
     } catch (e) { D.saving--; say(D, e.message || 'Not saved: the app didn\'t answer.', true); }
   }

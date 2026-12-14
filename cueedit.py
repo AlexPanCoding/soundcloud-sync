@@ -4,8 +4,8 @@ USB, Serato's tags on the USB's copy). Standard library only (app.py and cues.py
 
 Pads are a list of 8 (A-H), each a cue {"ms", "name"?, "color"?} on rekordbox's clock, or None. Inserting puts the
 new cue on a pad and moves the cues from there down one letter, as far as the first empty pad, each keeping its exact
-time, name and colour; with no empty pad left, the one pushed off H becomes a memory cue at the same time (as smart
-cues do). Taking one out closes the gap: the cues after it move up a letter, as far as the next empty pad. A cue can
+time, name and colour; with all 8 full there is nowhere to go, so nothing is added (Michael, Dec 14: delete or move
+one first). Taking one out closes the gap: the cues after it move up a letter, as far as the next empty pad. A cue can
 also move to another letter, the ones between moving over one (Michael, Dec 14: "move it to A, and then everything
 else gets bumped ... If I delete one, everything gets auto ... set to the correct letter").
 
@@ -49,27 +49,29 @@ def pads_of(truth):
 
 
 def keys_of(pads, extra=None):
-    """8 pads (and memory cues pushed off H) as {key: cue}, every pad's key there (None: empty)."""
+    """8 pads (and any memory cues) as {key: cue}, every pad's key there (None: empty)."""
     out = {f"hot:{x}": cues.clean(c) for x, c in zip(LETTERS, pads)}
     for c in extra or []:
         out[f"mem:{int(c['ms'])}"] = cues.clean(c)
     return out
 
 
+class Full(ValueError):
+    """All 8 pads are full: delete or move one first."""
+
+
 def insert(pads, i, cue, before=True):
     """The new cue on pad i (before) or the pad after it (after); the cues from there move down one letter, as far
-    as the first empty pad. Returns (pads, pushed): pushed is the cue that no pad was left for (it goes to rekordbox's
-    memory cues), else None."""
+    as the first empty pad. Raises Full when no empty pad is left from there on (nothing is ever pushed off H)."""
     pads = list(pads) + [None] * (8 - len(pads))
     at = i if before else i + 1
-    if not 0 <= at < 8:
-        return pads, cue
-    gap = next((j for j in range(at, 8) if pads[j] is None), None)
-    pushed = pads[7] if gap is None else None
-    for j in range(7 if gap is None else gap, at, -1):
+    gap = next((j for j in range(at, 8) if pads[j] is None), None) if 0 <= at < 8 else None
+    if gap is None:
+        raise Full("All 8 pads are full: delete or move one first.")
+    for j in range(gap, at, -1):
         pads[j] = pads[j - 1]
     pads[at] = cue
-    return pads, pushed
+    return pads
 
 
 def delete(pads, i, close=True):
@@ -187,7 +189,7 @@ def pending(dir):
 
 def take(dir, done):
     """cues.py: the edits it carried everywhere ({rel: the "t" it read}) let go; a newer one of the song stays.
-    So do edits older than KEEP_DAYS, whatever is left of them."""
+    So do edits older than KEEP_DAYS, whatever is left of them. Returns the carried ones."""
     with _lock(dir):
         data = _read(dir)
         now = time.time()
@@ -195,6 +197,7 @@ def take(dir, done):
                 if not (r in done and e.get("t") == done[r]) and now - e.get("t", now) < KEEP_DAYS * 86400}
         if left != data:
             _write(dir, left)
+        return {r: e for r, e in data.items() if r in done and e.get("t") == done[r]}
 
 
 def view(dir, rel, truth):

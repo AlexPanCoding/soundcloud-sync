@@ -16,28 +16,19 @@ NEW = {"ms": 12472, "name": "", "color": "#c3af04"}
 
 class Pads(unittest.TestCase):
     def test_insert_before_shifts_down_to_the_first_gap(self):
-        pads, pushed = cueedit.insert([A, B, C, None, E, None, None, None], 1, NEW, before=True)
+        pads = cueedit.insert([A, B, C, None, E, None, None, None], 1, NEW, before=True)
         self.assertEqual(pads, [A, NEW, B, C, E, None, None, None])  # D's empty pad took C; E stays on E
-        self.assertIsNone(pushed)
 
     def test_insert_after(self):
-        pads, pushed = cueedit.insert([A, B, C, None, None, None, None, None], 1, NEW, before=False)
+        pads = cueedit.insert([A, B, C, None, None, None, None, None], 1, NEW, before=False)
         self.assertEqual(pads, [A, B, NEW, C, None, None, None, None])
-        self.assertIsNone(pushed)
 
-    def test_insert_with_every_pad_full_pushes_h_to_memory(self):
-        """My BubbleGum Flip: pad B, Add before. Every cue keeps its exact time, name and colour, one letter on."""
-        pads, pushed = cueedit.insert([A, B, C, D, E, F, G, H], 1, NEW, before=True)
-        self.assertEqual(pads, [A, NEW, B, C, D, E, F, G])
-        self.assertEqual(pushed, H)
-        keys = cueedit.keys_of(pads, [pushed])
-        self.assertEqual(keys["hot:C"], B)
-        self.assertEqual(keys["mem:8000"], H)
-
-    def test_insert_after_h(self):
-        pads, pushed = cueedit.insert([A] * 8, 7, NEW, before=False)
-        self.assertEqual(pads, [A] * 8)
-        self.assertEqual(pushed, NEW)
+    def test_insert_with_every_pad_full_is_refused(self):
+        """All 8 full: nothing is pushed off H; delete or move one first (Michael, Dec 14)."""
+        for i, before in ((1, True), (0, False), (7, False)):
+            with self.assertRaises(cueedit.Full):
+                cueedit.insert([A, B, C, D, E, F, G, H], i, NEW, before=before)
+        self.assertEqual(cueedit.insert([A, B, C, D, E, F, G, None], 1, NEW), [A, NEW, B, C, D, E, F, G])
 
     def test_delete_keeps_or_closes_the_gap(self):
         full = [A, B, C, D, None, F, None, None]
@@ -49,6 +40,7 @@ class Pads(unittest.TestCase):
     def test_move_to_another_letter(self):
         """A cue moved to A: the ones before it move down one letter; moved later, the ones between move up."""
         full = [A, B, C, D, E, F, G, H]
+        self.assertEqual(cueedit.move(full, 7, 0), [H, A, B, C, D, E, F, G])  # H to A: the old A-G become B-H
         self.assertEqual(cueedit.move(full, 3, 0), [D, A, B, C, E, F, G, H])
         self.assertEqual(cueedit.move(full, 1, 4), [A, C, D, E, B, F, G, H])
         self.assertEqual(cueedit.move([A, B] + [None] * 6, 0, 1), [B, A] + [None] * 6)
@@ -168,11 +160,10 @@ class Through(unittest.TestCase):
         cueedit.queue(self.dir, "a.mp3", base, cueedit.keys_of(pads, extra))
 
     def test_add_before_reaches_every_library_and_undoes(self):
-        have = {f"hot:{x}": c for x, c in zip("ABCDEFGH", [A, B, C, D, E, F, G, H])}
+        have = {f"hot:{x}": c for x, c in zip("ABCDEFG", [A, B, C, D, E, F, G])}
         ps = self.places(have)
         self.run_sync(ps)
-        pads, pushed = cueedit.insert([A, B, C, D, E, F, G, H], 1, {**NEW, "name": "Build up 1"})
-        self.edit(pads, [pushed])
+        self.edit(cueedit.insert([A, B, C, D, E, F, G, None], 1, {**NEW, "name": "Build up 1"}))
         self.run_sync(ps)
         for p in ps:
             got = p.cues("a.mp3")
@@ -181,7 +172,6 @@ class Through(unittest.TestCase):
             self.assertEqual([got[f"hot:{x}"]["name"] for x in "CDEFGH"],
                              ["Drop", "Breakdown", "Build-up", "Drop 2", "Build-up 2", "Drop 3"], p.name)
             self.assertEqual(got["hot:C"]["ms"], B["ms"])
-            self.assertEqual(got["mem:8000"]["ms"], 8000)  # Outro: a memory cue, same time
         self.assertEqual(cueedit.pending(self.dir), {})
         cues.gather = lambda src, usb, rels, mac_db, op, problems: (ps, [], [])
         cues.undo(self.dir, self.src, "", is_open=lambda: False)
@@ -220,6 +210,8 @@ class Through(unittest.TestCase):
         for p in ps:
             self.assertEqual(p.cues("a.mp3")["hot:B"]["name"], "Drop", p.name)
         self.assertEqual(cueedit.pending(self.dir), {})
+        state = cues.load(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})
+        self.assertEqual(state["tracks"]["a.mp3"]["truth"]["hot:B"]["name"], "Drop")  # the editor shows it next time
 
 
 if __name__ == "__main__":
