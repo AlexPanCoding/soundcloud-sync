@@ -1043,6 +1043,9 @@ def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t):
             else:
                 held.add((rel, key))
                 whole = False
+        if want is not None and any(not p.writable and p.cues(rel).get(key) != project(p.kind, key, want, rel)
+                                    for p in there):
+            whole = False  # a place that can't be written now (rekordbox open) gets it next run: the edit stays
         if want is None and any(key in (t.get(name) or {}) for name in t
                                 if name not in ("truth", "alone") and not name.startswith("serato@")
                                 and name not in {p.name for p in there}):
