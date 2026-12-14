@@ -150,8 +150,12 @@ class Rules(unittest.TestCase):
             self.assertFalse(rekordbox_usb.ours(usb, "/P/ANLZ0000.DAT", mine, "/x/a.wav", g2))  # (so it's filled)
             with open(usb + "/P/ANLZ0000.DAT", "wb") as f:
                 f.write(rekordbox_usb.regrid(rekordbox_usb.repath(dat, "/x/a.wav"), g2))
-            self.assertTrue(rekordbox_usb.ours(usb, "/P/ANLZ0000.DAT", mine, "/x/a.wav"))
-            self.assertTrue(rekordbox_usb.ours(usb, "/P/ANLZ0000.DAT", mine, "/x/a.wav", g2))
+            # (a grid The Crate has no note of writing is left alone: rekordbox may have moved it on the USB)
+            self.assertFalse(rekordbox_usb.ours(usb, "/P/ANLZ0000.DAT", mine, "/x/a.wav"))
+            made = set()
+            rekordbox_usb.analysis(usb, mine, "/x/a.wav", g2, "/P/ANLZ0000.DAT", made)
+            self.assertTrue(rekordbox_usb.ours(usb, "/P/ANLZ0000.DAT", mine, "/x/a.wav", made=made))
+            self.assertTrue(rekordbox_usb.ours(usb, "/P/ANLZ0000.DAT", mine, "/x/a.wav", g2, made))
             self.assertEqual(tempo.grid(usb + "/P/ANLZ0000.DAT"), 17400)
         self.assertEqual(len(moved) - len(dat), 8 * (len(beats.times(g2)) - len(beats.times(g))))
 

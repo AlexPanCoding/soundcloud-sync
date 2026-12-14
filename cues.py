@@ -616,9 +616,9 @@ def anlz_read(usb, have):
     return out
 
 
-def anlz_backup(usb, files, backups):
-    """The analysis files about to change, copied to dj-backups/cues-anlz-<USB>-<time>/ (the last 20 kept)."""
-    label = "cues-anlz-" + "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in os.path.basename(usb))
+def anlz_backup(usb, files, backups, kind="cues"):
+    """The analysis files about to change, copied to dj-backups/<kind>-anlz-<USB>-<time>/ (the last 20 kept)."""
+    label = kind + "-anlz-" + "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in os.path.basename(usb))
     out = os.path.join(backups, f"{label}-{time.strftime('%Y%m%d-%H%M%S')}")
     n = 1
     while os.path.exists(out):
