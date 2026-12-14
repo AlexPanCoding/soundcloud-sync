@@ -1085,12 +1085,12 @@ def alone_seen(state, rels, places, writes, done):
     return changed
 
 
-def pad_take(dir, taken, writes, done, failed=()):
+def pad_take(dir, taken, writes, done, failed=(), tried=None):
     """The page's edits that reached every place are let go (one whose write didn't go through stays, and so does
-    one Serato's copy couldn't take: failed). Returns them."""
+    one Serato's copy couldn't take: failed). tried: every edit this run worked on ({rel: its "t"}). Returns them."""
     import cueedit
     failed = set(failed) | {rel for name, w in writes.items() if name not in done for rel in w}
-    return cueedit.take(dir, {r: t for r, t in taken.items() if r not in failed})
+    return cueedit.take(dir, {r: t for r, t in taken.items() if r not in failed}, tried)
 
 
 def lead_of(dir, rel, songs, memo={}):
@@ -1440,7 +1440,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             pad_serato(dir, usb, list(force), {r: {} for r in force},
                        lambda rel: {k: v for k, v in pads[rel]["cues"].items() if v}, force, songs, problems, sfail)
             if pads:
-                pad_take(dir, taken, writes, done, sfail)
+                pad_take(dir, taken, writes, done, sfail, {r: pads[r].get("t") for r in force})
                 cueedit.got(dir, {rel: (pads[rel].get("t"), {n for n in ok if n in done or rel not in (writes.get(n) or {})})
                                   for rel, ok in reached.items() if rel not in taken})
             if alone_seen(state, rels, places, writes, done):  # what the Cue Editor shows while cues aren't in step
@@ -1532,7 +1532,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             save(os.path.join(dir, "cues-history.json"), runs[-50:])
         save(os.path.join(dir, "cues-state.json"), state)
         if pads:
-            pad_take(dir, taken, writes, done, sfail)
+            pad_take(dir, taken, writes, done, sfail, {r: pads[r].get("t") for r in force})
         unmapped = list(dict.fromkeys(unmapped))
         with open(os.path.join(dir, "cues-unmapped.txt"), "w") as f:  # for the page: what couldn't be carried
             f.write("".join(u + "\n" for u in unmapped))

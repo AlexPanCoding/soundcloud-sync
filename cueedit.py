@@ -175,11 +175,14 @@ def queue(dir, rel, base, want):
     """Your edit of one song's pads ({key: cue or None}, rekordbox's clock), kept until a cues.py run takes it."""
     with _lock(dir):
         data = _read(dir)
-        old = data.get(rel)
-        first = dict(old["base"]) if old else {}
+        old = data.get(rel) or {}
+        first = dict(old.get("base") or {})
         for k, v in base.items():
             first.setdefault(k, v)
-        data[rel] = {"base": first, "cues": want, "t": time.time()}
+        # a waiting edit a run already carried part of the way: its slots go again even when you put them back
+        # (Undo), so a library that took it gets yours back
+        touch = set(old.get("touch") or []) | (set(changed(old)) if old.get("tried") else set())
+        data[rel] = {"base": first, "cues": want, "t": time.time(), **({"touch": sorted(touch)} if touch else {})}
         _write(dir, data)
 
 
@@ -187,15 +190,20 @@ def pending(dir):
     return _read(dir)
 
 
-def take(dir, done):
+def take(dir, done, tried=None):
     """cues.py: the edits it carried everywhere ({rel: the "t" it read}) let go; a newer one of the song stays.
-    So do edits older than KEEP_DAYS, whatever is left of them. Returns the carried ones."""
+    So do edits older than KEEP_DAYS, whatever is left of them. tried ({rel: "t"}): the ones it worked on and
+    keeps, marked so a newer edit of the song (Undo) still reaches what this one reached. Returns the carried ones."""
     with _lock(dir):
         data = _read(dir)
-        now = time.time()
+        now, marked = time.time(), False
+        for r, t in (tried or {}).items():
+            e = data.get(r)
+            if e and e.get("t") == t and not (r in done and done[r] == t) and not e.get("tried"):
+                e["tried"] = marked = True
         left = {r: e for r, e in data.items()
                 if not (r in done and e.get("t") == done[r]) and now - e.get("t", now) < KEEP_DAYS * 86400}
-        if left != data:
+        if left != data or marked:
             _write(dir, left)
         return {r: e for r, e in data.items() if r in done and e.get("t") == done[r]}
 
@@ -233,6 +241,6 @@ def view(dir, rel, truth):
 
 def changed(edit):
     """The slots an edit changes: {key: cue, or None to take it out}."""
-    base, want = edit.get("base") or {}, edit.get("cues") or {}
-    return {k: cues.clean(want.get(k)) for k in set(base) | set(want)
-            if cues.clean(want.get(k)) != cues.clean(base.get(k))}
+    base, want, touch = edit.get("base") or {}, edit.get("cues") or {}, set(edit.get("touch") or [])
+    return {k: cues.clean(want.get(k)) for k in set(base) | set(want) | touch
+            if k in touch or cues.clean(want.get(k)) != cues.clean(base.get(k))}

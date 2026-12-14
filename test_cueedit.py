@@ -203,6 +203,28 @@ class Through(unittest.TestCase):
             self.assertEqual(p.cues("a.mp3"), {"hot:A": A}, p.name)
         self.assertEqual(cueedit.pending(self.dir), {})
 
+    def test_undo_of_an_edit_that_reached_some_libraries_puts_the_cue_back_there(self):
+        """A cue deleted while rekordbox on this Mac is open reaches the USB; Undo before rekordbox closes puts it back
+        on the USB too (Codex)."""
+        have = {"hot:A": A, "hot:B": B}
+        ps = self.places(have)
+        self.run_sync(ps)
+        ps[0].writable = False  # rekordbox open
+        self.edit(cueedit.delete([A, B] + [None] * 6, 1))
+        self.run_sync(ps)
+        self.assertNotIn("hot:B", ps[1].cues("a.mp3"))
+        self.edit([A, B] + [None] * 6)  # Undo
+        ps[0].writable = True
+        self.run_sync(ps)
+        for p in ps:
+            self.assertEqual(p.cues("a.mp3"), have, p.name)
+        self.assertEqual(cueedit.pending(self.dir), {})
+
+    def test_undo_before_any_run_changes_nothing(self):
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A}, {})
+        cueedit.queue(self.dir, "a.mp3", {}, {"hot:A": A})
+        self.assertEqual(cueedit.changed(cueedit.pending(self.dir)["a.mp3"]), {})
+
     def test_cue_sync_off_still_takes_the_edit(self):
         ps = self.places({"hot:A": A})
         cueedit.queue(self.dir, "a.mp3", {"hot:A": A, "hot:B": None}, {"hot:A": A, "hot:B": B})
