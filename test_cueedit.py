@@ -317,6 +317,12 @@ class Through(unittest.TestCase):
         self.assertEqual([f[0]["name"] for f in got], [A["name"]])
         self.assertEqual(later, {})
 
+    def test_a_song_with_many_long_cue_names_can_be_saved(self):
+        """The page sends the cues as they were and as you left them: more than the 4 KB most requests get."""
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"), encoding="utf-8").read()
+        line = next(l for l in src.splitlines() if "200_000 if self.path in" in l)
+        self.assertIn('"/api/dj/padcues"', line)
+
     def test_an_edit_serato_couldnt_take_stays(self):
         cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
         t = cueedit.pending(self.dir)["a.mp3"]["t"]

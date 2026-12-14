@@ -2296,9 +2296,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host") not in HOSTS or urllib.parse.urlparse(origin).netloc not in HOSTS:
             return self.send(403, {"error": "wrong origin"})
         try:
-            # a pasted song list is ~55 bytes a song; the playlists and folders ticked to copy from another USB
+            # a pasted song list is ~55 bytes a song; the playlists and folders ticked to copy from another USB; a
+            # song's cues as they were and as you left them (Cue Editor: memory cues can be many)
             cap = 600_000 if self.path in ("/api/spotify-songs", "/api/liked", "/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/review") else \
-                200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start") else 4096
+                200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start", "/api/dj/padcues") else 4096
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
         except ValueError:
             return self.send(400, {"error": "bad request"})
