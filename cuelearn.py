@@ -8,15 +8,13 @@ adding cues you didn't set, and keeps the result only when it beats the settings
 how you name cues: "Drop 1" for the first drop, the bar after the name ("Drop 1 (37.1)"), a "1.1 Bars" cue on the
 first downbeat.
 
-Settings learnt here are this Mac's own (smart-learn.json); Reset puts back the built-in ones."""
-import json, os, re, time
-
-import numpy as np
-
-import smartcues
+Settings learnt here are this Mac's own (smart-learn.json); Reset puts back the built-in ones. The marks, the
+settings and the last result need only the standard library (the page's server reads them); learning itself runs
+on The Crate's own python: `python3 cuelearn.py learn <The Crate's folder> <music folder>`."""
+import bisect, json, os, re, sys, time
 
 FILE = "smart-learn.json"
-PARTS = set(smartcues.NAMES)
+PARTS = {"Intro", "Build-up", "Drop", "Breakdown", "Outro"}  # (smartcues.NAMES)
 # rekordbox's colour codes Michael gives each part (a cue named only by its bar goes by its colour)
 BYCOLOR = {38: "Build-up", 32: "Build-up", 42: "Drop", 1: "Breakdown", 56: "Outro", 9: "Intro", 5: "Intro",
            22: "Start"}
@@ -48,10 +46,10 @@ def kinds(name, color=None):
 
 def barno(t, at):
     """Where a time (rekordbox's clock) is in the song's bars, counting from 1 (bar 9 halfway: 9.5)."""
-    at = np.asarray(at, float)
+    at = [float(x) for x in at]
     if len(at) < 2:
         return 1.0
-    i = max(0, min(int(np.searchsorted(at, t + 1e-3)) - 1, len(at) - 2))
+    i = max(0, min(bisect.bisect_right(at, t + 1e-3) - 1, len(at) - 2))
     return i + 1 + (t - at[i]) / (at[i + 1] - at[i])
 
 
@@ -84,6 +82,7 @@ def score(pred, tru, tol=0.5):
 
 def total(examples, step):
     """The counts over all examples [(analysed song, truth)] with these settings."""
+    import smartcues
     tot = {"hit": 0, "wrong": 0, "miss": 0, "extra": 0, "n": 0}
     for song, tru in examples:
         pred = [(barno(p["s"], song["at"]), p["label"].split(" ")[0]) for p in smartcues.place(song, step)]
@@ -100,6 +99,7 @@ def merit(t):
 def fit(examples, start=None):
     """Settings that get more of your cues right: each setting in turn, each of its values, kept when it's better
     (ties: the one nearer the built-in settings), until a round changes nothing. Returns (step, counts)."""
+    import smartcues
     step = {k: smartcues.STEP[k] for k in CHOICES}
     step.update({k: v for k, v in (start or {}).items() if k in CHOICES})
     near = lambda s: -sum(s[k] != smartcues.STEP[k] for k in CHOICES)
@@ -122,6 +122,7 @@ def fit(examples, start=None):
 def held_out(examples, start=None):
     """How well learning does on songs it didn't learn from: each song in turn left out, the settings learnt from
     the rest, scored on it. Returns (counts learnt, counts with the starting settings), both over the left-out songs."""
+    import smartcues
     got = {"hit": 0, "wrong": 0, "miss": 0, "extra": 0, "n": 0}
     was = dict(got)
     for i in range(len(examples)):
@@ -176,24 +177,27 @@ def tag(st):
 
 def learn(dir, examples, names):
     """Learns from the marked songs: examples [(analysed song, truth)], names: all their cue names. Saves the
-    settings (when they beat the ones in use) and the naming style; returns the line for the page."""
-    data = load(dir)
+    settings (when they beat the ones in use) and the naming style; returns the line for the page (kept as last)."""
+    import smartcues
     now = {**smartcues.STEP, **step(dir)}
     before = total(examples, now)
     new, after = fit(examples, step(dir))
     kept = merit(after) > merit(before)
+    n = before["n"]
+    if not n:
+        line = "No part cues (Intro, Build-up, Drop, Breakdown, Outro) on the marked songs yet"
+    elif not kept:
+        line = f"Already as good as it gets on these songs: {before['hit']} of {n} of your cues right"
+    else:
+        line = f"Learnt from {len(examples)} songs: {before['hit']} → {after['hit']} of your {n} cues right"
+    data = load(dir)  # (read again: songs marked or unmarked while it learnt stay so)
     if kept:
         data["step"] = {k: v for k, v in new.items() if v != smartcues.STEP[k]}
     data["style"] = {k: v for k, v in style(names).items() if v is not None}
     data["last"] = {"before": before, "after": after if kept else before, "songs": len(examples),
-                    "at": int(time.time())}
+                    "at": int(time.time()), "line": line}
     save(dir, data)
-    n = before["n"]
-    if not n:
-        return "No part cues (Intro, Build-up, Drop, Breakdown, Outro) on the marked songs yet"
-    if not kept:
-        return f"Already as good as it gets on these songs: {before['hit']} of {n} of your cues right"
-    return f"Learnt from {len(examples)} songs: {before['hit']} → {after['hit']} of your {n} cues right"
+    return line
 
 
 def marked(dir):
@@ -220,6 +224,7 @@ def examples(src, rels, pssi, mine):
     """The marked songs, analysed, with your cues: [(song, truth)], and all your cue names. pssi: {rel: (ext,
     dat)}, rekordbox's analysis files; mine(rel): your cues in the song, [{"ms" on rekordbox's clock, "name",
     "color"}] (The Crate's smart cues left out). A song that can't be read is left out."""
+    import smartcues
     out, names = [], []
     for rel in rels:
         have = [c for c in mine(rel) or [] if c and "ms" in c]
@@ -242,3 +247,74 @@ def reset(dir):
     data = load(dir)
     data.pop("step", None), data.pop("style", None), data.pop("last", None)
     save(dir, data)
+
+
+def pssi_of(src, rels):
+    """{rel: (ext, dat)}: rekordbox's analysis files for these songs on this Mac, read from its library (never
+    written); {} without rekordbox."""
+    import cues
+    try:
+        db = cues.mac_open(None)
+    except Exception:
+        return {}
+    try:
+        have = cues.mac_read(db, src, rels)
+        share = os.environ.get("REKORDBOX_SHARE") or os.path.join(os.path.dirname(cues.mac_file(db, None)), "share")
+        if not os.path.isdir(share):
+            share = os.path.expanduser("~/Library/Pioneer/rekordbox/share")
+        out = {}
+        for rel, h in have.items():
+            if h.get("anlz"):
+                dat = share + h["anlz"] if h["anlz"].startswith("/") else os.path.join(share, h["anlz"])
+                out[rel] = (dat[:-4] + ".EXT", dat)
+        return out
+    except Exception:
+        return {}
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+
+def yours(dir, rel):
+    """Your cues in a song as every deck shares them (cues-state.json, cues.py): hot and memory cues, less the
+    smart cues The Crate put there that are still as it put them."""
+    import smartedit
+    try:
+        with open(os.path.join(dir, "cues-state.json")) as f:
+            track = (json.load(f).get("tracks") or {}).get(rel) or {}
+    except (OSError, ValueError, AttributeError):
+        track = {}
+    song = smartedit.view(dir)["songs"].get(rel) or {}
+    ours = [(p["s"], smartedit.forms(song, p["s"], smartedit.shown(song, p)))
+            for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)]
+    out = []
+    for c in (track.get("truth") or {}).values():
+        if not isinstance(c, dict) or not isinstance(c.get("ms"), (int, float)):
+            continue
+        if any(abs(c["ms"] / 1000 - s) < 0.01 and c.get("name") in names for s, names in ours):
+            continue
+        out.append(c)
+    return out
+
+
+def run(dir, src):
+    """Learn: the marked songs, read and analysed, teach the setter (learn). Returns the line for the page."""
+    rels = [r for r in marked(dir) if os.path.isfile(os.path.join(src, r))]
+    if not rels:
+        line = "Mark songs you cued the way you want first (Cue Editor: Smart cues › Learn from this song)"
+    else:
+        got, names = examples(src, rels, pssi_of(src, rels), lambda rel: yours(dir, rel))
+        if not got:
+            line = "None of the marked songs has cues of yours to learn from yet"
+        else:
+            return learn(dir, got, names)
+    data = load(dir)
+    data["last"] = {**(data.get("last") or {}), "line": line, "at": int(time.time())}
+    save(dir, data)
+    return line
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["learn"]:
+    print(json.dumps({"line": run(sys.argv[2], sys.argv[3])}))

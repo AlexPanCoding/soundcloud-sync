@@ -272,7 +272,10 @@ def points(path, pssi=None, step=None):
     clock less ffmpeg's, "from": "rekordbox" (its phrases) or "sound"}. pssi: (ext, dat), rekordbox's analysis
     files for the song. With rekordbox's grid the parts start on its downbeats."""
     song = analyse(path, pssi)
-    return {"points": place(song, step), "bar": song["bar"], "lead": song["lead"],
+    pts = place(song, step)
+    if (step or {}).get("start") and len(song["at"]) and not any(abs(p["s"] - song["at"][0]) < song["bar"] / 2 for p in pts):
+        pts.insert(0, {"s": round(float(song["at"][0]), 3), "label": "Start"})  # "1.1 Bars" (smartedit.name)
+    return {"points": pts, "bar": song["bar"], "lead": song["lead"],
             "from": "rekordbox" if song["parts"] else "sound"}
 
 
@@ -300,8 +303,11 @@ def learnt(dir):
     nothing was learnt."""
     import cuelearn
     st = cuelearn.step(dir)
-    if (cuelearn.load(dir).get("style") or {}).get("number"):
+    style = cuelearn.load(dir).get("style") or {}
+    if style.get("number"):
         st["number"] = True
+    if style.get("start"):  # a "1.1 Bars" cue on the first downbeat, as you put one
+        st["start"] = True
     return st
 
 
@@ -404,6 +410,22 @@ def redo(dir, src, rel, pssi=None, data=None):
     data["songs"][rel] = song
     save(dir, data)
     return song
+
+
+def fresh(dir, src, rel):
+    """The song's parts as the setter works them out now, with the settings learnt and rekordbox's phrases (Replace
+    all cues, in the Cue Editor): the ones worked out already when they still are, else worked out now; nothing is
+    saved. {"points", "bar", "lead"}."""
+    have = load(dir)["songs"].get(rel) or {}
+    try:
+        step = learnt(dir)
+    except Exception:
+        step = {}
+    if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
+            have.get("st") == (json.dumps(step, sort_keys=True) if step else None):
+        return {k: have[k] for k in ("points", "bar", "lead") if k in have}
+    import cuelearn
+    return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step)
 
 
 def find(dir, src, rels, pssi, budget=240.0, data=None):

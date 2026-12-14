@@ -8,7 +8,7 @@ import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, thr
 import audio, freedl, links, playlists, safety, soulseek, tour
 import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cueedit, mp3tools, naming, owncloud, place, smartedit, tempo
+import backup, cuelearn, cueedit, mp3tools, naming, owncloud, place, smartedit, tempo
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1433,7 +1433,7 @@ def dj_state():
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()),
-            "options": dj.options(DIR), "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
+            "options": dj.options(DIR), "learn": learn_state(), "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
             "recognise": bool(recognise.key(DIR)), "club": club.check([s["rel"] for s in lib], at, plugged, usb, club.kept(DIR, usb), OUT),
             "lastRecognise": last("song recognition", "RECOGNISE PROBLEM"),
             "engine": plugged and os.path.isfile(os.path.join(at, "Engine Library", "Database2", "m.db")),
@@ -1472,19 +1472,63 @@ def song_cues(rel):
             "smart": pts, "bar": song.get("bar") or 0, "shift": shift}
 
 
+_learning = threading.Lock()  # one Learn at a time
+
+
+def log_line(text):
+    """A line in The Crate's log (dj.log), as the runs write them."""
+    try:
+        with open(os.path.join(DIR, "dj.log"), "a") as f:
+            f.write(time.strftime("%F %R") + "  " + text + "\n")
+    except OSError:
+        pass
+
+
+def learn_state():
+    """Settings, Smart cues: the songs marked to learn from, whether it's learning now, and how the last Learn went."""
+    got = cuelearn.load(DIR)
+    return {"songs": cuelearn.marked(DIR), "busy": _learning.locked(), "line": (got.get("last") or {}).get("line", ""),
+            "learnt": bool(got.get("step") or got.get("style"))}
+
+
+def learn_go():
+    """Learns from the marked songs, in the background on The Crate's own python (cuelearn.py: reads rekordbox's
+    library, never writes it); new songs get what it learnt at the next update. False if it's learning already."""
+    if not _learning.acquire(blocking=False):
+        return False
+
+    def go():
+        try:
+            r = subprocess.run([dj.PY, "cuelearn.py", "learn", DIR, OUT], capture_output=True, text=True,
+                               timeout=1800, cwd=os.path.dirname(os.path.abspath(__file__)))
+            line = json.loads(r.stdout.strip().splitlines()[-1])["line"]
+            log_line(f"smart cues learnt: {line}")
+        except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired) as e:
+            got = cuelearn.load(DIR)
+            got["last"] = {**(got.get("last") or {}), "line": "Couldn't learn this time. Try again.", "at": int(time.time())}
+            cuelearn.save(DIR, got)
+            log_line(f"SMART CUES LEARN PROBLEM: {type(e).__name__} {(getattr(e, 'stderr', '') or '')[-300:]}")
+        finally:
+            _learning.release()
+        dj_run(0)
+    threading.Thread(target=go, daemon=True).start()
+    return True
+
+
 def smart_for(rel):
     """The smart cues a song gets on pads A-H (Replace all cues, in the Cue Editor), named and coloured as they'd be
-    placed, in seconds on the player's clock: the parts already worked out, else worked out now (smartcues.points,
-    on The Crate's own python; nothing is saved). {"cues": [{s, name, color}]} or {"error": ...}."""
+    placed, in seconds on the player's clock: as the setter works them out now, with what it learnt from your cued
+    songs (smartcues.fresh, on The Crate's own python; nothing is saved). {"cues": [{s, name, color}]} or {"error": ...}."""
     song = dict(smartedit.view(DIR)["songs"].get(rel) or {})
-    if not song.get("points"):
-        code = ("import json, sys, smartcues; print(json.dumps(smartcues.points(sys.argv[1])))")
-        try:
-            r = subprocess.run([dj.PY, "-c", code, song_path(rel)], capture_output=True, text=True, timeout=300,
-                               cwd=os.path.dirname(os.path.abspath(__file__)))
-            song.update(json.loads(r.stdout.strip().splitlines()[-1]))
-        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-            return {"error": "The Crate couldn't work out this song's parts."}
+    if not song_path(rel):
+        return {"error": "The Crate couldn't find this song."}
+    code = "import json, sys, smartcues; print(json.dumps(smartcues.fresh(*sys.argv[1:4])))"  # (with what it learnt)
+    try:
+        r = subprocess.run([dj.PY, "-c", code, DIR, OUT, rel], capture_output=True, text=True, timeout=300,
+                           cwd=os.path.dirname(os.path.abspath(__file__)))
+        song.update(json.loads(r.stdout.strip().splitlines()[-1]))
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return {"error": "The Crate couldn't work out this song's parts."}
     if not song.get("points"):
         return {"error": "The Crate couldn't find this song's parts."}
     o = dj.options(DIR)
@@ -2068,6 +2112,25 @@ def dj_post(path, body):
             return str(e)
         dj_run(0)
         return None
+    if path == "/api/dj/learn":  # smart cues learn from songs you cued (cuelearn.py): mark, unmark, learn, reset
+        op = body.get("op")
+        if op in ("mark", "unmark"):
+            rel = body.get("f")
+            if not isinstance(rel, str) or not song_path(rel):
+                return "not found"
+            cuelearn.mark(DIR, rel, op == "mark")
+            return None
+        if op == "learn":
+            if not cuelearn.marked(DIR):
+                return "Mark songs you cued the way you want first."
+            return None if learn_go() else "It's learning already."
+        if op == "reset":
+            if _learning.locked():
+                return "It's learning now. Try again when it's done."
+            cuelearn.reset(DIR)
+            dj_run(0)
+            return None
+        return "bad request"
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
         if not err and set(body) - {"gates", "comment", "commentText", "commentAsked"}:  # those are the free run's

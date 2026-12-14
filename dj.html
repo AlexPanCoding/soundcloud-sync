@@ -263,6 +263,9 @@
   .hd small { color: var(--dim); font-size: 14.5px; flex: 1 1 240px; }
   button.q { background: transparent; border: 1px solid var(--dim); color: var(--dim); width: 24px; height: 24px; padding: 0; font-size: 13px; line-height: 1; flex: none; align-self: center; }
   button.mini { padding: 3px 12px; font-size: 13.5px; }
+  .learnList { list-style: none; margin: 0 0 4px; padding: 0; }
+  .learnList li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13.5px; color: var(--dim); padding: 2px 0; }
+  .learnList button.x { background: none; border: 0; color: var(--dim); font-size: 16px; padding: 0 6px; cursor: pointer; }
   .club h2 button.q, .other .hd button.q { margin-left: auto; }
   .other .hd { margin: 0; padding: 4px 0 8px; }
   button.q[aria-expanded="true"] { background: var(--lib); border-color: var(--lib); color: var(--hot); }
@@ -1527,6 +1530,21 @@ function drawOpts() {
   line('Smart cues', 'Only songs with no cues of their own. Fix any in the Cue Editor.', smartSeg(o.smartCues || 'new'));
   sw('Bar number in cue names', phrase('Drop').name + ' (17.1): the bar each smart cue starts on. Cues you named stay as they are.', o.smartBars !== false,
     () => setOpt({ smartBars: o.smartBars === false }, o.smartBars === false ? 'Smart cues get their bar number at the next update.' : 'Smart cues lose their bar number at the next update.'));
+  // smart cues learnt from songs you cued your way (cuelearn.py): marked in the Cue Editor, Learn here
+  const l = S.learn || { songs: [] }, asSong = f => { const x = (S.songs || []).find(s => s.file === f); return x ? asName(x) : f.split('/').pop(); };
+  const learnB = el('button', { className: 'ghost mini', textContent: l.busy ? 'Learning…' : 'Learn', disabled: l.busy || !l.songs.length });
+  learnB.onclick = () => setOpt({ op: 'learn' }, 'Learning from your ' + l.songs.length + ' songs. Only songs with no cues get it.', '/api/dj/learn');
+  line('Learn from your cues', l.busy ? 'Learning from your ' + l.songs.length + ' songs…' : l.line || 'Mark songs you cued your way: Cue Editor, Smart cues › Learn from this song.', learnB);
+  if (l.songs.length) box.append(el('ul', { className: 'learnList' }, ...l.songs.map(f => {
+    const x = el('button', { className: 'x', textContent: '×', title: 'Don\'t learn from this song' }); x.setAttribute('aria-label', 'Don\'t learn from ' + asSong(f));
+    x.onclick = () => setOpt({ op: 'unmark', f }, 'Not learning from that song now.', '/api/dj/learn');
+    return el('li', {}, el('span', { textContent: asSong(f) }), x);
+  })));
+  if (l.learnt) {
+    const rs = el('button', { className: 'ghost mini', textContent: 'Reset to default', disabled: l.busy });
+    rs.onclick = () => setOpt({ op: 'reset' }, 'Smart cues are back to the built-in settings. Your marked songs stay marked.', '/api/dj/learn');
+    line('Learnt settings', 'In use for songs with no cues. Songs with cues never change.', rs);
+  }
   const cust = el('button', { className: 'ghost mini', textContent: lookOpen ? 'Done' : 'Customize', 'aria-expanded': lookOpen });
   cust.onclick = () => { lookOpen = !lookOpen; drawOpts(); };
   line('Phrase names and colours', '', cust);
