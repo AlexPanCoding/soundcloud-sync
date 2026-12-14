@@ -378,7 +378,8 @@ def redo(dir, src, rel, pssi=None, data=None):
     """Works one song out again now, with the settings learnt, because you asked (the Cue Editor, after "are you
     sure"): the smart cues The Crate put move and are renamed to the new parts (remap; ones you edited on the page
     too), ones with no new part are taken off at the next update; cues you set yourself are never touched. Returns
-    the song's new entry (saved), or None when the file can't be read."""
+    the song's new entry (saved), or None when the file can't be read or has no parts (a cued song then stays as
+    it was)."""
     data = data or load(dir)
     have = data["songs"].get(rel) or {}
     path = os.path.join(src, rel)
@@ -391,8 +392,10 @@ def redo(dir, src, rel, pssi=None, data=None):
         got = points(path, pssi, step)
     except Exception:
         return None
+    if cued(have) and not got["points"]:  # (nothing found: its cues stay as they are, still known as ours)
+        return None
     keep = {k: v for k, v in have.items() if k in KEEP}
-    if cued(have) and have.get("points") and got["points"]:
+    if cued(have) and have.get("points"):
         got = remap(have, got)
         keep.update({k: have[k] for k in MOVE if k in have})
     song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi)}

@@ -217,6 +217,13 @@ class Again(unittest.TestCase):
         self.assertEqual(sorted((v["ms"], v["name"]) for v in usb.cues("a.mp3").values()),
                          [(0, "Intro"), (31875, "Build-up"), (46875, "Drop")])
 
+    def test_redo_finding_nothing_keeps_the_cues(self):
+        mac, usb = self.placed()
+        before = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.worked_out([])
+        self.assertIsNone(smartcues.redo(self.dir, self.src, "a.mp3"))
+        self.assertEqual(smartcues.load(self.dir)["songs"]["a.mp3"], before)
+
     def test_your_cues_never_touched(self):
         mac, usb = self.placed()
         usb.have["a.mp3"]["cues"]["mine"] = {"ms": 52000, "name": "Drop 2 hit", "kind": "memory"}
