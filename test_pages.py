@@ -30,9 +30,14 @@ class PagesParse(unittest.TestCase):
 
 def bar_beat(times, grid):
     """The Cue Editor's own bar.beat readout (cueeditor.js barBeat) for each time, run in node."""
+    return cue_js("%s.map(s => barBeat(s, %s))" % (json.dumps(times), json.dumps(grid)))
+
+
+def cue_js(expr):
+    """An expression run on cueeditor.js's time helpers in node (S: the page's options)."""
     js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
-    part = js[js.index("  const per = g =>"):js.index("  const clock =")]
-    code = part + "\nconsole.log(JSON.stringify(%s.map(s => barBeat(s, %s))));" % (json.dumps(times), json.dumps(grid))
+    part = js[js.index("  const per = g =>"):js.index("  const now =")]
+    code = "let S = null;\n" + part + "\nconsole.log(JSON.stringify(%s));" % expr
     r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-400:]
     return json.loads(r.stdout)
@@ -47,6 +52,41 @@ class Bars(unittest.TestCase):
     def test_grid_starting_late_still_counts_from_the_songs_start(self):
         g = {"bpm": 128, "t0": 0.2 + 4 * 1.875 + 0.46875, "b0": 2}  # rekordbox's first marker on bar 5, beat 2
         self.assertEqual(bar_beat([0.2, 0.2 + 16 * 1.875], g), ["1.1", "17.1"])
+
+    def test_the_editor_and_smart_cues_count_bars_alike(self):
+        import smartedit
+        g = {"bpm": 128, "t0": 0.2 + 4 * 1.875 + 0.46875, "b0": 2}
+        song = {"points": [{"s": 0.2 + 8 * 1.875}, {"s": 0.2 + 40 * 1.875}], "bar": 1.875}
+        times = [0.2, 0.2 + 16 * 1.875, 0.2 + 40 * 1.875, 0.2 + 33 * 1.875 + 0.46875 * 2]
+        self.assertEqual(bar_beat(times, g), [smartedit.bar(song, t) for t in times])
+
+    def test_a_moved_cue_takes_its_new_bar_and_yours_stay(self):
+        g = {"bpm": 128, "t0": 0.2, "b0": 1}
+        got = cue_js("[renumber({name: 'Drop (17.1)', s: 0.2 + 24 * 1.875}, %s).name,"
+                     " renumber({name: '(1.1)', s: 0.2 + 4 * 1.875}, %s).name,"
+                     " renumber({name: 'Big drop', s: 9}, %s).name,"
+                     " renumber({name: 'Vox/Dub (VIP) Drop (17.1)', s: 0.2 + 24 * 1.875}, %s).name,"
+                     " renumber({name: 'Drop (17.1) edit', s: 9}, %s).name,"
+                     " renumber({name: 'A/B 17.1', s: 9}, %s).name,"
+                     " withBar('', 0.2 + 16 * 1.875, %s), barsOn()]" % ((json.dumps(g),) * 7))
+        self.assertEqual(got, ["Drop (25.1)", "(5.1)", "Big drop", "Vox/Dub (VIP) Drop (25.1)", "Drop (17.1) edit",
+                               "A/B 17.1", "(17.1)", True])
+
+
+class Replace(unittest.TestCase):
+    """Replace all cues only from its own dialog: Cancel first and focused, Enter never replaces."""
+    js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+
+    def test_replace_runs_only_from_the_dialogs_button(self):
+        import re
+        self.assertEqual(len(re.findall(r"(?<!function )\breplace\(D\)", self.js)), 1)
+        self.assertIn("yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working out its parts…'; await replace(D)", self.js)
+        self.assertIn("if (v === 'replace') askReplace(D)", self.js)
+
+    def test_cancel_is_the_default_and_enter_does_not_replace(self):
+        self.assertIn("textContent: 'Cancel', autofocus: true", self.js)
+        self.assertIn("dlg.showModal(); no.focus();", self.js)
+        self.assertIn("if (e.key === 'Enter' && document.activeElement !== no) { e.preventDefault();", self.js)
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -91,5 +131,123 @@ setTimeout(() => console.log(JSON.stringify(sent)), 300);
         self.assertEqual(json.loads(r.stdout), [["a.mp3", None, "A1"], ["a.mp3", "A1", "A2"]])
 
 
+class Fill(unittest.TestCase):
+    def test_after_fill_the_loaded_song_shows_its_smart_cues_once_the_update_is_done(self):
+        """Fill empty pads, song left loaded: when the update that did it finishes, the deck shows them (Codex)."""
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  async function refresh(D"):js.index("  const WHEEL")] + \
+            js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")]
+        code = """
+let S = { running: false, lastRun: 'run 1' }; const said = []; let pads = [{ n: 'A' }, null];
+function drawHead() {} function drawPads() {} function drawTools() {} function say(D, t) { said.push(t); }
+global.fetch = async (u, o) => ({ ok: true, json: async () => (u.startsWith('/api/dj/padcues') ? { pads, mem: [], grid: null, shift: 0 } : {}) });
+%s
+(async () => {
+  const A = { file: 'a.mp3' };
+  const D = { song: A, pads: [{ n: 'A' }, null], naming: -1, undo: [1] };
+  await fill(D);
+  pads = [{ n: 'A' }, { n: 'Drop (17.1)' }];
+  S = { running: true, lastRun: 'run 1' }; await filled(D);
+  const before = D.pads[1];
+  S = { running: false, lastRun: 'run 2' }; await filled(D);
+  console.log(JSON.stringify([before, D.pads, D.undo.length, !!D.fill, said[said.length - 1]]));
+})();
+""" % part
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), [None, [{"n": "A"}, {"n": "Drop (17.1)"}], 0, False, "Smart cues are in its empty pads."])
+        self.assertIn("decks.forEach(filled)", js)
+
+
+    def test_an_edit_while_the_fill_refresh_is_on_its_way_wins(self):
+        """The answer to the post-Fill re-read predates an edit made meanwhile: it is dropped and asked for again (Codex)."""
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  async function refresh(D"):js.index("  const WHEEL")] + \
+            js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")]
+        code = """
+let S = { running: false, lastRun: 'run 1' }; let pads = [{ n: 'A' }, { n: 'Drop (17.1)' }]; let hold = null;
+function drawHead() {} function drawPads() {} function drawTools() {} function say() {}
+global.fetch = async (u, o) => {
+  if (u.startsWith('/api/dj/padcues')) { const got = pads.slice(); if (hold) await new Promise(r => { hold = r; });
+    return { ok: true, json: async () => ({ pads: got, mem: [], grid: null, shift: 0 }) }; }
+  return { ok: true, json: async () => ({}) }; };
+%s
+(async () => {
+  const A = { file: 'a.mp3' };
+  const D = { song: A, pads: [{ n: 'A' }, null], naming: -1, undo: [] };
+  await fill(D);
+  S = { running: false, lastRun: 'run 2' };
+  hold = true; const going = filled(D);
+  await new Promise(r => setTimeout(r, 10));
+  D.pads = [{ n: 'Mine' }, null]; D.rev = (D.rev || 0) + 1; pads = [{ n: 'Mine' }, { n: 'Drop (17.1)' }];  // an edit, saved
+  hold(); await going;
+  const kept = D.pads[0].n, again = !!D.fill;
+  hold = null; await filled(D);
+  console.log(JSON.stringify([kept, again, D.pads, !!D.fill]));
+})();
+""" % part
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), ["Mine", True, [{"n": "Mine"}, {"n": "Drop (17.1)"}], False])
+        self.assertIn("D.rev = (D.rev || 0) + 1", js[js.index("  function change(D, f)"):js.index("  function undo(D)")])
+
+
+class Customize(unittest.TestCase):
+    def test_a_background_update_doesnt_redraw_options_while_you_type(self):
+        """Options is redrawn on each background update, except while a box in it has your cursor (Codex)."""
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        body = page[page.index("function draw()"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("if (!typing($('optList'))) drawOpts();", body)
+        self.assertNotIn("\n  drawOpts();", body)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class SmartSetup(unittest.TestCase):
+    """Smart cues: asked once at the start (unless you already chose), the bar switch and Customize in Options."""
+    def setUp(self):
+        self.html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+
+    def test_setup_card_shows_only_until_answered(self):
+        self.assertIn("box.hidden = o.smartAsked !== false;", self.html)
+        self.assertIn("smartAsked: true }", self.html)
+
+    def test_customize_offers_rekordboxs_16_colours(self):
+        import sys; sys.path.insert(0, HERE)
+        import smartedit
+        menu = re.search(r"const MENU16 = \[([^\]]*)\]", self.html).group(1)
+        self.assertEqual(tuple(re.findall(r"#[0-9a-f]{6}", menu)), smartedit.MENU)
+        for k, c in smartedit.COLORS.items():
+            self.assertIn("%s: '%s'" % (k if k.isalpha() else "'%s'" % k, c), self.html)
+
+
+class SmartOptions(unittest.TestCase):
+    def setUp(self):
+        import sys; sys.path.insert(0, HERE)
+        import dj
+        self.dj, self.tmp = dj, tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def save(self, d):
+        json.dump(d, open(os.path.join(self.tmp.name, self.dj.OPTS), "w"))
+
+    def test_bars_on_and_asked_once_by_default(self):
+        o = self.dj.options(self.tmp.name)
+        self.assertEqual((o["smartBars"], o["smartAsked"], o["smartLook"]), (True, False, {}))
+
+    def test_someone_who_already_chose_is_not_asked(self):
+        self.save({"smartCues": "all"})
+        o = self.dj.options(self.tmp.name)
+        self.assertEqual((o["smartCues"], o["smartAsked"], o["smartBars"]), ("all", True, True))
+
+    def test_look_is_checked_before_it_is_saved(self):
+        self.assertIsNotNone(self.dj.set_options(self.tmp.name, {"smartLook": {"Drop": {"color": "#123456"}}}))
+        self.assertIsNone(self.dj.set_options(self.tmp.name, {"smartLook": {"Drop": {"name": "Peak"}}}))
+        self.assertEqual(self.dj.options(self.tmp.name)["smartLook"], {"Drop": {"name": "Peak"}})
+        self.assertIsNone(self.dj.set_options(self.tmp.name, {"smartBars": False}))
+        self.assertFalse(self.dj.options(self.tmp.name)["smartBars"])

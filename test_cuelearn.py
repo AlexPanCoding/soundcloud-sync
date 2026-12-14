@@ -137,10 +137,10 @@ class Again(unittest.TestCase):
         cues.gather, cues.apply, cues.smart_find, smartcues.points = self.old
         self.tmp.cleanup()
 
-    def run_sync(self, places, keep=False):
+    def run_sync(self, places, keep=False, bars=False):
         cues.gather = lambda src, usb, rels, mac_db, is_open, problems: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=keep,
-                         is_open=lambda: False)
+                         is_open=lambda: False, bars=bars)
 
     def worked_out(self, pts):
         smartcues.points = lambda path, pssi=None, step=None: {"points": [dict(p) for p in pts], "bar": 1.875,
@@ -194,7 +194,8 @@ class Again(unittest.TestCase):
         self.again(new)  # the Build-up is gone, the Breakdown new
         song = smartcues.load(self.dir)["songs"]["a.mp3"]
         self.assertEqual(sorted(song["put"]), ["0", "2"])
-        self.assertEqual(song["gone"], [[30.0, "Build-up"]])
+        self.assertIn([30.0, "Build-up"], song["gone"])
+        self.assertEqual({w[0] for w in song["gone"]}, {30.0})
         self.run_sync([mac, usb], keep)
         for p in (mac, usb):
             self.assertEqual(sorted((v["ms"], v["name"]) for v in p.cues("a.mp3").values()),

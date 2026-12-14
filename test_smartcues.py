@@ -5,11 +5,11 @@ private Python (it has numpy, mutagen and pyrekordbox):
 
 A made-up bass song (intro, build-up, drop, breakdown, build-up, drop, outro) stands in for music: nothing of yours
 is read or written."""
-import os, tempfile, unittest, wave
+import json, os, tempfile, unittest, wave
 
 import numpy as np
 
-import cues, serato, smartcues, smartedit
+import cueedit, cues, serato, smartcues, smartedit
 
 BPM, RATE = 128.0, 44100
 BAR = 4 * 60 / BPM
@@ -198,10 +198,10 @@ class Aim(unittest.TestCase):
         cues.gather, cues.apply, cues.smart_find = self.old
         self.tmp.cleanup()
 
-    def run_sync(self, places, smart="all", keep=False):
+    def run_sync(self, places, smart="all", keep=False, bars=False, look=None):
         cues.gather = lambda src, usb, rels, mac_db, is_open, problems: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart=smart, keep=keep,
-                         is_open=lambda: False)
+                         is_open=lambda: False, bars=bars, look=look)
 
     def seed(self, **extra):
         data = {"songs": {r: {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, **extra}
@@ -387,6 +387,156 @@ class Aim(unittest.TestCase):
             cues.smart_serato = old
         self.assertEqual(seen, [[]])
         self.assertEqual(smartcues.load(self.dir)["songs"]["a.mp3"]["put"], ["0", "1", "2"])
+
+    def test_bar_in_names_and_switching_it_renames_without_duplicates(self):
+        """"Bar number in cue names" on: Drop (25.1). Switched off and on: each cue is renamed in place, never put twice."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac, usb], bars=True)
+        for p in (mac, usb):
+            self.assertEqual(sorted(v["name"] for v in p.cues("a.mp3").values()),
+                             ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"], p.name)
+        self.run_sync([mac, usb], bars=False)
+        for p in (mac, usb):
+            self.assertEqual(sorted(v["name"] for v in p.cues("a.mp3").values()), ["Build-up", "Drop", "Intro"], p.name)
+        self.run_sync([mac, usb], bars=True)
+        self.run_sync([mac, usb], bars=True)
+        for p in (mac, usb):
+            self.assertEqual(sorted(v["name"] for v in p.cues("a.mp3").values()),
+                             ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"], p.name)
+
+    def test_phrase_names_and_colours_follow_customize_without_duplicates(self):
+        """Customize: Drop renamed Peak and made pink: The Crate's cues follow, in place; Reset puts them back."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], bars=True)
+        look = smartedit.look({"Drop": {"name": "Peak", "color": "#ff127b"}})
+        self.run_sync([mac], bars=True, look=look)
+        got = {v["name"]: v for v in mac.cues("a.mp3").values()}
+        self.assertEqual(sorted(got), ["Build-up (17.1)", "Intro (1.1)", "Peak (25.1)"])
+        self.assertEqual(cueedit.code(got["Peak (25.1)"]["color"]), cueedit.code("#ff127b"))
+        self.run_sync([mac], bars=True, look={})
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()),
+                         ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"])
+
+    def test_a_colour_you_gave_one_smart_cue_stays(self):
+        """Drop recoloured purple in the Cue Editor: next sync keeps it; Customize's colours still reach the rest."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], bars=True)
+        drop = next(v for v in mac.cues("a.mp3").values() if v["name"] == "Drop (25.1)")
+        drop["color"] = "#6473ff"
+        self.run_sync([mac], bars=True)
+        self.run_sync([mac], bars=True, look=smartedit.look({"Intro": {"color": "#ff127b"}}))
+        got = {v["name"]: v for v in mac.cues("a.mp3").values()}
+        self.assertEqual(cueedit.code(got["Drop (25.1)"]["color"]), cueedit.code("#6473ff"))
+        self.assertEqual(cueedit.code(got["Intro (1.1)"]["color"]), cueedit.code("#ff127b"))
+
+    def test_cues_taken_off_with_the_usb_out_still_go_by_every_name_they_had(self):
+        """Bar numbers on, then off, then the song's smart cues taken off before the USB comes back: its cues there
+        ("Drop (25.1)", or under an earlier Customize name) are still known as The Crate's and go (Codex)."""
+        song = {"points": [dict(p, id=str(i)) for i, p in enumerate(PTS)], "bar": 1.875, "bars": True, "done": True,
+                "lead": 0, "looks": [smartedit.look({"Drop": {"name": "Peak"}})]}
+        numbered = smartedit.shown(song, song["points"][2])
+        self.assertEqual(numbered, "Drop (25.1)")
+        song["bars"] = False
+        smartedit._off(song)
+        usb = {"hot:C": {"ms": 45000, "name": "Drop (25.1)"}, "hot:D": {"ms": 45000, "name": "Peak (25.1)"},
+               "hot:E": {"ms": 45000, "name": "Peak"}}
+        self.assertEqual(cues.smart_ours(song, "usb", "a.mp3", usb), {"hot:C": None, "hot:D": None, "hot:E": None})
+
+    def test_a_usb_away_for_many_customize_changes_still_knows_its_cues(self):
+        """Ten phrase renames while a USB is out: its cue under the first name is still The Crate's (Codex)."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        first = smartedit.look({"Drop": {"name": "First peak"}})
+        self.run_sync([mac], look=first)
+        for i in range(10):
+            self.run_sync([mac], look=smartedit.look({"Drop": {"name": "Peak %d" % i}}))
+        self.run_sync([mac], look=smartedit.look({"Drop": {"name": "Peak 3"}}))  # (one used before: kept once)
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertIn(first, song["looks"])
+        self.assertEqual(len(song["looks"]), len({json.dumps(x, sort_keys=True) for x in song["looks"]}))
+        drop = next(p for p in song["points"] if p["label"].startswith("Drop"))
+        ours = cues.smart_ours(song, "usb", "a.mp3", {"hot:C": {"ms": int(drop["s"] * 1000), "name": "First peak"}})
+        self.assertEqual(ours, {"hot:C": drop["id"]})
+
+    def test_a_point_renamed_on_the_page_still_owns_its_cue_under_an_earlier_phrase_name(self):
+        """USB out through a Customize rename (Drop called Peak, then Drop again), then the point renamed on the page:
+        the USB's "Peak (25.1)" is still The Crate's (Codex)."""
+        song = {"points": [dict(p, id=str(i)) for i, p in enumerate(PTS)], "bar": 1.875, "bars": True, "done": True,
+                "lead": 0, "look": {}, "looks": [smartedit.look({"Drop": {"name": "Peak"}})]}
+        usb = {"hot:C": {"ms": 45000, "name": "Peak (25.1)"}}
+        self.assertEqual(cues.smart_ours(song, "usb", "a.mp3", usb), {"hot:C": "2"})
+        smartedit.apply({"songs": {"a.mp3": song}}, [{"op": "rename", "f": "a.mp3", "id": "2", "name": "Big drop"}])
+        self.assertEqual(cues.smart_ours(song, "usb", "a.mp3", usb), {"hot:C": "2"})
+        smartedit.apply({"songs": {"a.mp3": song}}, [{"op": "move", "f": "a.mp3", "id": "2", "s": 52.5}])
+        self.assertEqual(cues.smart_ours(song, "usb", "a.mp3", usb), {"hot:C": "2"})
+
+    def test_cues_again_still_knows_the_old_cues_by_every_name(self):
+        """A song cued again: the old Drop (gone) and the moved Intro are still found by the names they had on a deck
+        that was away, numbered or under an earlier Customize name."""
+        have = {"points": [dict(p, id=str(i)) for i, p in enumerate(PTS)], "bar": 1.875, "bars": True, "done": True,
+                "lead": 0, "look": {}, "looks": [smartedit.look({"Drop": {"name": "Peak"}, "Intro": {"name": "Open"}})]}
+        got = {"points": [{"s": 1.875, "label": "Intro"}], "bar": 1.875, "lead": 0}
+        got = smartcues.remap(have, got)
+        got.update(bars=True, done=True, lead=0, look={}, looks=have["looks"])
+        deck = {"hot:A": {"ms": 0, "name": "Open (1.1)"}, "hot:C": {"ms": 45000, "name": "Peak (25.1)"}}
+        self.assertEqual(cues.smart_ours(got, "usb", "a.mp3", deck), {"hot:A": "0", "hot:C": None})
+
+    def test_build_up_is_rekordbox_colour_32(self):
+        """Build-up's colour is exactly rekordbox's hot cue colour 32, in the app and on the page."""
+        self.assertEqual(smartedit.COLORS["Build-up"].lower(), cues.HOT[32])
+        page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8").read()
+        self.assertIn("'Build-up': '" + cues.HOT[32] + "'", page)
+
+    def test_a_smart_memory_cue_follows_customize_in_its_own_palette(self):
+        """A smart cue on a memory cue keeps rekordbox's 8 memory colours: Drop blue there, then made cyan in
+        Customize, still changes (it's The Crate's colour, not yours) (Codex)."""
+        song = {"points": [dict(p, id=str(i)) for i, p in enumerate(PTS)], "done": True, "lead": 0,
+                "look": smartedit.look({"Drop": {"color": "#00e0ff"}}), "looks": [smartedit.look({"Drop": {"color": "#6473ff"}})]}
+        had = cues.project("mac", "mem:45000", {"ms": 45000, "name": "Drop", "color": "#6473ff"}, "")
+        want = cues.project("mac", "mem:45000", {"ms": 45000, "name": "Drop", "color": "#00e0ff"}, "")
+        self.assertNotEqual(cueedit.code(had["color"]), cueedit.code(want["color"]))
+        got = cues.smart_fix(song, "mac", "a.mp3", {"mem:45000": had})
+        self.assertEqual(cueedit.code(got["mem:45000"]["color"]), cueedit.code(want["color"]))
+
+    def test_a_song_worked_out_for_the_first_time_gets_the_bar_and_your_names(self):
+        def find(dir, src, rels, places, budget, data=None):  # (like smartcues.find: records made afresh)
+            for r in rels:
+                data["songs"][r] = {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0}
+            return data
+        cues.smart_find = find
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], bars=True, look=smartedit.look({"Drop": {"name": "Peak"}}))
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()),
+                         ["Build-up (17.1)", "Intro (1.1)", "Peak (25.1)"])
+
+    def test_look_keeps_only_rekordbox_colours_and_known_parts(self):
+        self.assertEqual(smartedit.look({"Drop": {"name": "  Peak ", "color": "#FF127B"}}),
+                         {"Drop": {"name": "Peak", "color": "#ff127b"}})
+        self.assertEqual(smartedit.look({"Drop": {"name": "Drop", "color": smartedit.COLORS["Drop"]}}), {})
+        self.assertIsNone(smartedit.look({"Drop": {"color": "#123456"}}))
+        self.assertIsNone(smartedit.look({"Chorus": {"name": "x"}}))
+        self.assertIsNone(smartedit.look("pink"))
+
+    def test_renamed_point_keeps_your_name_without_the_bar(self):
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], bars=True)
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pid, "name": "Big drop"})
+        self.run_sync([mac], bars=True)
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()),
+                         ["Big drop", "Build-up (17.1)", "Intro (1.1)"])
+
+    def test_bar_counts_from_the_first_downbeat(self):
+        song = {"points": [{"s": 2.0, "label": "Intro"}], "bar": 2.0}
+        self.assertEqual(smartedit.bar(song, 2.0), "2.1")  # 0.0 is a whole bar earlier: bar 1
+        self.assertEqual(smartedit.bar(song, 3.5), "2.4")
+        self.assertEqual(smartedit.bar({"points": []}, 3.0), "")
+        self.assertEqual(smartedit.forms(song, 2.0, "Drop (2.1)"), {"Drop (2.1)", "Drop"})
 
     def test_failed_edit_write_waits(self):
         """rekordbox opened between reading and writing: the rename is tried again."""
