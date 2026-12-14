@@ -238,6 +238,24 @@ class Through(unittest.TestCase):
         self.run_sync(ps, keep=False)
         self.assertIn("a.mp3", cueedit.pending(self.dir))  # waits for one that has it
 
+    def test_deleting_the_last_cue_takes_it_off_serato_too(self):
+        import layout, place, serato
+        usb = os.path.join(self.dir, "usb")
+        os.makedirs(os.path.join(usb, "_Serato_"))
+        open(os.path.join(usb, "_Serato_", "database V2"), "w").close()
+        open(os.path.join(self.dir, "a.mp3"), "w").close()
+        got = []
+        saved = place.folder, layout.places, serato.cues, serato.add_cues
+        try:
+            place.folder = lambda u, d: self.dir
+            layout.places = lambda f, rels: {}
+            serato.cues = lambda path: {0: {"ms": 1000, "name": "Drop"}}
+            serato.add_cues = lambda path, fix, same_size=False, replace=False: got.append(fix)
+            cues.pad_serato(self.dir, usb, ["a.mp3"], {"a.mp3": {}}, lambda rel: {}, {"a.mp3": {"hot:A"}}, {}, [])
+        finally:
+            place.folder, layout.places, serato.cues, serato.add_cues = saved
+        self.assertEqual(got, [{0: None}])
+
     def test_an_edit_serato_couldnt_take_stays(self):
         cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
         t = cueedit.pending(self.dir)["a.mp3"]["t"]

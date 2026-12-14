@@ -1116,7 +1116,7 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
     for rel in rels:
         truth = truth_of(rel)
         t = tracks.get(rel)
-        if t is None or (not truth and not t.get(name)):
+        if t is None or (not truth and not t.get(name) and not force.get(rel)):  # (your last cue deleted: still)
             continue
         to = smart_clock("serato", rel, lead_of(dir, rel, songs))
         want = {}
