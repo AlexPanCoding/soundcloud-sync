@@ -28,7 +28,7 @@ library was already in step.
     compared afterwards (rekordbox 7.2 warns of a "library inconsistency" when they differ). Only one rekordbox made
     itself is written; a USB without one is left as it is.
   Analysis files sit where rekordbox itself would put them (spot()): the CDJ-3000 looks there without asking."""
-import hashlib, json, os, shutil, struct, subprocess, sys, tempfile, time, unicodedata, zlib
+import glob, hashlib, json, os, shutil, struct, subprocess, sys, tempfile, time, unicodedata, zlib
 
 import layout, naming, place, tempo
 
@@ -247,7 +247,7 @@ def mark(data, part):
     return hashlib.sha1(swap(data, b"PQTZ") if part == "DAT" else data).hexdigest()
 
 
-GRID = "grid:"  # (in the marks once The Crate keeps the beat grids it writes too: grid_mark)
+GRID = "grid:"  # (a beat grid The Crate wrote, per track: grid_mark)
 
 
 def grid_mark(usb, anlz, data):
@@ -256,9 +256,29 @@ def grid_mark(usb, anlz, data):
     return f"{GRID}{os.path.basename(usb.rstrip('/'))}{anlz}|{hashlib.sha1(part(data, b'PQTZ')).hexdigest()}"
 
 
+def grid_noted(usb, anlz, data, made):
+    """Is the beat grid in the USB's analysis file (data) the one The Crate noted writing for that track (grid_mark)?
+    None when it noted none for it (written before it kept such notes)."""
+    m = grid_mark(usb, anlz, data)
+    if m in made:
+        return True
+    k = m.rsplit("|", 1)[0] + "|"
+    return False if any(x.startswith(k) for x in made if x.startswith(GRID)) else None
+
+
+def grid_kept(usb, anlz, data, mine, made):
+    """Is the beat grid there still the one The Crate put there? Its note (grid_noted); with none, the grid of its
+    analysis on the Mac (mine)."""
+    said = grid_noted(usb, anlz, data, made)
+    if said is not None:
+        return said
+    with open(mine[:-3] + "DAT", "rb") as f:
+        return part(data, b"PQTZ") == part(f.read(), b"PQTZ")
+
+
 def keep_grid(made, m):
     made.difference_update([x for x in made if x.startswith(m.rsplit("|", 1)[0] + "|")])
-    made.update((m, GRID))
+    made.add(m)
 
 
 def marks(job):
@@ -310,7 +330,7 @@ def ours(usb, anlz, mine, path, grid=None, made=()):
                 with open(mine[:-3] + p, "rb") as f:
                     if have != repath(f.read(), path):
                         return False
-            elif p == "DAT" and GRID in made and grid_mark(usb, anlz, have) not in made:
+            elif p == "DAT" and not grid_kept(usb, anlz, have, mine, made):
                 return False  # (its beat grid isn't one The Crate put there: moved in rekordbox, on the USB)
             if p == "DAT" and grid and part(have, b"PQTZ") != A.pqtz(grid):
                 return False
@@ -477,25 +497,23 @@ def edited(job, mac):
     want = {device(s.get("at") or s["rel"], music): s["rel"] for s in job["songs"]}
     made, seen = copies(job)
     mk, out = marks(job), {}
-    for a in sorted(os.listdir(root)):
-        for b in sorted(os.listdir(os.path.join(root, a))) if os.path.isdir(os.path.join(root, a)) else ():
-            dat = os.path.join(root, a, b, "ANLZ0000.DAT")
-            rel = want.get(place_of(dat))
-            if not rel or rel in out:
+    for dat in sorted(glob.glob(root + "/*/*/ANLZ*.DAT")):  # (a folder shared by songs: ANLZ0001.DAT and on, free())
+        rel = want.get(place_of(dat))
+        if not rel or rel in out:
+            continue
+        m = (mac.get(rel) or {}).get("anlz") or ""
+        try:
+            if m and os.path.getmtime(dat) <= os.path.getmtime(m):
                 continue
-            m = (mac.get(rel) or {}).get("anlz") or ""
-            try:
-                if m and os.path.getmtime(dat) <= os.path.getmtime(m):
-                    continue
-                with open(dat, "rb") as f:
-                    d = f.read()
-                if mark(d, "DAT") in mk and (GRID not in mk or grid_mark(usb, dat[len(usb):], d) in mk):
-                    continue  # (The Crate's own analysis, as it wrote it)
-            except (OSError, ValueError, struct.error):
-                continue
-            there = print_files(dat, seen)
-            if there and there != made.get(dat) and there != (print_files(m, seen) if m else None):
-                out[rel] = dat
+            with open(dat, "rb") as f:
+                d = f.read()
+            if mark(d, "DAT") in mk and grid_noted(usb, dat[len(usb):], d, mk) is not False:
+                continue  # (The Crate's own analysis, as it wrote it)
+        except (OSError, ValueError, struct.error):
+            continue
+        there = print_files(dat, seen)
+        if there and there != made.get(dat) and there != (print_files(m, seen) if m else None):
+            out[rel] = dat
     return out
 
 

@@ -181,6 +181,15 @@ class Carry(unittest.TestCase):
             note = tempo.settle(dict(self.job, songs=[song]))[0]
         self.assertAlmostEqual(tempo.grid_said(note, song)["bpm"], 60, 1)  # Engine DJ gets the USB's grid
 
+    def test_a_song_in_a_shared_folder_is_found_too(self):  # (rekordbox_usb.free: ANLZ0001.DAT and on)
+        self.run_once()
+        dat, _ = self.usb_anlz()
+        second = dat[:-8] + "ANLZ0001.DAT"
+        with open(second, "wb") as f:
+            f.write(rekordbox_usb.regrid(self.read(dat), tempo.fold(G, 0.5)))
+        os.rename(dat, dat + ".away")
+        self.assertEqual(rekordbox_usb.edited(self.job, {self.rel: {"anlz": self.mac}}), {self.rel: second})
+
 
 class Own(unittest.TestCase):
     def test_a_grid_moved_on_the_usb_in_the_crates_own_analysis_is_not_ours(self):
@@ -204,6 +213,26 @@ class Own(unittest.TestCase):
                 f.write(moved)
             self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, made=made))  # left as it is
             self.assertEqual(rekordbox_usb.edited({"usb": usb, "dir": d, "songs": []}, {}), {})
+
+    def test_one_written_before_grid_notes_still_counts_as_ours(self):  # (and another song's note changes nothing)
+        with tempfile.TemporaryDirectory() as d:
+            usb, mac = os.path.join(d, "LEXAR"), os.path.join(d, "ANLZ0000.DAT")
+            os.makedirs(usb)
+            dat, ext = anlz.files(G, np.zeros((3000, 5), np.float32), "/x/a.mp3")
+            for part, data in (("DAT", dat), ("EXT", ext)):
+                with open(mac[:-3] + part, "wb") as f:
+                    f.write(data)
+            made, path = set(), "/Contents/a.mp3"
+            a = rekordbox_usb.analysis(usb, mac, path, G, made=made)
+            old = {m for m in made if not m.startswith(rekordbox_usb.GRID)}  # as an older The Crate kept them
+            old.add(rekordbox_usb.GRID + "LEXAR/PIONEER/USBANLZ/P999/00000001/ANLZ0000.DAT|x")
+            self.assertTrue(rekordbox_usb.ours(usb, a, mac, path, made=old))
+            self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, tempo.fold(G, 2), old))  # (so x2 is written)
+            with open(usb + a, "rb") as f:
+                moved = rekordbox_usb.regrid(f.read(), tempo.fold(G, 2))
+            with open(usb + a, "wb") as f:
+                f.write(moved)
+            self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, made=old))  # a grid unlike its own: left alone
 
 
 class Engine(unittest.TestCase):
