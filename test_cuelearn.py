@@ -121,8 +121,8 @@ class Grid(unittest.TestCase):
 
 
 class Again(unittest.TestCase):
-    """A song worked out again (a new version, or settings learnt): the cues The Crate put move to the new parts;
-    yours, and ones you renamed or moved, stay."""
+    """A sync never works a cued song out again (a new version, settings learnt). Asked for (redo), the cues The
+    Crate put move to the new parts; yours, and ones you renamed or moved on a deck, stay."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir, self.src = self.tmp.name, os.path.join(self.tmp.name, "lib")
@@ -142,13 +142,39 @@ class Again(unittest.TestCase):
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=keep,
                          is_open=lambda: False)
 
-    def again(self, pts):
+    def worked_out(self, pts):
         smartcues.points = lambda path, pssi=None, step=None: {"points": [dict(p) for p in pts], "bar": 1.875,
                                                                "lead": 0, "from": "sound"}
+
+    def again(self, pts):  # (you asked, in the Cue Editor, for both songs)
+        self.worked_out(pts)
+        for rel in ("a.mp3", "b.mp3"):
+            smartcues.redo(self.dir, self.src, rel)
+
+    def test_sync_leaves_cued_songs(self):
+        """Every song already cued stays exactly as it is through a new version, learnt settings and a new file."""
+        mac, usb = self.placed()
+        before = smartcues.load(self.dir)["songs"]
+        decks = {p.name: {r: sorted((v["ms"], v["name"]) for v in p.cues(r).values()) for r in ("a.mp3", "b.mp3")}
+                 for p in (mac, usb)}
+        self.worked_out([{"s": 10.0, "label": "Drop"}])
         data = smartcues.load(self.dir)
         for s in data["songs"].values():
             s["v"] = smartcues.VERSION - 1
-        smartcues.find(self.dir, self.src, ["a.mp3", "b.mp3"], {}, data=data)
+        smartcues.save(self.dir, data)
+        cuelearn.save(self.dir, {"step": {"gap": 8}, "style": {"number": True}})
+        with open(os.path.join(self.src, "a.mp3"), "wb") as f:
+            f.write(b"x")
+        smartcues.find(self.dir, self.src, ["a.mp3", "b.mp3"], {})
+        after = smartcues.load(self.dir)["songs"]
+        for r in ("a.mp3", "b.mp3"):
+            self.assertEqual(after[r]["points"], before[r]["points"])
+            self.assertEqual({k: after[r].get(k) for k in ("put", "done", "placed", "gone")},
+                             {k: before[r].get(k) for k in ("put", "done", "placed", "gone")})
+            self.assertEqual(after[r]["v"], smartcues.VERSION)  # (and not looked at again next time)
+        self.run_sync([mac, usb])
+        self.assertEqual({p.name: {r: sorted((v["ms"], v["name"]) for v in p.cues(r).values())
+                                   for r in ("a.mp3", "b.mp3")} for p in (mac, usb)}, decks)
 
     def placed(self, keep=False):
         data = {"songs": {r: {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "v": smartcues.VERSION,
@@ -191,15 +217,12 @@ class Again(unittest.TestCase):
         self.assertEqual(sorted((v["ms"], v["name"]) for v in usb.cues("a.mp3").values()),
                          [(0, "Intro"), (31875, "Build-up"), (46875, "Drop")])
 
-    def test_page_edits_stay(self):
-        self.placed()
-        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": "2", "name": "Big drop"})
-        data = smartcues.load(self.dir)
-        smartedit.take(self.dir, data, lambda d: smartcues.save(self.dir, d))
+    def test_your_cues_never_touched(self):
+        mac, usb = self.placed()
+        usb.have["a.mp3"]["cues"]["mine"] = {"ms": 52000, "name": "Drop 2 hit", "kind": "memory"}
         self.again([{"s": 10.0, "label": "Drop"}])
-        song = smartcues.load(self.dir)["songs"]["a.mp3"]
-        self.assertEqual([p.get("name") or p["label"] for p in song["points"]], ["Intro", "Build-up", "Big drop"])
-        self.assertEqual(smartcues.load(self.dir)["songs"]["b.mp3"]["points"][0]["s"], 10.0)
+        self.run_sync([mac, usb])
+        self.assertIn((52000, "Drop 2 hit"), [(v["ms"], v["name"]) for v in usb.cues("a.mp3").values()])
 
     def test_not_placed_worked_out_fresh(self):
         smartcues.save(self.dir, {"songs": {"a.mp3": {"points": [dict(p) for p in PTS], "bar": 1.875, "v": 1,
@@ -209,8 +232,9 @@ class Again(unittest.TestCase):
         self.assertEqual(song["points"], [{"s": 10.0, "label": "Drop"}])
         self.assertNotIn("put", song)
 
-    def test_learnt_settings_work_songs_out_again(self):
-        self.placed()
+    def test_learnt_settings_work_uncued_songs_out_again(self):
+        smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in PTS], "bar": 1.875, "v": smartcues.VERSION,
+                                                "size": 0, "rb": False} for r in ("a.mp3",)}})
         seen = []
         smartcues.points = lambda path, pssi=None, step=None: seen.append(step) or {
             "points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "from": "sound"}
@@ -221,6 +245,8 @@ class Again(unittest.TestCase):
         self.assertEqual(seen, [{"gap": 8, "number": True}])
         smartcues.find(self.dir, self.src, ["a.mp3"], {})
         self.assertEqual(len(seen), 1)
+        smartcues.redo(self.dir, self.src, "a.mp3")  # (asked for: the learnt settings again)
+        self.assertEqual(seen[-1], {"gap": 8, "number": True})
 
 
 if __name__ == "__main__":

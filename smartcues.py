@@ -18,7 +18,7 @@ import numpy as np
 
 import beats
 
-VERSION = 2   # raise it to work every song out again after a change here (the cues it put move with them)
+VERSION = 2   # raise it to work the songs not cued yet out again after a change here (cued ones: only redo())
 NAMES = ("Intro", "Build-up", "Drop", "Breakdown", "Outro")
 # rekordbox's phrase kinds in its "high" mood (the one it picks for EDM): 1 Intro, 2 Up, 3 Down, 5 Chorus, 6 Outro.
 HIGH = {1: "Intro", 2: "Build-up", 3: "Breakdown", 5: "Drop", 6: "Outro"}
@@ -368,11 +368,46 @@ KEEP = ("placed", "noroom", "asked", "kept", "gone", "off", "rev", "srev")  # wh
 MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate put move with it
 
 
+def cued(song):
+    """True once The Crate has put the song's smart cues on a deck: from then on only you change them (the Cue
+    Editor, or redo() when you ask for it), never a sync."""
+    return bool(song.get("placed") or song.get("put") or song.get("done"))
+
+
+def redo(dir, src, rel, pssi=None, data=None):
+    """Works one song out again now, with the settings learnt, because you asked (the Cue Editor, after "are you
+    sure"): the smart cues The Crate put move and are renamed to the new parts (remap; ones you edited on the page
+    too), ones with no new part are taken off at the next update; cues you set yourself are never touched. Returns
+    the song's new entry (saved), or None when the file can't be read."""
+    data = data or load(dir)
+    have = data["songs"].get(rel) or {}
+    path = os.path.join(src, rel)
+    try:
+        size = os.stat(path).st_size
+        try:
+            step = learnt(dir)
+        except Exception:
+            step = {}
+        got = points(path, pssi, step)
+    except Exception:
+        return None
+    keep = {k: v for k, v in have.items() if k in KEEP}
+    if cued(have) and have.get("points") and got["points"]:
+        got = remap(have, got)
+        keep.update({k: have[k] for k in MOVE if k in have})
+    song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi)}
+    if step:
+        song["st"] = json.dumps(step, sort_keys=True)
+    data["songs"][rel] = song
+    save(dir, data)
+    return song
+
+
 def find(dir, src, rels, pssi, budget=240.0, data=None):
-    """Works out the parts of the songs not done yet (or changed since, or worked out with other settings than
-    the ones learnt since), for up to budget seconds; the rest next run. A song whose smart cues are on the decks
-    keeps them, moved to the new parts (remap); one whose smart cues you edited on the page is left as it is.
-    pssi: {rel: (ext, dat)} where rekordbox has analysed the song. Returns the data (saved)."""
+    """Works out the parts of the songs not cued yet (or changed since, or worked out with other settings than the
+    ones learnt since), for up to budget seconds; the rest next run. A song whose cues are in is never worked out
+    again here, whatever changed (redo() does that, when you ask for it). pssi: {rel: (ext, dat)} where rekordbox
+    has analysed the song. Returns the data (saved)."""
     data = data or load(dir)
     songs = data["songs"]
     try:
@@ -392,13 +427,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
         same = have.get("v") == VERSION and have.get("st", "") == tag
         if same and have.get("size") == st.st_size and have.get("rb", rb) == rb:
             continue
-        if have.get("placed") and same:  # its cues are in: a new tag or analysis changes nothing
-            have.update(size=st.st_size, rb=rb)
-            changed = True
-            continue
-        on = have.get("points") and (have.get("put") or have.get("done"))
-        if on and have.get("rev", 0) != have.get("moved", 0):
-            have.update(v=VERSION, st=tag, size=st.st_size, rb=rb)  # you edited them: they stay as you left them
+        if cued(have):  # its cues are in: a new version, settings or analysis changes nothing
+            have.update(v=VERSION, size=st.st_size, rb=rb, **({"st": tag} if tag else {}))
             changed = True
             continue
         if time.time() - t0 > budget:
@@ -408,9 +438,6 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         keep = {k: v for k, v in have.items() if k in KEEP}
-        if on and got["points"]:
-            got = remap(have, got)
-            keep.update({k: have[k] for k in MOVE if k in have})
         songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb}
         if tag:
             songs[rel]["st"] = tag
