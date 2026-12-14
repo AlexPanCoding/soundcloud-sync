@@ -420,6 +420,17 @@ class Aim(unittest.TestCase):
         self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()),
                          ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"])
 
+    def test_a_song_worked_out_for_the_first_time_gets_the_bar_and_your_names(self):
+        def find(dir, src, rels, places, budget, data=None):  # (like smartcues.find: records made afresh)
+            for r in rels:
+                data["songs"][r] = {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0}
+            return data
+        cues.smart_find = find
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], bars=True, look=smartedit.look({"Drop": {"name": "Peak"}}))
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()),
+                         ["Build-up (17.1)", "Intro (1.1)", "Peak (25.1)"])
+
     def test_look_keeps_only_rekordbox_colours_and_known_parts(self):
         self.assertEqual(smartedit.look({"Drop": {"name": "  Peak ", "color": "#FF127B"}}),
                          {"Drop": {"name": "Peak", "color": "#ff127b"}})

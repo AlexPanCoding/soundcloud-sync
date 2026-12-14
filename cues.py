@@ -1377,16 +1377,19 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None):
         for song in data["songs"].values():
             if isinstance(song, dict):
                 song["rev"] = song.get("rev", 0) + 1
-    for song in data["songs"].values():
-        if isinstance(song, dict):
-            song["bars"] = data.get("bars", False)
-            song["look"], song["looks"] = data.get("look", {}), data.get("looks") or []
+    def stamp(data):  # each song carries the options (its name and colour are worked out from them)
+        for song in data["songs"].values():
+            if isinstance(song, dict):
+                song["bars"] = data.get("bars", False)
+                song["look"], song["looks"] = data.get("look", {}), data.get("looks") or []
+        return data
+    stamp(data)
     if "since" not in data:  # a new install: every song it brings is new; one that had smart cues: from now on
         data["since"] = time.time() if data["songs"] else 0
         smartcues.save(dir, data)
     want = [r for r in rels if smartedit.wanted(data, r, how, os.path.join(src, r))]
     if want:
-        data = smart_find(dir, src, want, places, budget, data)
+        data = stamp(smart_find(dir, src, want, places, budget, data))  # (a song worked out just now too)
     return data, set(want)
 
 
