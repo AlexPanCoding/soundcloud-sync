@@ -325,6 +325,18 @@
     if (!D.pads.includes(null)) return say(D, FULL, true);
     const r = await fetch('/api/dj/smart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'add', files: [D.song.file] }) }).catch(() => null);
     say(D, r && r.ok ? 'Smart cues go in its empty pads at the next update. Yours stay.' : 'That didn\'t work. Try again.', !(r && r.ok));
+    if (r && r.ok) D.fill = { s: D.song, at: typeof S !== 'undefined' && S ? S.lastRun || '' : '' };
+  }
+  // After a Fill, once the update that did it has finished: the song's pads come in again, with the smart cues.
+  // Your own edits meanwhile were saved and come back with them; a save still going or a name being typed waits.
+  async function filled(D) {
+    const f = D.fill; if (!f) return;
+    if (f.s !== D.song) { D.fill = null; return; }
+    if (typeof S === 'undefined' || !S || S.running || (S.lastRun || '') === f.at) return;
+    if (D.sending || (D.q && D.q.length) || D.naming >= 0) return;
+    D.fill = null; D.undo = [];  // (an undo from before would take the smart cues off with it)
+    await refresh(D);
+    if (D.song === f.s) say(D, 'Smart cues are in its empty pads.');
   }
   function askReplace(D) {
     if (!D.song) return;
@@ -572,6 +584,6 @@
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
   document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };
   // the Library's state comes in later and changes: the smart cue choice and the playlists follow it
-  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); return r; }; }
+  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(filled); return r; }; }
   if (location.hash === '#cues') show('cues');
 })();

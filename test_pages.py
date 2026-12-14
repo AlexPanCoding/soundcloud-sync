@@ -131,6 +131,34 @@ setTimeout(() => console.log(JSON.stringify(sent)), 300);
         self.assertEqual(json.loads(r.stdout), [["a.mp3", None, "A1"], ["a.mp3", "A1", "A2"]])
 
 
+class Fill(unittest.TestCase):
+    def test_after_fill_the_loaded_song_shows_its_smart_cues_once_the_update_is_done(self):
+        """Fill empty pads, song left loaded: when the update that did it finishes, the deck shows them (Codex)."""
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  async function refresh(D)"):js.index("  const WHEEL")] + \
+            js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")]
+        code = """
+let S = { running: false, lastRun: 'run 1' }; const said = []; let pads = [{ n: 'A' }, null];
+function drawHead() {} function drawPads() {} function drawTools() {} function say(D, t) { said.push(t); }
+global.fetch = async (u, o) => ({ ok: true, json: async () => (u.startsWith('/api/dj/padcues') ? { pads, mem: [], grid: null, shift: 0 } : {}) });
+%s
+(async () => {
+  const A = { file: 'a.mp3' };
+  const D = { song: A, pads: [{ n: 'A' }, null], naming: -1, undo: [1] };
+  await fill(D);
+  pads = [{ n: 'A' }, { n: 'Drop (17.1)' }];
+  S = { running: true, lastRun: 'run 1' }; await filled(D);
+  const before = D.pads[1];
+  S = { running: false, lastRun: 'run 2' }; await filled(D);
+  console.log(JSON.stringify([before, D.pads, D.undo.length, !!D.fill, said[said.length - 1]]));
+})();
+""" % part
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), [None, [{"n": "A"}, {"n": "Drop (17.1)"}], 0, False, "Smart cues are in its empty pads."])
+        self.assertIn("decks.forEach(filled)", js)
+
+
 class Customize(unittest.TestCase):
     def test_a_background_update_doesnt_redraw_options_while_you_type(self):
         """Options is redrawn on each background update, except while a box in it has your cursor (Codex)."""
