@@ -433,6 +433,17 @@ class Aim(unittest.TestCase):
         self.assertEqual(cueedit.code(got["Drop (25.1)"]["color"]), cueedit.code("#6473ff"))
         self.assertEqual(cueedit.code(got["Intro (1.1)"]["color"]), cueedit.code("#ff127b"))
 
+    def test_a_smart_memory_cue_follows_customize_in_its_own_palette(self):
+        """A smart cue on a memory cue keeps rekordbox's 8 memory colours: Drop blue there, then made cyan in
+        Customize, still changes (it's The Crate's colour, not yours) (Codex)."""
+        song = {"points": [dict(p, id=str(i)) for i, p in enumerate(PTS)], "done": True, "lead": 0,
+                "look": smartedit.look({"Drop": {"color": "#00e0ff"}}), "looks": [smartedit.look({"Drop": {"color": "#6473ff"}})]}
+        had = cues.project("mac", "mem:45000", {"ms": 45000, "name": "Drop", "color": "#6473ff"}, "")
+        want = cues.project("mac", "mem:45000", {"ms": 45000, "name": "Drop", "color": "#00e0ff"}, "")
+        self.assertNotEqual(cueedit.code(had["color"]), cueedit.code(want["color"]))
+        got = cues.smart_fix(song, "mac", "a.mp3", {"mem:45000": had})
+        self.assertEqual(cueedit.code(got["mem:45000"]["color"]), cueedit.code(want["color"]))
+
     def test_a_song_worked_out_for_the_first_time_gets_the_bar_and_your_names(self):
         def find(dir, src, rels, places, budget, data=None):  # (like smartcues.find: records made afresh)
             for r in rels:
