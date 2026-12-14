@@ -204,7 +204,7 @@ class Carry(unittest.TestCase):
             rekordbox_usb.one(self.job, is_open=lambda: False)
         dat, _ = self.usb_anlz()
         self.assertEqual(rekordbox_usb.bare(self.read(dat)), rekordbox_usb.bare(rekordbox_usb.repath(
-            self.read(crate), rekordbox_usb.place_of(self.read(dat)))))  # The Crate's own analysis is there
+            self.read(crate), rekordbox_usb.place_of(dat))))  # The Crate's own analysis is there
         self.deck_cue(dat)  # smart cues (cues.py)
         cued = [cue_lists(self.read(dat[:-3] + p)) for p in ("DAT", "EXT")]
         with open(self.mac[:-3] + "2EX", "wb") as f:  # rekordbox's own, with its 3-band waveform
@@ -232,6 +232,10 @@ class Carry(unittest.TestCase):
                     f.write(cues.anlz_apply(data, {"hot:A": {"ms": 1000, "name": "", "color": 0}}, part == "EXT"))
             self.assertTrue(rekordbox_usb.ours(usb, a, mac, path, made=made))
             self.assertTrue(rekordbox_usb.cued(usb, a, mac))
+            os.utime(usb + a, (2e9, 2e9))  # (later than anything on the Mac)
+            job = {"usb": usb, "dir": d, "songs": [{"rel": "a.mp3", "at": "a.mp3", "grid_anlz": mac}]}
+            with mock.patch.object(rekordbox_usb.place, "web", lambda u: "Contents"):
+                self.assertEqual(rekordbox_usb.edited(job, {}), {})  # cues alone: no grid moved on the USB
             _, other = anlz.files(G, np.ones((3000, 5), np.float32), "/x/a.mp3")
             with open(usb + a[:-3] + "EXT", "wb") as f:
                 f.write(rekordbox_usb.repath(other, path))

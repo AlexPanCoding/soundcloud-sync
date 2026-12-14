@@ -520,6 +520,7 @@ def edited(job, mac):
         return {}
     music = place.web(usb)
     want = {device(s.get("at") or s["rel"], music): s["rel"] for s in job["songs"]}
+    own = {s["rel"]: s.get("grid_anlz") for s in job["songs"]}
     made, seen = copies(job)
     mk, out = marks(job), {}
     for dat in sorted(glob.glob(root + "/*/*/ANLZ*.DAT")):  # (a folder shared by songs: ANLZ0001.DAT and on, free())
@@ -534,6 +535,8 @@ def edited(job, mac):
                 d = f.read()
             if mark(d, "DAT") in mk and grid_noted(usb, dat[len(usb):], d, mk) is not False:
                 continue  # (The Crate's own analysis, as it wrote it)
+            if own.get(rel) and ours(usb, dat[len(usb):], own[rel], place_of(dat), made=mk):
+                continue  # (and with cues written since: smart cues, a cue set on a deck)
         except (OSError, ValueError, struct.error):
             continue
         there = print_files(dat, seen)
