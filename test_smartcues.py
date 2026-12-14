@@ -433,6 +433,19 @@ class Aim(unittest.TestCase):
         self.assertEqual(cueedit.code(got["Drop (25.1)"]["color"]), cueedit.code("#6473ff"))
         self.assertEqual(cueedit.code(got["Intro (1.1)"]["color"]), cueedit.code("#ff127b"))
 
+    def test_cues_taken_off_with_the_usb_out_still_go_by_every_name_they_had(self):
+        """Bar numbers on, then off, then the song's smart cues taken off before the USB comes back: its cues there
+        ("Drop (25.1)", or under an earlier Customize name) are still known as The Crate's and go (Codex)."""
+        song = {"points": [dict(p, id=str(i)) for i, p in enumerate(PTS)], "bar": 1.875, "bars": True, "done": True,
+                "lead": 0, "looks": [smartedit.look({"Drop": {"name": "Peak"}})]}
+        numbered = smartedit.shown(song, song["points"][2])
+        self.assertEqual(numbered, "Drop (25.1)")
+        song["bars"] = False
+        smartedit._off(song)
+        usb = {"hot:C": {"ms": 45000, "name": "Drop (25.1)"}, "hot:D": {"ms": 45000, "name": "Peak (25.1)"},
+               "hot:E": {"ms": 45000, "name": "Peak"}}
+        self.assertEqual(cues.smart_ours(song, "usb", "a.mp3", usb), {"hot:C": None, "hot:D": None, "hot:E": None})
+
     def test_build_up_is_rekordbox_colour_32(self):
         """Build-up's colour is exactly rekordbox's hot cue colour 32, in the app and on the page."""
         self.assertEqual(smartedit.COLORS["Build-up"].lower(), cues.HOT[32])

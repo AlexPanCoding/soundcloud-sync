@@ -132,12 +132,27 @@ def snap(song, s):
     return round(max(first + round((s - first) / bar) * bar, first), 3)
 
 
+def gone_names(song, p):
+    """Every [time, name] a point's cue may have on a deck, worked out while the song still has its points (its bars
+    go with them): each name it was given (under your earlier phrase names too), with and without the bar, and where
+    it was before a move."""
+    looks = [song.get("look")] + list(song.get("looks") or []) + [None]
+    seen, out = set(), []
+    for s, names in [(p["s"], {shown(song, p)} | {name(p, lk) for lk in looks})] + \
+            [(w[0], {w[1]}) for w in p.get("was") or []]:
+        for nm in sorted(set().union(*(forms(song, s, n) for n in names))):
+            if (s, nm) not in seen:
+                seen.add((s, nm))
+                out.append([s, nm])
+    return out
+
+
 def _off(song):
     """Every point of the song goes; the cues of them still where they were put are taken off at the next run."""
     gone, mine = song.setdefault("gone", []), placed(song)
     for p in ids(song):
         if p["id"] in mine:  # (a point never put on a deck has no cue to take off: a cue there is yours)
-            gone += [[p["s"], shown(song, p)]] + [list(w) for w in p.get("was") or []]
+            gone += gone_names(song, p)
     song["points"], song["placed"], song["off"], song["put"] = [], 0, True, []
     song["rev"] = song.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
     song.pop("asked", None)
@@ -168,7 +183,7 @@ def apply(data, ops):
                 p["s"] = s
                 p["was"] = (p.get("was") or []) + [was]
             else:
-                song["gone"] = song.get("gone", []) + [was] + [list(w) for w in p.get("was") or []]
+                song["gone"] = song.get("gone", []) + gone_names(song, p)
                 song["points"] = [x for x in song["points"] if x is not p]
             song["rev"] = song.get("rev", 0) + 1
             n += 1
