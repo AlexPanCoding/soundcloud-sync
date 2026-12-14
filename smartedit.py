@@ -169,19 +169,19 @@ def apply(data, ops):
             p = next((p for p in ids(song or {}) if p["id"] == op.get("id") and p["id"] in placed(song)), None)
             if p is None:
                 continue
-            was = [p["s"], shown(song, p)]
+            was = gone_names(song, p)  # every name and place its cue may have on a deck now (earlier ones in it)
             if kind == "rename":
                 new = " ".join(str(op.get("name") or "").split())[:40]
                 if not new or new == name(p):
                     continue
                 p["name"] = new
-                p["was"] = (p.get("was") or []) + [was]
+                p["was"] = was
             elif kind == "move":
                 s = snap(song, float(op.get("s") or 0))
                 if abs(s - p["s"]) < 0.0005:
                     continue
                 p["s"] = s
-                p["was"] = (p.get("was") or []) + [was]
+                p["was"] = was
             else:
                 song["gone"] = song.get("gone", []) + gone_names(song, p)
                 song["points"] = [x for x in song["points"] if x is not p]

@@ -462,6 +462,18 @@ class Aim(unittest.TestCase):
         ours = cues.smart_ours(song, "usb", "a.mp3", {"hot:C": {"ms": int(drop["s"] * 1000), "name": "First peak"}})
         self.assertEqual(ours, {"hot:C": drop["id"]})
 
+    def test_a_point_renamed_on_the_page_still_owns_its_cue_under_an_earlier_phrase_name(self):
+        """USB out through a Customize rename (Drop called Peak, then Drop again), then the point renamed on the page:
+        the USB's "Peak (25.1)" is still The Crate's (Codex)."""
+        song = {"points": [dict(p, id=str(i)) for i, p in enumerate(PTS)], "bar": 1.875, "bars": True, "done": True,
+                "lead": 0, "look": {}, "looks": [smartedit.look({"Drop": {"name": "Peak"}})]}
+        usb = {"hot:C": {"ms": 45000, "name": "Peak (25.1)"}}
+        self.assertEqual(cues.smart_ours(song, "usb", "a.mp3", usb), {"hot:C": "2"})
+        smartedit.apply({"songs": {"a.mp3": song}}, [{"op": "rename", "f": "a.mp3", "id": "2", "name": "Big drop"}])
+        self.assertEqual(cues.smart_ours(song, "usb", "a.mp3", usb), {"hot:C": "2"})
+        smartedit.apply({"songs": {"a.mp3": song}}, [{"op": "move", "f": "a.mp3", "id": "2", "s": 52.5}])
+        self.assertEqual(cues.smart_ours(song, "usb", "a.mp3", usb), {"hot:C": "2"})
+
     def test_build_up_is_rekordbox_colour_32(self):
         """Build-up's colour is exactly rekordbox's hot cue colour 32, in the app and on the page."""
         self.assertEqual(smartedit.COLORS["Build-up"].lower(), cues.HOT[32])
