@@ -278,19 +278,21 @@ def pssi_of(src, rels):
 
 
 def yours(dir, rel):
-    """Your cues in a song as every deck shares them (cues-state.json, cues.py): hot and memory cues, less the
-    smart cues The Crate put there that are still as it put them."""
-    import smartedit
+    """Your cues in a song as the Cue Editor shows them: the ones every deck shares (cues-state.json, cues.py), or
+    rekordbox's own when cues aren't kept in step, with an edit of yours not carried yet already in; hot and memory
+    cues, less the smart cues The Crate put there that are still as it put them."""
+    import cueedit, dj, smartedit
     try:
         with open(os.path.join(dir, "cues-state.json")) as f:
             track = (json.load(f).get("tracks") or {}).get(rel) or {}
     except (OSError, ValueError, AttributeError):
         track = {}
+    shown = cueedit.view(dir, rel, track.get("truth") if dj.options(dir)["cues"] else track.get("alone"))
     song = smartedit.view(dir)["songs"].get(rel) or {}
     ours = [(p["s"], smartedit.forms(song, p["s"], smartedit.shown(song, p)))
             for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)]
     out = []
-    for c in (track.get("truth") or {}).values():
+    for c in shown.values():
         if not isinstance(c, dict) or not isinstance(c.get("ms"), (int, float)):
             continue
         if any(abs(c["ms"] / 1000 - s) < 0.01 and c.get("name") in names for s, names in ours):

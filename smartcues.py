@@ -404,7 +404,8 @@ def redo(dir, src, rel, pssi=None, data=None):
     if cued(have) and have.get("points"):
         got = remap(have, got)
         keep.update({k: have[k] for k in MOVE if k in have})
-    song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi)}
+    song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi),
+            "pst": json.dumps(step, sort_keys=True) if step else ""}  # (the settings these points were worked out with)
     if step:
         song["st"] = json.dumps(step, sort_keys=True)
     data["songs"][rel] = song
@@ -421,8 +422,9 @@ def fresh(dir, src, rel):
         step = learnt(dir)
     except Exception:
         step = {}
+    # ("pst", not "st": find() moves "st" on for a song already cued without working its points out again)
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
-            have.get("st") == (json.dumps(step, sort_keys=True) if step else None):
+            have.get("pst") == (json.dumps(step, sort_keys=True) if step else ""):
         return {k: have[k] for k in ("points", "bar", "lead") if k in have}
     import cuelearn
     return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step)
@@ -463,7 +465,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         keep = {k: v for k, v in have.items() if k in KEEP}
-        songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb}
+        songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "pst": tag}
         if tag:
             songs[rel]["st"] = tag
         changed = True

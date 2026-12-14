@@ -347,7 +347,8 @@ class Learning(unittest.TestCase):
         import json
         from unittest import mock
         with tempfile.TemporaryDirectory() as d:
-            stored = {"points": [{"s": 4.0, "label": "Drop"}], "bar": 2.0, "lead": 0.0, "v": smartcues.VERSION, "rb": True}
+            stored = {"points": [{"s": 4.0, "label": "Drop"}], "bar": 2.0, "lead": 0.0, "v": smartcues.VERSION, "rb": True,
+                      "pst": ""}
             smartcues.save(d, {"songs": {"a.mp3": stored}})
             new = {"points": [{"s": 8.0, "label": "Drop"}], "bar": 2.0, "lead": 0.0, "from": "rekordbox"}
             with mock.patch.object(smartcues, "points", return_value=new) as pt, \
@@ -359,3 +360,33 @@ class Learning(unittest.TestCase):
                 self.assertEqual(smartcues.fresh(d, d, "a.mp3")["points"], new["points"])
                 pt.assert_called_once_with(os.path.join(d, "a.mp3"), ("e", "d"), smartcues.learnt(d))
             self.assertEqual(smartcues.load(d)["songs"]["a.mp3"], stored)  # (nothing saved)
+
+    def test_replace_after_learn_on_a_cued_song_works_it_out_again(self):
+        """find() moves a cued song's settings tag on without working it out: Replace still works it out anew."""
+        import json
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, cuelearn.FILE), "w") as f:
+                json.dump({"step": {"gap": 8}}, f)
+            tag = json.dumps(smartcues.learnt(d), sort_keys=True)
+            stored = {"points": [{"s": 4.0, "label": "Drop"}], "bar": 2.0, "lead": 0.0, "v": smartcues.VERSION,
+                      "rb": True, "st": tag, "pst": ""}
+            smartcues.save(d, {"songs": {"a.mp3": stored}})
+            new = {"points": [{"s": 8.0, "label": "Drop"}], "bar": 2.0, "lead": 0.0}
+            with mock.patch.object(smartcues, "points", return_value=new), \
+                    mock.patch.object(cuelearn, "pssi_of", return_value={"a.mp3": ("e", "d")}):
+                self.assertEqual(smartcues.fresh(d, d, "a.mp3")["points"], new["points"])
+
+    def test_yours_reads_what_the_cue_editor_shows(self):
+        """Cues not kept in step: rekordbox's own; and an edit not carried yet is already in."""
+        import json, cueedit
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "dj-settings.json"), "w") as f:
+                json.dump({"cues": False}, f)
+            alone = {"hot:A": {"ms": 10000, "name": "Intro", "color": "#00e0ff"}}
+            with open(os.path.join(d, "cues-state.json"), "w") as f:
+                json.dump({"tracks": {"a.mp3": {"truth": {}, "alone": alone}}}, f)
+            self.assertEqual([c["ms"] for c in cuelearn.yours(d, "a.mp3")], [10000])
+            edit = {"base": alone, "cues": {**alone, "hot:B": {"ms": 20000, "name": "Drop 1", "color": "#e62828"}}}
+            cueedit._write(d, {"a.mp3": edit})
+            self.assertEqual(sorted(c["ms"] for c in cuelearn.yours(d, "a.mp3")), [10000, 20000])
