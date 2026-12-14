@@ -135,7 +135,7 @@ class Fill(unittest.TestCase):
     def test_after_fill_the_loaded_song_shows_its_smart_cues_once_the_update_is_done(self):
         """Fill empty pads, song left loaded: when the update that did it finishes, the deck shows them (Codex)."""
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
-        part = js[js.index("  async function refresh(D)"):js.index("  const WHEEL")] + \
+        part = js[js.index("  async function refresh(D"):js.index("  const WHEEL")] + \
             js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")]
         code = """
 let S = { running: false, lastRun: 'run 1' }; const said = []; let pads = [{ n: 'A' }, null];
@@ -157,6 +157,39 @@ global.fetch = async (u, o) => ({ ok: true, json: async () => (u.startsWith('/ap
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         self.assertEqual(json.loads(r.stdout), [None, [{"n": "A"}, {"n": "Drop (17.1)"}], 0, False, "Smart cues are in its empty pads."])
         self.assertIn("decks.forEach(filled)", js)
+
+
+    def test_an_edit_while_the_fill_refresh_is_on_its_way_wins(self):
+        """The answer to the post-Fill re-read predates an edit made meanwhile: it is dropped and asked for again (Codex)."""
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  async function refresh(D"):js.index("  const WHEEL")] + \
+            js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")]
+        code = """
+let S = { running: false, lastRun: 'run 1' }; let pads = [{ n: 'A' }, { n: 'Drop (17.1)' }]; let hold = null;
+function drawHead() {} function drawPads() {} function drawTools() {} function say() {}
+global.fetch = async (u, o) => {
+  if (u.startsWith('/api/dj/padcues')) { const got = pads.slice(); if (hold) await new Promise(r => { hold = r; });
+    return { ok: true, json: async () => ({ pads: got, mem: [], grid: null, shift: 0 }) }; }
+  return { ok: true, json: async () => ({}) }; };
+%s
+(async () => {
+  const A = { file: 'a.mp3' };
+  const D = { song: A, pads: [{ n: 'A' }, null], naming: -1, undo: [] };
+  await fill(D);
+  S = { running: false, lastRun: 'run 2' };
+  hold = true; const going = filled(D);
+  await new Promise(r => setTimeout(r, 10));
+  D.pads = [{ n: 'Mine' }, null]; D.rev = (D.rev || 0) + 1; pads = [{ n: 'Mine' }, { n: 'Drop (17.1)' }];  // an edit, saved
+  hold(); await going;
+  const kept = D.pads[0].n, again = !!D.fill;
+  hold = null; await filled(D);
+  console.log(JSON.stringify([kept, again, D.pads, !!D.fill]));
+})();
+""" % part
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), ["Mine", True, [{"n": "Mine"}, {"n": "Drop (17.1)"}], False])
+        self.assertIn("D.rev = (D.rev || 0) + 1", js[js.index("  function change(D, f)"):js.index("  function undo(D)")])
 
 
 class Customize(unittest.TestCase):

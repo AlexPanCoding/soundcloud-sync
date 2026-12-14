@@ -167,16 +167,18 @@
     fetch('/wave?fine=1&f=' + f).then(r => r.ok ? r.json() : null).then(w => { if (D.song === s && w) { D.wave = w; D.dirty = true; } }).catch(() => {});
     await refresh(D);
   }
-  async function refresh(D) {
-    const s = D.song; if (!s) return;
+  async function refresh(D, still) {  // still(): checked when the answer comes; false leaves the deck as it is
+    const s = D.song; if (!s) return false;
     try {
       const r = await fetch('/api/dj/padcues?f=' + encodeURIComponent(s.file)); if (D.song !== s) return;
       if (!r.ok) return say(D, 'This song\'s cues didn\'t load. Load it again in a moment.', true);
       const c = await r.json();
+      if (D.song !== s || (still && !still())) return false;
       D.pads = c.pads; D.base = c.pads.map(x => x && { ...x }); D.mem = c.mem; D.baseMem = c.mem.map(x => ({ ...x }));
       D.saved = D.base.map(x => x && { ...x }); D.savedMem = D.baseMem.map(x => ({ ...x }));
       D.grid = c.grid; D.shift = c.shift; D.notes = c.notes || [];
       D.ready = true; D.dirty = true; drawHead(D); drawPads(D); drawTools(D);
+      return true;
     } catch (e) { say(D, 'The app didn\'t answer. Try again in a moment.', true); }
   }
   const WHEEL = { C: '8B', G: '9B', D: '10B', A: '11B', E: '12B', B: '1B', 'F#': '2B', 'C#': '3B', Ab: '4B', Eb: '5B', Bb: '6B', F: '7B',
@@ -334,9 +336,12 @@
     if (f.s !== D.song) { D.fill = null; return; }
     if (typeof S === 'undefined' || !S || S.running || (S.lastRun || '') === f.at) return;
     if (D.sending || (D.q && D.q.length) || D.naming >= 0) return;
-    D.fill = null; D.undo = [];  // (an undo from before would take the smart cues off with it)
-    await refresh(D);
-    if (D.song === f.s) say(D, 'Smart cues are in its empty pads.');
+    // an edit while the answer is on its way wins: the answer is dropped and the next update asks again
+    const rev = D.rev, idle = () => D.rev === rev && !D.sending && !(D.q && D.q.length) && D.naming < 0;
+    D.fill = null;
+    if (!await refresh(D, idle)) { if (D.song === f.s && !D.fill) D.fill = f; return; }
+    D.undo = [];  // (an undo from before would take the smart cues off with it)
+    say(D, 'Smart cues are in its empty pads.');
   }
   function askReplace(D) {
     if (!D.song) return;
@@ -382,11 +387,11 @@
   const snapshot = D => ({ pads: D.pads.map(x => x && { ...x }), mem: D.mem.map(x => ({ ...x })), sel: D.sel });
   function change(D, f) {
     if (!D.ready) return;  // its cues haven't come yet: an edit now would be on empty pads
-    D.undo.push(snapshot(D)); if (D.undo.length > 50) D.undo.shift();
+    D.undo.push(snapshot(D)); if (D.undo.length > 50) D.undo.shift(); D.rev = (D.rev || 0) + 1;
     f(); D.dirty = true; drawPads(D); drawTools(D); save(D);
   }
   function undo(D) {
-    const u = D.undo.pop(); if (!u) return;
+    const u = D.undo.pop(); if (!u) return; D.rev = (D.rev || 0) + 1;
     Object.assign(D, { pads: u.pads, mem: u.mem, sel: u.sel, naming: -1 }); D.dirty = true;
     drawPads(D); drawTools(D); save(D);
   }
