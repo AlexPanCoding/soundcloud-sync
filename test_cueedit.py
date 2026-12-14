@@ -214,5 +214,20 @@ class Through(unittest.TestCase):
         self.assertEqual(state["tracks"]["a.mp3"]["truth"]["hot:B"]["name"], "Drop")  # the editor shows it next time
 
 
+    def test_cue_sync_off_with_no_library_keeps_the_edit(self):
+        ps = [test_smartcues.Fake("mac", "mac", {}, True)]  # the song isn't in any library here now
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
+        self.run_sync(ps, keep=False)
+        self.assertIn("a.mp3", cueedit.pending(self.dir))  # waits for one that has it
+
+    def test_an_edit_serato_couldnt_take_stays(self):
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
+        t = cueedit.pending(self.dir)["a.mp3"]["t"]
+        cues.pad_take(self.dir, {"a.mp3": t}, {}, set(), failed={"a.mp3"})
+        self.assertIn("a.mp3", cueedit.pending(self.dir))
+        cues.pad_take(self.dir, {"a.mp3": t}, {}, set())
+        self.assertEqual(cueedit.pending(self.dir), {})
+
+
 if __name__ == "__main__":
     unittest.main()

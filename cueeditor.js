@@ -430,9 +430,8 @@
           if (!moved) { D.sel = hit; drawPads(D); drawTools(D); return; }
           const c = D.pads[hit], to = c.s; c.s = was;  // back for the undo copy, then forward as a change
           if (Math.abs(to - was) < 0.0005) { D.dirty = true; return; }
-          const ms = D.base.concat(D.baseMem).find(b => b && Math.abs(b.s - was) < 0.0005);
-          change(D, () => { const n = { ...c, s: to }; delete n.ms; delete n.smart;
-            if (ms && ms.end != null && ms.ms != null) n.end = ms.end + Math.round((to - was) * 1000); D.pads[hit] = n; D.sel = hit; });
+          change(D, () => { const n = { ...c, s: to }; delete n.ms; delete n.smart;  // a loop's end moves with it
+            if (c.end != null) n.end = c.end + Math.round((to - was) * 1000); D.pads[hit] = n; D.sel = hit; });
         } else if (playing) D.audio.play().catch(() => {});
       };
     };
