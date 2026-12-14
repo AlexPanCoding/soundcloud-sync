@@ -65,8 +65,12 @@ class Bars(unittest.TestCase):
         got = cue_js("[renumber({name: 'Drop (17.1)', s: 0.2 + 24 * 1.875}, %s).name,"
                      " renumber({name: '(1.1)', s: 0.2 + 4 * 1.875}, %s).name,"
                      " renumber({name: 'Big drop', s: 9}, %s).name,"
-                     " withBar('', 0.2 + 16 * 1.875, %s), barsOn()]" % ((json.dumps(g),) * 4))
-        self.assertEqual(got, ["Drop (25.1)", "(5.1)", "Big drop", "(17.1)", True])
+                     " renumber({name: 'Vox/Dub (VIP) Drop (17.1)', s: 0.2 + 24 * 1.875}, %s).name,"
+                     " renumber({name: 'Drop (17.1) edit', s: 9}, %s).name,"
+                     " renumber({name: 'A/B 17.1', s: 9}, %s).name,"
+                     " withBar('', 0.2 + 16 * 1.875, %s), barsOn()]" % ((json.dumps(g),) * 7))
+        self.assertEqual(got, ["Drop (25.1)", "(5.1)", "Big drop", "Vox/Dub (VIP) Drop (25.1)", "Drop (17.1) edit",
+                               "A/B 17.1", "(17.1)", True])
 
 
 class Replace(unittest.TestCase):
