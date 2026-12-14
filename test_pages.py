@@ -110,6 +110,16 @@ setTimeout(() => console.log(JSON.stringify([sent, D.saved])), 300);
         self.assertEqual(json.loads(r.stdout), [["A1", "A3"], [{"n": "A3"}]])
 
 
+class Customize(unittest.TestCase):
+    def test_a_background_update_doesnt_redraw_options_while_you_type(self):
+        """Options is redrawn on each background update, except while a box in it has your cursor (Codex)."""
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        body = page[page.index("function draw()"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("if (!typing($('optList'))) drawOpts();", body)
+        self.assertNotIn("\n  drawOpts();", body)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -1412,7 +1412,7 @@ function draw() {
   if (!rows.length) ul.append(el('div', { className: 'empty', textContent: view === 'none' && !q ? 'Every song has a genre. Nice.' : todo && !q ? todo[3] : 'No songs here.' }));
   const hl = $('hLiked'), apart = (S.options || {}).likedApart; hl.hidden = !liked; hl.textContent = '';
   if (liked) hl.append(el('b', { textContent: S.likedName }), apart ? ': your Liked Songs stay on this list only, until you press Add to playlist on one.' : ': your Liked Songs, sorted into genres like every other song.');
-  drawOpts();
+  if (!typing($('optList'))) drawOpts();  // (a name half typed in Customize isn't lost to a background update)
   drawDoit(rows, songs);
   drawAsk();
   drawFolders();
@@ -1501,6 +1501,7 @@ function lookEditor() {
   box.append(el('div', {}, reset));
   return box;
 }
+const typing = box => { const a = document.activeElement; return !!a && a.tagName === 'INPUT' && box.contains(a); };
 async function setOpt(body, done, path) { if (await post(path || '/api/dj/options', body)) say(done); }
 function drawOpts() {
   const box = $('optList'), f = S.fix || {}, o = S.options || {}; box.textContent = '';
