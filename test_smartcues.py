@@ -575,3 +575,23 @@ class Aim(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class Takeoff(unittest.TestCase):
+    """Michael, Dec 14: a song that has his cues is never touched. Songs cued before "put" was noted count every
+    point as placed: taking The Crate's cues off must not take his nameless cue on the USB's analysis files that
+    sits where a point was left out for it."""
+
+    def test_a_nameless_usb_cue_on_a_pad_of_yours_stays(self):
+        song = {"done": ["truth"], "bars": True, "points": [{"id": "0", "label": "Intro", "s": 1.738},
+                                                            {"id": "1", "label": "Drop", "s": 42.881}]}
+        drop = smartedit.shown(song, song["points"][1])
+        truth = {"hot:B": {"ms": 1738, "color": "#1aff00"},  # his, nameless: Intro was left out for it
+                 "hot:C": {"ms": 42881, "name": drop}}
+        data = {"songs": {"a.mp3": song}}
+        smartedit.apply(data, [{"op": "takeoff", "files": ["a.mp3"]}])
+        usb = {"hot:B": {"ms": 1738, "color": "#1aff00"}, "hot:C": {"ms": 42881, "color": "#e62828"}}
+        self.assertEqual(cues.smart_fix(song, "usbanlz", "a.mp3", usb, truth), {"hot:C": None})  # his hot:B stays
+        self.assertEqual(cues.smart_fix(song, "mac", "a.mp3", truth), {"hot:C": None})
+        self.assertEqual(set(cues.smart_fix(song, "usbanlz", "a.mp3", usb)), {"hot:B", "hot:C"})  # (without: as before)

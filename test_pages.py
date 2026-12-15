@@ -229,6 +229,11 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
                           "[$('ceSaid').kids, decks[0].taught, $('ceBusy').kids]")
         self.assertEqual(got, [["Learnt from 1 songs: 2 → 5 of your 6 cues right."], 0, []])
 
+    def test_a_pressed_learn_spins_at_once_and_gives_up_after_20_s(self):
+        got = self.run_js("S = { learn: { busy: false, songs: ['a.mp3'], line: 'L' } }; decks[0].taught = 1; decks[0].taughtAt = Date.now(); busy();"
+                          " const was = decks[0].taught; decks[0].taughtAt -= 21000; busy();", "[was, decks[0].taught, $('ceSaid').kids]")
+        self.assertEqual(got, [1, 0, ["L"]])
+
     def test_learn_is_a_button_on_each_deck(self):
         """Michael, Dec 14: "if there learn right there it should be like a button": one press marks the song and
         learns (op teach, app.learn_go); no trip to Options, no Learn hidden in the Smart cues list."""
@@ -236,7 +241,8 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
         self.assertIn("op: 'teach'", self.js)
         self.assertIn("on && l.learnt && (l.from || []).includes(D.song.file)", self.js)  # (learnt from THIS song)
         self.assertIn("done ? 'Learnt ✓' : 'Learn'", self.js)
-        self.assertIn("k = [!!l.busy, !!l.learnt, l.songs || [], l.from || []]", self.js)  # (Reset redraws it too)  # (only once it has learnt; pressed again: again)
+        self.assertIn("k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => D.taught || 0)]", self.js)  # (Reset redraws it too)
+        self.assertIn("const wait = D.taught === 1 || (on && l.busy);", self.js)  # (spinner the moment it's pressed, not 3 s later)
         self.assertNotIn("'unmark'", self.js)  # (taking a song off: the × in Options)
         self.assertIn("b.append(mk('span', { className: 'spin' }), 'Learning…')", self.js)
         self.assertNotIn("Learn from this song", self.js)
