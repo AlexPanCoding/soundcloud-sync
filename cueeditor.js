@@ -132,6 +132,25 @@
     const p = pads.slice(); for (let j = gap; j > at; j--) p[j] = p[j - 1]; p[at] = c; return p; };
   const clock = (s, tenths) => { s = Math.max(0, s); const m = Math.floor(s / 60), r = s - m * 60;
     return m + ':' + (tenths ? r.toFixed(1).padStart(4, '0') : String(Math.floor(r)).padStart(2, '0')); };
+  // "Move to bar": a bar.beat typed as the labels count it ("19" is 19.1), on the song's own grid. { s, at } or { why }
+  const BEATS = 4;
+  function parseBar(text, g, L) {
+    const t = String(text == null ? '' : text).trim();
+    if (!t) return { why: 'Type a bar, like 19.1.' };
+    if (/^[-−]/.test(t)) return { why: 'Bars start at 1.' };
+    const m = /^(\d{1,5})(?:\.(\d{1,2}))?$/.exec(t);
+    if (!m) return { why: 'A bar and a beat, like 19.1 or 20.4.' };
+    const bar = +m[1], beat = m[2] == null ? 1 : +m[2];
+    if (bar < 1) return { why: 'Bars start at 1.' };
+    if (beat < 1 || beat > BEATS) return { why: 'The beat is 1 to ' + BEATS + '.' };
+    if (!g) return { why: 'This song has no beat grid yet.' };
+    let s = Math.round((barAt(bar, g) + (beat - 1) * per(g)) * 10000) / 10000;
+    if (s < 0 && s > -0.03) s = 0;  // bar 1 a hair before the file starts: its first beat is the start
+    if (s < 0) return { why: 'That’s before the song starts.' };
+    if (!L) return { why: 'Still loading this song: try again in a moment.' };
+  if (s >= L) return { why: 'The song ends at ' + (barBeat(L, g) || clock(L)) + '.' };
+    return { s, at: bar + '.' + beat };
+  }
   const now = D => D.scrub != null ? D.scrub : D.audio ? D.audio.currentTime || 0 : 0;  // (scrub: moving by hand)
   const length = D => (D.audio && isFinite(D.audio.duration) && D.audio.duration) || (D.wave && D.wave.secs) || 0;
   const tint = c => c.color || '#28e214';  // a cue saved with no colour shows rekordbox's default green
@@ -154,7 +173,7 @@
       D.ov.setAttribute('aria-label', 'Deck ' + (D.n + 1) + ' whole song: tap to jump');
       waves.append(w);
       wavePointer(D); overPointer(D);
-      row.append(deckPanel(D));
+      row.append(deckPanel(D)); cueMenuOn(D);
     }
     root.append(top, waves, row);
     root.addEventListener('pointerdown', e => { const d = e.target.closest('[data-deck]'); if (d) active = +d.dataset.deck;
@@ -187,7 +206,8 @@
     D.title = mk('div', { className: 'ceTitle' });
     D.meta = mk('div', { className: 'ceMeta' });
     D.note = mk('div', { className: 'ceNote' });
-    const head = mk('div', { className: 'ceHead' }, mk('div', { className: 'ceLoad' }, D.find, D.list, D.hits), D.title, D.meta, D.note);
+    D.learnRow = mk('div', { className: 'ceLearnRow' });
+    const head = mk('div', { className: 'ceHead' }, mk('div', { className: 'ceLoad' }, D.find, D.list, D.hits), D.title, D.meta, D.learnRow, D.note);
     // the transport: play / pause, stop, the time, beat jump, a bar to go to
     D.play = mk('button', { className: 'ceBig', textContent: '▶' }); D.play.setAttribute('aria-label', 'Play');
     press(D.play, () => toggle(D));
@@ -279,12 +299,13 @@
   function drawHead(D) {
     const s = D.song;
     D.title.textContent = ''; D.meta.textContent = '';
-    if (!s) { D.title.append(mk('span', { className: 'ceDim', textContent: 'Deck ' + (D.n + 1) + ' is empty' })); D.note.textContent = ''; return; }
+    if (!s) { D.title.append(mk('span', { className: 'ceDim', textContent: 'Deck ' + (D.n + 1) + ' is empty' })); D.note.textContent = ''; drawLearn(D); return; }
     D.title.append(mk('div', { className: 'ceSong' }, mk('b', { textContent: s.title, title: s.title }), songBtn(D)), mk('span', { textContent: s.artist || '' }));
     const bpm = D.grid ? D.grid.bpm : s.bpm;
     D.meta.append(mk('span', {}, mk('b', { textContent: bpm ? (Math.round(bpm * 100) / 100).toFixed(bpm % 1 ? 2 : 1) : '—' }), ' BPM'),
       mk('span', {}, mk('b', { textContent: s.tone ? (WHEEL[s.tone] || '') + ' ' + s.tone : '—' })));
     D.note.textContent = D.notes.join(' ');
+    drawLearn(D);
   }
   // ---- the song's ⋯: the Library's own menu (songmenu.js) with its items and confirm lines (dj.html deckItems) --
   const onMac = f => songs().find(x => x.file === f && x.only !== 'usb');
@@ -366,6 +387,9 @@
         let done = false;
         const end = ok => { if (done) return; done = true; D.naming = -1; if (ok && c && inp.value.trim() !== (c.name || '')) change(D, () => { D.pads[i] = { ...c, name: inp.value.trim() }; delete D.pads[i].smart; }); else drawPads(D); };
         inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); end(true); } if (e.key === 'Escape') { e.preventDefault(); end(false); } };
+        // the box sits inside the pad's button, and Chromium turns a space or Enter let go there into a click on the pad
+        // (a jump to its cue: the music stutters); the space is already typed by then, so stop the button's part
+        inp.onkeyup = e => { e.stopPropagation(); if (e.key === ' ' || e.key === 'Enter') e.preventDefault(); };
         inp.onblur = () => end(true);
         inp.onclick = e => e.stopPropagation();
         b.append(inp);
@@ -373,7 +397,7 @@
       } else { const n = mk('span', { className: 'ceN' }), m = /^(.*?)\s*(\(\d+\.\d+\))$/.exec(c ? c.name || '' : '');
         n.dataset.t = m ? m[1] : c ? c.name || '' : ''; n.dataset.b = m ? m[2] : ''; b.append(n); }
       b.setAttribute('aria-label', 'Cue ' + LET[i] + (c ? ' ' + (c.name || '') + ' at ' + clock(c.s) : ', empty: set a cue here'));
-      b.onclick = () => pad(D, i);
+      b.onclick = () => { if (D.naming !== i) pad(D, i); };  // never while its name is being typed (see onkeyup)
       if (c) { b.draggable = true; b.ondragstart = e => { e.dataTransfer.setData('text/plain', 'pad' + i); e.dataTransfer.effectAllowed = 'move'; D.dragging = i; }; }
       b.ondragend = () => { D.dragging = -1; D.padBox.querySelectorAll('.over').forEach(x => x.classList.remove('over')); };
       b.ondragover = e => { if (D.dragging >= 0 && D.dragging !== i) { e.preventDefault(); b.classList.add('over'); } };
@@ -417,7 +441,7 @@
     const i = at == null ? slot(D.pads, s) : at, p = slide(D.pads, i, fresh(s, D));
     if (!p) { say(D, FULL, true); return -1; }
     change(D, () => { D.pads = p; D.sel = i; });
-    say(D, 'Added ' + LET[i] + ' on ' + where(s, D) + '.');
+    say(D, '✓ Added ' + LET[i] + ' on ' + where(s, D) + '.');
     return i;
   }
   // Add before / after the pad you touched, at the playhead's beat; with the playhead still on that cue, 8 bars
@@ -442,15 +466,22 @@
     return put(D, s, null);
   }
   // Delete: the cues after it move up a letter, so there's never a gap
-  function del(D) {
-    const i = D.sel; if (i < 0 || !D.pads[i]) return;
+  async function del(D) {
+    const i = D.sel, c = i >= 0 && D.pads[i]; if (!c) return;
+    const after = D.pads.slice(i + 1).some(Boolean);
+    if (!await ask({ title: 'Delete cue ' + cueName(D, i) + '?', text: 'It comes off this song' + (after ? '; the cues after it move up a letter.' : '.'),
+      note: 'Undo (↶) brings it back.', yes: 'Delete' })) return;
+    if (D.pads[i] !== c) return;  // (the pads changed meanwhile: nothing is deleted)
     change(D, () => {
       const p = D.pads.slice(); p[i] = null; let j = i;
       while (j < 7 && p[j + 1]) { p[j] = p[j + 1]; p[j + 1] = null; j++; }
       D.pads = p; D.sel = p[i] ? i : Math.max(-1, i - 1);
     });
+    did(D, '✓ Deleted ' + LET[i] + (c.name ? ' "' + c.name + '"' : '') + '.');
   }
   // Move a cue to another letter: the ones between move over one (dragged onto a pad, or Move to)
+  const ask = o => typeof askFirst === 'function' ? askFirst(o) : Promise.resolve(window.confirm(o.title)).then(y => y && o.go ? o.go().then(() => true) : y);
+  const cueName = (D, i) => LET[i] + (D.pads[i] && D.pads[i].name ? ' "' + D.pads[i].name + '"' : '');
   function moveTo(D, i, j) {
     const last = D.pads.reduce((n, c, k) => c ? k : n, -1);
     j = Math.min(j, last);
@@ -460,6 +491,105 @@
   function recolor(D, code) {
     const i = D.sel; if (i < 0 || !D.pads[i]) return;
     change(D, () => { D.pads[i] = { ...D.pads[i], code, color: HEX[code] }; });
+  }
+  // ---- right-click (or hold) a cue, on its pad or its flag: Move to bar…, Rename, Colour, Delete -----------------
+  // the ✓ of a menu action, with Undo beside it; said again once the save is through (it would say "Saved" over it)
+  const did = (D, text) => { D.did = { text, rev: D.rev }; tick(D); };
+  function tick(D, more) {
+    const d = D.did; if (!d) return false; say(D, d.text + (more ? ' ' + more : '')); const e = $('ceSaid');
+    if (e && D.undo.length && D.rev === d.rev) { const u = mk('button', { className: 'ceUndo', textContent: 'Undo' });
+      u.onclick = () => { if (D.did !== d || D.rev !== d.rev) { u.remove(); return; }  // (another edit came since: ↶ is for that one)
+        D.did = null; undo(D); say(D, 'Undone.'); }; e.append(' ', u); }
+    return true;
+  }
+  async function moveToBar(D, i, r) {  // r: parseBar's answer. True once it's done (or nothing to do)
+    const c = D.pads[i]; if (!c) return false;
+    if (Math.abs(c.s - r.s) < 0.0005) { say(D, LET[i] + ' is already on ' + r.at + '.'); return true; }
+    const other = D.pads.findIndex((x, k) => k !== i && x && Math.abs(x.s - r.s) < 0.05);
+    if (other >= 0 && !await ask({ title: 'Move ' + cueName(D, i) + ' onto ' + r.at + '?', text: cueName(D, other) + ' is already there. Both stay, on the same beat.',
+      note: 'Undo (↶) puts ' + LET[i] + ' back.', yes: 'Move' })) return false;
+    if (D.pads[i] !== c) return false;  // (the pads changed meanwhile: nothing moves)
+    change(D, () => { const n = renumber({ ...c, s: r.s }, D.grid); delete n.ms; delete n.smart;  // a loop's end moves with it
+      if (c.end != null) n.end = c.end + Math.round((r.s - c.s) * 1000); D.pads[i] = n; D.sel = i; });
+    did(D, '✓ Moved ' + LET[i] + ' to ' + r.at + '.');
+    return true;
+  }
+  let menu = null;  // the open cue menu: { box, out, back }
+  function closeMenu(focus) {
+    if (!menu) return; const m = menu; menu = null; m.box.remove();
+    document.removeEventListener('pointerdown', m.out, true); window.removeEventListener('resize', m.out);
+    if (!focus) return; const p = m.D.padBox.querySelector('.cePad[data-i="' + m.i + '"]');
+    const b = m.back && m.back.classList && m.back.classList.contains('cePad') ? p : m.back; if (b && b.isConnected) b.focus();
+  }
+  function cueMenu(D, i, x, y, back) {
+    closeMenu(); const c = D.pads[i]; if (!c || !D.ready) return;
+    D.sel = i; drawPads(D); drawTools(D);
+    const box = mk('div', { className: 'songmenu ceCueMenu' }); box.setAttribute('role', 'menu'); box.setAttribute('aria-label', 'Cue ' + LET[i]);
+    const still = () => D.pads[i] === c || (closeMenu(), say(D, 'That cue changed meanwhile: open its menu again.', true), false);
+    const item = (text, go, cls) => { const b = mk('button', { textContent: text, className: cls || '' }); b.setAttribute('role', 'menuitem'); b.onclick = () => { if (still()) go(); }; return b; };
+    const head = () => mk('div', { className: 'say', textContent: cueName(D, i) + (D.grid && !/\(\d+\.\d\)$/.test(c.name || '') ? ' · ' + where(c.s, D) : '') });
+    const colours = mk('div', { className: 'ceMenuColors' }); colours.setAttribute('role', 'group'); colours.setAttribute('aria-label', 'Colour');
+    MENU.forEach(([code, hex]) => { const b = mk('button', { className: c.code === code ? 'on' : '' }); b.style.background = hex; b.setAttribute('aria-label', 'Colour ' + code);
+      b.onclick = () => { if (!still()) return; closeMenu(true); if (c.code === code) return; D.sel = i; recolor(D, code); did(D, '✓ ' + LET[i] + ' has a new colour.'); }; colours.append(b); });
+    const bar = () => {  // Move to bar…: the box, a red line saying what's wrong, Move only once it's right
+      const was = barBeat(c.s, D.grid), inp = mk('input', { className: 'ceBarIn', value: was, maxLength: 9, inputMode: 'decimal', autocomplete: 'off', spellcheck: false });
+      inp.setAttribute('aria-label', 'Bar and beat, like 19.1');
+      const why = mk('div', { className: 'ceBarWhy', role: 'alert' }), go = mk('button', { textContent: 'Move', className: 'on' }), no = mk('button', { textContent: 'Cancel' });
+      const check = () => { const r = parseBar(inp.value, D.grid, length(D)); why.textContent = r.why || ''; go.disabled = !!r.why || Math.abs(r.s - c.s) < 0.0005; return r; };
+      const move = async () => { const r = check(); if (r.why || !still()) return; go.disabled = no.disabled = true; closeMenu(true); await moveToBar(D, i, r); };
+      inp.oninput = check; go.onclick = move; no.onclick = () => closeMenu(true);
+      inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); move(); } if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); } };
+      box.replaceChildren(mk('div', { className: 'say', textContent: 'Move ' + LET[i] + ' to bar (bar.beat, 1 to ' + BEATS + '):' }), inp, why, mk('div', { className: 'row' }, no, go));
+      check(); inp.focus(); inp.select(); place();
+    };
+    box.append(head(), item(D.grid ? 'Move to bar…' : 'Move to bar… (no beat grid yet)', () => { if (D.grid) bar(); }),
+      item('Rename', () => { closeMenu(); D.sel = D.naming = i; drawPads(D); drawTools(D); }), colours, mk('hr'),
+      item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky'));
+    if (!D.grid) box.children[1].disabled = true;
+    box.onkeydown = e => {  // ↑ ↓ through it, Esc closes (back on the cue)
+      e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); return; }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' || e.target.tagName === 'INPUT') return;
+      const all = [...box.querySelectorAll('button:not(:disabled)')], k = all.indexOf(document.activeElement); e.preventDefault();
+      all[(k + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length].focus();
+    };
+    const place = () => { const w = box.offsetWidth, h = box.offsetHeight, W = document.documentElement.clientWidth, H = window.innerHeight;
+      box.style.left = Math.max(8, Math.min(x, W - w - 8)) + 'px'; box.style.top = Math.max(8, y + h > H - 8 ? y - h : y) + 'px'; };
+    const out = e => { if (e.type === 'resize' || !box.contains(e.target)) closeMenu(); };
+    menu = { box, out, back, D, i }; document.body.append(box); place();
+    box.addEventListener('focusout', e => { if (e.relatedTarget && !box.contains(e.relatedTarget)) closeMenu(); });  // (Tab out of it)
+    document.addEventListener('pointerdown', out, true); window.addEventListener('resize', out);
+    const first = box.querySelector('button:not(:disabled)'); if (first) first.focus({ preventScroll: true });
+  }
+  // the cue under the pointer: a pad, or its flag on the close-up (as wavePointer finds it)
+  function cueAt(D, e) {
+    const b = e.target.closest && e.target.closest('.cePad'); if (b && D.padBox.contains(b)) return +b.dataset.i;
+    if (!D.song) return -1;
+    let hit = -1;
+    if (e.target === D.cv) { const r = D.cv.getBoundingClientRect(), pps = r.width / span(D), mid = r.width / 2, t = at(D), ex = e.clientX - r.left;
+      let best = 10; if (r.width && e.clientY - r.top < 18) D.pads.forEach((c, i) => { const d = c && Math.abs(mid + (c.s - t) * pps + 7 - ex); if (c && d < best) { best = d; hit = i; } }); }
+    return hit;
+  }
+  function cueMenuOn(D) {
+    const open = (e, i, back) => { active = D.n; cueMenu(D, i, e.clientX, e.clientY, back); };
+    [D.padBox, D.cv].forEach(el => {
+      el.addEventListener('contextmenu', e => {
+        if (e.target.closest && e.target.closest('.ceName')) return;  // (a name being typed keeps the Mac's own menu)
+        const i = cueAt(D, e); if (i < 0 || !D.pads[i]) return;
+        e.preventDefault(); if (Date.now() - (D.held || 0) > 800) open(e, i, e.target.closest('.cePad') || el);
+      });
+      // a finger held still on a cue for a moment: the same menu (iPhone and iPad never send a right-click)
+      let t = 0, x0 = 0, y0 = 0;
+      el.addEventListener('pointerdown', e => { clearTimeout(t); t = 0; if (e.pointerType !== 'touch') return;
+        const i = cueAt(D, e); if (i < 0 || !D.pads[i] || (e.target.closest && e.target.closest('.ceName'))) return;
+        x0 = e.clientX; y0 = e.clientY; const back = e.target.closest('.cePad') || el;
+        t = setTimeout(() => { t = 0; D.held = Date.now(); D.eat = true; cueMenu(D, i, x0, y0, back); }, 350); });  // (before iOS lifts a drag)
+      el.addEventListener('pointermove', e => { if (t && Math.hypot(e.clientX - x0, e.clientY - y0) > 8) { clearTimeout(t); t = 0; } });
+      ['pointerup', 'pointercancel'].forEach(k => el.addEventListener(k, () => { clearTimeout(t); t = 0; }));
+    });
+    // the finger let go after the menu opened: that's no press on the pad (it would jump to the cue)
+    D.padBox.addEventListener('pointerdown', () => { D.eat = false; }, true);  // (a new press: its click counts)
+    D.padBox.addEventListener('click', e => { if (D.eat) { D.eat = false; e.stopPropagation(); e.preventDefault(); } }, true);
+    D.padBox.addEventListener('dragstart', e => { if (menu && Date.now() - (D.held || 0) < 3000) e.preventDefault(); }, true);  // (the held finger opened the menu: no drag)
   }
   function drawTools(D) {
     const t = D.tools; t.textContent = '';
@@ -481,30 +611,41 @@
       'Add a cue ' + Math.abs(n) + ' bars ' + (n < 0 ? 'before ' : 'after ') + from, 'A new cue ' + Math.abs(n) + ' bars ' + (n < 0 ? 'before ' : 'after ') + from + ', on the bar’s first beat')));
     t.append(mk('span', { className: 'ceSwBox' }, sw, grid), adds, bars,
       btn('Rename', () => { D.naming = D.sel; drawPads(D); }, !c),
-      moveSel(D, c),
+      ...moveSel(D, c, btn),
       btn('Delete', () => del(D), !c),
       btn('↶', () => undo(D), !D.undo.length, 'Undo'),
-      smartSel(D), learnBtn(D));
+      smartRow(D));
   }
-  // Smart cues for this song, on purpose: in its empty pads (yours stay), or in place of every cue it has (asked first)
-  function smartSel(D) {
-    const m = mk('select', { className: 'ceSmall', disabled: !D.song }); m.setAttribute('aria-label', 'Smart cues');
-    m.append(mk('option', { value: '', textContent: 'Smart cues' }), mk('option', { value: 'fill', textContent: 'Fill empty pads' }),
-      mk('option', { value: 'replace', textContent: 'Replace all cues…' }));
-    m.onchange = () => { const v = m.value; m.value = ''; if (v === 'fill') fill(D); if (v === 'replace') askReplace(D); };
-    return m;
+  // Smart cues on this song: their own row and label under the cue edits, two plain buttons (nothing starts from a
+  // pick). Fill only adds into empty pads, so it just goes (✓ and Undo); Replace takes the song's cues, so it asks.
+  function smartRow(D) {
+    const g = mk('div', { className: 'ceSmartRow' }); g.setAttribute('role', 'group'); g.setAttribute('aria-label', 'Smart cues on this song');
+    const b = (text, go, off, tip) => { const x = mk('button', { className: 'ceTool', textContent: text, disabled: !!off, title: tip }); x.onclick = go; return x; };
+    const f = b('Fill empty pads', () => fill(D), !D.song || filling(D) || !D.pads.includes(null),
+      D.song && !D.pads.includes(null) ? FULL : 'Smart cues go in its empty pads at the next update. Yours stay.');
+    if (filling(D)) f.prepend(mk('span', { className: 'spin' }));
+    g.append(mk('b', { textContent: 'Smart cues' }), f,
+      b('Replace all cues…', () => askReplace(D), !D.song || filling(D), 'Smart cues in place of every cue it has. Asks first; Undo brings yours back.'));
+    return g;
   }
   // Learn: this song is cued your way, so the smart cues learn from it, straight away (a few quick presses on several
   // songs make one Learn), and the update after puts it on songs not cued yet. Pressed again: learns again (taking a
-  // song off is the × in Options › Smart cues)
+  // song off is the × in Options › Smart cues). Up with the song, apart from the cue tools: it's another thing.
+  // No confirm: a Learn keeps new settings only when they get more of your cues right, and touches no cue.
+  function drawLearn(D) {
+    const r = D.learnRow; if (!r) return; r.textContent = '';
+    if (!D.song) return;
+    const l = (typeof S !== 'undefined' && S && S.learn) || {}, done = learning(D) && l.learnt && (l.from || []).includes(D.song.file);
+    r.append(learnBtn(D), mk('span', { textContent: done ? 'Smart cues learnt from it.' : 'Cued your way? Songs with no cues follow it.' }));
+  }
   function learnBtn(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, on = learning(D);
     const done = on && l.learnt && (l.from || []).includes(D.song.file);  // (learnt from THIS song)
     const wait = D.taught === 1 || (on && l.busy);  // (pressed: spins before the page has even answered)
-    const b = mk('button', { className: 'ceBtn ceLearn' + (done && !wait ? ' ghost' : ''), disabled: !D.song || wait });
-    if (wait) b.append(mk('span', { className: 'spin' }), 'Learning…');
-    else b.textContent = done ? 'Learnt ✓' : 'Learn';
-    b.title = done ? 'Smart cues learnt from this song. Press to learn again.' : 'Cued your way? Smart cues learn from it.';
+    const b = mk('button', { className: 'ceTool ceLearn' + (done && !wait ? ' done' : ''), disabled: !D.song || wait });
+    b.textContent = done && !wait ? 'Learnt ✓' : 'Learn from my cues';
+    if (wait) b.prepend(mk('span', { className: 'spin' }));
+    b.title = done ? 'Smart cues learnt from this song. Press to learn again.' : 'Cued this song your way? Smart cues learn from it, for songs with no cues.';
     b.onclick = () => learnMark(D);
     return b;
   }
@@ -524,9 +665,12 @@
   async function fill(D) {
     if (!D.song) return;
     if (!D.pads.includes(null)) return say(D, FULL, true);
-    const r = await fetch('/api/dj/smart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'add', files: [D.song.file] }) }).catch(() => null);
-    say(D, r && r.ok ? 'Smart cues go in its empty pads at the next update. Yours stay.' : 'That didn\'t work. Try again.', !(r && r.ok));
-    if (r && r.ok) D.fill = { s: D.song, at: typeof S !== 'undefined' && S ? S.lastRun || '' : '' };
+    const s = D.song; D.filling = true; busy();
+    const r = await fetch('/api/dj/smart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'add', files: [s.file] }) }).catch(() => null);
+    const j = r && await r.json().catch(() => null);
+    D.filling = false;
+    if (r && r.ok) { D.fill = { s, at: typeof S !== 'undefined' && S ? S.lastRun || '' : '' }; say(D, '✓ Asked: smart cues go in its empty pads at the next update. Yours stay.'); }
+    else say(D, (j && j.error) || (r ? 'That didn\'t work. Try again.' : 'The app didn\'t answer. Try again in a moment.'), true);
     busy();
   }
   // After a Fill, once the update that did it has finished: the song's pads come in again, with the smart cues.
@@ -542,26 +686,16 @@
     if (!await refresh(D, idle)) { if (D.song === f.s && !D.fill) D.fill = f; busy(); return; }
     busy();
     D.undo = [];  // (an undo from before would take the smart cues off with it)
-    say(D, 'Smart cues are in its empty pads.');
+    say(D, '✓ Smart cues are in its empty pads. Undo (↶) takes them off.');
   }
   function askReplace(D) {
     if (!D.song) return;
     const had = D.pads.map((c, i) => c && [LET[i], c.name || '', barBeat(c.s, D.grid)]).filter(Boolean);
-    const dlg = mk('dialog', { className: 'ceAsk' }); dlg.setAttribute('aria-labelledby', 'ceAskH');
-    const no = mk('button', { className: 'ghost', textContent: 'Cancel', autofocus: true });
-    const yes = mk('button', { className: 'ceDanger', textContent: 'Replace' });
     const list = mk('ul', { className: 'ceAskList' });
     had.forEach(([l, n, b]) => list.append(mk('li', {}, mk('b', { textContent: l }), ' ' + (n || 'No name'), b && !(n || '').endsWith('(' + b + ')') ? mk('span', { textContent: '  bar ' + b }) : null)));
-    dlg.append(mk('h3', { id: 'ceAskH', textContent: 'Replace all cues on this song?' }),
-      mk('p', { textContent: had.length ? 'These go, and The Crate\'s smart cues take their pads:' : 'It has no cues yet: The Crate\'s smart cues go on pads A to H.' }),
-      had.length ? list : null,
-      mk('p', { className: 'ceAskNote', textContent: 'Memory cues stay. Undo (↶) brings your cues back.' }),
-      mk('div', { className: 'ceAskBtns' }, no, yes));
-    const close = () => { dlg.close(); dlg.remove(); };
-    no.onclick = close; dlg.oncancel = close;
-    dlg.onkeydown = e => { if (e.key === 'Enter' && document.activeElement !== no) { e.preventDefault(); e.stopPropagation(); } e.stopPropagation(); };
-    yes.onclick = async () => { yes.disabled = true; yes.replaceChildren(mk('span', { className: 'spin' }), 'Working out its parts…'); await replace(D); close(); };
-    $('cueEditor').append(dlg); dlg.showModal(); no.focus();
+    return ask({ title: 'Replace all ' + (had.length ? had.length + ' cues' : 'cues') + ' on this song?',
+      text: had.length ? 'These go, and The Crate\'s smart cues take their pads:' : 'It has no cues yet: The Crate\'s smart cues go on pads A to H.',
+      list: had.length ? list : null, note: 'Memory cues stay. Undo (↶) brings your cues back.', yes: 'Replace', working: 'Working out its parts…', go: () => replace(D) });
   }
   async function replace(D) {
     const file = D.song && D.song.file;
@@ -572,15 +706,21 @@
       D.pads = Array.from({ length: 8 }, (_, i) => { const c = got.cues[i]; return c ? { s: c.s, name: c.name, code: c.code, color: c.color } : null; });
       D.sel = 0; D.naming = -1;
     });
-    say(D, 'Replaced with ' + got.cues.length + ' smart cues. Undo (↶) brings yours back.');
+    say(D, '✓ Replaced with ' + got.cues.length + ' smart cues. Undo (↶) brings yours back.');
   }
-  function moveSel(D, c) {
+  function moveSel(D, c, btn) {
     const m = mk('select', { className: 'ceSmall', disabled: !c }); m.setAttribute('aria-label', 'Move to letter');
     m.append(mk('option', { value: '', textContent: 'Move to' }));
     const last = D.pads.reduce((n, x, k) => x ? k : n, -1);
     for (let k = 0; k <= last; k++) if (k !== D.sel) m.append(mk('option', { value: k, textContent: LET[k] }));
-    m.onchange = () => { if (m.value !== '') moveTo(D, D.sel, +m.value); };
-    return m;
+    const go = btn('Move', async () => {
+      const i = D.sel, j = +m.value, was = D.pads[i]; if (m.value === '' || !was) return;
+      if (D.pads[j] && !await ask({ title: 'Move ' + cueName(D, i) + ' to ' + LET[j] + '?', text: LET[j] + (D.pads[j].name ? ' "' + D.pads[j].name + '"' : '') +
+        ' and the cues between move along one letter. Nothing is deleted.', note: 'Undo (↶) puts them back.', yes: 'Move' })) return;
+      if (D.pads[i] === was) { moveTo(D, i, j); say(D, '✓ Moved to ' + LET[j] + '.'); }
+    }, true, null, 'Move the picked cue to that letter');
+    m.onchange = () => { go.disabled = m.value === ''; };  // (picking only chooses)
+    return [m, go];
   }
   function say(D, text, bad, spin) {  // (spin: still going, with a spinner, until the next word)
     const e = $('ceSaid'); if (!e) return; e.textContent = text || ''; e.classList.toggle('bad', !!bad); clearTimeout(say.t);
@@ -588,9 +728,13 @@
   }
   // What's still going while you work here, with a spinner: a Learn (how far it has got; when done, what changed) or
   // a Fill waiting for the update that puts the smart cues in
+  const filling = D => !!(D.filling || (D.fill && D.fill.s === D.song));  // (Fill pressed, or waiting for its update)
+  // a Learn runs in The Crate's own background service, not in this page: closing the page or the Mac sleeping
+  // doesn't stop it; a shutdown, restart or log-out does (that run is lost, nothing else: press Learn again)
+  const ON_ITS_OWN = '· In the background: use The Crate or close this page, just keep the Mac on.';
   function busyText() {
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, p = l.progress || {};
-    if (l.busy) return 'Learning from your cues' + (p.total ? ': ' + p.done + ' of ' + p.total : '…');
+    if (l.busy) return 'Learning from your cues' + (p.total ? ': ' + p.done + ' of ' + p.total : '…') + ' ' + ON_ITS_OWN;
     if (decks.some(D => D.fill && D.fill.s === D.song)) return 'Filling empty pads…';
     return '';
   }
@@ -600,10 +744,16 @@
       if (D.taught && l.busy) D.taught = 2;
       else if (D.taught === 2 || (D.taught === 1 && Date.now() - D.taughtAt > 20000)) { D.taught = 0; say(D, l.line); }
     });
-    const k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => D.taught || 0)].join('/');
-    if (busy.k !== k) { busy.k = k; decks.forEach(D => { const b = D.tools && D.tools.querySelector('.ceLearn'); if (b) b.replaceWith(learnBtn(D)); }); }  // (only that: a pick open there stays)
-    const e = $('ceBusy'), t = busyText(); if (!e || e.dataset.t === t) return;
-    e.dataset.t = t; e.textContent = t; if (t) e.prepend(mk('span', { className: 'spin' }));
+    const k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => [D.taught || 0, filling(D)])].join('/');
+    if (busy.k !== k) { busy.k = k; decks.forEach(D => { drawLearn(D); const r = D.tools && D.tools.querySelector('.ceSmartRow'); if (r) r.replaceWith(smartRow(D)); }); }  // (only those: a pick open there stays)
+    const e = $('ceBusy'); if (!e) return;
+    let t = busyText(); const was = busy.on; busy.on = !!l.busy;
+    if (was && !l.busy) busy.done = Date.now();  // just finished: a ✓ with what it learnt, for a little while
+    const tick = !t && busy.done && Date.now() - busy.done < 10000;
+    const failed = tick && /^Couldn/.test(l.line || '');  // (app.py's "Couldn't learn this time. Try again.")
+    if (tick) t = failed ? l.line : '✓ ' + (l.line || 'Learnt from your cues.');
+    if (e.dataset.t === t) return;
+    e.dataset.t = t; e.textContent = t; e.classList.toggle('bad', failed); if (t && !tick) e.prepend(mk('span', { className: 'spin' }));
   }
 
   // ---- saving ----------------------------------------------------------------------------------------------------
@@ -653,7 +803,8 @@
       if (typeof S !== 'undefined') { S = j; if (typeof draw === 'function') draw(); }
       D.saving--; D.lastOk = { s, pads: sent.pads, mem: sent.mem };
       if (D.song === s) { D.saved = sent.pads; D.savedMem = sent.mem; }
-      if (!decks.some(x => x.saving)) say(D, D.song === s ? 'Saved. Your decks get it at the next update.' : '');  // (no spinner left on)
+      if (!decks.some(x => x.saving)) { const d = D.did && D.did.rev === D.rev && D.song === s;  // a menu's ✓ (and Undo) stays
+        if (!(d && tick(D, 'Your decks get it at the next update.'))) say(D, D.song === s ? '✓ Saved. Your decks get it at the next update.' : ''); }  // (no spinner left on)
     } catch (e) { D.saving--; say(D, e.message || 'Not saved: the app didn\'t answer.', true); }
   }
 
@@ -882,7 +1033,7 @@
   // ---- keys: Space plays the deck you last touched; ← → beat jump; Enter renames the picked pad; Delete; ⌘Z ------
   function keys(e) {
     if (tab !== 'cues' || e.altKey) return;
-    const D = decks[active], field = e.target.closest('input, select, textarea, dialog, .songmenu');
+    const D = decks[active], field = e.target.closest('input, select, textarea, [contenteditable], dialog, .songmenu');
     // Space plays / pauses from a menu or the bar box too (it would only open the menu); a name being typed keeps it
     if (field && !(e.key === ' ' && !e.metaKey && (field.tagName === 'SELECT' || field.type === 'number'))) return;
     if (e.key === ' ' && !e.metaKey) { e.preventDefault(); toggle(D); }
@@ -915,12 +1066,21 @@
   // the Library's ⋯ "Open in Cue Editor": on the free deck (deck 1 when both hold a song), ready to play
   window.crateCueOpen = s => { show('cues'); const on = decks.find(d => d.song && d.song.file === s.file);  // already on a deck: that deck
     const D = on || decks.find(d => !d.song) || decks[0]; active = D.n; if (!on) { D.gone = null; load(D, s); } return D.n; };
+  // the main page's ⋯ "Open in Cue Editor" comes here as /dj?cue=<file>#cues: loaded once the Library's songs are in
+  let asked = new URLSearchParams(location.search).get('cue');
+  function opened() {
+    if (!asked || !songs().length) return;
+    const f = asked, s = songs().find(x => x.file === f); asked = null;
+    const q = new URLSearchParams(location.search); q.delete('cue');
+    history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash);
+    if (s) window.crateCueOpen(s); else { show('cues'); say(decks[0], 'That song isn\'t in the library yet.', true); }
+  }
   window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };  // the Library's player draws its moving waveform the same way
   window.crateDeckAudio = deckAudio;  // (tests)
   build();
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
   document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };
   // the Library's state comes in later and changes: the smart cue choice and the playlists follow it
-  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(gone); decks.forEach(filled); busy(); return r; }; }
+  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(gone); opened(); decks.forEach(filled); busy(); return r; }; }
   if (location.hash === '#cues') show('cues');
 })();

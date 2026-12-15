@@ -5,6 +5,7 @@ moving the cues The Crate put, never yours). Run with the private Python:
 
 Made-up songs and libraries in memory: nothing of yours is read or written."""
 import os, tempfile, unittest
+from unittest import mock
 
 import numpy as np
 
@@ -438,8 +439,8 @@ class Learning(unittest.TestCase):
         song = Score().song(16)
         song.update({"bar": 2.0, "lead": 0.0})
         with mock.patch.object(smartcues, "analyse", return_value=song):
-            plain = smartcues.points("x.mp3", None, {})["points"]
-            got = smartcues.points("x.mp3", None, {"start": True})["points"]
+            plain = smartcues.points("x.mp3", None, {"grid": "free"})["points"]
+            got = smartcues.points("x.mp3", None, {"grid": "free", "start": True})["points"]
         self.assertNotIn("Start", [p["label"] for p in plain])
         if plain[0]["s"] < 1.0:  # (a part already on the first downbeat: no second cue there)
             self.assertEqual(got, plain)
@@ -505,3 +506,92 @@ class Learning(unittest.TestCase):
             edit = {"base": alone, "cues": {**alone, "hot:B": {"ms": 20000, "name": "Drop 1", "color": "#e62828"}}}
             cueedit._write(d, {"a.mp3": edit})
             self.assertEqual(sorted(c["ms"] for c in cuelearn.yours(d, "a.mp3")), [10000, 20000])
+
+
+class Phrased(unittest.TestCase):
+    """The setter on the 8-bar lines, as Michael cues his bass songs (his 12 cued songs, Dec 14)."""
+    def song(self, full, hit=None, parts=None, n=96):
+        """n bars, quiet except the bars in full (ranges); hit: a bar the bass holds back before (a fake-out)."""
+        F = np.zeros((n, 4))
+        F[:, 0], F[:, 1], F[:, 2], F[:, 3] = -20, -30, -25, 1.5
+        for a, b in full:
+            F[a:b, 0], F[a:b, 1], F[a:b, 3] = -6, -6, 4
+        if hit is not None:
+            F[hit - 2:hit, 1] = -30
+        return {"F": F, "at": [10.0 + i * 2.0 for i in range(n + 1)], "parts": parts or [(0, "Intro")], "named": True}
+
+    def labels(self, song, **step):
+        return [(cuelearn.barno(p["s"], song["at"]), p["label"]) for p in smartcues.place(song, {"number": True, **step})]
+
+    def test_his_layout(self):
+        """1.1 Bars; Build-up the 8 bars before each Drop; Breakdown after a drop; Outro where the full sound ends."""
+        song = self.song([(16, 32), (56, 80)])
+        self.assertEqual(self.labels(song), [(1.0, "Start"), (9.0, "Build-up 1"), (17.0, "Drop 1"),
+                                             (33.0, "Breakdown 1"), (49.0, "Build-up 2"), (57.0, "Drop 2"),
+                                             (81.0, "Outro")])
+
+    def test_every_cue_on_the_8_bar_lines(self):
+        song = self.song([(16, 32), (48, 72)])
+        self.assertTrue(all((b - 1) % 8 == 0 for b, _ in self.labels(song)), self.labels(song))
+
+    def test_fake_out_keeps_the_line_and_the_hit(self):
+        """The bass holds back 2 bars: the cue stays on the line (Drop 1) and the real hit gets its own cue."""
+        song = self.song([(18, 32), (56, 80)], hit=18)
+        got = self.labels(song)
+        self.assertIn((17.0, "Drop 1"), got)
+        self.assertIn((19.0, "Drop 1 Hit"), got)
+        import smartedit
+        self.assertEqual(smartedit.color({"label": "Drop 1 Hit"}), smartedit.HIT)
+        self.assertEqual(smartedit.color({"label": "Drop 1"}), smartedit.COLORS["Drop"])
+
+    def test_lines_from_rekordbox_phrase(self):
+        """rekordbox's first phrase after the intro on a downbeat sets the lines: a 4-bar pickup puts them on 5, 13."""
+        song = self.song([(20, 36), (60, 84)], parts=[(0, "Intro"), (4, "Up"), (20, "Chorus")])
+        got = self.labels(song)
+        self.assertIn((21.0, "Drop 1"), got)
+        self.assertTrue(all((b - 5) % 8 == 0 for b, _ in got[1:]), got)
+
+    def test_half_bar_off_grid(self):
+        """rekordbox's grid half a bar off the music (its first phrase at -0.5): 1.1 Bars and the lines go with it."""
+        song = self.song([(16, 32), (56, 80)], parts=[(-0.5, "Intro"), (15.5, "Chorus")])
+        got = self.labels(song)
+        self.assertEqual(got[0], (0.5, "Start"))
+        self.assertIn((16.5, "Drop 1"), got)
+
+    def test_eight_pads_most_important_first(self):
+        """More than 8: 1.1, the Drops and their Build-ups and the Outro come before Breakdowns and hits."""
+        song = self.song([(16, 24), (40, 48), (64, 72), (88, 96)], n=112)
+        got = self.labels(song)
+        self.assertEqual(len(got), smartcues.PADS)
+        self.assertEqual([b for b, _ in got], sorted(b for b, _ in got))
+        names = [l for _, l in got]
+        for want in ("Start", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Outro"):
+            self.assertIn(want, names)
+
+    def test_full_all_along_gets_an_outro(self):
+        # (the beat from bar 1 to the end, nothing to swap into: 1.1 and the last 8 bars to mix out on)
+        self.assertEqual(self.labels(self.song([(0, 64)], n=64)), [(1, "Start"), (57, "Outro")])
+
+    def test_eight_pads_unnumbered_keep_the_first_drop(self):
+        got = self.labels(self.song([(16, 24), (40, 48), (64, 72), (88, 96)], n=112), number=False)
+        self.assertEqual(len(got), 8)
+        self.assertIn((17, "Drop"), got)
+        self.assertIn((9, "Build-up"), got)
+
+    def test_silent_song_only_1_1(self):
+        song = self.song([], n=40)
+        song["F"][:] = -120
+        self.assertEqual(self.labels(song), [(1, "Start")])
+
+    def test_bars_counted_from_1_1_half_a_bar_early(self):
+        song = self.song([(16, 32)], parts=[(-0.5, "Intro"), (15.5, "Drop")])
+        song["at"], song["bar"], song["lead"] = [1.0 + i * 2.0 for i in range(97)], 2.0, 0.0
+        with mock.patch.object(smartcues, "analyse", return_value=song):
+            got = smartcues.points("x.mp3", step={"number": True})
+        self.assertEqual(got["down"], 0.0)  # (1.1 is half a bar before rekordbox's first downbeat at 1 s)
+        drop = next(p for p in got["points"] if p["label"] == "Drop 1")
+        self.assertEqual(smartedit.bar(got, drop["s"]), "17.1")
+
+    def test_free_grid_still_there(self):
+        song = self.song([(16, 32), (56, 80)])
+        self.assertNotIn("Start", [l for _, l in self.labels(song, grid="free")])

@@ -69,7 +69,8 @@ class Smart(unittest.TestCase):
     def test_finds_the_drops(self):
         r = smartcues.points(self.wav)
         got = [(p["s"], p["label"]) for p in r["points"]]
-        self.assertTrue(all(l.split(" ")[0] in smartcues.COLORS for _, l in got), got)
+        self.assertTrue(all(l.split(" ")[0] in smartcues.COLORS for _, l in got[1:]), got)
+        self.assertEqual(got[0][1], "Start")  # (1.1 Bars, always)
         self.assertFalse(any(l in ("Chorus", "Verse") for _, l in got))
         for s, name in starts():
             if name == "Drop":

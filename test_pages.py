@@ -80,13 +80,56 @@ class Replace(unittest.TestCase):
     def test_replace_runs_only_from_the_dialogs_button(self):
         import re
         self.assertEqual(len(re.findall(r"(?<!function )\breplace\(D\)", self.js)), 1)
-        self.assertIn("yes.onclick = async () => { yes.disabled = true; yes.replaceChildren(mk('span', { className: 'spin' }), 'Working out its parts…'); await replace(D)", self.js)
-        self.assertIn("if (v === 'replace') askReplace(D)", self.js)
+        self.assertIn("yes: 'Replace', working: 'Working out its parts…', go: () => replace(D) });", self.js)
 
     def test_cancel_is_the_default_and_enter_does_not_replace(self):
-        self.assertIn("textContent: 'Cancel', autofocus: true", self.js)
-        self.assertIn("dlg.showModal(); no.focus();", self.js)
-        self.assertIn("if (e.key === 'Enter' && document.activeElement !== no) { e.preventDefault();", self.js)
+        html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        ask = html[html.index("function askFirst("):]
+        ask = ask[:ask.index("\n}\n")]
+        self.assertIn("no = el('button', { className: 'ghost', textContent: 'Cancel' })", ask)
+        self.assertIn("dlg.showModal(); no.focus();", ask)  # (Cancel is the default)
+        self.assertIn("if (e.key === 'Enter' && document.activeElement !== no && document.activeElement !== ok) e.preventDefault();", ask)
+
+
+class AskFirst(unittest.TestCase):
+    """Michael, Dec 14: "maybe a confirmation too if it does any writing or overwriting": what overwrites or takes off
+    something he has asks first; adding into empty space doesn't (a ✓ and Undo). Nothing starts from a pick alone."""
+    js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+    html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+
+    def test_overwrites_and_removes_ask_first(self):
+        for s in ("title: 'Delete cue ' + cueName(D, i) + '?'", "title: 'Move ' + cueName(D, i) + ' to ' + LET[j] + '?'"):
+            self.assertIn(s, self.js)
+        for s in ("title: 'Delete the smart cue \"' + p.name + '\"?'", "title: 'Convert ' + num(toAiff.length)",
+                  "title: 'Fix ' + num(toName.length)", "title: 'Put the last cue changes back?'",
+                  "title: 'Delete the genre \"' + g + '\"?'", "title: 'Stop recognising songs by their sound?'"):
+            self.assertIn(s, self.html)
+        self.assertNotIn("confirm(", self.html)  # (one small confirm style, not the browser's)
+
+    def test_no_pick_starts_anything(self):
+        self.assertIn("m.onchange = () => { go.disabled = m.value === ''; };", self.js)
+        self.assertNotIn("moveTo(D, D.sel, +m.value)", self.js)
+
+    def test_every_action_shows_it_is_going_then_done_or_why_not(self):
+        post = self.html[self.html.index("async function post("):]
+        post = post[:post.index("\n}\n")]
+        for s in ("className: 'spin'", "b.disabled = true", "toast(", "The app didn\\'t answer"):
+            self.assertIn(s, post)
+        self.assertIn('id="toast" role="status"', self.html)
+        self.assertIn(".ceSaid.bad", self.html)
+
+    def test_the_tick_never_repeats_an_old_line_and_enter_never_cancels(self):
+        post = self.html[self.html.index("async function post("):]
+        post = post[:post.index("\n}\n")]
+        self.assertIn("Date.now() - saidAt < 1000 && !n0.classList.contains('bad')", post)  # not an old line or an error
+        self.assertIn("if (!r.ok || !j) throw", post)  # a reply that isn't JSON is said, never drawn
+        self.assertIn("load failed", post)  # Safari's word for no answer
+        self.assertIn("if (e.key === 'Enter') { e.preventDefault(); renameGenre(); }", self.html)
+        ask = self.html[self.html.index("function askFirst("):]
+        ask = ask[:ask.index("\n}\n")]
+        self.assertIn("Date.now() - shown > 200", ask)  # the key that opened it can't press Cancel
+        self.assertIn("catch (e) { close(false);", ask)  # a failed go() says why, never "yes"
+        self.assertIn("if (!busy) close(false)", ask)  # Esc while it works leaves it working
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -211,7 +254,7 @@ global.fetch = async (u, o) => ({ ok: true, json: async () => (u.startsWith('/ap
 """ % part
         r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
-        self.assertEqual(json.loads(r.stdout), [None, [{"n": "A"}, {"n": "Drop (17.1)"}], 0, False, "Smart cues are in its empty pads."])
+        self.assertEqual(json.loads(r.stdout), [None, [{"n": "A"}, {"n": "Drop (17.1)"}], 0, False, "✓ Smart cues are in its empty pads. Undo (↶) takes them off."])
         self.assertIn("decks.forEach(filled)", js)
 
 
@@ -259,7 +302,7 @@ class Busy(unittest.TestCase):
         code = """
 const els = {}; const $ = id => els[id] || (els[id] = { kids: [], dataset: {}, classList: { toggle() {} },
   set textContent(t) { this.kids = t ? [t] : []; }, prepend(k) { this.kids.unshift(k); } });
-const mk = (tag, o) => ({ tag, ...(o || {}) }); let S = null; const decks = [{}, {}];
+const mk = (tag, o) => ({ tag, ...(o || {}) }); let S = null; const decks = [{}, {}]; function drawLearn() {} function smartRow() {}
 %s
 %s
 console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
@@ -270,9 +313,10 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
     def test_learning_shows_how_far_with_a_spinner(self):
         got = self.run_js("S = { learn: { busy: true, progress: { step: 'Reading your songs', done: 2, total: 5 } } }; busy();",
                           "$('ceBusy').kids")
-        self.assertEqual(got, [{"tag": "span", "className": "spin"}, "Learning from your cues: 2 of 5"])
+        self.assertEqual(got, [{"tag": "span", "className": "spin"},
+                               "Learning from your cues: 2 of 5 · In the background: use The Crate or close this page, just keep the Mac on."])
         got = self.run_js("S = { learn: { busy: true, progress: null } }; busy();", "$('ceBusy').kids")
-        self.assertEqual(got[1], "Learning from your cues…")
+        self.assertEqual(got[1], "Learning from your cues… · In the background: use The Crate or close this page, just keep the Mac on.")
 
     def test_a_fill_waiting_shows_until_it_is_in_and_then_nothing(self):
         got = self.run_js("const s = { file: 'a.mp3' }; decks[1].song = s; decks[1].fill = { s }; busy(); const was = $('ceBusy').kids.slice();"
@@ -283,7 +327,8 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
         got = self.run_js("S = { learn: { busy: true, songs: ['a.mp3'] } }; decks[0].taught = 1; busy();"
                           " S = { learn: { busy: false, songs: ['a.mp3'], line: 'Learnt from 1 songs: 2 → 5 of your 6 cues right.' } }; busy();",
                           "[$('ceSaid').kids, decks[0].taught, $('ceBusy').kids]")
-        self.assertEqual(got, [["Learnt from 1 songs: 2 → 5 of your 6 cues right."], 0, []])
+        # (and beside Learn, a ✓ with the same line for a little while: Dec 14)
+        self.assertEqual(got, [["Learnt from 1 songs: 2 → 5 of your 6 cues right."], 0, ["✓ Learnt from 1 songs: 2 → 5 of your 6 cues right."]])
 
     def test_a_pressed_learn_spins_at_once_and_gives_up_after_20_s(self):
         got = self.run_js("S = { learn: { busy: false, songs: ['a.mp3'], line: 'L' } }; decks[0].taught = 1; decks[0].taughtAt = Date.now(); busy();"
@@ -293,16 +338,22 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
     def test_learn_is_a_button_on_each_deck(self):
         """Michael, Dec 14: "if there learn right there it should be like a button": one press marks the song and
         learns (op teach, app.learn_go); no trip to Options, no Learn hidden in the Smart cues list."""
-        self.assertIn("smartSel(D), learnBtn(D));", self.js)
+        self.assertIn("r.append(learnBtn(D), mk('span'", self.js)  # (Michael, Dec 14: Learn sits with the song, apart from Smart cues)
+        self.assertIn("D.title, D.meta, D.learnRow, D.note", self.js)
         self.assertIn("op: 'teach'", self.js)
         self.assertIn("on && l.learnt && (l.from || []).includes(D.song.file)", self.js)  # (learnt from THIS song)
-        self.assertIn("done ? 'Learnt ✓' : 'Learn'", self.js)
-        self.assertIn("k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => D.taught || 0)]", self.js)  # (Reset redraws it too)
+        self.assertIn("done && !wait ? 'Learnt ✓' : 'Learn from my cues'", self.js)
+        self.assertIn("k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => [D.taught || 0, filling(D)])]", self.js)  # (Reset redraws it too)
         self.assertIn("const wait = D.taught === 1 || (on && l.busy);", self.js)  # (spinner the moment it's pressed, not 3 s later)
         self.assertNotIn("'unmark'", self.js)  # (taking a song off: the × in Options)
-        self.assertIn("b.append(mk('span', { className: 'spin' }), 'Learning…')", self.js)
+        self.assertIn("if (wait) b.prepend(mk('span', { className: 'spin' }));", self.js)  # (spinner on the button, label kept)
         self.assertNotIn("Learn from this song", self.js)
         self.assertNotIn("Learn in Options", self.js)
+        self.assertNotIn("function smartSel", self.js)  # (Michael, Dec 14: a select that acted on pick read like a filter)
+        self.assertNotIn("ceBtn ceLearn", self.js)  # (Learn is not the red button beside it, which read as its Go)
+        self.assertNotIn("smartMenu", self.js)  # (Michael, Dec 14: Smart cues are their own buttons, nothing from a pick)
+        self.assertIn("mk('b', { textContent: 'Smart cues' }), f,", self.js)
+        self.assertIn("b('Replace all cues…', () => askReplace(D)", self.js)
 
     def test_saving_spins_and_saved_doesnt(self):
         got = self.run_js("say(null, 'Saving…', false, true); const a = $('ceSaid').kids.slice(); say(null, 'Saved.');",
@@ -390,3 +441,72 @@ class SmartOptions(unittest.TestCase):
         self.assertEqual(self.dj.options(self.tmp.name)["smartLook"], {"Drop": {"name": "Peak"}})
         self.assertIsNone(self.dj.set_options(self.tmp.name, {"smartBars": False}))
         self.assertFalse(self.dj.options(self.tmp.name)["smartBars"])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class LearnRunsOnItsOwn(unittest.TestCase):
+    """Michael, Dec 14: while it learns, one short line: keep using The Crate, just don't close it. A Learn runs in
+    The Crate's background service (app.py's thread), so closing the page is fine; only a shutdown stops it."""
+
+    def test_the_line_shows_in_both_places_and_a_tick_after(self):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        line = "In the background: use The Crate or close this page, just keep the Mac on."
+        self.assertIn(line, js)
+        self.assertIn(line, page)
+        self.assertIn("if (tick) t = failed ? l.line : '✓ ' + (l.line", js)  # (a failed Learn: red, no ✓)
+        self.assertNotIn(".ceBusy { color: var(--dim); font-size: 13px; margin-left: auto; white-space: nowrap", page)
+
+
+class MoveToBar(unittest.TestCase):
+    """Michael, Dec 14: "right click on a cue and change it to an exact bar that i set like 19.1 or 20.4 ensure input
+    validation correctly too": bar.beat on the song's own grid, as the labels count it; anything else is said, in red."""
+    G = {"bpm": 120, "t0": 0.25, "b0": 1}  # a bar: 2 s, bar 1 at 0.25; 200 s long: it ends in bar 100
+
+    def parse(self, texts, length=200):
+        return cue_js("%s.map(t => parseBar(t, %s, %r))" % (json.dumps(texts), json.dumps(self.G), length))
+
+    def test_bar_and_beat_land_exactly_on_that_beat(self):
+        out = self.parse(["19.1", "20.4", "19", " 37.1 ", "1.1", "100.4", "019.2"])
+        self.assertEqual([o["at"] for o in out], ["19.1", "20.4", "19.1", "37.1", "1.1", "100.4", "19.2"])
+        self.assertEqual([o["s"] for o in out], [36.25, 39.75, 36.25, 72.25, 0.25, 199.75, 36.75])
+        # and the label reads it back the same: the same numbering
+        self.assertEqual(cue_js("%s.map(s => barBeat(s, %s))" % (json.dumps([o["s"] for o in out]), json.dumps(self.G))),
+                         ["19.1", "20.4", "19.1", "37.1", "1.1", "100.4", "19.2"])
+
+    def test_anything_else_is_said_and_never_moves(self):
+        bad = {"": "Type a bar", "   ": "Type a bar", "0": "Bars start at 1", "0.1": "Bars start at 1", "-3": "Bars start at 1",
+               "−3.1": "Bars start at 1", "19.0": "The beat is 1 to 4", "19.5": "The beat is 1 to 4", "19.10": "The beat is 1 to 4",
+               "abc": "A bar and a beat", "19a": "A bar and a beat", "19.1.2": "A bar and a beat", "19,1": "A bar and a beat",
+               "19.": "A bar and a beat", ".4": "A bar and a beat", "1e3": "A bar and a beat", "+19": "A bar and a beat",
+               "１９": "A bar and a beat", "101.1": "The song ends at 100.4", "99999": "The song ends at 100.4"}
+        out = self.parse(list(bad))
+        for (text, why), o in zip(bad.items(), out):
+            self.assertNotIn("s", o, text)
+            self.assertTrue(o["why"].startswith(why), (text, o))
+
+    def test_no_grid_no_move(self):
+        self.assertEqual(cue_js("parseBar('19.1', null, 200)"), {"why": "This song has no beat grid yet."})
+        # its length not here yet: nothing past the end can slip through
+        self.assertEqual(cue_js("parseBar('99999', {bpm: 120, t0: 0.25, b0: 1}, 0)"), {"why": "Still loading this song: try again in a moment."})
+
+    def test_bar_1_a_hair_before_the_start_is_the_start(self):
+        self.assertEqual(cue_js("parseBar('1.1', {bpm: 120, t0: -0.01, b0: 1}, 200)"), {"s": 0, "at": "1.1"})
+        # a grid whose first marker is beat 2: bar 1 is the downbeat before it, as the labels count
+        self.assertEqual(cue_js("parseBar('2.1', {bpm: 120, t0: 1.99, b0: 2}, 200)"), {"s": 3.49, "at": "2.1"})
+
+    def test_a_move_keeps_the_name_and_its_bar_follows(self):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        self.assertIn("const n = renumber({ ...c, s: r.s }, D.grid); delete n.ms; delete n.smart;", js)
+        out = cue_js("[renumber({ s: 39.75, name: 'Drop 1 (37.1)' }, %s).name, renumber({ s: 39.75, name: 'My drop' }, %s).name]"
+                     % (json.dumps(self.G), json.dumps(self.G)))
+        self.assertEqual(out, ["Drop 1 (20.4)", "My drop"])
+
+    def test_the_menu_asks_before_landing_on_a_cue_and_before_delete(self):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        self.assertIn("' is already there. Both stay, on the same beat.'", js)
+        self.assertIn("item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky')", js)
+        self.assertIn("go.disabled = !!r.why", js)  # Move stays off until it's right
+        self.assertIn("did(D, '✓ Moved ' + LET[i] + ' to ' + r.at + '.')", js)
+        self.assertIn("el.addEventListener('contextmenu'", js)
+        self.assertIn("e.pointerType !== 'touch'", js)  # a finger held on a cue opens it too
