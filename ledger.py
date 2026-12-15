@@ -114,12 +114,30 @@ def merge(entry, now, want, fresh=(), hold=()):
     return out, rec
 
 
-def plan(lib, current, wanted, fresh=(), hold=(), forget=()):
+def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None):
     """The whole folder: (the lists it should hold, in order: [(name, [keys])], the names to delete). `lib` is this
     library's record (updated in place); `current` the lists in The Crate's folder now [(name, [keys])], in their
-    order; `wanted` what The Crate would make [(name, [keys])]. `forget`: songs whose rows left the library."""
+    order; `wanted` what The Crate would make [(name, [keys])]. `forget`: songs whose rows left the library.
+    `swap`: {row that left: row that took its places} (the same song twice, twins.py): the record and the lists
+    read it as the same song, at the same spot, so the handover is neither his edit nor taken back."""
     forget = {str(k) for k in forget}
     first = "lists" not in lib
+    swap = {str(a): str(b) for a, b in (swap or {}).items()}
+    if swap:
+        def sub(ks):
+            out, there = [], {str(k) for k in ks}
+            for k in (str(k) for k in ks):
+                if k in swap and swap[k] in there:  # both copies were in this list: the kept one keeps its own spot
+                    continue
+                k = swap.get(k, k)
+                if k not in out:
+                    out.append(k)
+            return out
+        current = [(n, sub(ks)) for n, ks in current]
+        for e in lib.get("lists", {}).values():
+            for f in ("ours", "dropped", "last"):
+                if f in e:
+                    e[f] = sub(e[f]) if f == "last" else sorted(set(sub(e[f])))
     if forget:
         for e in lib.get("lists", {}).values():
             for f in ("ours", "dropped", "last"):

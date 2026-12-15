@@ -947,6 +947,7 @@ def one(job, master=None, is_open=running):
     songs = [s for s in job["songs"] if os.path.splitext(s["rel"])[1].lower() in KINDS]
     skipped = len(job["songs"]) - len(songs)
     on = lambda s: os.path.join(folder, s.get("at") or s["rel"])  # ("at": the folder it sits in here, layout.py)
+    coming = {s["rel"] for s in songs}  # library songs, on the USB or still to come
     songs = [s for s in songs if os.path.isfile(on(s))]
     at = {s["rel"]: device(s.get("at") or s["rel"], music) for s in songs}
     known = None
@@ -1013,9 +1014,15 @@ def one(job, master=None, is_open=running):
         # found keeps its row and its playlists, said once in the log. (job["dir"]: the app's records)
         app = job.get("dir") or os.path.dirname(os.path.abspath(job["backups"]))
         inside, found, taken, followed, missing, hold = "/" + music + "/", None, set(), [], [], set()
+        import twins
+        handed = twins.handed(app)
         for p in list(gone):
             rel = p[len(inside):] if p.startswith(inside) else ""
             if rel and usbcopy.took(app, folder, rel):
+                keep = twins.stay(handed, rel, own[p]["size"])
+                if keep in coming and keep not in at:  # one of the same song twice whose kept copy isn't here
+                    gone.remove(p)  # yet: its row waits for it, so nothing you gave it is lost
+                    hold.add(own[p]["id"])
                 continue
             gone.remove(p)
             if rel:
@@ -1236,9 +1243,22 @@ def one(job, master=None, is_open=running):
                 run("UPDATE content SET bpmx100 = :b WHERE content_id = :i", b=b, i=i)
             for rel in old_covers:
                 run("UPDATE content SET image_id = :m WHERE content_id = :i", m=image(rel), i=own[at[rel]]["id"])
+            passed = {}
             for p in gone:  # The Crate took its file off the USB (a song you threw back): its row goes too
                 o = own.pop(p)
                 gone_rows.append(o)
+                keep = twins.stay(handed, p[len(inside):] if p.startswith(inside) else p, o.get("size") or 0)
+                k = own[at[keep]]["id"] if keep in at and at[keep] in own else None
+                if k and k != o["id"]:  # one of the same song twice: what you gave it passes to the copy that stays
+                    passed[o["id"]] = k
+                    run("UPDATE playlist_content SET content_id = :k WHERE content_id = :i AND playlist_id NOT IN "
+                        "(SELECT playlist_id FROM playlist_content WHERE content_id = :k)", k=k, i=o["id"])
+                    run("UPDATE myTag_content SET content_id = :k WHERE content_id = :i AND myTag_id NOT IN "
+                        "(SELECT myTag_id FROM myTag_content WHERE content_id = :k)", k=k, i=o["id"])
+                    run("UPDATE content SET rating = (SELECT rating FROM content WHERE content_id = :i) WHERE "
+                        "content_id = :k AND coalesce(rating, 0) = 0", k=k, i=o["id"])
+                    run("UPDATE content SET color_id = (SELECT color_id FROM content WHERE content_id = :i) WHERE "
+                        "content_id = :k AND coalesce(color_id, 0) = 0", k=k, i=o["id"])
                 for table in ("playlist_content", "myTag_content", "history_content", "cue", "content"):
                     run(f"DELETE FROM {table} WHERE content_id = :i", i=o["id"])
                 run("DELETE FROM recommendedLike WHERE content_id_1 = :i OR content_id_2 = :i", i=o["id"])
@@ -1259,7 +1279,9 @@ def one(job, master=None, is_open=running):
             if top is not None:
                 fresh_ids = {own[at[s["rel"]]]["id"] for s in new}
                 forget = {own0["id"] for own0 in gone_rows}
-                final, delete = ledger.plan(rec, current, ids(wanted), fresh_ids, hold, forget)
+                if passed:  # (the lists as they are now: a copy that stays holds the places just handed to it)
+                    current = [(nfc(n), members(pid)) for pid, n in kids]
+                final, delete = ledger.plan(rec, current, ids(wanted), fresh_ids, hold, forget, passed)
                 kid = {nfc(n): pid for pid, n in kids}
                 for n in delete:  # a list The Crate made that holds nothing of yours any more
                     run("DELETE FROM playlist_content WHERE playlist_id = :p", p=kid[n])

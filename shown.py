@@ -45,7 +45,8 @@ def left(have, src, rels, moves):
     """Rows in the music folder whose file is gone, where the song now lives on as another file that has its own
     row (by the moves dj.py keeps: was -> is, or the same name in the same folder as another kind of file), and
     every cue the old row holds is on the new one too (a hot cue on the same pad within 0.1 s, a memory cue the
-    same): the old row is only a leftover. One with a cue the new row lacks is kept, so nothing is lost."""
+    same): the old row is only a leftover. One with a cue the new row lacks is kept, so nothing is lost.
+    [[old path, the new file's path]]: the new row takes the old one's playlist places, rating and colour."""
     root = nfc(os.path.join(src, ""))
     live = {nfc(r) for r in rels}
     by_stem = {}
@@ -70,7 +71,7 @@ def left(have, src, rels, moves):
         theirs = [(int(q.Kind or 0), int(q.InMsec or 0)) for q in t.Cues]
         if all(any(k == kind and abs(ms - at) <= 100 for k, ms in theirs) for kind, at in
                ((int(q.Kind or 0), int(q.InMsec or 0)) for q in c.Cues)):
-            out.append(p)
+            out.append([p, nfc(os.path.join(src, twin))])  # (the new row takes its playlist places, rekordbox.py)
     return sorted(out)
 
 

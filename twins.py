@@ -53,12 +53,51 @@ def pair_of(a, b):
     return sorted([a, b])
 
 
+def passes(d):
+    """{gone rel: the rel that stays}: each copy that went, to the file standing for it now (a kept file merged away
+    later itself passes on to the one that stays, as often as that happened). The decks' libraries use it to hand
+    a gone copy's playlist places, tags and rating to the copy that stays."""
+    merged = load(d)["merged"]
+    to = {m["gone"]: m["keep"] for m in merged if m.get("gone") and m.get("keep")}
+
+    def last(rel):
+        seen = set()
+        while rel in to and rel not in seen:
+            seen.add(rel)
+            rel = to[rel]
+        return rel
+    return {g: last(g) for g in to}
+
+
+def handed(d):
+    """{file name of a copy that went: [(its size, the rel of the copy that stays)]}, for a deck library on the USB,
+    which matches by file name (the copies keep their names in every USB layout) and size."""
+    try:
+        merged, to = load(d)["merged"], passes(d)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    size = {m["gone"]: m.get("size") or 0 for m in merged if m.get("gone")}
+    out = {}
+    for g, k in to.items():
+        if g != k:
+            out.setdefault(unicodedata.normalize("NFC", os.path.basename(g)), []).append((size.get(g) or 0, k))
+    return out
+
+
+def stay(h, name, size=0):
+    """The rel of the copy that stays, for a row whose file (this name and size) The Crate took off the USB as one of
+    the same song twice; None when it isn't one, or when more than one copy could be meant."""
+    c = {k for z, k in h.get(unicodedata.normalize("NFC", os.path.basename(name)), ()) if not z or not size or z == size}
+    return c.pop() if len(c) == 1 else None
+
+
 def kept(d):
     """{kept rel: [the links of the copies merged into it]}: what dj.library() adds to the kept song."""
+    to = passes(d)
     out = {}
     for m in load(d)["merged"]:
-        if m.get("link"):
-            out.setdefault(m["keep"], []).append(m["link"])
+        if m.get("link") and m.get("keep"):
+            out.setdefault(to.get(m["keep"], m["keep"]), []).append(m["link"])
     return out
 
 
@@ -68,7 +107,7 @@ def _bare(s):
     t = str(s.get("title") or "")
     left, dash, right = t.partition(" - ")
     w = soulseek.words(left)
-    return right if dash and right.strip() and w and w <= _artists(s) else t
+    return right if dash and right.strip() and w and w <= soulseek.words(_artist(s)) else t
 
 
 def _full(s):
@@ -96,8 +135,14 @@ def _who(text):
     text = TAIL.sub(r" (\1)", GUESTS.sub("", str(text or "").replace("{", "(").replace("}", ")")))
     out = set()
     for m in soulseek.VERSION.finditer(text):
-        out |= set(re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", m.group(0)).lower())) - KINDS
+        out |= set(re.findall(r"[^\W_]+", _plain(m.group(0)))) - KINDS  # (any script: "(ВИА Remix)", "(長谷川 Remix)")
     return out
+
+
+def _plain(text):
+    """Lower case without accents, every script kept."""
+    t = unicodedata.normalize("NFKD", str(text or ""))
+    return "".join(c for c in t if not unicodedata.combining(c)).casefold()
 
 
 def _versions(s):
@@ -105,11 +150,25 @@ def _versions(s):
     return _who(_bare(s)) | _who(stem.partition(" - ")[2] or stem)
 
 
+def _artist(s):
+    return s.get("artist") or os.path.basename(s["rel"]).partition(" - ")[0]
+
+
+SPLIT = re.compile(r"\s*[,;/&+×]\s*|\s+(?:x|vs\.?|feat\.?|ft\.?|featuring|with|and)\s+", re.I)
+
+
 def _artists(s):
-    """The artists' words; a short name ("MK", "Ö") as a whole, each one apart."""
-    a = s.get("artist") or os.path.basename(s["rel"]).partition(" - ")[0]
-    parts = re.split(r"\s*[,;/&]\s*|\s+(?:x|feat\.?|ft\.?|with|and)\s+", a, flags=re.I)
-    return soulseek.words(a) | {soulseek.norm(p) for p in parts if soulseek.norm(p)}
+    """The artists, each whole name apart as its words ("Lil Baby" is not "Lil Durk"; "MK" and "Ö" count; any
+    script)."""
+    return {tuple(re.findall(r"[^\W_]+", _plain(p))) for p in SPLIT.split(_artist(s))} - {()}
+
+
+def _shared(a, b):
+    """An artist on both: the same whole name, or a name of two words or more inside the other's, word for word
+    (Spotify's "Hostage Situation Jason Leech" with no comma holds "Hostage Situation")."""
+    def inside(x, y):
+        return len(x) >= 2 and any(y[i:i + len(x)] == x for i in range(len(y) - len(x) + 1))
+    return any(x == y or inside(x, y) or inside(y, x) for x in _artists(a) for y in _artists(b))
 
 
 SMART = re.compile(r"^\s*(1\.1\s*bars|start|intro|build-?up|drop|breakdown|outro)\b", re.I)
@@ -159,7 +218,7 @@ def _same(a, b):
     """"" when not the same song; else "sure" or the reason to ask."""
     if not a.get("length") or not b.get("length") or _base(a) != _base(b) or not _base(a):
         return ""
-    if _versions(a) != _versions(b) or not (_artists(a) & _artists(b)):  # another remixer: another song, never asked
+    if _versions(a) != _versions(b) or not _shared(a, b):  # another remixer: another song, never asked
         return ""
     gap = abs(a["length"] - b["length"])
     if _kind(a) != _kind(b):  # "Song" and "Song (Instrumental)", "(Extended Mix)" and "(Club Mix)", "Radio Edit"

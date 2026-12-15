@@ -166,6 +166,10 @@ def sync(db, job, models, running, db_file):
     root = nfc(os.path.join(src, ""))
     gone = [have.pop(p) for p in sorted({nfc(f) for f in job.get("forget") or []})
             if p in have and p.startswith(root) and not os.path.exists(p)]
+    # one of the same song twice (twins.py): its row hands everything you gave it to the copy that stays, first
+    to = {nfc(g): nfc(k) for g, k in (job.get("handover") or {}).items()}
+    late = [c for c in gone if nfc(c.FolderPath) in to]
+    kept, passed = [], {}  # (a copy whose kept copy has no row here; {its row: the row that took its places})
     # A file that moved inside the music folder (dj.py's "was") is the same track at a new place: its row follows,
     # cues and all, instead of a second row being added beside one whose file is gone.
     moved = []
@@ -277,7 +281,8 @@ def sync(db, job, models, running, db_file):
     try:
         if gone:
             for c in gone:
-                forget(db, models, c)
+                if c not in late:
+                    forget(db, models, c)
             db.flush()
             db.session.expire_all()  # playlists re-read without the rows just taken out
         for now, c, s in moved:
@@ -312,6 +317,19 @@ def sync(db, job, models, running, db_file):
             if "artist" in f:
                 c.ArtistID = named(db.get_artist, db.add_artist, f["artist"])
         db.flush()
+        for c in late:  # (after the new rows: the copy that stays may have come in this very run)
+            k = have.get(to[nfc(c.FolderPath)])
+            if k is None:  # no row to take what you gave it (say a kind of file rekordbox doesn't play): it stays
+                kept.append(c)
+                continue
+            if k is not c:
+                hand_over(db, models, c, k)
+                passed[str(c.ID)] = str(k.ID)
+            forget(db, models, c)
+        gone = [c for c in gone if c not in kept]
+        if late:
+            db.flush()
+            db.session.expire_all()
         for rel, data in arts.items():  # the tracks just added
             c = have[nfc(path[rel])]
             where = cover(share, str(c.UUID), data) if c.UUID else ""
@@ -329,7 +347,7 @@ def sync(db, job, models, running, db_file):
             kids = sorted(db.get_playlist(ParentID=top.ID).all(), key=lambda p: p.Seq)
             current = [(nfc(p.Name), members(p)) for p in kids]
             final, delete = ledger.plan(rec, current, ids(wanted), {str(have[nfc(path[s["rel"]])].ID) for s in new},
-                                        (), {str(c.ID) for c in gone})
+                                        (), {str(c.ID) for c in gone}, passed)
             kid = {nfc(p.Name): p for p in kids}
             for n in delete:  # a list The Crate made that holds nothing of yours any more
                 db.delete_playlist(kid.pop(n))
@@ -379,6 +397,9 @@ def sync(db, job, models, running, db_file):
         said += f"; {len(gone)} thrown-out song{'s' if len(gone) != 1 else ''} taken out"
     if skipped:
         said += f"; {skipped} left out (a file type rekordbox doesn't play)"
+    if kept:
+        said += (f"; PROBLEM: {len(kept)} copy of a song twice kept (the copy that stays has no row here to take "
+                 f"its playlists): {', '.join(os.path.basename(c.FolderPath or '') for c in kept[:3])}")
     return said
 
 
@@ -388,6 +409,33 @@ PARENT = {"DjmdSongPlaylist": "PlaylistID", "DjmdSongHistory": "HistoryID", "Djm
           "DjmdSongMyTag": "MyTagID", "DjmdSongRelatedTracks": "RelatedTracksID", "DjmdSongSampler": "SamplerID"}
 POINTS = ["ContentActiveCensor", "ContentCue", "ContentFile", "DjmdActiveCensor", "DjmdCue", "DjmdMixerParam",
           "DjmdSongTagList"] + list(PARENT)
+
+
+LINKS = {"DjmdSongPlaylist": "PlaylistID", "DjmdSongMyTag": "MyTagID", "DjmdSongHistory": "HistoryID"}
+
+
+def hand_over(db, models, c, k):
+    """The copy that stays (k) takes what you gave the one that goes (c): its place in every playlist, yours and
+    The Crate's, at the same position (the very row, re-pointed), its My Tags and history, and its rating, colour,
+    comment and play count where k has none. A list or tag that already holds k keeps k's own place."""
+    for name, col in LINKS.items():
+        m = getattr(models, name, None)
+        if m is None:
+            continue
+        there = {getattr(r, col) for r in db.query(m).filter_by(ContentID=k.ID).all()}
+        for r in db.query(m).filter_by(ContentID=c.ID).all():
+            if getattr(r, col) not in there:
+                r.ContentID = k.ID
+                there.add(getattr(r, col))
+    if not k.Rating and c.Rating:
+        k.Rating = c.Rating
+    if str(k.ColorID or "0") == "0" and str(c.ColorID or "0") != "0":
+        k.ColorID = c.ColorID
+    if not (k.Commnt or "").strip() and (c.Commnt or "").strip():
+        k.Commnt = c.Commnt
+    if int(c.DJPlayCount or 0) > int(k.DJPlayCount or 0):
+        k.DJPlayCount = c.DJPlayCount
+    db.flush()
 
 
 def forget(db, models, c):

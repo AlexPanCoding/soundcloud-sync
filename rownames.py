@@ -115,7 +115,7 @@ def plan(d, songs, shown):
             if s is None:
                 continue
             went = s.get("named") or {}
-            placeholder = nobody(nfc(now[0]))  # (a row that says "Promo" was written from a file, never typed)
+            placeholder = nobody(nfc(now[0]))  # (an artist "Promo" was written from a file, never typed: that field)
             for i, field in enumerate(FIELDS):
                 want, there = nfc(s.get(field)), nfc(now[i])
                 mine = hand.setdefault(rel, {})
@@ -127,9 +127,10 @@ def plan(d, songs, shown):
                     out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(now)})["hand"].append(field)
                     continue
                 last = (seen or {}).get(rel)
+                # The Crate's own: empty, a name the file went by (names.json), what it last wrote there (per stick),
+                # or a placeholder artist. Anything else, a trimmed artist or a cut "(Original Mix)" too, is his.
                 if not there or there in {nfc(x) for x in went.get(field) or []} or \
-                        (last is not None and there == nfc(last[i])) or placeholder or \
-                        (last is None and ours(s, now)):
+                        (last is not None and there == nfc(last[i])) or (placeholder and field == "artist"):
                     out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(now)})["follow"][field] = now[i]
                     if last is None:
                         first.setdefault(lib, {})[rel] = now
@@ -150,26 +151,6 @@ def plan(d, songs, shown):
             old.setdefault(lib, {}).update({r: v for r, v in rows.items() if r not in old.get(lib, {})})
         save(d, old, SWEEP)
     return out
-
-
-def _words(*names):
-    return set(re.findall(r"\w+", unicodedata.normalize("NFKC", " ".join(str(n or "") for n in names)).casefold()))
-
-
-def ours(song, row):
-    """A row with no record yet that The Crate itself wrote from the file's older tags: every word it shows is in the
-    song's name, its file name or a name it went by ("Ariana Grande - Dangerous Woman (TrippingSax Remix)" by
-    "TrippingSax" for "Dangerous Woman (TrippingSax Remix)" by "Ariana Grande, TrippingSax"). A word the song never
-    had was typed by someone: that row stays, as does a row crediting the uploader the song's own artist has lost
-    (the row's "CHOU" over a file tagged "Good Things Fall Apart x Forever": the row is the nearer to SoundCloud)."""
-    import naming
-    who = _words(naming.split_name(song["rel"])[0])
-    if who and who <= _words(row[0]) and not who <= _words(song.get("artist")):
-        return False
-    went = song.get("named") or {}
-    have = _words(song.get("artist"), song.get("title"), os.path.splitext(os.path.basename(song["rel"]))[0],
-                  *[x for v in went.values() for x in (v or [])])
-    return bool(have) and _words(*row) <= have
 
 
 def nobody(name):

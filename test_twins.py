@@ -53,6 +53,23 @@ class Find(unittest.TestCase):
         got = self.pairs([song("X - Song.mp3", "X", "Song", 200.0, bitrate=320), song("X - Song.flac", "X", "Song", 200.2)], {"X - Song.mp3": 1, "X - Song.flac": 1})
         self.assertEqual(got[0][:2], ("X - Song.flac", "X - Song.mp3"))
 
+    def test_two_artists_sharing_a_word_are_two_songs(self):
+        both = lambda a, b: self.pairs([song(f"a/{a} - Intro.mp3", a, "Intro", 200.0, bitrate=320, mtime=1),
+                                        song(f"b/{b} - Intro.mp3", b, "Intro", 200.2, bitrate=320, mtime=2)],
+                                       {f"a/{a} - Intro.mp3": 1, f"b/{b} - Intro.mp3": 1})
+        self.assertEqual(both("Lil Baby", "Lil Durk"), [])
+        self.assertEqual(both("DJ Snake", "DJ Khaled"), [])
+        self.assertEqual(both("Lil Baby", "Lil Baby x Lil Durk")[0][2], "sure")  # one whole name shared
+        self.assertEqual(both("MK", "MK & Sonny Fodera")[0][2], "sure")
+
+    def test_a_remixer_in_another_script_is_another_version(self):
+        rel = lambda t: f"x/X - {t}.mp3"
+        got = self.pairs([song(rel("Song (ВИА Remix)"), "X", "Song (ВИА Remix)", 200.0, bitrate=320, mtime=1),
+                          song("y/X - Song (Remix).mp3", "X", "Song (Remix)", 200.1, bitrate=320, mtime=2)],
+                         {rel("Song (ВИА Remix)"): 1, "y/X - Song (Remix).mp3": 1})
+        self.assertNotIn("sure", [w for _, _, w in got])
+        self.assertEqual(twins._who("Song (長谷川 Remix)"), {"長谷川"})
+
     def test_two_seconds_apart_is_a_question(self):
         got = self.pairs([song("a/X - Song.mp3", "X", "Song", 200.0), song("b/X - Song.mp3", "X", "Song", 202.0)], {"a/X - Song.mp3": 1, "b/X - Song.mp3": 1})
         self.assertEqual(got[0][2], "2.0 seconds apart")
@@ -210,6 +227,27 @@ class Merge(unittest.TestCase):
         twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None)
         twins.moved(self.d, {"SoDown - Gold.aiff": self.sc})
         self.assertEqual(twins.kept(self.d), {"SoDown - Gold.aiff": [SPOT]})
+
+    def test_merged_twice_every_link_passes_to_the_file_that_stays(self):
+        # SoundCloud's copy merged into the Spotify MP3, then a FLAC came and the MP3 went: both links on the FLAC
+        mp3, flac = "Spotify Liked Songs/SoDown - Gold.mp3", "SoDown - Gold.flac"
+        twins.save(self.d, {"merged": [{"keep": mp3, "gone": self.sc, "link": SC},
+                                       {"keep": flac, "gone": mp3, "link": SPOT}], "ask": [], "no": [], "yes": []})
+        self.assertEqual(twins.kept(self.d), {flac: [SC, SPOT]})
+
+    def test_a_deck_row_is_matched_by_name_and_size_to_the_file_that_finally_stays(self):
+        mp3, flac = "Spotify Liked Songs/SoDown - Gold.mp3", "SoDown - Gold.flac"
+        twins.save(self.d, {"merged": [{"keep": mp3, "gone": "A/Song.mp3", "link": SC, "size": 100},
+                                       {"keep": flac, "gone": mp3, "link": SPOT, "size": 200},
+                                       {"keep": "x.flac", "gone": "B/Song.mp3", "link": "", "size": 300}],
+                            "ask": [], "no": [], "yes": []})
+        h = twins.handed(self.d)
+        self.assertEqual(twins.stay(h, "Song.mp3", 100), flac)  # merged twice: to the FLAC, not the MP3 in the Trash
+        self.assertEqual(twins.stay(h, "Song.mp3", 300), "x.flac")  # same name, told apart by size
+        self.assertIsNone(twins.stay(h, "Song.mp3", 999))  # another file of that name: not one of them
+        self.assertIsNone(twins.stay(h, "Song.mp3"))  # no size known and two could be meant
+        self.assertEqual(twins.stay(h, "SoDown - Gold.mp3", 200), flac)
+        self.assertIsNone(twins.stay(h, "Other.mp3", 100))
 
 
 if __name__ == "__main__":

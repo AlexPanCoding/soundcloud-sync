@@ -246,7 +246,7 @@ def chain(rows):
     return out + sorted(set(nxt) - set(out))  # (a broken chain: the rest after, never lost)
 
 
-def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now):
+def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None):
     """The lists inside The Crate's folder, in step with what he did there (ledger.plan). Only the differences are
     written: a song in or out, the order of the songs or the lists. Returns how many lists the folder holds."""
     rows = con.execute("SELECT id, nextListId, title FROM Playlist WHERE parentListId=?", (top,)).fetchall()
@@ -259,7 +259,7 @@ def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now):
         tid = {e: t for e, _, t in ents}
         members[lid] = [(e, tid[e]) for e in chain([(e, n) for e, n, _ in ents])]
     current = [(title[i], [t for _, t in members[i]]) for i in order]
-    final, delete = ledger.plan(lib, current, wanted, fresh, hold, forget)
+    final, delete = ledger.plan(lib, current, wanted, fresh, hold, forget, swap)
     for name in delete:  # a list The Crate made that holds nothing of his any more
         con.execute("DELETE FROM Playlist WHERE id=?", (by_name.pop(name),))  # (its rows go with it: the schema's rule)
     for name, keys in final:
@@ -303,6 +303,7 @@ def write(usb, songs, lists, backups):
     music = place.web(usb)  # The Crate's folder on this USB (place.py: yours to pick)
     on_usb = [(s, os.path.join(place.folder(usb), s.get("at") or s["rel"])) for s in songs]
     on_usb = [(s, p) for s, p in on_usb if os.path.isfile(p)]
+    coming = {s["rel"] for s in songs}  # library songs, on the USB or still to come
     label = os.path.basename(usb.rstrip("/"))
     saved = backup(db, backups, label)
     con = sqlite3.connect(db, timeout=20, isolation_level=None)
@@ -416,14 +417,29 @@ def write(usb, songs, lists, backups):
         # left some other way (moved, renamed or deleted by hand) is looked for by its size and name and its row
         # follows it; one not found keeps its row and its playlists (said once in the log). Only rows of that
         # folder, never a song of your own or a friend's, and only while the folder and some of its songs are seen.
-        gone, followed, missing = 0, 0, []
+        gone, followed, missing, swap = 0, 0, [], {}
         if on_usb and os.path.isdir(place.folder(usb)):
-            live, inside, found = set(ids.values()), nfc(f"../{music}/"), None
+            live, inside, found, stays = set(ids.values()), nfc(f"../{music}/"), None, None
             for p, (tid, _) in list(have.items()):
                 if tid in live or not p.startswith(inside) or there(p):
                     continue
                 at = p[len(inside):]
                 if usbcopy.took(app, place.folder(usb), at):
+                    if stays is None:
+                        import twins
+                        stays = twins.handed(app)
+                    keep = twins.stay(stays, at, sizes.get(tid))
+                    if keep in coming and keep not in ids:  # one of the same song twice whose kept copy isn't on
+                        hold.add(tid)  # the USB yet: its row waits for it, so nothing you gave it is lost
+                        continue
+                    k = ids.get(keep)
+                    if k and k != tid:  # one of the same song twice: its places pass to the copy that stays (same
+                        con.execute("UPDATE PlaylistEntity SET trackId=? WHERE trackId=? AND databaseUuid=? AND "  # spot)
+                                    "listId NOT IN (SELECT listId FROM PlaylistEntity WHERE trackId=? AND "
+                                    "databaseUuid=?)", (k, tid, uuid, k, uuid))
+                        con.execute("UPDATE Track SET rating=(SELECT rating FROM Track WHERE id=?) WHERE id=? AND "
+                                    "coalesce(rating, 0)=0", (tid, k))
+                        swap[tid] = k
                     con.execute("DELETE FROM PlaylistEntity WHERE trackId=? AND databaseUuid=?", (tid, uuid))
                     con.execute("DELETE FROM Track WHERE id=?", (tid,))  # (its cues and grid go with it: the schema's rule)
                     del have[p]
@@ -456,7 +472,7 @@ def write(usb, songs, lists, backups):
         elif "lists" not in lib:
             top = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
                               "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (FOLDER, now)).lastrowid
-        lists_now = lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now) if top else 0
+        lists_now = lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap) if top else 0
         changed = con.total_changes - before
         if kept != was_kept:
             remember(backups, kept)  # (before the change is kept: a fingerprint too many does no harm, one missing would)

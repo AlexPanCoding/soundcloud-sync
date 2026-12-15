@@ -823,8 +823,24 @@ def rekordbox(dir, src, songs, lists, leftover=()):
         return False
     here = os.path.dirname(os.path.abspath(__file__))
     asked = forgotten(dir)
+    # the same song twice (twins.py): the copy that went hands its playlist places (yours too), tags, rating and
+    # colour to the copy that stays; it waits on the list until that copy is in this run (then has a row to take them)
+    import twins
+    sent, hand, wait = {s["rel"] for s in songs}, {}, set()
+    for g, k in twins.passes(dir).items():
+        gp, kp = os.path.abspath(os.path.join(src, g)), os.path.abspath(os.path.join(src, k))
+        if gp in asked and os.path.isfile(kp):
+            if k in sent:
+                hand[gp] = kp
+            else:
+                wait.add(gp)
+    asked = [a for a in asked if a not in wait]
+    for l in leftover:  # (shown.left: [old path, new path]; the new row takes its places too)
+        if isinstance(l, (list, tuple)):
+            hand.setdefault(l[0], l[1])
+    leftover = [l[0] if isinstance(l, (list, tuple)) else l for l in leftover]
     job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked + list(leftover),
-           "lists": [[n, [s["rel"] for s in items]] for n, items in lists]}
+           "handover": hand, "lists": [[n, [s["rel"] for s in items]] for n, items in lists]}
     try:
         r = subprocess.run([PY, os.path.join(here, "rekordbox.py")], input=json.dumps(job), capture_output=True,
                            text=True, timeout=900)

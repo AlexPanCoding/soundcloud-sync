@@ -36,7 +36,8 @@ class Rows(unittest.TestCase):
         return naming.follows(a, shown[1], shown[0]) or {}
 
     def test_promo_row_takes_the_song_name_in_every_library(self):
-        s = song(REL, "SoDown", "Gold (Can’t Hold Me Down)")
+        s = song(REL, "SoDown", "Gold (Can’t Hold Me Down)",  # (review.tidy noted the file's old name: naming.apply)
+                 named={"artist": ["Promo"], "title": ["Can't Hold Me Down"]})
         shown = {lib: {REL: ["Promo", "Can't Hold Me Down"]} for lib in ("rekordbox", "usb:X", "engine:X")}
         todo = rownames.plan(self.d, [s], shown)
         for lib in shown:
@@ -79,10 +80,32 @@ class Rows(unittest.TestCase):
 
     def test_the_first_run_follows_a_row_the_crate_wrote_from_older_tags(self):
         rel = "TrippingSax - Ariana Grande - Dangerous Woman (TrippingSax Remix).mp3"
-        s = song(rel, "Ariana Grande, TrippingSax", "Dangerous Woman (TrippingSax Remix)")
         row = ["TrippingSax", "Ariana Grande - Dangerous Woman (TrippingSax Remix)"]
+        s = song(rel, "Ariana Grande, TrippingSax", "Dangerous Woman (TrippingSax Remix)",
+                 named={"artist": [row[0]], "title": [row[1]]})  # (the file's older tags, on record in names.json)
         todo = rownames.plan(self.d, [s], {"rekordbox": {rel: row}})
         self.assertEqual(self.follows(s, todo, "rekordbox", row), {"artist": s["artist"], "title": s["title"]})
+
+    def test_a_name_he_trimmed_stays_even_with_no_record(self):
+        # every word of these is in the song's own name, but The Crate never wrote them: he cut them down
+        rel = "TrippingSax - Dangerous Woman (TrippingSax Remix).mp3"
+        s = song(rel, "Ariana Grande, TrippingSax", "Dangerous Woman (TrippingSax Remix)")
+        for row in (["Ariana Grande", s["title"]], [s["artist"], "Dangerous Woman"]):
+            todo = rownames.plan(self.d, [s], {"rekordbox": {rel: row}})
+            self.assertEqual(self.follows(s, todo, "rekordbox", row), {}, row)
+        s = song(REL, "SoDown", "Gold (Original Mix)")
+        rownames.remember(self.d, {"engine:X": {REL: ["SoDown", "Gold (Original Mix)"]}})
+        todo = rownames.plan(self.d, [s], {"engine:X": {REL: ["SoDown", "Gold"]}})  # he cut "(Original Mix)"
+        self.assertEqual(self.follows(s, todo, "engine:X", ["SoDown", "Gold"]), {})
+        self.assertEqual(todo["engine:X"][REL]["hand"], ["title"])
+
+    def test_a_placeholder_artist_leaves_the_title_he_typed(self):
+        s = song(REL, "SoDown", "Gold (Can’t Hold Me Down)")
+        rownames.remember(self.d, {"rekordbox": {REL: ["Promo", "Can't Hold Me Down"]}})
+        row = ["Promo", "Gold - my edit"]  # the artist came from the file; the title he typed
+        todo = rownames.plan(self.d, [s], {"rekordbox": {REL: row}})
+        self.assertEqual(self.follows(s, todo, "rekordbox", row), {"artist": "SoDown"})
+        self.assertEqual(todo["rekordbox"][REL]["hand"], ["title"])
 
     def test_a_row_crediting_the_uploader_the_file_lost_stays(self):
         rel = "CHOU - Good Things Fall Apart x Forever - Illenium (CHOU MASHUP).mp3"
