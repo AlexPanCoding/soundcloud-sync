@@ -1391,7 +1391,7 @@ def apply(places, usb, writes, backups, problems, is_open):
 
 
 def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, more=lambda rel: [],
-                truth=lambda rel: {}):
+                truth=lambda rel: {}, usb=False):
     """The smart cues data, with your edits from the page in, and the songs that get smart cues by your choice
     (smart: True for every song, else one of smartedit.MODES) worked out. bars: "Show the bar" in their names.
     more: Serato's cues in the USB's copy of a song (serato_reader). truth: the shared cues (kept in step)."""
@@ -1427,7 +1427,7 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     want = [r for r in rels if smartedit.wanted(data, r, how, os.path.join(src, r))]
     wanted = set(want)
     up = [r for r in rels if smartedit.upgrade(data["songs"].get(r) or {})]
-    if not any(p.kind != "mac" for p in places):  # (the USB away: the move waits for it, as cues of yours only
+    if not (usb or any(p.kind != "mac" for p in places)):  # (the USB away: the move waits for it, as cues of yours only
         # there can't be seen, and a USB's nameless cue is known by its time alone)
         up = []
         want = [r for r in want if not smartedit.upgrade(data["songs"].get(r) or {})]
@@ -1520,7 +1520,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         pads, taken, force = cueedit.pending(dir), {}, {}  # the Cue Editor tab's edits
         serato_of = serato_reader(dir, usb, rels)
         data, want = smart_start(dir, src, rels, places, smart, budget, bars, look, serato_of,
-                                 lambda r: (state["tracks"].get(r) or {}).get("truth") or {} if keep else {})
+                                 lambda r: (state["tracks"].get(r) or {}).get("truth") or {} if keep else {},
+                                 bool(usb) and os.path.isdir(usb))  # (a Serato-only USB is in too)
         songs = data["songs"]
         seen, both = {}, []
         if not keep:  # cues not kept in step: smart cues only, each place on its own

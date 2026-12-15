@@ -457,7 +457,8 @@ def redo(dir, src, rel, pssi=None, data=None):
     if cued(have) and have.get("points"):
         got = remap(have, got)
         keep.update({k: have[k] for k in MOVE if k in have})
-    song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi), "gs": gridtag(grids(dir).get(rel), path),
+    gs = gridtag(grids(dir).get(rel), path)
+    song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi), "gs": gs, "pgs": gs,
             "pst": json.dumps(step, sort_keys=True) if step else ""}  # (the settings these points were worked out with)
     if step:
         song["st"] = json.dumps(step, sort_keys=True)
@@ -476,8 +477,10 @@ def fresh(dir, src, rel):
     except Exception:
         step = {}
     # ("pst", not "st": find() moves "st" on for a song already cued without working its points out again)
+    path = os.path.join(src, rel)  # ("pgs": the grid they were worked out on, as "pst" the settings)
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
-            have.get("pst") == (json.dumps(step, sort_keys=True) if step else ""):
+            have.get("pst") == (json.dumps(step, sort_keys=True) if step else "") and \
+            have.get("pgs", "") == gridtag(grids(dir).get(rel), path):
         return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
     import cuelearn
     return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step, **on(grids(dir).get(rel), os.path.join(src, rel)))
@@ -536,10 +539,10 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 continue
             if got and got["points"]:
                 song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **remap(have, got)}
-                song["pst"] = tag
+                song["pst"], song["pgs"] = tag, gs
             else:  # (nothing found, or not now after TRIES runs: its cues stay as they were, not new work)
                 song = have
-                song.pop("pst", None)  # (so a Replace or Learn works it out afresh: fresh() won't take these)
+                song.pop("pst", None), song.pop("pgs", None)  # (so a Replace or Learn works it out afresh: fresh() won't take these)
             song.pop("tries", None)
             song.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
             songs[rel] = song
@@ -550,7 +553,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         keep = {k: v for k, v in have.items() if k in KEEP}
-        songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "gs": gs, "pst": tag}
+        songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "gs": gs, "pgs": gs, "pst": tag}
         if tag:
             songs[rel]["st"] = tag
         changed = True

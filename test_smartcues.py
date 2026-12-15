@@ -809,12 +809,26 @@ class Upgrade(unittest.TestCase):
         songs = [{"rel": "a.mp3"}]
         self.assertFalse(dj.smart_due(self.dir, self.src, songs, "off"))
         self.assertTrue(dj.smart_due(self.dir, self.src, songs, "off", usb=True))
+        data, _ = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac], "all", 60, usb=True)  # (Serato only)
+        self.assertFalse(smartedit.upgrade(data["songs"]["a.mp3"]))
 
     def test_a_grid_settled_later_works_an_uncued_song_out_again(self):
         path = os.path.join(self.src, "a.mp3")
         st = os.stat(path)
         e = {"grid": {"first": 0.9, "bpm": 128}, "size": st.st_size, "mtime": int(st.st_mtime)}
         self.assertEqual(smartcues.gridtag(None, path), "")
+        self.placed()
+        data = smartcues.load(self.dir)
+        data["songs"]["a.mp3"].update(v=smartcues.VERSION, rb=True, pst="", pgs=smartcues.gridtag(e, path))
+        smartcues.save(self.dir, data)
+        with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
+            json.dump({"a.mp3": e}, f)
+        kept = smartcues.fresh(self.dir, self.src, "a.mp3")["points"]
+        self.assertEqual(kept, data["songs"]["a.mp3"]["points"])  # (same grid: what it had)
+        with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
+            json.dump({"a.mp3": {**e, "grid": {"first": 0.4, "bpm": 128}}}, f)
+        smartcues.points = lambda *a, **k: {"points": [{"s": 0.4, "label": "Intro"}], "bar": 1.875, "lead": 0}
+        self.assertEqual(smartcues.fresh(self.dir, self.src, "a.mp3")["points"], [{"s": 0.4, "label": "Intro"}])
         self.assertNotEqual(smartcues.gridtag(e, path), smartcues.gridtag({**e, "grid": {"first": 0.4, "bpm": 128}}, path))
 
     def test_your_serato_start_cue_counts_too(self):
