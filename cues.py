@@ -545,45 +545,108 @@ def tags(data):
     return out
 
 
-def anlz_cues(data):
-    """The cues in one analysis file (DAT or EXT), in the shared form. The newer PCO2 list wins over PCOB."""
+def walk(data, i, four):
+    """Where a cue list that starts at i truly ends: past every cue entry that follows its header, whatever its
+    count and size say (rekordbox 7.3 leaves one past the list's end; a size that runs on would swallow the part
+    after it)."""
+    j = i + struct.unpack(">I", data[i + 4:i + 8])[0]
+    while j + 12 <= len(data) and data[j:j + 4] == four:
+        step = struct.unpack(">I", data[j + 8:j + 12])[0]
+        if step < 12 or j + step > len(data):
+            break
+        j += step
+    return j
+
+
+def parts(data):
+    """The analysis file's parts as they truly lie: [(name, start, end)]. A cue list ends past its last cue entry
+    (walk); a stray cue entry is its own part; what can't be read as a part is one b"" part to the file's end."""
+    if data[:4] != b"PMAI":
+        raise ValueError("not an analysis file")
+    i, out = struct.unpack(">I", data[4:8])[0], []
+    while i + 12 <= len(data):
+        name, size = data[i:i + 4], struct.unpack(">I", data[i + 8:i + 12])[0]
+        if name in (b"PCOB", b"PCO2"):
+            end = walk(data, i, b"PCPT" if name == b"PCOB" else b"PCP2")
+        elif size < 12 or i + size > len(data):
+            break
+        else:
+            end = i + size
+        out.append((name, i, end))
+        i = end
+    if i < len(data):
+        out.append((b"", i, len(data)))
+    return out
+
+
+def cue_entry(e):
+    """One PCPT or PCP2 entry as (key, cue), or None for a kind of cue we don't carry."""
+    if e[:4] == b"PCPT":
+        hot, kind, ms, loop = struct.unpack(">I", e[12:16])[0], e[28], *struct.unpack(">II", e[32:40])
+        key = f"hot:{LETTERS[hot - 1]}" if 1 <= hot <= 8 else f"mem:{ms}" if hot == 0 else None
+        return (key, clean({"ms": ms, "end": loop if kind == 2 and loop != 0xFFFFFFFF else None})) if key else None
+    hot, kind = struct.unpack(">I", e[12:16])[0], e[16]
+    ms, loop = struct.unpack(">II", e[20:28])
+    n = struct.unpack(">I", e[40:44])[0]
+    name_ = e[44:44 + n].decode("utf-16-be", "replace").rstrip("\0")
+    code, r, g, b = e[44 + n:48 + n] if len(e) >= 48 + n else (0, 0, 0, 0)
+    if 1 <= hot <= 8:
+        key, c = f"hot:{LETTERS[hot - 1]}", f"#{r:02x}{g:02x}{b:02x}" if code else None
+    elif hot == 0:
+        key, c = f"mem:{ms}", MEMORY[e[28] - 1] if 1 <= e[28] <= 8 else None
+    else:
+        return None
+    return key, clean({"ms": ms, "end": loop if kind == 2 and loop != 0xFFFFFFFF else None, "name": name_, "color": c})
+
+
+def anlz_cues(data, kinds=None):
+    """The cues in one analysis file (DAT or EXT), in the shared form. The newer PCO2 list wins over PCOB. Every cue
+    entry counts, a stray one past its list's end too (rekordbox 7.3's broken files: the count still has it). kinds:
+    a set given here gets the kinds of list the file has ("hot", "mem")."""
     old, new = {}, {}
-    for name, i, size in tags(data):
-        if name == b"PCOB":
-            count = struct.unpack(">H", data[i + 18:i + 20])[0]
-            j = i + struct.unpack(">I", data[i + 4:i + 8])[0]
-            for _ in range(count):
-                if j + 40 > i + size or data[j:j + 4] != b"PCPT":  # (a count past its list's end: only what's in it)
-                    break
-                e = data[j:j + struct.unpack(">I", data[j + 8:j + 12])[0]]
-                hot, kind, ms, loop = struct.unpack(">I", e[12:16])[0], e[28], *struct.unpack(">II", e[32:40])
-                key = f"hot:{LETTERS[hot - 1]}" if 1 <= hot <= 8 else f"mem:{ms}" if hot == 0 else None
-                if key:
-                    old[key] = clean({"ms": ms, "end": loop if kind == 2 and loop != 0xFFFFFFFF else None})
-                j += len(e)
-        elif name == b"PCO2":
-            count = struct.unpack(">H", data[i + 16:i + 18])[0]
-            j = i + struct.unpack(">I", data[i + 4:i + 8])[0]
-            for _ in range(count):
-                if j + 44 > i + size or data[j:j + 4] != b"PCP2":
-                    break
-                e = data[j:j + struct.unpack(">I", data[j + 8:j + 12])[0]]
-                hot, kind = struct.unpack(">I", e[12:16])[0], e[16]
-                ms, loop = struct.unpack(">II", e[20:28])
-                n = struct.unpack(">I", e[40:44])[0]
-                name_ = e[44:44 + n].decode("utf-16-be", "replace").rstrip("\0")
-                code, r, g, b = e[44 + n:48 + n] if len(e) >= 48 + n else (0, 0, 0, 0)
-                if 1 <= hot <= 8:
-                    key, c = f"hot:{LETTERS[hot - 1]}", f"#{r:02x}{g:02x}{b:02x}" if code else None
-                elif hot == 0:
-                    key, c = f"mem:{ms}", MEMORY[e[28] - 1] if 1 <= e[28] <= 8 else None
-                else:
-                    continue
-                new[key] = clean({"ms": ms, "end": loop if kind == 2 and loop != 0xFFFFFFFF else None,
-                                  "name": name_, "color": c})
-                j += len(e)
+    for name, i, end in parts(data):
+        if name in (b"PCOB", b"PCO2"):
+            if kinds is not None:
+                kinds.add("hot" if struct.unpack(">I", data[i + 12:i + 16])[0] else "mem")
+            j, four = i + struct.unpack(">I", data[i + 4:i + 8])[0], b"PCPT" if name == b"PCOB" else b"PCP2"
+            entries = []
+            while j < end:
+                step = struct.unpack(">I", data[j + 8:j + 12])[0]
+                entries.append(data[j:j + step])
+                j += step
+        elif name in (b"PCPT", b"PCP2"):
+            entries, four = [data[i:end]], name
+        else:
+            continue
+        for e in entries:
+            if len(e) < (40 if four == b"PCPT" else 44):
+                continue
+            got = cue_entry(e)
+            if got:
+                (old if four == b"PCPT" else new)[got[0]] = got[1]
     old.update(new)
     return old
+
+
+def anlz_merged(files):
+    """One song's cues from its analysis files ({path: bytes}): the .EXT's, exactly, for each kind of list it has
+    (a cue it no longer holds stays gone); the .DAT's only for a kind of list the .EXT lacks."""
+    out, ext = {}, {}
+    for f in sorted(files, key=lambda f: f.upper().endswith(".EXT")):
+        kinds = set()
+        got = anlz_cues(files[f], kinds)
+        if f.upper().endswith(".EXT"):
+            out = {k: v for k, v in out.items() if ("hot" if k.startswith("hot:") else "mem") not in kinds}
+        out.update(got)
+    return out
+
+
+def anlz_rest(data):
+    """Every part of the file but its cues, byte for byte (and its header but the file's length): what a mend must
+    keep exactly."""
+    head = struct.unpack(">I", data[4:8])[0]
+    return [data[:8] + data[12:head]] + [data[i:end] for name, i, end in parts(data)
+                                         if name not in (b"PCOB", b"PCO2", b"PCPT", b"PCP2")]
 
 
 def pcob(kind, cues):
@@ -625,14 +688,14 @@ def anlz_apply(data, cues, ext):
     if ext:
         made.update({(b"PCO2", 1): pco2(1, hot), (b"PCO2", 0): pco2(0, mem)})
     out, last = b"", 0
-    for name, i, size in tags(data):
+    for name, i, end in parts(data):
         if name in (b"PCOB", b"PCO2"):
             kind = struct.unpack(">I", data[i + 12:i + 16])[0]
             out += data[last:i] + made.pop((name, kind), b"")
-            last = i + size
+            last = end
         elif name in (b"PCPT", b"PCP2"):
             out += data[last:i]
-            last = i + size
+            last = end
     out += data[last:] + b"".join(made.values())
     return out[:8] + struct.pack(">I", len(out)) + out[12:]
 
@@ -734,13 +797,15 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None):
     bad = anlz_broken(usb, firsts, whole, settled, later)
     if not bad:
         return 0, []
-    anlz_backup(usb, [f for files in bad.values() for f in files], backups, "mend")
+    try:
+        anlz_backup(usb, [f for files in bad.values() for f in files], backups, "mend")
+    except OSError:  # (no room for the copy: nothing is written without one)
+        return 0, sorted(f for files in bad.values() for f, d in files.items() if not anlz_ok(d))
     n, failed = 0, []
     for a, files in bad.items():
-        have, done = {}, True
+        done = True
         try:
-            for f in sorted(files, key=lambda f: f.endswith(".EXT")):  # (the .EXT last: its cues win)
-                have.update(anlz_cues(files[f]))
+            have = anlz_merged(files)
         except Exception:
             failed += [f for f, d in files.items() if not anlz_ok(d)]
             continue
@@ -751,7 +816,11 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None):
                 new = anlz_apply(d, have, f.endswith(".EXT"))
             except Exception:
                 new = b""
-            if not anlz_ok(new):
+            try:  # (whole, and every part but the cues exactly as it was: a waveform is never lost)
+                same = anlz_ok(new) and anlz_rest(new) == anlz_rest(d)
+            except Exception:
+                same = False
+            if not same:
                 failed.append(f)
                 done = False
                 continue
@@ -764,9 +833,18 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None):
                 if later is not None:
                     later.append(a)
                 continue
-            with open(f + ".crate-tmp", "wb") as fh:
-                fh.write(new)
-            os.replace(f + ".crate-tmp", f)
+            try:
+                with open(f + ".crate-tmp", "wb") as fh:
+                    fh.write(new)
+                os.replace(f + ".crate-tmp", f)
+            except OSError:  # (the USB full or read-only: this file stays as it was, said as not mended)
+                try:
+                    os.remove(f + ".crate-tmp")
+                except OSError:
+                    pass
+                failed.append(f)
+                done = False
+                continue
             try:
                 os.remove(os.path.join(os.path.dirname(f), "._" + os.path.basename(f)))
             except OSError:
@@ -786,10 +864,14 @@ def anlz_read(usb, have):
         files = [p for p in (dat, dat[:-3] + "EXT") if dat and os.path.isfile(p)]
         if not files:
             continue
-        cues = {}
-        for p in files:  # the EXT file's lists, with names and colours, win over the DAT file's
-            with open(p, "rb") as f:
-                cues.update(anlz_cues(f.read()))
+        try:  # the EXT file's lists, with names and colours, win over the DAT file's (anlz_merged)
+            data = {}
+            for p in files:
+                with open(p, "rb") as f:
+                    data[p] = f.read()
+            cues = anlz_merged(data)
+        except (OSError, ValueError, struct.error, IndexError):  # (cut off or unreadable: left for the mend)
+            continue
         out[rel] = {"files": files, "time": max(os.path.getmtime(p) for p in files),
                     "cues": {k: project("usbanlz", k, v, rel) for k, v in cues.items()}}
     return out

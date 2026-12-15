@@ -56,8 +56,8 @@ class Whole(unittest.TestCase):
         self.assertIn(b"PCPT", [n for n, _, _ in cues.tags(bad)])  # (a cue outside its list)
         self.assertFalse(cues.anlz_ok(dat[:-1]))
         self.assertFalse(cues.anlz_ok(b"PMAI" + b"\0" * 20))
-        # reading it never runs past the list into the next part
-        self.assertEqual(sorted(cues.anlz_cues(bad)), ["hot:A", "hot:B", "mem:500"])
+        # the cue left past its list is read as the list's (rekordbox's count still has it), and nothing past it
+        self.assertEqual(sorted(cues.anlz_cues(bad)), ["hot:A", "hot:B", "hot:C", "mem:500"])
 
     def test_apply_drops_a_cue_outside_its_list(self):
         dat, _ = made()
@@ -199,6 +199,66 @@ class Mend(unittest.TestCase):
         self.assertEqual({k: got[k]["name"] for k in named}, {"hot:A": "Intro", "hot:B": "Drop"})
         self.assertEqual(got["hot:B"]["ms"], 2500)
         self.assertEqual(self.got("DAT"), dat)
+
+    def test_a_dat_on_its_own_keeps_the_cue_left_past_its_list(self):
+        os.remove(self.usb + self.first[:-3] + "EXT")  # (the Lexar's broken shape with no .EXT beside it)
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups), (1, []))
+        self.assertEqual(sorted(cues.anlz_cues(self.got("DAT"))), sorted(CUES))
+        self.assertEqual(self.got("DAT"), self.dat)
+
+    def test_a_broken_ext_keeps_the_name_of_the_cue_left_past_its_list(self):
+        named = dict(CUES, **{"hot:C": {"ms": 3000, "name": "Drop", "color": "#ff0000"}})
+        ext = cues.anlz_apply(made()[1], named, True)
+        i, size = [(i, size) for name, i, size in cues.tags(ext)  # (its hot PCO2 one cue short, as on the Lexar)
+                   if name == b"PCO2" and struct.unpack(">I", ext[i + 12:i + 16])[0] == 1][0]
+        entries, j = [], i + 20
+        while j < i + size:
+            n = struct.unpack(">I", ext[j + 8:j + 12])[0]
+            entries.append(n)
+            j += n
+        cut = ext[:i + 8] + struct.pack(">I", size - entries[-1]) + ext[i + 12:]
+        cut = cut[:8] + struct.pack(">I", len(cut) - entries[-1]) + cut[12:]
+        self.assertFalse(cues.anlz_ok(cut))
+        self.put("EXT", cut)
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups), (1, []))
+        got = cues.anlz_cues(self.got("EXT"))
+        self.assertEqual((got["hot:C"]["name"], got["hot:C"]["color"]), ("Drop", "#ff0000"))
+        self.assertTrue(cues.anlz_ok(self.got("EXT")))
+
+    def test_the_ext_wins_exactly_a_cue_it_no_longer_holds_stays_gone(self):
+        moved = {k: v for k, v in CUES.items() if k not in ("mem:500", "hot:B")}
+        moved["mem:600"] = {"ms": 600, "name": "", "color": 0}  # (a memory cue moved, a hot cue deleted on the USB)
+        self.put("EXT", cues.anlz_apply(self.ext, moved, True))
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups), (1, []))
+        self.assertEqual(sorted(cues.anlz_cues(self.got("DAT"))), ["hot:A", "hot:C", "mem:600"])
+        have = {"x.mp3": {"anlz": self.first}}
+        self.assertEqual(sorted(cues.anlz_read(self.usb, have)["x.mp3"]["cues"]), ["hot:A", "hot:C", "mem:600"])
+
+    def test_a_list_running_over_the_next_part_never_loses_it(self):
+        ext, parts = self.ext, cues.tags(self.ext)
+        k = [n for n, (name, _, _) in enumerate(parts) if name == b"PCO2"][-1]
+        (_, i, size), (after, j, more) = parts[k], parts[k + 1]
+        self.assertEqual(after, b"PWV5")
+        tail = ext[j:j + more]  # (the last cue list's size runs on over the colour waveform after it)
+        ext = ext[:i + 8] + struct.pack(">I", size + more) + ext[i + 12:]
+        self.assertFalse(cues.anlz_ok(ext))
+        self.put("EXT", ext)
+        n, failed = cues.anlz_mend(self.usb, [self.first], self.backups)
+        got = self.got("EXT")
+        self.assertTrue(tail in got)  # the colour waveform is there, byte for byte, mended or not
+        if not failed:
+            self.assertTrue(cues.anlz_ok(got))
+            self.assertEqual(cues.anlz_rest(got), cues.anlz_rest(ext))
+
+    def test_a_write_that_fails_is_said_and_leaves_nothing_behind(self):
+        with mock.patch.object(cues.os, "replace", side_effect=OSError("read-only")):
+            n, failed = cues.anlz_mend(self.usb, [self.first], self.backups)
+        self.assertEqual((n, failed), (0, [self.usb + self.first]))
+        self.assertEqual(self.got("DAT"), broken(self.dat))
+        self.assertEqual(glob.glob(os.path.join(self.usb, "**", "*.crate-tmp"), recursive=True), [])
+        with mock.patch.object(cues, "anlz_backup", side_effect=OSError("disk full")):
+            self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups), (0, [self.usb + self.first]))
+        self.assertEqual(self.got("DAT"), broken(self.dat))
 
     def test_a_cut_off_file_counts_as_broken(self):
         for n in (13, 40, len(self.ext) - 3):
