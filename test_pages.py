@@ -233,7 +233,11 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
         """Michael, Dec 14: "if there learn right there it should be like a button": one press marks the song and
         learns (op teach, app.learn_go); no trip to Options, no Learn hidden in the Smart cues list."""
         self.assertIn("smartSel(D), learnBtn(D));", self.js)
-        self.assertIn("op: on ? 'teach' : 'unmark'", self.js)
+        self.assertIn("op: 'teach'", self.js)
+        self.assertIn("on && l.learnt && (l.from || []).includes(D.song.file)", self.js)  # (learnt from THIS song)
+        self.assertIn("done ? 'Learnt ✓' : 'Learn'", self.js)
+        self.assertIn("k = [!!l.busy, !!l.learnt, l.songs || [], l.from || []]", self.js)  # (Reset redraws it too)  # (only once it has learnt; pressed again: again)
+        self.assertNotIn("'unmark'", self.js)  # (taking a song off: the × in Options)
         self.assertIn("b.append(mk('span', { className: 'spin' }), 'Learning…')", self.js)
         self.assertNotIn("Learn from this song", self.js)
         self.assertNotIn("Learn in Options", self.js)
