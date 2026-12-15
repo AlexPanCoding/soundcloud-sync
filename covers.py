@@ -67,6 +67,10 @@ def id3(tag):
             continue
         if ver == 4 and fl & 0x02:  # this frame alone unsynchronised (2.4)
             data = data.replace(b"\xff\x00", b"\xff")
+        if ver == 4 and fl & 0x01:  # its length written first (2.4's data length indicator)
+            data = data[4:]
+        if len(data) < 4:
+            continue
         enc = data[0]
         if fid == b"PIC":
             kind, rest = data[4], data[5:]
@@ -170,7 +174,7 @@ def picture(path):
             head = f.read(12)
             if head[:3] == b"ID3" and len(head) >= 10:
                 n = _syncsafe(head[6:10]) + 10
-                return id3(head + f.read(n - 12)) if n <= MOST else None
+                return id3(head + f.read(max(0, n - 12))) if n <= MOST else None
             if head[:4] == b"fLaC":
                 return flac(f)
             if head[:4] in (b"FORM", b"RIFF"):
@@ -192,10 +196,16 @@ def thumb(dir, path):
         return base + ".jpg"
     if os.path.isfile(base + ".none"):
         return None
-    os.makedirs(os.path.dirname(base), exist_ok=True)
+    try:  # (a full disk: no picture now, asked again next time)
+        os.makedirs(os.path.dirname(base), exist_ok=True)
+    except OSError:
+        return None
     pic, out = picture(path), None
     if pic:
-        tmp = tempfile.mkdtemp(prefix="crate-cover-")
+        try:
+            tmp = tempfile.mkdtemp(prefix="crate-cover-")
+        except OSError:
+            return None
         src, made = os.path.join(tmp, "in"), os.path.join(tmp, "out.jpg")
         try:
             with open(src, "wb") as f:

@@ -92,6 +92,18 @@ class Picture(unittest.TestCase):
         back = id3(b"\x89PNGback", kind=4)
         self.assertEqual(covers.picture(self.file("a.mp3", back)), b"\x89PNGback")  # (the only one: taken)
 
+    def test_v24_frame_with_its_length_first(self):
+        body = b"\0" + b"image/png\0" + bytes([3]) + b"\0" + self.pic
+        data = syncsafe(len(body)) + body
+        tag = b"APIC" + syncsafe(len(data)) + b"\0\x01" + data
+        song = b"ID3\x04\0\0" + syncsafe(len(tag)) + tag
+        self.assertEqual(covers.picture(self.file("a.mp3", song)), self.pic)
+
+    def test_a_tag_too_small_reads_no_further(self):
+        song = self.file("a.mp3", b"ID3\x03\0\0\0\0\0\0" + b"\0" * 5000)
+        with mock.patch.object(covers, "id3", side_effect=lambda b: len(b)):
+            self.assertEqual(covers.picture(song), 12)
+
     def test_no_picture(self):
         self.assertIsNone(covers.picture(self.file("a.mp3", b"\xff\xfb" + b"\0" * 400)))
         self.assertIsNone(covers.picture(self.file("b.flac", b"fLaC" + bytes([0x80]) + (34).to_bytes(3, "big") + b"\0" * 34)))

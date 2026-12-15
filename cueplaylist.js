@@ -21,7 +21,7 @@
   let kept = {};
   try { kept = JSON.parse(localStorage.getItem(KEEP)) || {}; } catch (e) { kept = {}; }
   let lists = null, got = 0, asking = null, name = kept.list || ALL, by = kept.sort || '#', dir = kept.dir === -1 ? -1 : 1;
-  let view = null, at = -1, shown = new Map(), was = null, files = new Map(), settle = 0, going = 0;
+  let view = null, shownKey = null, at = -1, shown = new Map(), was = null, files = new Map(), settle = 0, going = 0;
   const save = () => { if (list.offsetHeight) kept.h = list.offsetHeight;  // (hidden on the Library tab: the height kept stays)
     try { localStorage.setItem(KEEP, JSON.stringify({ list: name, sort: by, dir, h: kept.h })); } catch (e) { /* private window */ } };
 
@@ -43,8 +43,8 @@
   function items() {  // the playlist's songs in its own order; null while it's still coming
     const all = songs(); if (!all) return null;
     if (files.size !== all.length || was !== all) { files = new Map(all.map(s => [s.file, s])); was = all; }
-    if (!lists) return name === ALL ? all : null;
-    const l = lists.find(x => x.name === name) || lists.find(x => x.name === ALL);
+    if (name === ALL || !lists) return name === ALL ? all : null;  // (All songs: the page's own list, always now)
+    const l = lists.find(x => x.name === name);
     return l ? l.files.map(f => files.get(f)).filter(Boolean) : all;
   }
   function order(list, by, dir) {  // the rows: each song with its place in the playlist (n)
@@ -89,6 +89,7 @@
   if (kept.h > 0) list.style.height = Math.round(Math.max(row() * 3, Math.min(innerHeight * 0.8, kept.h))) + 'px';
 
   function names() {
+    if (document.activeElement === pick) return;  // (its menu may be open: done when it closes)
     const want = lists ? lists.map(l => l.name) : [...new Set([ALL, name])];
     if ([...pick.options].map(o => o.value).join('\n') !== want.join('\n')) {
       pick.textContent = '';
@@ -98,8 +99,8 @@
     pick.value = name;
   }
   pick.onchange = () => { name = pick.value; save(); fill(true); pick.blur(); };
-  pick.addEventListener('pointerdown', () => ask());  // (a playlist made meanwhile shows)
-  pick.addEventListener('focus', () => ask());
+  top.addEventListener('pointerenter', () => ask());  // (a playlist made meanwhile shows, before the menu opens)
+  pick.addEventListener('blur', () => names());
 
   async function ask(force) {  // the decks' playlists, now and then: they change with a sync or a genre picked
     if (asking || (!force && lists && Date.now() - got < 30000)) return asking;
@@ -117,12 +118,19 @@
     head.querySelectorAll('button').forEach(b => { const on = b.dataset.k === by;
       b.classList.toggle('on', on); b.setAttribute('aria-sort', on ? (dir > 0 ? 'ascending' : 'descending') : 'none');
       b.dataset.arrow = on ? (dir > 0 ? '▲' : '▼') : ''; });
+    const next = l && order(l, by, dir), key = next && next.map(v => v.s.file).join('\n');
+    if (!fresh && next && view && key === shownKey) {  // the same rows (a poll, a tag read): a click on one still lands
+      const old = view; view = next;
+      shown.forEach((el, i) => { if (look(old[i].s) !== look(next[i].s)) { const e2 = make(i); el.replaceWith(e2); shown.set(i, e2); } });
+      mark(); return;
+    }
+    shownKey = key;
     shown.forEach(el => el.remove()); shown.clear();
     inner.querySelectorAll('.cePlNone, .cePlSkel').forEach(e => e.remove());
     if (!l) { view = null; count.textContent = ''; inner.style.height = '';
       for (let i = 0; i < 8; i++) inner.append(mk('div', { className: 'cePlSkel' }, mk('span', { className: 'skel' }), mk('span', { className: 'skel' }), mk('span', { className: 'skel' })));
       return; }
-    view = order(l, by, dir);
+    view = next;
     count.textContent = view.length === 1 ? '1 song' : view.length + ' songs';
     inner.style.height = view.length * row() + 'px';
     if (!view.length) inner.append(mk('div', { className: 'cePlNone', textContent: 'No songs in this playlist.' }));
@@ -131,6 +139,7 @@
     draw();
     if (fresh && at >= 0) into(at);
   }
+  const look = s => [s.title, s.artist, s.bpm, s.tone, (s.genres || []).join()].join('\t');
   const where = s => s && view ? view.findIndex(v => v.s.file === s.file) : -1;
   function draw() {
     if (!view) return;
@@ -140,7 +149,7 @@
     mark();
     clearTimeout(settle); settle = setTimeout(fetchShown, 120);  // covers and waveforms once it stops moving
   }
-  const covered = new Set();  // covers this page has shown: the browser has them, so at once
+  const covered = new Set(), bare = new Set();  // bare: songs without a cover (not asked again)  // covers this page has shown: the browser has them, so at once
   function make(i) {
     const { s, n } = view[i], f = encodeURIComponent(s.file);
     const cov = mk('span', { className: 'pCov' });
@@ -164,7 +173,7 @@
   function img(file, f) {
     const im = mk('img', { alt: '', decoding: 'async', src: '/art?f=' + f });
     im.onload = () => covered.add(file);
-    im.onerror = () => im.remove();
+    im.onerror = () => { bare.add(file); im.remove(); };
     return im;
   }
   function mark() {  // the row the arrows are on, and the songs on the decks
@@ -187,7 +196,7 @@
   function fetchShown() {
     queue.length = 0;
     shown.forEach((el, i) => { const s = view[i].s;
-      const cov = el.querySelector('.pCov'); if (!cov.firstChild) cov.append(img(s.file, encodeURIComponent(s.file)));
+      const cov = el.querySelector('.pCov'); if (!cov.firstChild && !bare.has(s.file)) cov.append(img(s.file, encodeURIComponent(s.file)));
       if (!waves.has(s.file)) queue.push(s.file); });
     pump();
   }
@@ -236,7 +245,8 @@
     if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
     if (!window.crateTab || window.crateTab() !== 'cues' || !view || !view.length) return;
     // a name being typed, a menu, the bar box or the grip keep their arrows (as the Cue Editor's own keys)
-    if (e.target.closest && e.target.closest('input, select, textarea, dialog, .songmenu, [contenteditable], .cePlGrip')) return;
+    if (e.target.closest && e.target.closest('input, select, textarea, dialog, [role=dialog], [role=menu], .songmenu, [contenteditable], .cePlGrip')) return;
+    if ([...document.querySelectorAll('dialog[open], [aria-modal="true"], [role=menu]')].some(m => m.offsetParent || m.getClientRects().length)) return;  // (the tour, a menu)
     e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1);
   });
   document.addEventListener('crate:deckload', e => { if (!view) return;
@@ -257,7 +267,9 @@
   phone.addEventListener('change', () => fill(false));
   new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) { ask(); draw(); } }).observe(box);
   if (typeof window.draw === 'function') { const prev = window.draw; window.draw = function () { const r = prev.apply(this, arguments);
-    const all = songs(); if (all && all !== was) fill(false); return r; }; }
+    const all = songs(); if (all && all !== was) { const k = all.map(s => s.file).sort().join('\n');
+      if (k !== known) { if (known !== null && lists) ask(true); known = k; } fill(false); } return r; }; }
+  let known = null;
   fill(false);
   window.cratePlaylist = { fill, step, view: () => view, ask, order };  // (tests; the iPhone page)
 })();
