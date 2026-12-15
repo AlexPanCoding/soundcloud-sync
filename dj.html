@@ -1520,6 +1520,7 @@ function unskel() {
 function draw() {
   if (!S) return;
   unskel();
+  if (window.crateRbWait) crateRbWait(S.rbWait);
   const songs = S.songs, none = songs.filter(s => !s.genres.length && !s.apart).length, liked = songs.filter(s => s.liked).length;
   $('sAll').textContent = songs.length; $('sSorted').textContent = songs.filter(s => s.genres.length).length; $('sNone').textContent = none;
   // where the decks stand
@@ -2106,6 +2107,7 @@ document.addEventListener('visibilitychange', load);
 load().then(() => { if (fixUsb) $('backup').scrollIntoView({ block: 'center' }); history.replaceState(null, '', location.pathname); }); setInterval(load, 4000);
 </script>
 <script src="/cueeditor.js"></script>
+<script src="/rbwait.js"></script>
 <script src="/cueplaylist.js"></script>
 <script src="/tour.js" defer></script>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

@@ -739,11 +739,24 @@ def _anlz_ok(data):
     return end == len(data)
 
 
-def anlz_broken(usb, firsts, whole=None):
+def mtime(f):
+    try:
+        return os.stat(f).st_mtime
+    except OSError:
+        return 0
+
+
+def anlz_broken(usb, firsts, whole=None, settled=0, later=None):
     """{first file: {file: bytes}} for each song whose DAT or EXT on the USB isn't whole (anlz_ok). whole: {file:
-    [size, mtime]} of files found whole before, skipped while unchanged and kept up to date here."""
+    [size, mtime]} of files found whole before, skipped while unchanged and kept up to date here. settled: a song
+    with a file changed fewer seconds ago than this is left for later (still being written), and added to later."""
     bad, whole = {}, {} if whole is None else whole
+    now = time.time()
     for a in firsts:
+        if settled and any(now - fresh < settled for fresh in (mtime(usb + a[:-3] + p) for p in ("DAT", "EXT"))):
+            if later is not None:
+                later.append(a)
+            continue
         files, ok = {}, True
         for p in ("DAT", "EXT"):
             f = usb + a[:-3] + p
@@ -775,13 +788,13 @@ def anlz_broken(usb, firsts, whole=None):
     return bad
 
 
-def anlz_mend(usb, firsts, backups, whole=None):
+def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None):
     """Each song's analysis files on the USB (firsts: their first file, as the library names it) that aren't whole
     (anlz_ok) made whole again: the cue lists made afresh from the cues the files hold (the .EXT's win, as in
     anlz_read), every other part kept byte for byte. Copied to dj-backups/mend-anlz-<USB>-<time>/ first; each file
     written beside its place, then put in place. whole: as anlz_broken. Returns (songs mended, [files that couldn't
     be])."""
-    bad = anlz_broken(usb, firsts, whole)
+    bad = anlz_broken(usb, firsts, whole, settled, later)
     if not bad:
         return 0, []
     try:
@@ -810,6 +823,15 @@ def anlz_mend(usb, firsts, backups, whole=None):
             if not same:
                 failed.append(f)
                 done = False
+                continue
+            try:  # changed since it was read (a cue set in rekordbox just now): theirs stays, read again next run
+                with open(f, "rb") as fh:
+                    if fh.read() != d:
+                        raise OSError
+            except OSError:
+                done = False
+                if later is not None:
+                    later.append(a)
                 continue
             try:
                 with open(f + ".crate-tmp", "wb") as fh:
@@ -1996,7 +2018,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     if n:
         said = ", ".join([f"smart cues on {n} song{'s' * (n != 1)}"] + ([said] if said else []))
     return {"line": said, "in": brought, "out": sent, "unmapped": unmapped, "waiting": len(waiting),
-            "held": len(held), "problems": problems, "smart": smartcues.counts(data)}
+            "held": len(held), "heldSongs": len({h[0] if isinstance(h, tuple) else h for h in held}),
+            "problems": problems, "smart": smartcues.counts(data)}
 
 
 def smart_undone(edits, writes, done):
@@ -2090,6 +2113,9 @@ if __name__ == "__main__":
         got = sync(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"), smart=job.get("smart") or False,
                    keep=job.get("keep", True), bars=job.get("bars", True),
                    look=job.get("look"))
+        if job.get("usb"):  # (songs whose cues wait for rekordbox to close: waiting.py)
+            import waiting
+            waiting.put(job["dir"], "cues", got.get("heldSongs", 0))
         if got["line"]:
             print(got["line"])
         for u in got["unmapped"][:20]:

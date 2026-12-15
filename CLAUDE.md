@@ -205,11 +205,18 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   files are written only while it is closed (`app.py` runs `dj.py` when it closes). An MP3 starts at a different
   sample in Engine (ffmpeg's gapless trim) and rekordbox, so `mp3clock.py` times each file once (rekordbox's PWV3
   waveform against ffmpeg's, snapped to a start the decoders can have, within 1 ms; `mp3-clock.json`, by its sound, so a tag edit keeps it; timed again when rekordbox re-analyses it) and `cues.CLOCK` shifts Engine's side by it; an MP3 it can't time, and M4A, stays apart from
-  Engine, named on the page. Not carried, and said on the page (`cues-unmapped.txt`): memory cues to Engine. A USB
-  .DAT that rekordbox 7.3 left broken (a hot cue outside its list: no waveform, no cues there; it does this to its own
-  exports too) is made whole each run (`cues.anlz_ok`, `anlz_mend`; `rekordbox_usb.mend`), cues kept, backed up;
-  songs outside The Crate's folder are only counted. Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried
-  on a real deck.
+  Engine, named on the page. Not carried, and said on the page (`cues-unmapped.txt`): memory cues to Engine, beat
+  grids. A USB .DAT that rekordbox 7.3 left broken (a hot cue outside its list: no waveform, no cues there; it does this to its own exports
+  too) is made
+  whole each run (`cues.anlz_ok`, `anlz_mend`; `rekordbox_usb.mend`), cues kept, backed up; songs outside The Crate's
+  folder are only counted, even while rekordbox is open (only files untouched 60 s, `SETTLE`: rekordbox never holds
+  them open; its databases still wait), and every minute while it is open (`app.usb_mend`, `rekordbox_usb.py mend`,
+  library only read). Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
+- **Close rekordbox to finish (`waiting.py`, `rekordbox-waiting.json`, `rbwait.js`):** what only a closed rekordbox
+  can take (`rekordbox_usb.waits`, cues' `heldSongs`) is counted; one Mac notice per plug-in or bigger batch, a banner
+  on both pages (Quit rekordbox, Later), "USB ready" once done. rekordbox, Engine DJ or Serato closing runs `dj.py` at
+  once (`app.rekordbox_closes`). A genre typed in rekordbox on the USB becomes his pick too (`rekordbox-usb` in
+  `dj.seen`); `test_hand_edits` holds one test per hand-edited field.
 - **Beat grid edit (`gridedit.py`, the Cue Editor's Grid row in `cueeditor.js`, `/api/dj/grid`):** rekordbox's GRID
   EDIT: 1.1 here, shift 1 ms (Shift 10), Narrow/Widen 0.01 BPM (Shift 0.1), ×2/÷2, TAP, To cue, Reset, Undo, the
   same ⌥ keys; edited lines blue, red bar marks. Kept as (BPM, a downbeat in ms on rekordbox's clock) in

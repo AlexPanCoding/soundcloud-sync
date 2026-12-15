@@ -592,12 +592,67 @@ def carry(usb, anlz, dat, path):
         raise
 
 
+SETTLE = 60  # (seconds: while rekordbox is open, an analysis file it changed since then is left for the next run)
+
+
+def mend_now(job, is_open=running):
+    """Only the mend (mend()), for the page's minute-by-minute watch while rekordbox is open and the USB plugged in:
+    a cue changed in rekordbox on the USB never leaves that song blank on a deck. The library is only read."""
+    from sqlalchemy import text
+    usb = job["usb"].rstrip("/")
+    db_file = os.path.join(usb, "PIONEER", "rekordbox", "exportLibrary.db")
+    if not os.path.isfile(db_file):
+        return ""
+    lib = opened(db_file)
+    try:
+        run = lambda sql, **p: lib.session.execute(text(sql), p)
+        pre = tuple("/" + m + "/" for m in [place.web(usb)] + place.others(usb))
+        own = {nfc(p): {"anlz": a or ""} for p, a in run("SELECT path, analysisDataFilePath FROM content")
+               if p and nfc(p).startswith(pre)}
+        return mend(job, run, own, is_open)
+    finally:
+        lib.close()
+
+
+def genres_there(job):
+    """The genre rekordbox on the USB shows for each Crate song now: {rel: genre}, read only (dj.seen, so a genre
+    typed there becomes his pick, as one typed on the Mac or in Engine DJ does). None without that library."""
+    from sqlalchemy import text
+    usb = job["usb"].rstrip("/")
+    db_file = os.path.join(usb, "PIONEER", "rekordbox", "exportLibrary.db")
+    if not os.path.isfile(db_file):
+        return None
+    lib = opened(db_file)
+    try:
+        music = place.web(usb)
+        have = {nfc(p): g or "" for p, g in lib.session.execute(text(
+            "SELECT c.path, g.name FROM content c LEFT JOIN genre g ON g.genre_id = c.genre_id")) if p}
+        out = {}
+        for s in job["songs"]:
+            at = device(s.get("at") or s["rel"], music)
+            if at in have:
+                out[s["rel"]] = have[at]
+        return out
+    finally:
+        lib.close()
+
+
+def waits(job, n, part="usb"):
+    """How many songs wait on this USB's library for rekordbox to close (waiting.py: the notice and the page's banner)."""
+    if job.get("dir"):
+        import waiting
+        waiting.put(job["dir"], part, n)
+
+
 def mend(job, run, own, is_open=running):
     """The Crate's songs whose analysis files on the USB are broken (cues.anlz_ok: rekordbox 7.3 leaves a .DAT so
     when a cue is changed on a song on the USB, and then shows it with no waveform and no cues) made whole, cues
-    kept; only while rekordbox is closed, backed up first. Songs outside The Crate's folder are only counted. Files
-    found whole are remembered by size and time (dj-anlz-whole.json), so a run reads only what changed. What was
-    said, "" when every file was whole."""
+    kept, backed up first. Also while rekordbox is open: it holds only the library files open on the USB (lsof:
+    exportLibrary.db, export.pdb, exportSyncCore.db), never an analysis file, which it reads when a song is shown
+    and rewrites whole when a cue changes; each mended file is written beside its place and swapped in, so it reads
+    the old file or the new, and while it's open a file changed in the last minute is left for the next run (it may
+    still be writing it). Songs outside The Crate's folder are only counted. Files found whole are remembered by
+    size and time (dj-anlz-whole.json), so a run reads only what changed. What was said, "" when all were whole."""
     import cues
     usb = job["usb"].rstrip("/")
     keep = os.path.join(job.get("dir") or job["backups"], "dj-anlz-whole.json")
@@ -608,13 +663,13 @@ def mend(job, run, own, is_open=running):
         whole = {}
     was, said = json.dumps(whole, sort_keys=True), []
     mine = sorted({o["anlz"] for o in own.values() if o["anlz"]})
-    if not is_open():
-        n, failed = cues.anlz_mend(usb, mine, job["backups"], whole)
-        if n:
-            said.append(f"{n} song{'s’' if n != 1 else '’s'} analysis mended (waveform and cues show again)")
-        if failed:
-            said.append(f"PROBLEM: {len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken and not "
-                        f"mended ({os.path.relpath(failed[0], usb)}): the deck analyses that song itself")
+    later = job.setdefault("later", [])  # (songs left for the next run: changed too lately to be sure of)
+    n, failed = cues.anlz_mend(usb, mine, job["backups"], whole, SETTLE if is_open() else 0, later)
+    if n:
+        said.append(f"{n} song{'s’' if n != 1 else '’s'} analysis mended (waveform and cues show again)")
+    if failed:
+        said.append(f"PROBLEM: {len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken and not "
+                    f"mended ({os.path.relpath(failed[0], usb)}): the deck analyses that song itself")
     theirs = sorted({a for a, in run("SELECT analysisDataFilePath FROM content") if a} - set(mine))
     broken = cues.anlz_broken(usb, theirs, whole)
     if broken:
@@ -897,6 +952,7 @@ def one(job, master=None, is_open=running):
         if not songs:
             return ""
         if is_open():
+            waits(job, len(songs))
             return OPEN
         known = crate(job, carried(job, mac(job, master)))
         fresh(db_file, name, max([k["db"] for k in known.values()] or [0]))
@@ -993,10 +1049,14 @@ def one(job, master=None, is_open=running):
                 or retempo) and same_lists:
             keep_copies(job, cp, seen, cp0)
             note(job, name, [s["rel"] for s in songs], sum(bool(own[at[s["rel"]]]["anlz"]) for s in songs))
+            waits(job, 0)
             return mended
-        if is_open():
+        if is_open():  # (the analysis files were mended above; the library itself waits)
             keep_copies(job, cp, seen, cp0)
-            return OPEN
+            ids = {o["id"]: s["rel"] for s in songs for o in [own.get(at[s["rel"]])] if o}
+            waits(job, len({s["rel"] for s in new + fill + fixed + regenre + [s for _, s in moved + rename]}
+                           | set(old_covers) | {ids[i] for i, _ in retempo if i in ids}) or len(stale) or 1)
+            return "; ".join([OPEN] + ([mended] if mended else []))
         lib.close()
         saved = "" if made else backup(db_file, job["backups"], name)
         lib = opened(db_file)
@@ -1199,6 +1259,7 @@ def one(job, master=None, is_open=running):
             said += f"; {skipped} left out (a file type rekordbox doesn't play)"
         if mended:
             said += "; " + mended
+        waits(job, 0)
         return said
     finally:
         lib.close()
@@ -1296,10 +1357,13 @@ def older(job, is_open=running):
         new, did = rekordbox_pdb.sync(now, want)
         if new is None:
             agree(now)
+            waits(job, 0, "pdb")
             return ""
         if is_open():
+            waits(job, sum(did.get(k, 0) for k in ("new", "changed", "gone")) or 1, "pdb")
             return OPEN
         rekordbox_pdb.update(file, want, lambda f: keep(f, job["backups"], os.path.basename(usb)), agree)
+        waits(job, 0, "pdb")
     except rekordbox_pdb.Bad as e:
         raise RuntimeError(f"the older rekordbox library on the USB (export.pdb) was left as it was: {e}")
     s = lambda n: "" if n == 1 else "s"
@@ -1312,7 +1376,7 @@ def older(job, is_open=running):
 def write(job, master=None, is_open=running):
     """Both of the USB's rekordbox libraries: the newer one first, then the older one brought in step with it."""
     said = one(job, master, is_open)
-    if said in (OPEN, OLDER):
+    if said.startswith(OPEN) or said == OLDER:
         return said
     more = older(job, is_open)
     if more == OPEN:
@@ -1321,4 +1385,11 @@ def write(job, master=None, is_open=running):
 
 
 if __name__ == "__main__":
-    print(write(json.load(sys.stdin), os.environ.get("REKORDBOX_DB") or None))
+    if sys.argv[1:] == ["mend"]:  # (app.usb_mend: what was said, and how many songs were left for the next run)
+        job = json.load(sys.stdin)
+        said = mend_now(job)
+        print(json.dumps({"said": said, "later": len(job.get("later") or [])}))
+    elif sys.argv[1:] == ["--genres"]:
+        json.dump(genres_there(json.load(sys.stdin)), sys.stdout, ensure_ascii=False)
+    else:
+        print(write(json.load(sys.stdin), os.environ.get("REKORDBOX_DB") or None))

@@ -4,11 +4,11 @@
 Listens on 127.0.0.1 only. Every write checks the Host and Origin headers, so another website open
 in the browser cannot press the buttons.
 """
-import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
+import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
 import audio, freedl, ignore, links, playlists, safety, soulseek, tour
 import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo
+import backup, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, waiting
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1095,6 +1095,7 @@ def song_of():
 
 
 def state():
+    rb_open = rb_running()
     update_check()
     apply_sync_time()  # a time picked while a sync ran goes in once it's done
     acct = account()
@@ -1174,7 +1175,8 @@ def state():
         "rekordboxSoon": _rb["file"],  # a song waiting for the decks' update to open in rekordbox
         "liked": liked.status(DIR), "likedOpts": liked.settings(DIR),
         "playlist": read("playlist.txt"), "service": svc, "capped": capped, "pasted": pasted,
-        "missing": info.get("missing", 0), "reading": reading, "usb": usb, "unread": unread, "volumes": volumes(), "rbOpen": rb_running(),
+        "missing": info.get("missing", 0), "reading": reading, "usb": usb, "unread": unread, "volumes": volumes(), "rbOpen": rb_open,
+        "rbWait": waiting.view(DIR, rb_open),
         "usbPlugged": bool(usb) and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)),
         "usbEject": os.path.exists(os.path.join(DIR, "usb-eject.txt")),  # off unless ticked
         "usbAsk": usb_asking(),
@@ -1266,31 +1268,87 @@ def dj_run(wait=0):
     _dj["timer"].start()
 
 
+DECK_APPS = ("rekordbox", "Engine DJ", "Serato DJ Pro", "Serato DJ Lite")  # (their process names)
+
+
+def apps_open():
+    """The DJ apps open right now (pgrep, by process name)."""
+    out = set()
+    for a in DECK_APPS:
+        try:
+            if subprocess.run(["/usr/bin/pgrep", "-x", a], capture_output=True).returncode == 0:
+                out.add(a)
+        except OSError:
+            pass
+    return out
+
+
 def rekordbox_closes():
     """rekordbox's library can only be written while rekordbox is closed (rekordbox.py), and a genre you change
     in rekordbox is read back at the next run. So when rekordbox closes, the decks' libraries are brought in step
-    right then, with no button. Also at start, when the last run had to leave rekordbox alone and it's closed now."""
-    def is_open():
-        try:
-            return subprocess.run(["/usr/bin/pgrep", "-x", "rekordbox"], capture_output=True).returncode == 0
-        except OSError:
-            return False
+    right then, with no button; the same when Engine DJ or Serato closes (an edit made there reaches the others).
+    Also at start, when the last run had to leave rekordbox alone and it's closed now. While rekordbox is open with
+    the USB in, its analysis files are kept whole every minute (usb_mend)."""
     log = dj.read(DIR, "dj.log").splitlines()[-40:]
     waits = lambda *words: "rekordbox is open" in ([l for l in log if any(w in l for w in words)] or [""])[-1]
-    was = is_open() or waits("rekordbox: ", "REKORDBOX PROBLEM") or waits('rekordbox on "', "REKORDBOX USB PROBLEM")
+    was = apps_open() | ({"rekordbox"} if waits("rekordbox: ", "REKORDBOX PROBLEM")
+                         or waits('rekordbox on "', "REKORDBOX USB PROBLEM") else set())
+    seen = {}
     while True:
-        now = is_open()
-        if was and not now:
+        now = apps_open()
+        if was - now:
             dj_run(5)
+        elif "rekordbox" in now:
+            try:
+                usb_mend(seen)
+            except Exception as e:  # never stop this watch
+                dj.log(DIR, f"REKORDBOX USB PROBLEM: the minute's check stopped ({e!r})"[:300])
         was = now
         time.sleep(30)
+
+
+def usb_mend(seen):
+    """While rekordbox is open and the USB plugged in: once a minute after its library on the USB last changed (a
+    cue set or moved there), the analysis files rekordbox 7.3 may have left broken are made whole
+    (rekordbox_usb.py mend), so a song never shows blank on a deck. Only analysis files; the library waits."""
+    usb = read("usb.txt")
+    stick = f"/Volumes/{usb}" if usb else ""
+    if not (stick and os.path.isdir(stick) and os.path.exists(dj.PY) and usb_ask.ready(DIR, stick)):
+        return
+    lib = os.path.join(stick, "PIONEER", "rekordbox", "exportLibrary.db")
+    stamp = max([os.path.getmtime(f) for f in (lib, lib + "-wal") if os.path.isfile(f)] or [0])
+    if not stamp or seen.get(stick) == stamp or time.time() - stamp < 60:
+        return
+    with open(os.path.join(DIR, ".dj.lock"), "a") as lock:
+        try:  # shared, as a backup holds it: a dj.py run starting now waits for this (dj.reading); one going: skip
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return
+        job = {"usb": stick, "dir": DIR, "backups": os.path.join(DIR, "dj-backups")}
+        try:
+            r = subprocess.run([dj.PY, os.path.join(DIR, "rekordbox_usb.py"), "mend"], input=json.dumps(job),
+                               capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            dj.log(DIR, f'ANALYSIS PROBLEM on "{usb}": the mend took over 10 minutes and was stopped')
+            return
+    if r.returncode:
+        dj.log(DIR, f'ANALYSIS PROBLEM on "{usb}": ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        return
+    try:
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        got = {}
+    if not got.get("later"):  # (a song changed too lately is looked at again next minute)
+        seen[stick] = stamp
+    if got.get("said"):  # (its own words: never taken for a full run's rekordbox line, dj_problem and rekordbox_closes)
+        dj.log(DIR, f'rekordbox analysis on "{usb}": ' + got["said"])
 
 
 def dj_problem(lines):
     """The newest PROBLEM line that still stands: one the same deck's later run didn't put right."""
     fine = {"ENGINE": "Engine DJ on", "REKORDBOX": "rekordbox: ", "REKORDBOX USB": 'rekordbox on "',
             "SERATO": "Serato on", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
-            "COPY": "USB copy from", "BACKUP": "backup: "}
+            "COPY": "USB copy from", "BACKUP": "backup: ", "ANALYSIS": 'rekordbox analysis on "'}
     for i in range(len(lines) - 1, -1, -1):
         if "PROBLEM" in lines[i]:
             m = re.search(r"((?:REKORDBOX )?[A-Z]+) PROBLEM", lines[i])
@@ -1446,6 +1504,7 @@ def fix_song(rel, lacks, det, back, left, on):
 def dj_state():
     """Everything the DJ library page shows: each track with its tempo, key and genres, the genre list, and where
     the decks' libraries stand."""
+    rb_open = rb_running()
     g = genres.load(DIR)
     lib = dj.library(DIR, OUT)
     looked = {r[6] for r in friend.wanted(DIR)}  # songs a better copy is being looked for
@@ -1509,7 +1568,8 @@ def dj_state():
                     "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm),
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
-            "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_running(),
+            "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
+            "rbWait": waiting.view(DIR, rb_open),
             "options": dj.options(DIR), "learn": learn_state(),
             "removed": sorted(gone.values(), key=lambda b: b["id"], reverse=True)[:30],
             "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
@@ -2478,6 +2538,15 @@ def dj_post(path, body):
         if not err and set(body) - {"gates", "comment", "commentText", "commentAsked"}:  # those are the free run's
             dj_run(0)
         return err
+    if path == "/api/dj/rekordbox-later":  # the banner's Later: hidden until more songs wait (waiting.py)
+        waiting.later(DIR)
+        return None
+    if path == "/api/dj/rekordbox-quit":  # the banner's Quit rekordbox: asked to quit as Cmd+Q would (it saves first);
+        if rb_running():  # when it has closed, rekordbox_closes() finishes the USB at once
+            subprocess.Popen(["/usr/bin/osascript", "-e", 'tell application id "com.pioneerdj.rekordboxdj" to quit'],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        return None
     if path == "/api/dj/rekordbox":  # the song handed to rekordbox, which comes to the front. Not while the decks'
         p, rb = song_path(body.get("file", "")), rekordbox_app()  # libraries are written: rekordbox's needs it closed.
         if not p:
@@ -2655,7 +2724,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, state())
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
-        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js"):  # Check new downloads; the ⋯ menu beside
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
