@@ -328,8 +328,9 @@
   function learnBtn(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, on = learning(D);
     const done = on && l.learnt && (l.from || []).includes(D.song.file);  // (learnt from THIS song)
-    const b = mk('button', { className: 'ceBtn ceLearn' + (done ? ' ghost' : ''), disabled: !D.song || (on && l.busy) });
-    if (on && l.busy) b.append(mk('span', { className: 'spin' }), 'Learning…');
+    const wait = on && (l.busy || D.taught === 1);  // (pressed: the page waits 3 s for more presses before it starts)
+    const b = mk('button', { className: 'ceBtn ceLearn' + (done && !wait ? ' ghost' : ''), disabled: !D.song || wait });
+    if (wait) b.append(mk('span', { className: 'spin' }), 'Learning…');
     else b.textContent = done ? 'Learnt ✓' : 'Learn';
     b.title = done ? 'Smart cues learnt from this song. Press to learn again.' : 'Cued your way? Smart cues learn from it.';
     b.onclick = () => learnMark(D);
@@ -345,7 +346,7 @@
     const j = r && await r.json().catch(() => null);
     if (!(r && r.ok && j)) return say(D, 'That didn\'t work. Try again.', true);
     if (typeof S !== 'undefined') S = j;
-    D.taught = 1;  // (its line says what changed once it's done: busy)
+    D.taught = 1; D.taughtAt = Date.now();  // (its line says what changed once it's done: busy)
     busy();  // (its Learn button, the spinner)
   }
   async function fill(D) {
@@ -422,8 +423,12 @@
     return '';
   }
   function busy() {
-    const l = (typeof S !== 'undefined' && S && S.learn) || {}, k = [!!l.busy, !!l.learnt, l.songs || [], l.from || []].join('/');
-    decks.forEach(D => { if (D.taught && l.busy) D.taught = 2; else if (D.taught === 2) { D.taught = 0; say(D, l.line); } });
+    const l = (typeof S !== 'undefined' && S && S.learn) || {};
+    decks.forEach(D => {
+      if (D.taught && l.busy) D.taught = 2;
+      else if (D.taught === 2 || (D.taught === 1 && Date.now() - D.taughtAt > 20000)) { D.taught = 0; say(D, l.line); }
+    });
+    const k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => D.taught || 0)].join('/');
     if (busy.k !== k) { busy.k = k; decks.forEach(D => { const b = D.tools && D.tools.querySelector('.ceLearn'); if (b) b.replaceWith(learnBtn(D)); }); }  // (only that: a pick open there stays)
     const e = $('ceBusy'), t = busyText(); if (!e || e.dataset.t === t) return;
     e.dataset.t = t; e.textContent = t; if (t) e.prepend(mk('span', { className: 'spin' }));
