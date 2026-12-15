@@ -69,6 +69,7 @@
       { target: () => q('#tabCues'), title: 'Cue Editor', text: 'Fix any cue, smart or your own.\n{^Add before} / {^Add after}: adds a cue; the rest shift one pad\nOne save updates rekordbox, Engine DJ, Serato and your USB' },
       { tab: 'cues', target: () => q('#ceDecks'), title: 'Two decks', text: 'Load a song on each deck: search, or pick a playlist.\n{@Space}: play / stop\nEmpty pad: set a cue\nFull pad: jump to it\n{^Quantize} on: cues snap to the beat' },
       { tab: 'cues', target: () => q('#ceTools'), title: 'Edit a cue', text: 'Pick a pad, then change it.\n{^Rename} (or double-click), or pick a colour\nDrag it on the waveform to move it\nDrag pads or {^Move to}: new order. {^Delete} closes the gap\nAll 8 pads full? Delete one first' },
+      { tab: 'cues', target: () => q('#ceTools .ceGridBtn'), title: 'Beat grid', text: 'Grid a little off? Fix it as in rekordbox.\nPress {^Grid}, then {^1.1 here} on the first beat of a bar\nArrows move it; {^Narrow} / {^Widen} change the tempo\nrekordbox, Engine DJ and Serato all get it. {^Reset}: the grid it came with' },
       { tab: 'cues', target: () => q('#ceSmart'), title: 'Smart cues here', text: 'The Crate guesses cues for you.\nSmart cues: {^Off} / {^New songs} / {^All songs}\nWrong spot? Drag the cue or rename it\nChange cue names and colours in {Options}' },
       { target: () => q('#run'), title: 'Update decks now', text: 'Sends new songs, genres, tempo and key to your USB and DJ apps now.\nIt also happens by itself after every sync\nClose rekordbox first' },
       { target: () => q('#optsOpen'), title: 'Options', text: 'Every setting in one place; each can be changed back.\nSmart cue names and colours, Soulseek, your USB and more' },
@@ -82,21 +83,32 @@
   const folded = e => { const d = e.closest('details:not([open])'); return !!d && e !== d && !(e.closest('summary') && e.closest('summary').parentElement === d); };
   const shown = e => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0 && !folded(e);
   // A step with `open` names the <details> it sits in: it counts as on screen while that is shut, and opens when the step comes up.
-  // The Library Manager has two tabs (dj.html's window.crateTab): a step with `tab: 'cues'` is in the Cue Editor,
-  // every other one in the Library. Its tab is looked at to measure the step, and brought up when the step comes up.
+  // The Library Manager has two tabs (dj.html's window.crateTab; `main.cues` is what shows the Cue Editor): a step
+  // with `tab: 'cues'` is in the Cue Editor, every other one in the Library. A step on the other tab is measured with
+  // only that class flipped for the moment (crateTab itself would stop the music and redraw); its tab is brought up
+  // when the step comes up, and again whenever the page is found on the other one (layout()), so a highlight is never
+  // drawn over the wrong tab.
+  const tabs = () => !!window.crateTab && !!q('main');
+  const tabOf = s => (s && s.tab) || 'lib';
+  const painted = () => (q('main').classList.contains('cues') ? 'cues' : 'lib');
+  const onTab = s => !tabs() || (window.crateTab() === tabOf(s) && painted() === tabOf(s));
   const inTab = (s, f) => {
-    const t = window.crateTab, want = (s && s.tab) || 'lib';
-    if (!t || t() === want) return f();
-    const was = t(); t(want);
-    try { return f(); } finally { t(was); }
+    if (!tabs() || painted() === tabOf(s)) return f();
+    const m = q('main'), was = m.classList.contains('cues');
+    m.classList.toggle('cues', tabOf(s) === 'cues');
+    try { return f(); } finally { m.classList.toggle('cues', was); }
   };
-  const seen = (s, e) => inTab(s, () => {
+  // The other tab is filled only when it comes up (the Cue Editor's Smart cues choice is empty until then), so a step
+  // there counts once its element is laid out, even with no width yet.
+  const seen = (s, e) => { const off = tabs() && painted() !== tabOf(s); return inTab(s, () => {
+    const ok = () => (off ? !!e && e.getClientRects().length > 0 && !folded(e) : shown(e));
     const d = s && s.open && s.open();
-    if (!d || d.open) return shown(e);
-    d.open = true; const ok = shown(e); d.open = false; return ok;
-  });
-  const unfold = s => { if (window.crateTab) window.crateTab((s && s.tab) || 'lib'); const d = s && s.open && s.open(); if (d) d.open = true; };
+    if (!d || d.open) return ok();
+    d.open = true; const r = ok(); d.open = false; return r;
+  }); };
+  const unfold = s => { if (!onTab(s)) window.crateTab(tabOf(s)); const d = s && s.open && s.open(); if (d) d.open = true; };
   const asList = v => (Array.isArray(v) ? v : [v]).filter(Boolean);
+  const now = s => (s.target ? asList(s.target()).filter(shown) : []);  // what a step points at, as the page is now
   function union(els) {
     let t = Infinity, l = Infinity, b = -Infinity, r = -Infinity;
     for (const e of els) { const x = e.getBoundingClientRect(); t = Math.min(t, x.top); l = Math.min(l, x.left); b = Math.max(b, x.bottom); r = Math.max(r, x.right); }
@@ -223,6 +235,11 @@
     document.addEventListener('keydown', onKey, true);
     addEventListener('resize', retrack);
     addEventListener('scroll', retrack, { passive: true });
+    // The page can change under the tour (a tab switch, the Library's redraw): the highlight follows at once.
+    T.watch = new MutationObserver(drift);
+    if (main) T.watch.observe(main, { attributes: true, attributeFilter: ['class'] });
+    T.sizes = window.ResizeObserver && main ? new ResizeObserver(drift) : null;
+    if (T.sizes) T.sizes.observe(main);
     const L = list();
     show(from === 'last' ? L[L.length - 1] : L[0], false);
   }
@@ -232,6 +249,8 @@
     document.removeEventListener('keydown', onKey, true);
     removeEventListener('resize', retrack);
     removeEventListener('scroll', retrack);
+    T.watch.disconnect();
+    if (T.sizes) T.sizes.disconnect();
     if (markSeen) tell(PAGE);
     T.root.remove();
     if (T.main) T.main.inert = false;
@@ -260,6 +279,7 @@
     const L = list(), rank = Math.max(0, L.findIndex(x => x.idx === item.idx));
     T.cur = item.idx; T.item = item;
     unfold(item.s);
+    T.at = box(now(item.s));  // (its tab coming up is not a move to follow: place() puts it there)
     const apply = () => {
       T.h.textContent = item.s.title;
       words(T.p, item.text);
@@ -313,13 +333,17 @@
   // The highlight goes to the element (clamped to the screen); the card goes below, above or beside it.
   function layout(animate) {
     if (!T) return;
+    if (T.item && !onTab(T.item.s)) {  // the page went to its other tab under the step: bring the step's back, then place it
+      unfold(T.item.s);
+      if (onTab(T.item.s)) return void place(T.item, false);
+    }
     const vw = innerWidth, vh = innerHeight, ph = phone();
     T.root.classList.toggle('track', !animate);
     const cw = ph ? vw - 24 : Math.min(360, vw - 32);
     T.card.style.width = cw + 'px';
     const ch = cardHeight();
     // re-read the element: the page may have redrawn it since
-    const els = T.item && T.item.s.target ? asList(T.item.s.target()).filter(shown) : [];  // unfold() has opened its fold
+    const els = T.item ? now(T.item.s) : [];  // unfold() has opened its fold
     const show = T.item.els.length > 0 && els.length > 0;
     let sp;
     if (show) {
@@ -330,6 +354,7 @@
       const maxH = roomAbove ? vh - top - 8 : Math.max(80, vh - top - ch - (ph ? 24 : 44));
       sp = { top, left, width: Math.min(vw - 8, r.right + pad) - left, height: Math.min(r.bottom + pad - top, maxH, vh - top - 8) };
     } else sp = { top: vh / 2, left: vw / 2, width: 0, height: 0 };
+    T.at = box(els);
     T.spot.classList.toggle('none', !show);
     Object.assign(T.spot.style, { top: sp.top + 'px', left: sp.left + 'px', width: sp.width + 'px', height: sp.height + 'px' });
     let top, left;
@@ -350,6 +375,19 @@
   function retrack() {
     if (!T || T.settling || T.pending) return;
     T.pending = requestAnimationFrame(() => { if (T) { T.pending = 0; layout(false); } });
+  }
+  // Where the step's element is now ('' when it isn't on screen).
+  function box(els) {
+    if (!els.length) return '';
+    const r = union(els);
+    return [r.top, r.left, r.width, r.height].map(Math.round).join();
+  }
+  // The page changed (its tab, or its size): follow only when the step is off its tab or its element moved, so a glide
+  // already under way isn't cut short.
+  function drift() {
+    if (!T || !T.item) return;
+    if (!onTab(T.item.s)) return retrack();
+    if (box(now(T.item.s)) !== T.at) retrack();
   }
 
   function onKey(e) {

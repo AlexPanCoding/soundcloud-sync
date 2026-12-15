@@ -67,6 +67,81 @@ class Whole(unittest.TestCase):
         self.assertEqual(parsed(fixed), parsed(dat))
 
 
+def rb_list(kind, entries):
+    """A cue list as rekordbox 7.3 writes it in its own USB exports (the Lexar's 17 files outside The Crate's folder):
+    status 0 and no order links (0xFFFF both ways), where The Crate's writer puts 4 and links them."""
+    body = b""
+    for hot, ms in entries:
+        body += b"PCPT" + struct.pack(">IIIIIHHBBHII", 28, 56, hot, 0, 0x10000, 0xFFFF, 0xFFFF, 1, 0, 1000, ms,
+                                      0xFFFFFFFF) + bytes(16)
+    return b"PCOB" + struct.pack(">IIIHHI", 24, 24 + len(body), kind, 0, len(entries), 0xFFFFFFFF) + body
+
+
+def rb_rewrite(data, entries):
+    """data with its hot cue list rewritten whole, the way rekordbox does a cue edit done right: list, count and
+    file length all updated."""
+    for name, i, size in cues.tags(data):
+        if name == b"PCOB" and struct.unpack(">I", data[i + 12:i + 16])[0] == 1:
+            out = data[:i] + rb_list(1, entries) + data[i + size:]
+            return out[:8] + struct.pack(">I", len(out)) + out[12:]
+    raise AssertionError("no hot cue list")
+
+
+def lexar_broken(data):
+    """The shape the Lexar's broken files have: the count kept (4), the list cut to its first cue, the next cue left on
+    its own after the list, the file's length right."""
+    for name, i, size in cues.tags(data):
+        if name == b"PCOB" and struct.unpack(">I", data[i + 12:i + 16])[0] == 1:
+            out = data[:i + 8] + struct.pack(">I", 24 + 56) + data[i + 12:i + 18] + struct.pack(">H", 4) + \
+                data[i + 20:i + 24 + 112] + data[i + size:]
+            return out[:8] + struct.pack(">I", len(out)) + out[12:]
+    raise AssertionError("no hot cue list")
+
+
+class RekordboxEdits(unittest.TestCase):
+    """What rekordbox does to a file The Crate wrote: a cue deleted, added or moved on the USB is written back in
+    rekordbox's own form, and the file must still read whole, in our reader and in pyrekordbox's (rekordbox's
+    layout). The break itself is rekordbox's: its own exports break the same way (2 of 17 cued files on the Lexar,
+    against 5 of the 1,161 The Crate wrote), so it is mended each run, not avoided by a different writer."""
+    def check(self, data, want):
+        self.assertTrue(cues.anlz_ok(data))
+        self.assertEqual(parsed(data)[:5], ["PPTH", "PVBR", "PQTZ", "PWAV", "PWV2"])
+        AnlzFile.parse(data)
+        self.assertEqual(sorted(cues.anlz_cues(data)), want)
+
+    def test_deleted_added_moved_on_the_usb_still_reads(self):
+        dat, _ = made()
+        self.check(rb_rewrite(dat, [(1, 1000), (3, 3000)]), ["hot:A", "hot:C", "mem:500"])  # B deleted
+        self.check(rb_rewrite(dat, [(1, 1000), (2, 2000), (3, 3000), (4, 4000)]),
+                   ["hot:A", "hot:B", "hot:C", "hot:D", "mem:500"])  # D added
+        moved = rb_rewrite(dat, [(1, 1500), (2, 2000), (3, 3000)])
+        self.check(moved, ["hot:A", "hot:B", "hot:C", "mem:500"])
+        self.assertEqual(cues.anlz_cues(moved)["hot:A"]["ms"], 1500)
+        self.check(rb_rewrite(dat, []), ["mem:500"])  # all hot cues deleted
+
+    def test_our_next_write_over_rekordboxs_list_is_whole(self):
+        dat, _ = made()
+        theirs = rb_rewrite(dat, [(1, 1500), (3, 3000)])
+        again = cues.anlz_apply(theirs, cues.anlz_cues(theirs), False)
+        self.check(again, ["hot:A", "hot:C", "mem:500"])
+        self.assertEqual(cues.anlz_cues(again), cues.anlz_cues(theirs))
+
+    def test_the_lexars_broken_shape_is_seen_and_mended(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        usb, first = os.path.join(d, "LEXAR"), "/PIONEER/USBANLZ/P026/0000E146/ANLZ0000.DAT"
+        os.makedirs(os.path.dirname(usb + first))
+        dat, ext = made()
+        bad = lexar_broken(dat)
+        self.assertFalse(cues.anlz_ok(bad))
+        for part, data in (("DAT", bad), ("EXT", ext)):
+            with open(usb + first[:-3] + part, "wb") as f:
+                f.write(data)
+        self.assertEqual(cues.anlz_mend(usb, [first], os.path.join(d, "b")), (1, []))
+        with open(usb + first, "rb") as f:
+            self.check(f.read(), ["hot:A", "hot:B", "hot:C", "mem:500"])
+
+
 class Mend(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

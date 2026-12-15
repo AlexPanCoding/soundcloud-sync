@@ -84,6 +84,16 @@ def analysed(g, key, overview):
     Engine's clock; overview: anlz.engine_overview's bytes ("" for none)."""
     rate, samples = float(g["rate"]), int(g["samples"])
     track = struct.pack(">dqi6d", rate, samples, KEYS.get(key or "", 0), *LOUD, 0, 0, 0)
+    beat, cue = beat_blob(g, rate, samples)
+    cues = struct.pack(">q", 8) + (b"\0" + struct.pack(">d", -1) + bytes(4)) * 8 + struct.pack(">dBd", cue, 0, cue)
+    loops = struct.pack("<q", 8) + (b"\0" + struct.pack("<dd", -1, -1) + bytes(6)) * 8
+    return {"trackData": pack(track), "beatData": pack(beat), "overviewWaveFormData": pack(overview) if overview else None,
+            "quickCues": pack(cues), "loops": loops}
+
+
+def beat_blob(g, rate, samples):
+    """(Engine's beat grid of a song, unzipped, and the time of its first beat in samples) for a grid (beats.py, on
+    Engine's clock): two markers, 4 beats before the first and the first past the end, beat 0 on a downbeat."""
     ticks = beats.times(g, "engine")
     P = 60 / g["bpm"] * rate
     if ticks:
@@ -94,11 +104,26 @@ def analysed(g, key, overview):
         cue = t0
     else:
         grid, cue = struct.pack(">q", 0), 0.0
-    beat = struct.pack(">ddB", rate, float(samples), 1) + grid + grid + bytes(9)
-    cues = struct.pack(">q", 8) + (b"\0" + struct.pack(">d", -1) + bytes(4)) * 8 + struct.pack(">dBd", cue, 0, cue)
-    loops = struct.pack("<q", 8) + (b"\0" + struct.pack("<dd", -1, -1) + bytes(6)) * 8
-    return {"trackData": pack(track), "beatData": pack(beat), "overviewWaveFormData": pack(overview) if overview else None,
-            "quickCues": pack(cues), "loops": loops}
+    return struct.pack(">ddB", rate, float(samples), 1) + grid + grid + bytes(9), cue
+
+
+def beat_read(blob):
+    """(tempo, the time of a downbeat in seconds on Engine's clock) from a beatData blob; None when there's no grid,
+    or one whose tempo changes along the song (more than two markers)."""
+    try:
+        raw = zlib.decompress(blob[4:])
+        rate = struct.unpack(">d", raw[:8])[0]
+        o = 25 + 24 * struct.unpack(">q", raw[17:25])[0]  # (the second grid: the one the deck plays, moved on it)
+        n = struct.unpack(">q", raw[o:o + 8])[0]
+        if n != 2 or not rate:
+            return None
+        (p1, i1, _, _), (p2, i2, _, _) = (struct.unpack("<dqii", raw[o + 8 + 24 * k:o + 32 + 24 * k]) for k in range(2))
+        if i2 <= i1 or p2 <= p1:
+            return None
+        spb = (p2 - p1) / (i2 - i1)
+        return 60 * rate / spb, (p1 - i1 * spb) / rate  # (beat 0 is a downbeat: beat_blob)
+    except (TypeError, ValueError, struct.error, zlib.error):
+        return None
 
 
 def print_of(blob):
