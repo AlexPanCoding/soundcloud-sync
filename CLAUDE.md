@@ -223,7 +223,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   through `phone.sync` (`phone-sync.json`, one record per edit id, never merged twice): per pad, newest edit wins and
   the other is kept, with Swap and Undo, then `cueedit.queue` and on to every library as a Cue Editor save. The page talks only to
   one server address (`localStorage` `crate.api`, empty = the page's own), so the queue and `phone.merge` can later
-  point at another store; tailnet requests reach only `/m/*`, `/play` and the icons.
+  point at another store; tailnet requests reach only `/m/*`, `/play`, the icons, and read-only the decks' playlists
+  (`/api/dj/playlists`, the song list's filter in their order) and covers (`/art`).
 - **Help on the pages:** every card has one plain line and a "?" (closed) with two to four lines: how it works,
   what it never touches, how to undo. Keep new features to that shape; no blocks of text.
 - **Copy from another USB (`friend.py`, the card on `/dj`):** lists a second plugged-in USB's rekordbox playlists
