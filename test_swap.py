@@ -15,6 +15,26 @@ def noise(path, secs=8, lead=0.0, seed=1):
                       b"".join(struct.pack("<h", r.randint(-12000, 12000)) for _ in range(22050 * secs)))
 
 
+def beats(path, intro=45, music=60, lead=0.0, seed=3, dither=1):
+    """A WAV whose first intro seconds are a kick every half second only (fading in over its first two seconds, as
+    an intro does), then music seconds of sound found nowhere else; lead seconds of silence in front. dither: a
+    whisper of noise of its own, as two encodings of one master differ."""
+    import numpy as np
+    rate = 22050
+    t = np.arange(int(rate * 0.1)) / rate
+    kick = np.sin(2 * np.pi * 60 * t) * np.exp(-t * 30) * 12000
+    x = np.zeros(int(rate * (intro + music)))
+    for n in range(int(intro / 0.5)):
+        at = int(n * 0.5 * rate)
+        x[at:at + len(kick)] += kick * min(1.0, 0.2 + 0.4 * n * 0.5)
+    x[int(intro * rate):] = np.random.RandomState(seed).uniform(-9000, 9000, int(music * rate))
+    x += np.random.RandomState(100 + dither).uniform(-30, 30, len(x))
+    x = np.concatenate([np.zeros(int(rate * lead)), x])
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(rate)
+        w.writeframes(np.clip(x, -32000, 32000).astype("<i2").tobytes())
+
+
 def wav24(path, secs=2, bits=3, rate=44100):
     """A lossless WAV of quiet noise, bits*8 bits deep."""
     r = random.Random(7)
@@ -74,6 +94,16 @@ class Swap(unittest.TestCase):
         self.assertNotIn("A - Song (1).wav", gridedit.load(self.dir))  # the deck rows' own grid follows the file
         self.assertEqual(cueedit.pending(self.dir)["A - Song (1).wav"]["cues"]["hot:A"]["ms"], 1000)
 
+    def test_a_beat_only_intro_is_lined_up_by_the_music_not_a_beat_off(self):
+        a, b = os.path.join(self.t, "intro.wav"), os.path.join(self.t, "intro late.wav")
+        beats(a), beats(b, lead=1.7, dither=2)
+        self.assertAlmostEqual(swap.offset(a, b), 1.7, delta=0.001)
+
+    def test_a_loop_that_cannot_tell_one_beat_from_the_next_is_not_lined_up(self):
+        a, b = os.path.join(self.t, "loop.wav"), os.path.join(self.t, "loop late.wav")
+        beats(a, intro=60, music=0), beats(b, intro=60, music=0, lead=1.7, dither=2)
+        self.assertIsNone(swap.offset(a, b))
+
     def test_his_own_grid_moves_to_the_new_file(self):
         gridedit.put(self.dir, "A - Song.wav", 121.0, 300.0, was=(120.0, 500.0))
         swap.replace(self.dir, self.src, self.old, self.new, measure=lambda a, b: -0.02)
@@ -83,11 +113,26 @@ class Swap(unittest.TestCase):
         self.assertNotIn("A - Song.wav", edits)
         self.assertAlmostEqual(edits["A - Song (1).wav"]["ms"] % (60000 / 121), 280.0 % (60000 / 121), delta=0.5)
 
-    def test_copies_that_cannot_be_lined_up_keep_cues_where_they_were(self):
+    def test_copies_that_cannot_be_lined_up_wait_for_his_word_then_keep_cues_where_they_were(self):
+        for _ in range(2):  # (asked once: a run tried again doesn't ask anew)
+            with self.assertRaises(swap.Unsure):
+                swap.replace(self.dir, self.src, self.old, self.new, measure=lambda a, b: None)
+        self.assertEqual(swap.rows(self.dir), [])
+        self.assertNotIn("A - Song (1).wav", cueedit.pending(self.dir))
+        self.assertEqual(swap.asks(self.dir)["A - Song.wav"]["new"], "A - Song (1).wav")
+        self.assertTrue(swap.allow(self.dir, "A - Song.wav"))
         said = swap.replace(self.dir, self.src, self.old, self.new, measure=lambda a, b: None)
-        self.assertIn("couldn't be lined up", said)
+        self.assertIn("use it anyway", said)
         self.assertEqual(swap.rows(self.dir)[0][2], "")
         self.assertEqual(cueedit.pending(self.dir)["A - Song (1).wav"]["cues"]["hot:A"]["ms"], 1000)
+        swap.done(self.dir, self.src, self.old, self.new)
+        self.assertEqual(swap.asks(self.dir), {})
+
+    def test_with_nothing_timed_to_move_an_unsure_swap_goes_ahead(self):
+        os.remove(os.path.join(self.dir, "cues-state.json")), os.remove(os.path.join(self.dir, "dj-tempo.json"))
+        swap.replace(self.dir, self.src, self.old, self.new, measure=lambda a, b: None)
+        self.assertEqual(swap.rows(self.dir)[0][:2], ["A - Song.wav", "A - Song (1).wav"])
+        self.assertEqual(swap.asks(self.dir), {})
 
     def test_every_record_follows_the_swap_once_the_old_file_is_gone(self):
         swap.replace(self.dir, self.src, self.old, self.new, measure=lambda a, b: 0.0)
@@ -254,7 +299,7 @@ class Damaged(unittest.TestCase):
         with open(os.path.join(self.dir, "cues-state.json"), "w") as f:
             json.dump({"tracks": {"A - Song.mp3": {"truth": {"hot:A": {"ms": 1000}}}}}, f)
         new = self.arrive()
-        with mock.patch.object(swap, "measure", lambda a, b: None):
+        with mock.patch.object(swap, "offset", lambda a, b, tool=None: 0.0):
             dj.better(self.dir, self.src)
         self.assertEqual(self.trashed, [self.bad])
         self.assertEqual(friend.wanted(self.dir), [])
@@ -262,6 +307,24 @@ class Damaged(unittest.TestCase):
         self.assertEqual(swap.rows(self.dir)[0][:2], ["A - Song.mp3", "A - Song (1).wav"])
         self.assertIn("hot:A", cueedit.pending(self.dir)["A - Song (1).wav"]["cues"])
         self.assertEqual(dj.follow(self.dir, self.src).get("A - Song (1).wav"), "A - Song.mp3")
+        self.assertTrue(os.path.exists(new))
+
+    def test_a_copy_that_cannot_be_lined_up_waits_and_his_file_stays_until_he_says_use_it(self):
+        with open(os.path.join(self.dir, "cues-state.json"), "w") as f:
+            json.dump({"tracks": {"A - Song.mp3": {"truth": {"hot:A": {"ms": 1000}}}}}, f)
+        new = self.arrive()
+        with mock.patch.object(swap, "offset", lambda a, b, tool=None: None):
+            dj.better(self.dir, self.src)
+            self.assertEqual(self.trashed, [])
+            self.assertTrue(os.path.exists(self.bad))
+            self.assertEqual(len(friend.wanted(self.dir)), 1)  # (still waiting, so it isn't looked for again)
+            self.assertEqual(swap.rows(self.dir), [])
+            self.assertIn("A - Song.mp3", swap.asks(self.dir))
+            swap.allow(self.dir, "A - Song.mp3")
+            dj.better(self.dir, self.src)
+        self.assertEqual(self.trashed, [self.bad])
+        self.assertEqual(cueedit.pending(self.dir)["A - Song (1).wav"]["cues"]["hot:A"]["ms"], 1000)
+        self.assertEqual(swap.asks(self.dir), {})
         self.assertTrue(os.path.exists(new))
 
     def test_a_good_flac_that_becomes_an_aiff_takes_every_record_from_the_mp3(self):

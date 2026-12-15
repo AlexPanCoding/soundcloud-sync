@@ -2635,6 +2635,23 @@ def dj_post(path, body):
         health.write(os.path.join(DIR, "health.json"), h)
         search_again()
         return None
+    if path == "/api/dj/swap-ok":  # "Use it anyway": a new copy that couldn't be lined up surely replaces the song,
+        import swap                 # his cues and grid where they were (swap.py)
+        rel = str(body.get("file", ""))
+        if not swap.allow(DIR, rel):
+            return "Nothing is waiting to replace that song any more."
+        try:
+            with open(os.path.join(DIR, "health.json")) as f:
+                h = json.load(f)
+            for i in h.get("items") or []:
+                if i.get("swap") == rel:
+                    i["fix"], i["do"] = "fixable", ""
+            import health
+            health.write(os.path.join(DIR, "health.json"), h)
+        except (OSError, ValueError):
+            pass
+        search_again() if soulseek_ready() else dj_run()  # (both places that swap: soulseek.prepare, dj.better)
+        return None
     if path == "/api/dj/better":  # a song below gig quality: Soulseek is asked for a better copy, and the file you
         key = str(body.get("key", ""))  # have stays to play until one lands (dj.better swaps them); off: stop looking
         s = next((s for s in dj.library(DIR, OUT) if s["key"] == key), None)

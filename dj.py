@@ -795,6 +795,10 @@ def better(dir, src):
                 size = os.path.getsize(was)
                 try:  # (first, while the old file is here to line the two up: his cues and grid go along)
                     kept = swap.replace(dir, src, was, new)
+                except swap.Unsure as e:  # (his cues never moved blindly: kept waiting for his word)
+                    log(dir, f"a copy of {name} came in, but {e}")
+                    left.append(row)
+                    continue
                 except Exception as e:  # never silent; the swap goes on, its records and deck rows following
                     log(dir, f"COPY PROBLEM: {name}'s cues couldn't be carried over ({e!r})"[:300])
                 if not soulseek.trash(dir, was):

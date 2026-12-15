@@ -9,8 +9,10 @@ copy, the artist's original in place of a Soulseek one), with everything he did 
     usb_tidy doesn't, so the USB's old copy goes to the USB's Trash (usb-thrown.tsv) and the new file is copied;
   - his cues go to the new file as a Cue Editor save (cueedit.queue), moved by that shift, so every library and
     Engine DJ's own clock get them right; the beat grid the same (gridedit.put), when the start moved.
-A copy whose sound can't be lined up (another master, a too-short file) keeps its cues and grid as they were, and
-the log says so. Standard library only (dj.py and soulseek.py run on the Mac's own Python); numpy only in
+The sound is lined up at the start and a third and two thirds in; a lag counts only when it clearly beats every other
+(a loop or beat-only intro matches a beat off nearly as well) and the places agree. A copy that can't be lined up
+surely waits when the song has cues or a grid: the Library Manager's health card asks once ("Use it anyway", ASK),
+and then they stay where they were; with neither it goes ahead. The log says so. Standard library only (dj.py and soulseek.py run on the Mac's own Python); numpy only in
 `offset()`, which runs in the analyser's Python.
 """
 import json, os, subprocess, sys, time
@@ -20,6 +22,10 @@ DAMAGED = "damaged"  # better.tsv's third column: a good copy is looked for beca
 RATE = 11025  # what the sound is lined up at: a sample is 0.09 ms
 SECS = 40
 SEARCH = 3.0  # s: how far apart the two starts may be
+WINDOW = 20  # s of sound lined up a third and two thirds into the song
+LONGEST = 1200  # s: what is read of a song at most
+CLEAR = 1.15  # the best lag must match this much better than any other more than 50 ms away
+AGREE = 2.0  # ms: the places in the song must agree within this
 NEAR = 1.0  # ms: closer than this is the same start
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = next((p for p in map(os.path.expanduser, ("~/.local/share/crate-dj/python/bin/python3",
@@ -33,21 +39,18 @@ def ffmpeg():
                                                        os.path.expanduser("~/.local/bin/ffmpeg")) if os.path.exists(p)), "")
 
 
-def pcm(path, tool):
+def pcm(path, tool, secs=LONGEST):
     import numpy as np
-    r = subprocess.run([tool, "-v", "error", "-nostdin", "-i", path, "-t", str(SECS), "-ac", "1", "-ar", str(RATE),
-                        "-f", "s16le", "-"], capture_output=True, timeout=120)
+    r = subprocess.run([tool, "-v", "error", "-nostdin", "-i", path, "-t", str(secs), "-ac", "1", "-ar", str(RATE),
+                        "-f", "s16le", "-"], capture_output=True, timeout=300)
     return np.frombuffer(r.stdout, dtype="<i2").astype(np.float64)
 
 
-def offset(old, new, tool=None):
-    """Seconds the new file's sound comes later than the old one's, both read by ffmpeg (Engine DJ's clock), or None
-    when they don't line up (another master, silence)."""
+def lag(a, b):
+    """Seconds b's stretch of sound comes later than a's, or None when it isn't clear: not alike enough (another
+    master, silence), or another lag outside the best one's own 50 ms is nearly as good (a loop, a beat-only intro:
+    a whole beat or bar off would match as well)."""
     import numpy as np
-    tool = tool or ffmpeg()
-    if not tool:
-        return None
-    a, b = pcm(old, tool), pcm(new, tool)
     if min(len(a), len(b)) < RATE * 5:
         return None
     a, b = a - a.mean(), b - b.mean()
@@ -66,9 +69,31 @@ def offset(old, new, tool=None):
     r = float(np.dot(sa, sb) / (np.linalg.norm(sa) * np.linalg.norm(sb) + 1e-9))
     if r < 0.5:
         return None
+    away = np.abs(lags - k) > int(0.05 * RATE)
+    second = float(vals[away].max()) if away.any() else 0.0
+    if second > 0 and vals[i] < CLEAR * second:
+        return None
     y0, y1, y2 = (vals[(i - 1) % len(vals)], vals[i], vals[(i + 1) % len(vals)])
     frac = 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2) if (y0 - 2 * y1 + y2) else 0.0
     return (k + max(-0.5, min(0.5, frac))) / RATE
+
+
+def offset(old, new, tool=None):
+    """Seconds the new file's sound comes later than the old one's, both read by ffmpeg (Engine DJ's clock), or None
+    when that isn't sure: lined up at the start and a third and two thirds in, every clear answer the same within
+    AGREE ms and at least two of them (one, for a song too short for more). A loop or beat-only intro that can't tell
+    one beat from the next, a copy that drifts, another master: None."""
+    tool = tool or ffmpeg()
+    if not tool:
+        return None
+    a, b = pcm(old, tool), pcm(new, tool)
+    d = min(len(a), len(b)) / RATE
+    spots = [(0.0, SECS)] + [(d * f, WINDOW) for f in (1 / 3, 2 / 3) if d * f + WINDOW <= d]
+    got = [lag(a[int(t * RATE):int((t + w) * RATE)], b[int(t * RATE):int((t + w) * RATE)]) for t, w in spots]
+    sure = [x for x in got if x is not None]
+    if not sure or len(sure) < min(2, len(spots)) or (max(sure) - min(sure)) * 1000 > AGREE:
+        return None
+    return sum(sure) / len(sure)
 
 
 def measure(old, new):
@@ -181,20 +206,65 @@ def grid_of(dir, rel):
     return bpm, ms, None
 
 
+ASK = "swap-ask.json"  # {old rel: {"new": rel, "cues": n, "t": when, "ok": his "Use it anyway"}}
+
+
+class Unsure(Exception):
+    """The two copies couldn't be lined up surely and the song has cues or a grid: the swap waits (asked once)."""
+
+
+def asks(dir):
+    return jload(dir, ASK)
+
+
+def _save_asks(dir, got):
+    with open(os.path.join(dir, ASK + ".tmp"), "w") as f:
+        json.dump(got, f, ensure_ascii=False, indent=0, sort_keys=True)
+    os.replace(os.path.join(dir, ASK + ".tmp"), os.path.join(dir, ASK))
+
+
+def ask(dir, old_rel, new_rel, cues):
+    got = asks(dir)
+    if (got.get(old_rel) or {}).get("new") != new_rel:  # (once per copy: a run tried again doesn't ask anew)
+        got[old_rel] = {"new": new_rel, "cues": cues, "t": int(time.time()), "ok": False}
+        _save_asks(dir, got)
+
+
+def allowed(dir, old_rel, new_rel):
+    a = asks(dir).get(old_rel) or {}
+    return bool(a.get("ok")) and a.get("new") == new_rel
+
+
+def allow(dir, old_rel):
+    """His "Use it anyway": the swap goes ahead with his cues and grid where they were. False: nothing waits."""
+    got = asks(dir)
+    if old_rel not in got:
+        return False
+    got[old_rel]["ok"] = True
+    _save_asks(dir, got)
+    return True
+
+
 def replace(dir, src, old, new, measure=measure):
     """old (still there) is about to go to the Trash for new: the note that carries every record and deck row over,
-    and his cues and grid moved by the difference in start. Returns a few words for the log."""
+    and his cues and grid moved by the difference in start. Returns a few words for the log. Raises Unsure (nothing
+    changed, his "Use it anyway" asked for once) when the copies can't be lined up surely and the song has cues or a
+    grid that would land off."""
     old_rel, new_rel = os.path.relpath(old, src), os.path.relpath(new, src)
     if old_rel == new_rel:
         return ""
     s = measure(old, new)
     shift = None if s is None else round((s + clock(dir, new_rel, new) - clock(dir, old_rel, old)) * 1000.0, 1)
+    cues = cues_of(dir, old_rel)
+    if shift is None and (cues or grid_of(dir, old_rel)) and not allowed(dir, old_rel, new_rel):
+        ask(dir, old_rel, new_rel, len(cues))  # never his cues moved blindly: the swap waits for his word
+        raise Unsure(f"its sound couldn't be lined up surely with {os.path.basename(new)}: waiting for your "
+                     "\"Use it anyway\" on the Library Manager page")
     if not any(r[0] == old_rel and r[1] == new_rel for r in rows(dir)):  # (a swap tried again: noted once)
         with open(os.path.join(dir, REPLACED), "a") as f:
             f.write(f"{old_rel}\t{new_rel}\t{'' if shift is None else shift}\t{time.strftime('%Y-%m-%d')}\n")
     move = shift or 0.0
     said = []
-    cues = cues_of(dir, old_rel)
     if cues:
         import cueedit  # (always: Engine DJ reads the new file on its own clock, even when rekordbox's is the same)
         want = {k: dict(v, ms=max(0, int(round(v["ms"] + move)))) for k, v in cues.items() if isinstance(v, dict)}
@@ -211,7 +281,8 @@ def replace(dir, src, old, new, measure=measure):
             b = (base[0], base[1] + move) if base else (bpm, ms + move)
             gridedit.put(dir, new_rel, bpm, ms + move, was=b, why="replaced by another copy")
         said.append("the beat grid")
-    how = "kept as they were (the two copies' sound couldn't be lined up)" if shift is None else \
+    how = "kept as they were (you said use it anyway)" if shift is None and allowed(dir, old_rel, new_rel) else \
+        "kept as they were (the two copies' sound couldn't be lined up)" if shift is None else \
         "kept (both copies start together)" if abs(shift) <= NEAR else f"moved {shift:+.0f} ms with the sound"
     return (" and ".join(said) + f" {how}") if said else ""
 
@@ -221,6 +292,9 @@ def done(dir, src, old, new):
     One that wasn't moved (the copies start together) stays for dj.follow to carry over."""
     import gridedit
     old_rel, new_rel = os.path.relpath(old, src), os.path.relpath(new, src)
+    got = asks(dir)
+    if got.pop(old_rel, None) is not None:
+        _save_asks(dir, got)
     with gridedit._lock(dir):
         edits = gridedit.load(dir)
         if old_rel in edits and new_rel in edits and old_rel != new_rel:

@@ -419,6 +419,10 @@ def prepare(d, slsk):
                 import swap
                 try:
                     said = swap.replace(d, slsk, path, originals[norm(name)])
+                except swap.Unsure as e:  # (his cues never moved blindly: the Soulseek copy stays until his word)
+                    print(f"the artist's file for {os.path.basename(path)} is here, but {e}")
+                    kept.append([link, name, path])
+                    continue
                 except Exception as e:  # never silent: the copy is still replaced, the log says what wasn't carried
                     said = f"its cues weren't carried over ({e!r})"[:200]
                 if trash(d, path, "replaced by the original"):

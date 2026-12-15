@@ -215,3 +215,4 @@ dj-lists-written.json
 .written-*.json
 .lists.lock
 .usb-copied.lock
+swap-ask.json

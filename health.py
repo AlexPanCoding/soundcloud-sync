@@ -436,6 +436,19 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                     "Copy it again from where you got it." if not ours else
                     "Press Wrong or bad file on it: The Crate gets a new copy and puts it on the USB.")
 
+    # a good or better copy that came in but couldn't be lined up surely with a song that has cues or a grid
+    # (swap.py): it waits for his "Use it anyway", asked here once
+    import swap
+    for was, a in sorted(swap.asks(dir).items()):
+        if not a.get("ok") and os.path.isfile(os.path.join(src, was)) and os.path.isfile(os.path.join(src, a["new"])):
+            cues = int(a.get("cues") or 0)
+            rep.bad("songs", f"a new copy ({os.path.basename(a['new'])}) is here, but its sound couldn't be lined up "
+                             "surely with this one", os.path.join(src, was), "ask",
+                    "Use it anyway? " + (f"Your {cues} cue{'s' if cues != 1 else ''} and grid" if cues else
+                                         "Its grid") + " stay at the same times, so check them once; until then "
+                    "this file stays.")
+            rep.items[-1]["swap"] = was
+
     # 2. every rekordbox analysis file reads: on the USB, and rekordbox's own on this Mac
     share = os.path.join(os.path.dirname(master_db or MASTER), "share", "PIONEER", "USBANLZ")
     anlz = [p for p in (files(os.path.join(usb, "PIONEER", "USBANLZ"), ANLZ) if usb else []) +

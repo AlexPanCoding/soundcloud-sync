@@ -303,13 +303,20 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   (USB songs played again after 30 days). The rest is listed; HEALTH PROBLEM is logged only for newly broken items
   (`said`) and never hides a deck's own PROBLEM. `--read-only` changes nothing and logs nothing.
 - **A damaged song gets a good copy (`swap.py`, `dj-replaced.tsv`):** a Mac song the health check finds doesn't play
-  through, with no good twin, goes on `better.tsv` (column 2 `damaged`, the playlist's length) so Soulseek looks for
-  it now (and the sync for the artist's original); the damaged file stays to play. A copy that lands must play
-  through itself (else thrown back, looked for again); `swap.replace` lines the two up by their sound (FFT, numpy in
-  the analyser's Python) and moves his cues (`cueedit.queue`) and grid (`gridedit.put`) by the difference, notes
-  `old<TAB>new<TAB>ms` so `dj.follow` carries every record and deck row (not `okmark`), then the old file goes to
-  the Trash and off the USB (`usb-thrown.tsv`). The original replacing a Soulseek copy (`soulseek.prepare`) does
-  the same. Copies that can't be lined up keep cues where they were (said in the log). Tests: `test_swap.py`.
+  through (a timeout isn't damage), with no good twin, goes on `better.tsv` (column 2 `damaged`, the length its
+  SoundCloud or Spotify source gives, never the file's own) so Soulseek looks for it now (and the sync for the
+  artist's original); the damaged file stays to play. By itself only for a copy The Crate fetched (`fetched.tsv`);
+  his own (bought, by hand, edited) waits for "Get a good copy" on the health card (`/api/dj/health-get`). A copy
+  that lands must play through and be no lower quality (`swap.worse`), else thrown back and looked for again;
+  `swap.replace` lines the two up by their sound (FFT, numpy in the analyser's Python: at the start, a third and two
+  thirds in, each a clear winning peak, all agreeing) and moves his cues (`cueedit.queue`) and grid (`gridedit.put`;
+  the old file's edit kept until `swap.done`, so a retry never writes the analysed grid over his) by the
+  difference, notes `old<TAB>new<TAB>ms` so `dj.follow` carries every record and deck row through any conversion
+  (not `okmark`), then the old file goes to the Trash and off the USB (`usb-thrown.tsv`). Copies that can't be lined
+  up surely, on a song with cues or a grid, wait for "Use it anyway" on the health card (`swap-ask.json`,
+  `/api/dj/swap-ok`; cues then stay where they were). The original replacing a Soulseek copy (`soulseek.prepare`)
+  does the same, only once it plays through (a damaged one to the Trash, the copy kept; neither playing:
+  `originals-damaged.json`, not tried again until it changes). Tests: `test_swap.py`.
 - **Club check (`club.py`, shown on the Library Manager page):** would the music play on a club's Pioneer decks: the
   USB's format (from `mount`; FAT32 or Mac OS Extended is read by all, exFAT only by the newest), FLAC (older decks
   skip it), songs no club deck plays (32-bit, or above 96 kHz) or only the newer ones do (above 48 kHz), whether the songs are in the USB's own rekordbox library (`dj-rekordbox-usb.json`, the newest decks),
