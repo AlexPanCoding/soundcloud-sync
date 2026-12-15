@@ -388,6 +388,13 @@
   .ceStar { position: absolute; right: 6px; top: 4px; font-size: 10px; opacity: .8; }
   #cueEditor .ceName { width: 100%; padding: 1px 4px; font-size: 12px; background: #000c; color: #fff; border: 1px solid #fff8; }
   .ceTools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 32px; }
+  .ceSeg { display: inline-flex; }
+  #cueEditor .ceSeg > button { border-radius: 0; margin-left: -1px; }
+  #cueEditor .ceSeg > button:first-child { border-radius: 8px 0 0 8px; margin-left: 0; }
+  #cueEditor .ceSeg > button:last-child { border-radius: 0 8px 8px 0; }
+  #cueEditor .ceTool { padding: 6px 11px; font-size: 13px; font-weight: 600; background: #23232e; color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
+  #cueEditor .ceTool:hover:not(:disabled), #cueEditor .ceMini:hover:not(:disabled), #cueEditor .ceBig:hover:not(:disabled) { background: #2e2e3c; border-color: var(--dim); }
+  #cueEditor .ceTool:active:not(:disabled) { background: #383848; }
   #cueEditor .ceTools .ceBtn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
   .ceSwBox { position: relative; }
   dialog.ceAsk { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; width: min(420px, calc(100vw - 32px)); }

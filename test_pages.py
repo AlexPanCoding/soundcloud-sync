@@ -90,6 +90,42 @@ class Replace(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "needs node")
+class QuickBars(unittest.TestCase):
+    """The Cue Editor's −16 −8 +8 +16: a new cue on a bar's first beat, the playhead on the same beat, pads in time order."""
+    G = {"bpm": 120, "t0": 0.25, "b0": 1}  # a bar: 2 s, bar 1 at 0.25
+
+    def bar(self, n, beat=1):
+        return 0.25 + (n - 1) * 2 + (beat - 1) * 0.5
+
+    def test_a_cue_16_bars_before_37_1_is_on_21_1(self):
+        out = cue_js("[downbeat(%r, -16, G), downbeat(%r, 8, G), downbeat(%r, -8, G)].map(s => barBeat(s, G))"
+                     .replace("G", json.dumps(self.G)) % (self.bar(37), self.bar(37), self.bar(76, 3)))
+        self.assertEqual(out, ["21.1", "45.1", "68.1"])
+
+    def test_the_playhead_jumps_8_bars_on_the_same_beat(self):
+        out = cue_js("[barsAway(%r, 8, G), barsAway(%r, -16, G), barsAway(%r, 8, G)].map(s => barBeat(s, G))"
+                     .replace("G", json.dumps(self.G)) % (self.bar(37), self.bar(37), self.bar(76, 3) + 0.07))
+        self.assertEqual(out, ["45.1", "21.1", "84.3"])
+
+    def test_bar_1_a_hair_before_the_start_is_still_beat_1(self):
+        g = json.dumps({"bpm": 120, "t0": 0.49, "b0": 2})  # bar 1 starts at -0.01 s, the grid's first marker on beat 2
+        out = cue_js("[barsAway(15.99, -8, G), barBeat(barsAway(15.99, -8, G), G), barBeat(barsAway(16.49, -8, G), G), "
+                     "barBeat(barsAway(0, 8, G), G), downbeat(15.99, -8, G)]".replace("G", g))
+        self.assertEqual(out[:4], [0, "1.1", "1.2", "9.1"])
+        self.assertAlmostEqual(out[4], -0.01)  # quick() takes this as the start
+
+    def test_a_new_cue_slots_in_by_time_and_the_rest_move_down(self):
+        pads = [{"s": 1}, {"s": 9}, {"s": 41}, {"s": 73}, None, None, None, None]
+        out = cue_js("[slot(P, 20), slide(P, slot(P, 20), {s: 20}).map(c => c && c.s), slot(P, 99), slide(P, 8, {s: 1})]"
+                     .replace("P", json.dumps(pads)))
+        self.assertEqual(out, [2, [1, 9, 20, 41, 73, None, None, None], 4, None])
+
+    def test_all_eight_full_takes_nothing_off(self):
+        pads = [{"s": n} for n in range(8)]
+        self.assertEqual(cue_js("slide(%s, 3, {s: 2.5})" % json.dumps(pads)), None)
+
+
+@unittest.skipUnless(NODE, "needs node")
 class Saves(unittest.TestCase):
     def test_quick_edits_save_one_at_a_time_newest_last(self):
         """Three edits fast, the first save slow: the server gets them in order, the last with the newest pads (Codex)."""

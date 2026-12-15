@@ -43,6 +43,17 @@
   // a cue that moved: the bar at the end of its name moves with it (only a name that ends in one; yours stay)
   const renumber = (c, g) => { const m = /^(.*?) ?\((\d+\.\d)\)$/.exec(c.name || ''); if (!m) return c;
     const at = barBeat(c.s, g); return at && at !== m[2] ? { ...c, name: withBar(m[1], c.s, g) } : c; };
+  // the bar a time is in (bar 1: the first downbeat), counted as barBeat counts it
+  const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
+  // n bars on: the first beat of that bar (a new cue), or the same beat of the bar (the playhead's bar jumps)
+  const downbeat = (s, n, g) => barAt(barOf(s, g) + n, g);
+  // (the grid's own beats, also before its first marker: bar 1 may start before it)
+  const barsAway = (s, n, g) => { const p = per(g), t = s + n * 4 * p; return Math.max(0, Math.round((g.t0 + Math.round((t - g.t0) / p) * p) * 1000) / 1000); };
+  // the letter a new cue at s takes: before the first cue later than it (pads in time order), else the first empty one
+  const slot = (pads, s) => { const i = pads.findIndex(c => c && c.s > s + 0.01); return i >= 0 ? i : pads.indexOf(null); };
+  // c in at letter `at`, the ones from there down a letter into the first empty pad (null: all 8 full)
+  const slide = (pads, at, c) => { const gap = at >= 0 && at <= 7 ? pads.indexOf(null, at) : -1; if (gap < 0) return null;
+    const p = pads.slice(); for (let j = gap; j > at; j--) p[j] = p[j - 1]; p[at] = c; return p; };
   const clock = (s, tenths) => { s = Math.max(0, s); const m = Math.floor(s / 60), r = s - m * 60;
     return m + ':' + (tenths ? r.toFixed(1).padStart(4, '0') : String(Math.floor(r)).padStart(2, '0')); };
   const now = D => D.scrub != null ? D.scrub : D.audio ? D.audio.currentTime || 0 : 0;  // (scrub: moving by hand)
@@ -103,7 +114,7 @@
     // the transport: play / pause, stop, the time, beat jump, a bar to go to
     D.play = mk('button', { className: 'ceBig', textContent: '▶' }); D.play.setAttribute('aria-label', 'Play');
     D.play.onclick = () => toggle(D);
-    D.stopB = mk('button', { className: 'ceBig', textContent: '■' }); D.stopB.setAttribute('aria-label', 'Stop');
+    D.stopB = mk('button', { className: 'ceBig', textContent: '■', title: 'Back to the cue you touched (again: the start)' }); D.stopB.setAttribute('aria-label', 'Stop: back to the cue');
     D.stopB.onclick = () => stop(D);
     D.time = mk('span', { className: 'ceTime' });
     const back = mk('button', { className: 'ceMini', textContent: '◀' }), fwd = mk('button', { className: 'ceMini', textContent: '▶' });
@@ -116,8 +127,11 @@
     D.bar.setAttribute('aria-label', 'Go to bar (its first beat)');
     D.bar.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); goBar(D); } };
     const goB = mk('button', { className: 'ceMini', textContent: 'Go' }); goB.onclick = () => goBar(D);
+    const hops = mk('span', { className: 'ceSeg' }); hops.setAttribute('role', 'group'); hops.setAttribute('aria-label', 'Jump bars');
+    [-16, -8, 8, 16].forEach(n => { const b = mk('button', { className: 'ceMini', textContent: (n < 0 ? '−' : '+') + Math.abs(n), title: 'Jump ' + Math.abs(n) + ' bars ' + (n < 0 ? 'back' : 'on') + ', on the beat' });
+      b.setAttribute('aria-label', b.title); b.onclick = () => hop(D, n); hops.append(b); });
     const trans = mk('div', { className: 'ceTrans' }, D.play, D.stopB, D.time,
-      mk('span', { className: 'ceGroup' }, back, D.jumpSel, fwd),
+      mk('span', { className: 'ceGroup' }, back, D.jumpSel, fwd), mk('span', { className: 'ceGroup' }, mk('span', { className: 'ceDim', textContent: 'Bars' }), hops),
       mk('span', { className: 'ceGroup' }, mk('label', { textContent: 'Bar', htmlFor: '' }), D.bar, mk('span', { className: 'ceDim', textContent: '.1' }), goB));
     // the pads, and what can be done to the one picked
     D.padBox = mk('div', { className: 'cePads' }); D.padBox.setAttribute('role', 'group'); D.padBox.setAttribute('aria-label', 'Hot cues');
@@ -205,11 +219,19 @@
   // ---- playing ---------------------------------------------------------------------------------------------------
   function toggle(D) { if (!D.audio) return;
     if (D.scrub != null) { clearTimeout(D.letGo); D.resume = !D.resume; return release(D); }  // mid-swipe: plays from there, or stays
-    D.audio.paused ? D.audio.play().catch(() => {}) : D.audio.pause(); }
-  function stop(D) { if (!D.audio) return; D.resume = false; D.audio.pause(); seek(D, 0); }
+    D.audio.paused ? D.audio.play().catch(() => {}) : D.audio.pause(); drawTrans(D); }
+  // Stop: back to the cue you last touched, paused; pressed there, back to the start
+  function stop(D) { if (!D.audio) return; D.resume = false; D.audio.pause(); const c = D.sel >= 0 && D.pads[D.sel];
+    seek(D, c && Math.abs(now(D) - c.s) > 0.05 ? c.s : 0); }
   function seek(D, s) { if (!D.audio) return; if (D.scrub != null) { clearTimeout(D.letGo); release(D); }
     D.audio.currentTime = Math.max(0, Math.min(length(D) || s, s)); D.dirty = true; drawTrans(D); }
   function jump(D, dir) { if (!D.audio) return; const p = D.grid ? per(D.grid) : 0.5; seek(D, now(D) + dir * D.jump * p); }
+  // −16 −8 +8 +16: that many bars from the playhead (a pad just touched: from its cue), on the beat
+  function hop(D, n) {
+    if (!D.audio) return;
+    if (!D.grid) return say(D, 'This song has no beat grid yet.', true);
+    seek(D, barsAway(now(D), n, D.grid));
+  }
   function goBar(D) {
     const n = parseInt(D.bar.value, 10); if (!D.song || !(n >= 1)) return;
     const at = barAt(n, D.grid);
@@ -260,21 +282,41 @@
     change(D, () => { D.pads[at] = fresh(s, D); });
   }
   const fresh = (s, D) => ({ s, name: barsOn() ? withBar('', s, D.grid) : '', code: NEW_CODE, color: HEX[NEW_CODE] });
-  // Add before / after the picked pad: the new cue takes that letter (or the next) and the others move down one, to
-  // the first empty pad. With all eight full nothing is pushed off H: delete or move one first.
+  // Adding is one press: the cue goes on the beat, named as usual, and the pads after it move down a letter, to the
+  // first empty pad (all eight full: nothing is pushed off H). Rename, Move to and Undo are there afterwards.
   const FULL = 'All 8 pads are full: delete or move one first.';
-  const room = (D, at) => at <= 7 && D.pads.indexOf(null, at) >= 0;
+  const here = D => quant ? snap(now(D), D.grid) : Math.round(now(D) * 1000) / 1000;
+  const where = (s, D) => barBeat(s, D.grid) || clock(s, true);
+  function put(D, s, at) {  // (at: the letter; none: in time order). The pad it ends on, or -1
+    if (!D.song || !D.ready) return -1;
+    const twin = D.pads.findIndex(c => c && Math.abs(c.s - s) < 0.05);
+    if (twin >= 0) { D.sel = twin; drawPads(D); drawTools(D); say(D, LET[twin] + ' is already on ' + where(s, D) + '.'); return twin; }
+    const i = at == null ? slot(D.pads, s) : at, p = slide(D.pads, i, fresh(s, D));
+    if (!p) { say(D, FULL, true); return -1; }
+    change(D, () => { D.pads = p; D.sel = i; });
+    say(D, 'Added ' + LET[i] + ' on ' + where(s, D) + '.');
+    return i;
+  }
+  // Add before / after the pad you touched, at the playhead's beat; with the playhead still on that cue, 8 bars
+  // before / after it. Nothing touched: at the playhead, in time order.
   function add(D, before) {
-    if (D.sel < 0 || !D.song) return;
-    const at = before ? D.sel : D.sel + 1;
-    if (!room(D, at)) return say(D, FULL, true);
-    const s = quant ? snap(now(D), D.grid) : Math.round(now(D) * 1000) / 1000;
-    change(D, () => {
-      const p = D.pads.slice(); const gap = p.indexOf(null, at);
-      for (let j = gap; j > at; j--) p[j] = p[j - 1];
-      p[at] = fresh(s, D); D.pads = p;
-      D.sel = at; D.naming = at;
-    });
+    const c = D.sel >= 0 ? D.pads[D.sel] : null;
+    if (c && D.grid && Math.abs(now(D) - c.s) < 0.1) {  // the playhead follows (paused), so pressing again goes 8 bars on
+      const i = quick(D, before ? -8 : 8);
+      if (i >= 0 && D.audio && D.audio.paused) seek(D, D.pads[i].s);
+      return;
+    }
+    put(D, here(D), c ? (before ? D.sel : D.sel + 1) : null);
+  }
+  // −16 −8 +8 +16: a cue that many bars from the pad you touched (else the playhead), on the bar's first beat
+  function quick(D, n) {
+    if (!D.song) return -1;
+    if (!D.grid) { say(D, 'This song has no beat grid yet.', true); return -1; }
+    const c = D.sel >= 0 ? D.pads[D.sel] : null;
+    let s = Math.round(downbeat(c ? c.s : now(D), n, D.grid) * 10000) / 10000;
+    if (s < 0 && s > -0.03) s = 0;  // bar 1 a hair before the file starts: its first beat is the start
+    if (s < 0 || (length(D) && s > length(D))) { say(D, n < 0 ? 'That’s before the song starts.' : 'That’s past the end of the song.', true); return -1; }
+    return put(D, s, null);
   }
   // Delete: the cues after it move up a letter, so there's never a gap
   function del(D) {
@@ -306,12 +348,15 @@
       if (c && c.code === code) b.className = 'on';
       b.onclick = () => { grid.hidden = true; recolor(D, code); }; grid.append(b); });
     sw.onclick = () => { grid.hidden = !grid.hidden; };
-    const btn = (text, go, off, label, tip) => { const b = mk('button', { className: 'ceBtn ghost', textContent: text, disabled: !!off }); if (label) b.setAttribute('aria-label', label); if (tip) b.title = tip; b.onclick = go; return b; };
-    const any = D.sel >= 0 && !!D.song;
-    const roomB = any && room(D, D.sel), roomA = any && room(D, D.sel + 1);
-    t.append(mk('span', { className: 'ceSwBox' }, sw, grid),
-      btn('Add before', () => add(D, true), !roomB, null, any && !roomB ? FULL : ''),
-      btn('Add after', () => add(D, false), !roomA, null, any && !roomA ? FULL : ''),
+    const btn = (text, go, off, label, tip) => { const b = mk('button', { className: 'ceTool', textContent: text, disabled: !!off }); if (label) b.setAttribute('aria-label', label); if (tip) b.title = tip; b.onclick = go; return b; };
+    const from = c ? LET[D.sel] : 'the playhead', none = !D.song;
+    const adds = mk('span', { className: 'ceSeg' }); adds.setAttribute('role', 'group'); adds.setAttribute('aria-label', 'Add a cue');
+    adds.append(btn('Add before', () => add(D, true), none, null, c ? 'A cue before ' + from + ', at the playhead (on ' + from + ' itself: 8 bars before)' : 'A cue at the playhead'),
+      btn('Add after', () => add(D, false), none, null, c ? 'A cue after ' + from + ', at the playhead (on ' + from + ' itself: 8 bars after)' : 'A cue at the playhead'));
+    const bars = mk('span', { className: 'ceSeg' }); bars.setAttribute('role', 'group'); bars.setAttribute('aria-label', 'Add a cue bars away');
+    [-16, -8, 8, 16].forEach(n => bars.append(btn((n < 0 ? '−' : '+') + Math.abs(n), () => quick(D, n), none,
+      'Add a cue ' + Math.abs(n) + ' bars ' + (n < 0 ? 'before ' : 'after ') + from, 'A new cue ' + Math.abs(n) + ' bars ' + (n < 0 ? 'before ' : 'after ') + from + ', on the bar’s first beat')));
+    t.append(mk('span', { className: 'ceSwBox' }, sw, grid), adds, bars,
       btn('Rename', () => { D.naming = D.sel; drawPads(D); }, !c),
       moveSel(D, c),
       btn('Delete', () => del(D), !c),
@@ -702,8 +747,10 @@
 
   // ---- keys: Space plays the deck you last touched; ← → beat jump; Enter renames the picked pad; Delete; ⌘Z ------
   function keys(e) {
-    if (tab !== 'cues' || e.target.closest('input, select, textarea, dialog') || e.altKey) return;
-    const D = decks[active];
+    if (tab !== 'cues' || e.altKey) return;
+    const D = decks[active], field = e.target.closest('input, select, textarea, dialog');
+    // Space plays / pauses from a menu or the bar box too (it would only open the menu); a name being typed keeps it
+    if (field && !(e.key === ' ' && !e.metaKey && (field.tagName === 'SELECT' || field.type === 'number'))) return;
     if (e.key === ' ' && !e.metaKey) { e.preventDefault(); toggle(D); }
     else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey) { e.preventDefault(); jump(D, e.key === 'ArrowLeft' ? -1 : 1); }
     else if (e.key === 'Enter' && D.sel >= 0 && D.pads[D.sel] && !e.target.closest('button')) { e.preventDefault(); D.naming = D.sel; drawPads(D); }
