@@ -69,7 +69,7 @@ def id3(tag):
             data = data.replace(b"\xff\x00", b"\xff")
         if ver == 4 and fl & 0x01:  # its length written first (2.4's data length indicator)
             data = data[4:]
-        if len(data) < 4:
+        if len(data) < (6 if fid == b"PIC" else 4):  # (too short to hold a picture: the next frame may)
             continue
         enc = data[0]
         if fid == b"PIC":
@@ -201,6 +201,8 @@ def thumb(dir, path):
     except OSError:
         return None
     pic, out = picture(path), None
+    if pic and not pic.startswith((b"\xff\xd8\xff", b"\x89PNG")):  # only JPEG and PNG go on to sips: the picture
+        pic = None                                                      # comes from the file, which may be anyone's
     if pic:
         try:
             tmp = tempfile.mkdtemp(prefix="crate-cover-")

@@ -104,6 +104,18 @@ class Picture(unittest.TestCase):
         with mock.patch.object(covers, "id3", side_effect=lambda b: len(b)):
             self.assertEqual(covers.picture(song), 12)
 
+    def test_a_short_frame_does_not_hide_a_later_cover(self):
+        pic = b"PIC" + (4).to_bytes(3, "big") + b"\0JPG"  # (2.2: too short to hold one)
+        good = b"PIC" + (6 + len(self.pic)).to_bytes(3, "big") + b"\0PNG" + bytes([3]) + b"\0" + self.pic
+        tag = pic + good
+        song = b"ID3\x02\0\0" + syncsafe(len(tag)) + tag
+        self.assertEqual(covers.picture(self.file("a.mp3", song)), self.pic)
+
+    def test_only_jpeg_and_png_reach_sips(self):
+        song = self.file("a.mp3", id3(b"GIF89a" + b"\0" * 64) + b"\0" * 100)
+        with mock.patch.object(covers.subprocess, "run", side_effect=AssertionError("sips ran")):
+            self.assertFalse(covers.thumb(self.tmp, song))
+
     def test_no_picture(self):
         self.assertIsNone(covers.picture(self.file("a.mp3", b"\xff\xfb" + b"\0" * 400)))
         self.assertIsNone(covers.picture(self.file("b.flac", b"fLaC" + bytes([0x80]) + (34).to_bytes(3, "big") + b"\0" * 34)))
@@ -220,6 +232,9 @@ class Page(unittest.TestCase):
         js = text("cueeditor.js")
         self.assertIn("window.crateCue = {", js)
         self.assertIn("crate:deckload", js)
+        box = text("cueplaylist.js")
+        self.assertIn("s.only !== 'usb'", box)  # (All songs as on the decks: not the songs kept only on the USB)
+        self.assertIn("className: 'q'", box)  # (its "?" help, as every card)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@
 
   let kept = {};
   try { kept = JSON.parse(localStorage.getItem(KEEP)) || {}; } catch (e) { kept = {}; }
-  let lists = null, got = 0, asking = null, name = kept.list || ALL, by = kept.sort || '#', dir = kept.dir === -1 ? -1 : 1;
+  let lists = null, got = 0, asking = null, failed = false, name = kept.list || ALL, by = kept.sort || '#', dir = kept.dir === -1 ? -1 : 1;
   let view = null, shownKey = null, at = -1, shown = new Map(), was = null, files = new Map(), settle = 0, going = 0;
   const save = () => { if (list.offsetHeight) kept.h = list.offsetHeight;  // (hidden on the Library tab: the height kept stays)
     try { localStorage.setItem(KEEP, JSON.stringify({ list: name, sort: by, dir, h: kept.h })); } catch (e) { /* private window */ } };
@@ -43,7 +43,9 @@
   function items() {  // the playlist's songs in its own order; null while it's still coming
     const all = songs(); if (!all) return null;
     if (files.size !== all.length || was !== all) { files = new Map(all.map(s => [s.file, s])); was = all; }
-    if (name === ALL || !lists) return name === ALL ? all : null;  // (All songs: the page's own list, always now)
+    // (All songs: the page's own list, always now, less the songs kept only on the USB, as on the decks;
+    //  also when the playlists didn't come: no endless placeholders)
+    if (name === ALL || !lists) return name === ALL || failed ? all.filter(s => s.only !== 'usb') : null;
     const l = lists.find(x => x.name === name);
     return l ? l.files.map(f => files.get(f)).filter(Boolean) : all;
   }
@@ -67,7 +69,14 @@
     b.setAttribute('aria-label', 'Load to deck ' + (n + 1)); b.onclick = () => { C.active = n; mark(); }; return b; });
   const seg = mk('span', { className: 'ceSeg', title: 'The deck a song goes to' }, ...to);
   seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Load to deck');
-  const top = mk('div', { className: 'cePlTop' }, pick, count, spin, mk('span', { className: 'cePlNav' }, up, down, mk('span', { className: 'ceDim', textContent: 'to deck' }), seg));
+  const q = mk('button', { className: 'q', textContent: '?' });
+  q.setAttribute('aria-label', 'How the playlist box works'); q.setAttribute('aria-expanded', 'false');
+  const help = mk('div', { className: 'help', hidden: true },
+    mk('p', { textContent: "Your decks' playlists, in their order. ↑ and ↓ load the next song onto the deck picked here; click a heading to sort." }),
+    mk('p', { textContent: 'It only reads: no playlist, song or file is changed here. Sorting is just this view; # puts the playlist order back.' }),
+    mk('p', { textContent: '' }));
+  q.onclick = () => { help.hidden = !help.hidden; q.setAttribute('aria-expanded', !help.hidden); };
+  const top = mk('div', { className: 'cePlTop' }, pick, count, spin, mk('span', { className: 'cePlNav' }, up, down, mk('span', { className: 'ceDim', textContent: 'to deck' }), seg), q);
   const COLS = [['#', '#', 'pN'], [null, '', 'pCov'], ['title', 'Title', 'pT'], ['artist', 'Artist', 'pA'], ['bpm', 'BPM', 'pB'], ['key', 'Key', 'pK'], ['genre', 'Genre', 'pG'], [null, '', 'pW']];
   const head = mk('div', { className: 'cePlHead' }); head.setAttribute('role', 'row');
   for (const [k, label, cls] of COLS) {
@@ -83,7 +92,7 @@
   list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Songs in the playlist');
   const grip = mk('div', { className: 'cePlGrip', tabIndex: 0, title: 'Drag to make the list taller or shorter' });
   grip.setAttribute('role', 'separator'); grip.setAttribute('aria-orientation', 'horizontal'); grip.setAttribute('aria-label', 'List height');
-  const box = mk('section', { className: 'cePl' }, top, head, list, grip);
+  const box = mk('section', { className: 'cePl' }, top, help, head, list, grip);
   box.setAttribute('aria-label', 'Playlist');
   root.append(box);
   if (kept.h > 0) list.style.height = Math.round(Math.max(row() * 3, Math.min(innerHeight * 0.8, kept.h))) + 'px';
@@ -106,8 +115,12 @@
     if (asking || (!force && lists && Date.now() - got < 30000)) return asking;
     spin.hidden = false;
     asking = fetch('/api/dj/playlists').then(r => r.ok ? r.json() : null).then(j => {
-      if (j && Array.isArray(j.lists)) { lists = j.lists; got = Date.now(); names(); fill(false); }
-    }).catch(() => {}).finally(() => { spin.hidden = true; asking = null; });
+      if (!j || !Array.isArray(j.lists)) throw new Error('no lists');
+      lists = j.lists; got = Date.now(); failed = false; help.lastChild.textContent = ''; names(); fill(false);
+    }).catch(() => {  // (All songs still shows; asked again on the next hover)
+      failed = true; help.lastChild.textContent = "The playlists didn't load just now, so All songs shows. They're asked for again when you point at this bar.";
+      names(); fill(false);
+    }).finally(() => { spin.hidden = true; asking = null; });
     return asking;
   }
 
@@ -170,11 +183,21 @@
     if (wv && wv !== 'none' && wv !== 'wait') paint(w, wv); else if (wv !== 'none') w.classList.add('skel');
     return el;
   }
-  function img(file, f) {
-    const im = mk('img', { alt: '', decoding: 'async', src: '/art?f=' + f });
-    im.onload = () => covered.add(file);
-    im.onerror = () => { bare.add(file); im.remove(); };
+  function img(file, f) {  // (a cover the browser already has: at once; else through the queue below)
+    const im = mk('img', { alt: '', decoding: 'async' });
+    im.onload = () => { covered.add(file); done(im); };
+    im.onerror = () => { bare.add(file); im.remove(); done(im); };
+    if (covered.has(file)) im.src = '/art?f=' + f; else { im.dataset.src = '/art?f=' + f; coverQ.push(im); pumpCovers(); }
     return im;
+  }
+  const coverQ = [], loading = new Set();
+  function done(im) { if (loading.delete(im)) pumpCovers(); }
+  function pumpCovers() {  // two at a time, so the page's own requests don't wait behind them
+    while (loading.size < 2 && coverQ.length) {
+      const im = coverQ.shift();
+      if (!im.isConnected) continue;  // (scrolled past)
+      loading.add(im); im.src = im.dataset.src;
+    }
   }
   function mark() {  // the row the arrows are on, and the songs on the decks
     const d0 = C.song(0), d1 = C.song(1);
@@ -194,7 +217,7 @@
   // ---- covers and waveforms of the rows on screen: two at a time, the ones still showing first -------------------
   const waves = new Map(), queue = [];
   function fetchShown() {
-    queue.length = 0;
+    queue.length = 0;  // (covers keep their queue: one scrolled away is skipped there)
     shown.forEach((el, i) => { const s = view[i].s;
       const cov = el.querySelector('.pCov'); if (!cov.firstChild && !bare.has(s.file)) cov.append(img(s.file, encodeURIComponent(s.file)));
       if (!waves.has(s.file)) queue.push(s.file); });
@@ -203,7 +226,7 @@
   function pump() {
     while (going < 2 && queue.length) {
       const file = queue.shift();
-      if (waves.has(file) || ![...shown.values()].some((el, j) => el.isConnected)) continue;
+      if (waves.has(file) || ![...shown.keys()].some(i => view && view[i] && view[i].s.file === file)) continue;  // (its row scrolled away)
       going++; waves.set(file, 'wait');
       fetch('/wave?f=' + encodeURIComponent(file)).then(r => r.ok ? r.json() : null).then(w => {
         waves.set(file, w && w.top ? w : 'none');
