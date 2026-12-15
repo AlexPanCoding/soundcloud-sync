@@ -28,6 +28,60 @@ class PagesParse(unittest.TestCase):
 
 
 
+class Chips(unittest.TestCase):
+    """A button or tab named in the tour, the Library Manager's "How it works" or the FAQ is drawn like it (a chip), and
+    every chip is a label the pages really show, so a renamed button can't leave the help pointing at nothing."""
+    def labels(self):
+        text = ""
+        for f in ("index.html", "dj.html", "cueeditor.js", "songmenu.js", "cueplaylist.js"):
+            path = os.path.join(HERE, f)
+            if os.path.exists(path):
+                page = open(path, encoding="utf-8").read()
+                # Only real controls count: the help dialog and the "?" help blocks are prose (and hold chips
+                # themselves), so a chip there must not vouch for a button that no longer exists.
+                page = re.sub(r'<dialog id="faq".*?</dialog>', "", page, flags=re.S)
+                page = re.sub(r'<div class="help".*?</div>', "", page, flags=re.S)
+                text += page
+        # A label put together in code: "✨ Have " + the helper's name + " download them" (index.html).
+        text += "'✨ Have Claude download them'"
+        return text.replace("&amp;", "&").replace("&#8943;", "⋯").replace("&#9654;", "▶").replace("&times;", "×")
+
+    def shown(self, names, where):
+        text = self.labels()
+        for n in names:
+            self.assertTrue(re.search(r"[>'\"]" + re.escape(n) + r"[<'\"]", text), "%s names a button no page shows: %r" % (where, n))
+
+    def test_tour_chips(self):
+        js = open(os.path.join(HERE, "tour.js"), encoding="utf-8").read()
+        steps = js[js.index("const STEPS"):js.index("// ---- helpers")]
+        words = " ".join(re.findall(r"(?:text|note): '((?:[^'\\]|\\.)*)'", steps))
+        chips = re.findall(r"\{([!^#@]?)([^{}]+)\}", words)
+        self.assertGreater(len(chips), 25)
+        self.assertNotIn("<b>", steps)
+        self.shown(sorted({n for k, n in chips if k != "@"}), "tour.js")  # @: a key on the keyboard
+        self.assertEqual({n for k, n in chips if k == "@"}, {"Space"})
+        for t in re.findall(r"(?:text|note): '((?:[^'\\]|\\.)*)'", steps):
+            lines = t.split("\\n")
+            self.assertLessEqual(len(lines), 5, "a step reads as a block: " + t[:60])
+            self.assertLessEqual(len(lines[0]), 90, "a step's lead is one short line: " + lines[0])
+
+    def test_help_dialog_chips(self):
+        html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        d = html[html.index('<dialog id="faq"'):]
+        d = d[:d.index("</dialog>")]
+        names = [n.replace("&#8943;", "⋯").replace("&#9654;", "▶") for n in re.findall(r'<b class="ui[^"]*">([^<]+)</b>', d)]
+        self.assertGreater(len(names), 15)
+        self.shown(sorted(set(names)), "dj.html How it works")
+        self.assertFalse(re.search(r"<b>(Undo|Options|Cue Editor|Add before|Add after|One folder|Go ahead)</b>", d))
+
+    def test_faq_chips(self):
+        html = open(os.path.join(HERE, "faq.html"), encoding="utf-8").read()
+        ui = html[html.index("const UI = {"):html.index("const UI_KIND")]
+        names = [n for part in re.findall(r"\[([^\]]*)\]", ui) for n in re.findall(r"'([^']+)'", part)]
+        self.assertGreater(len(names), 30)
+        self.shown(sorted(set(names)), "faq.html")
+
+
 def bar_beat(times, grid):
     """The Cue Editor's own bar.beat readout (cueeditor.js barBeat) for each time, run in node."""
     return cue_js("%s.map(s => barBeat(s, %s))" % (json.dumps(times), json.dumps(grid)))
