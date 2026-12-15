@@ -695,6 +695,7 @@
 
   <div class="club" id="club" hidden></div>
   <div class="club" id="backup" hidden></div>
+  <div class="club" id="health" hidden></div>
   </details>
 
   <div class="hd"><b>Genres</b>
@@ -1596,6 +1597,24 @@ function draw() {
       'Sticks fail: carry a second one. To fill it, choose it on The Crate\'s main page, let it copy, then choose this one again.']));
   checks.forEach(r => cl.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (r.ok === true ? ' ok' : r.ok === false ? ' warn' : '') }),
     el('div', {}, r.say, r.do ? el('small', { textContent: r.do }) : ''))));
+
+  // the health check (health.py): every song plays through, every analysis file and deck library reads, no row
+  // points nowhere, no song twice on the USB. What The Crate put right is counted; the rest is listed with what to do
+  const hc = $('health'), H = S.health;
+  hc.hidden = !H; hc.textContent = '';
+  if (H) {
+    const c = H.counts || {}, left = (c.broken || 0) - (c.fixed || 0), when = new Date(H.at * 1000);
+    hc.append(el('h2', {}, 'Health check', el('small', { textContent: num(c.checked || 0) + ' checked, ' + (left ? num(left) + ' to look at' : 'all whole') + (c.fixed ? ', ' + num(c.fixed) + ' put right' : '') }), ask('health', 'How the health check works')),
+      notes2('health', ['After each run, every song is played through to the end, and every analysis file and deck library on this Mac and your USB is read the way the decks read it.',
+        'What The Crate can put right it does: a broken analysis file of its own songs (cues kept), a song copy that no longer plays when the other copy does, a second copy no deck lists. The old file goes to the Trash first.',
+        'It never erases or formats anything, and writes nothing while rekordbox is open (analysis files aside, the way the minute mend does).']));
+    hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (left ? ' warn' : ' ok') }),
+      el('div', {}, left ? 'Some things need a look' : 'Everything plays and reads', el('small', { textContent: 'Last looked ' + when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + (H.readOnly ? ' (look only: ' + H.readOnly + ')' : '') }))));
+    (H.items || []).slice(0, 8).forEach(i => hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (i.fix === 'fixable' ? '' : ' warn') }),
+      el('div', {}, i.where.split('/').pop() + ': ' + i.what, el('small', { textContent: i.fix === 'fixable' ? 'The Crate puts this right on its next run.' : i.do || '' })))));
+    const more = (H.items || []).length - 8 + (H.more || 0);
+    if (more > 0) hc.append(el('small', { textContent: 'And ' + num(more) + ' more, listed in health.json beside the app.' }));
+  }
 
   // backup and repair (backup.py): what the decks saved on the USB is kept on this Mac, in iCloud Drive or in your own
   // cloud (owncloud.py), and can be put back

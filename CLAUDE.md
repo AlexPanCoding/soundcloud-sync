@@ -219,14 +219,20 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   Engine, named on the page. Not carried, and said on the page (`cues-unmapped.txt`): memory cues to Engine, beat
   grids. A USB .DAT that rekordbox 7.3 left broken (a hot cue outside its list: no waveform, no cues there; it does this to its own exports
   too) is made
-  whole each run (`cues.anlz_ok`, `anlz_mend`; `rekordbox_usb.mend`), cues kept, backed up; songs outside The Crate's
-  folder are only counted, even while rekordbox is open (only files untouched 60 s, `SETTLE`: rekordbox never holds
+  whole each run (`cues.anlz_ok`, `anlz_mend`; `rekordbox_usb.mend`), cues kept, backed up, any song's on the USB
+  (outside The Crate's folder too, only when broken); one that can't be mended so, and any USB song whose .DAT, .EXT
+  or .2EX is missing or blank (`cues.anlz_lacking`, `anlz_blank`: no grid, or a flat waveform), gets the same song's
+  analysis from rekordbox on the Mac when that one is good (`from_mac`: same file name and size, path set to the USB's
+  song, the USB's cues put in, all three files or none, backed up `mac-anlz-*`, read back, once rekordbox is closed); never a
+  step for him (rekordbox can't analyse a USB song). Also while rekordbox is open (only files untouched 60 s, `SETTLE`: rekordbox never holds
   them open; its databases still wait), and every minute while it is open (`app.usb_mend`, `rekordbox_usb.py mend`,
   library only read). Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
 - **Close rekordbox to finish (`waiting.py`, `rekordbox-waiting.json`, `rbwait.js`):** what only a closed rekordbox
   can take (`rekordbox_usb.waits`, cues' `heldSongs`) is counted; one Mac notice per plug-in or bigger batch, a banner
   on both pages (Quit rekordbox, Later), "USB ready" once done. rekordbox, Engine DJ or Serato closing runs `dj.py` at
-  once (`app.rekordbox_closes`). A genre typed in rekordbox on the USB becomes his pick too (`rekordbox-usb` in
+  once (`app.rekordbox_closes`). Analysis mended on the USB while rekordbox is open (`rekordbox_usb.mend`) is right on the stick, but rekordbox keeps
+  showing what it read before (blank waveform) and has no way to be told to look again: `waiting.swapped` gives one
+  Mac notice and the banner "Restart rekordbox" (quits as Cmd+Q, the USB is finished, `waiting.told` opens it again). A genre typed in rekordbox on the USB becomes his pick too (`rekordbox-usb` in
   `dj.seen`); `test_hand_edits` holds one test per hand-edited field.
 - **His playlist edits stick (`ledger.py`, `dj-lists-written.json` under `.lists.lock`, per library id and stick):** what The
   Crate last wrote to each playlist in its folder (JL, genre lists, All songs) is kept; a song he adds, removes or
@@ -284,6 +290,18 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   page, mode 600, never sent back to the page) or `KEY`, the one the app ships with; without a key nothing runs.
   Only the fingerprint and the length leave the Mac, never file names; one question at a time, inside both
   services' limits. Standard library only at import (Essentia only when it runs, in the analyser's Python).
+- **Health check (`health.py`, `health.json`, the card on `/dj`):** after every deck run (detached, `.health.lock`):
+  every song on the Mac and the USB played through to the end (ffmpeg, else afinfo; cached by size and time in
+  `health-cache.json`), every ANLZ .DAT/.EXT/.2EX on both read as the decks do (`cues.anlz_ok` and pyrekordbox),
+  exportLibrary.db, export.pdb, Engine's databases, Serato's crates and the Mac's master.db checked whole, every row
+  pointing to a file that is there, and no song twice on the USB. Puts right only (on the USB, only copies The Crate put there itself: `usbcopy.mine`; his are listed): a song copy that won't play when its
+  twin does (a copy The Crate made: same top-level name, time within 2 s; good one copied beside it first, then the
+  bad one to the Trash), a broken analysis file of any song (`cues.anlz_mend`; the Mac's only while rekordbox is
+  closed), a second copy in The Crate's folder no deck lists (USB's Trash; none while a library can't be read); never
+  while rekordbox is open (asked again before each write; analysis files aside, settled 60 s), never past the
+  `usb_ask` gate, never a rekordbox row deleted. `.dj.lock` is held only per write. Only good results are cached
+  (USB songs played again after 30 days). The rest is listed; HEALTH PROBLEM is logged only for newly broken items
+  (`said`) and never hides a deck's own PROBLEM. `--read-only` changes nothing and logs nothing.
 - **Club check (`club.py`, shown on the Library Manager page):** would the music play on a club's Pioneer decks: the
   USB's format (from `mount`; FAT32 or Mac OS Extended is read by all, exFAT only by the newest), FLAC (older decks
   skip it), songs no club deck plays (32-bit, or above 96 kHz) or only the newer ones do (above 48 kHz), whether the songs are in the USB's own rekordbox library (`dj-rekordbox-usb.json`, the newest decks),

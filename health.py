@@ -1,0 +1,671 @@
+"""The health check: is anything on the Mac or the USB broken? Every song is played through from start to end
+(ffmpeg, to nowhere), every rekordbox analysis file (.DAT, .EXT, .2EX) on the USB and on this Mac is read the way
+rekordbox reads it, every deck library passes its own check (rekordbox's exportLibrary.db and export.pdb, Engine
+DJ's databases, Serato's crates, rekordbox's master.db on this Mac), every row in them points to a file that is
+there, and no song sits on the USB twice. What The Crate can put right it does, backed up or to the Trash first,
+never while rekordbox is open (analysis files aside: those it mends as the every-minute mend does) and only on a
+USB you said Go ahead to: an analysis file rekordbox left broken, any song's on the USB and on this Mac while
+rekordbox is closed (cues.anlz_mend: cues kept, every other part byte for byte), a song copy that no longer plays
+when the other side's copy does (a copy The Crate made: same name and time), a second copy of one of its own songs
+no deck lists (none while a deck library can't be read). The rest is listed on the page (health.json); a step for
+you only where nothing else can do it.
+
+Run by dj.py after each run (detached, one at a time: .health.lock), in the analyser's Python. The deck runs'
+lock is held only for each write, and whether rekordbox is open is asked again before each. A good result is kept
+per file by size, time and inode (health-cache.json; a USB file is played again after 30 days), so a run only
+reads what changed; a failure is always looked at again.
+
+    python3 health.py <app folder> <music folder> [--read-only]"""
+import contextlib, fcntl, hashlib, json, os, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, unicodedata
+from concurrent.futures import ThreadPoolExecutor
+
+import usbcopy  # (which files on a USB The Crate put there itself; anything else is his and stays)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+AUDIO = (".mp3", ".flac", ".aif", ".aiff", ".wav", ".m4a", ".mp4", ".aac", ".alac", ".ogg")
+ANLZ = (".DAT", ".EXT", ".2EX")
+NOISE = ("id3", "bom", "tag", "png", "mjpeg", "jpeg", "picture", "cover", "estimating duration")
+SKIP = (".Trashes", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", "Thrown back by The Crate")
+MASTER = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
+WHERE = {}
+RECHECK = 30 * 86400
+LIST = 200  # (problems kept in health.json; the page shows the first few)
+
+
+def nfc(s):
+    return unicodedata.normalize("NFC", s)
+
+
+def ffmpeg():
+    import aiff
+    return aiff.ffmpeg()
+
+
+def decode(path, tool=None):
+    """"" when the song plays from start to end, else why not (ffmpeg's first complaint). Complaints about tags and
+    cover pictures aren't the sound, so they don't count."""
+    tool = tool or ffmpeg()
+    if not tool:
+        try:
+            r = subprocess.run(["afinfo", path], capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            return "took over 2 minutes to open"
+        return "" if r.returncode == 0 and "estimated duration" in r.stdout else "macOS can't open it"
+    try:
+        r = subprocess.run([tool, "-nostdin", "-hide_banner", "-v", "error", "-i", path, "-map", "0:a:0", "-f", "null",
+                            "-"], capture_output=True, text=True, errors="replace", timeout=900)
+    except subprocess.TimeoutExpired:
+        return "took over 15 minutes to play through"
+    said = [l.strip() for l in r.stderr.splitlines() if l.strip() and not any(w in l.lower() for w in NOISE)]
+    if r.returncode != 0:
+        return (said[-1] if said else "ffmpeg couldn't read it")[:200]
+    return said[0][:200] if said else ""
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+class Cache:
+    """{path: {"k": [size, mtime_ns, inode], "t": when, what: result}}: a good result stands while the file's size,
+    time and inode do (a USB file is played through again after RECHECK: flash goes bad without its time changing).
+    Only a good result is kept: a file that failed is looked at again next run (the USB pulled mid-check, a slow
+    moment), and one that changed or went while it was read counts as not looked at."""
+
+    def __init__(self, dir):
+        self.path = os.path.join(dir, "health-cache.json")
+        try:
+            with open(self.path) as f:
+                self.d = json.load(f)
+        except (OSError, ValueError):
+            self.d = {}
+        self.n, self.lock = 0, threading.Lock()
+
+    def get(self, path, what, work, keep=lambda got: got == ""):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        k, now = [st.st_size, st.st_mtime_ns, st.st_ino], int(time.time())
+        with self.lock:
+            e = self.d.get(path)
+            if e and same(e.get("k"), k) and what in e and not (path.startswith("/Volumes/") and
+                                                               now - e.setdefault("t", now) > RECHECK):
+                return e[what]
+        try:
+            got = work(path)  # (outside the lock: songs are played through side by side)
+            st = os.stat(path)
+        except Exception:  # (unreadable now or gone: not looked at, looked at again next run)
+            return None
+        if [st.st_size, st.st_mtime_ns, st.st_ino] != k:
+            return None
+        if not keep(got):
+            return got
+        with self.lock:
+            e = self.d.get(path)
+            if not e or not same(e.get("k"), k):
+                e = self.d[path] = {"k": k, "t": now}
+            e[what] = got
+            self.n += 1
+            if self.n % 50 == 0:
+                self._save()
+        return got
+
+    def save(self):
+        with self.lock:
+            self._save()
+
+    def _save(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.d, f)
+        os.replace(tmp, self.path)
+
+    def drop(self, path):
+        with self.lock:
+            self.d.pop(path, None)
+
+    def prune(self, src, usb):
+        """Files gone from the Mac, or from the USB while it's plugged in, are forgotten."""
+        with self.lock:
+            for p in [p for p in self.d if (p.startswith(src + "/") or usb and p.startswith(usb + "/"))
+                      and not os.path.exists(p)]:
+                del self.d[p]
+
+
+def same(was, k):
+    return bool(was) and was[:2] == k[:2] and (len(was) == 2 or was[2] == k[2])  # (older entries: no inode)
+
+
+def files(root, ends, skip=()):
+    out, ends = [], tuple(e.lower() for e in ends)
+    for d, dirs, names in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in SKIP and not x.startswith(".") and os.path.join(d, x) not in skip]
+        out += [os.path.join(d, n) for n in names if n.lower().endswith(ends) and not n.startswith("._")]
+    return sorted(out)
+
+
+def anlz_check(path):
+    """"" when rekordbox can read the analysis file (its own layout, and pyrekordbox parses it), else why not."""
+    import cues
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        return f"couldn't be read ({e.strerror})"
+    if not cues.anlz_ok(data):
+        return "broken inside (a part outside its place, or cut off)"
+    try:
+        from pyrekordbox.anlz import AnlzFile
+        AnlzFile.parse(data)
+    except ImportError:
+        pass
+    except Exception as e:
+        if not path.endswith(".2EX"):  # (pyrekordbox doesn't know every part of the newest .2EX: the layout is checked)
+            return f"rekordbox's reader stops on it ({type(e).__name__})"
+    return ""
+
+
+def sqlite_check(path):
+    """SQLite's own integrity check, on a copy with its journal (the library itself is never opened to write)."""
+    tmp = tempfile.mkdtemp()
+    try:
+        for x in ("", "-wal"):
+            if os.path.isfile(path + x):
+                shutil.copy2(path + x, os.path.join(tmp, "x.db" + x))
+        c = sqlite3.connect(os.path.join(tmp, "x.db"))
+        try:
+            got = [r[0] for r in c.execute("PRAGMA integrity_check")]
+        finally:
+            c.close()
+        return "" if got == ["ok"] else "; ".join(got)[:200]
+    except (OSError, sqlite3.Error) as e:
+        return str(e)[:200]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def engine_rows(path, usb):
+    tmp = tempfile.mkdtemp()
+    try:
+        for x in ("", "-wal"):
+            if os.path.isfile(path + x):
+                shutil.copy2(path + x, os.path.join(tmp, "m.db" + x))
+        c = sqlite3.connect(os.path.join(tmp, "m.db"))
+        try:
+            base = os.path.join(usb, "Engine Library")  # (a song streamed on the deck sits on the deck: left out)
+            got = [os.path.normpath(os.path.join(base, nfc(p).replace("\\", "/"))) for (p,) in
+                   c.execute("SELECT path FROM Track") if p]
+            return [p for p in got if p.startswith(usb + "/")]
+        finally:
+            c.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def onelibrary(path, usb):
+    """rekordbox's newer USB library: (problem, [(song file, analysis file)]), read from a copy."""
+    import rekordbox_usb
+    from sqlalchemy import text
+    tmp = tempfile.mkdtemp()
+    try:
+        for x in ("", "-wal", "-shm"):
+            if os.path.isfile(path + x):
+                shutil.copy2(path + x, os.path.join(tmp, "x.db" + x))
+        lib = rekordbox_usb.opened(os.path.join(tmp, "x.db"))
+        try:
+            run = lambda sql: lib.session.execute(text(sql)).fetchall()
+            got = [r[0] for r in run("PRAGMA integrity_check")]
+            rows = [(usb + nfc(p), usb + nfc(a) if a else "") for p, a in
+                    run("SELECT path, analysisDataFilePath FROM content") if p]
+        finally:
+            lib.close()
+        return ("" if got == ["ok"] else "; ".join(map(str, got))[:200]), rows
+    except Exception as e:
+        return f"couldn't be opened ({type(e).__name__}: {e})"[:200], []
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def pdb(path, usb):
+    import rekordbox_pdb
+    try:
+        with open(path, "rb") as f:
+            p = rekordbox_pdb.Pdb(f.read())
+        return "", [usb + nfc(t[4]) for t in rekordbox_pdb.tracks(p) if t[4]]
+    except Exception as e:
+        return f"couldn't be read ({type(e).__name__}: {e})"[:200], []
+
+
+def serato_file(path, usb):
+    import serato
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        at = 0
+        while at + 8 <= len(data):
+            at += 8 + struct.unpack(">I", data[at + 4:at + 8])[0]
+        if at != len(data):
+            return "cut off part way", []
+        paths = [v.decode("utf-16-be", "replace") for name, body in serato.fields(data) if name == "otrk"
+                 for k, v in serato.fields(body) if k in ("ptrk", "pfil")]
+        return "", [os.path.join(usb, nfc(p).lstrip("/")) for p in paths]
+    except Exception as e:
+        return f"couldn't be read ({type(e).__name__})", []
+
+
+def master(path=MASTER):
+    """rekordbox's library on this Mac: (problem, [(song file, analysis file)]). Opened to read only."""
+    if not os.path.isfile(path):
+        return "", []
+    try:
+        import logging
+        logging.disable(logging.WARNING)
+        from pyrekordbox import MasterDatabase
+        from sqlalchemy import text
+        db = MasterDatabase(path=path)
+        try:
+            got = [r[0] for r in db.session.execute(text("PRAGMA quick_check")).fetchall()]
+            share = os.path.join(os.path.dirname(path), "share")
+            rows = [(nfc(c.FolderPath), share + nfc(c.AnalysisDataPath) if c.AnalysisDataPath else "")
+                    for c in db.get_content().all() if (c.FolderPath or "").startswith("/")]  # (not streamed ones)
+        finally:
+            db.close()
+        return ("" if got == ["ok"] else "; ".join(map(str, got))[:200]), rows
+    except Exception as e:
+        return f"couldn't be opened ({type(e).__name__}: {e})"[:200], []
+
+
+def other_row(path, listed):
+    """The same song as another kind of file that the library also lists (a WAV that became an AIFF)."""
+    base = os.path.splitext(path)[0]
+    return next((base + e for e in (".aiff", ".aif", ".flac", ".mp3", ".wav", ".m4a")
+                 if base + e != path and base + e in listed and os.path.exists(base + e)), "")
+
+
+def checkable(path):
+    """A file on this Mac or a drive plugged in now: a row for a drive not plugged in can't be looked at."""
+    if not path.startswith("/Volumes/"):
+        return True
+    return os.path.isdir("/".join(path.split("/")[:3]))
+
+
+class Report:
+    def __init__(self):
+        self.parts, self.items, self.counts = {}, [], {"checked": 0, "broken": 0, "fixed": 0, "fixable": 0}
+
+    def tick(self, part, n=1):
+        self.parts.setdefault(part, [0, 0])[0] += n
+        self.counts["checked"] += n
+
+    def bad(self, part, what, where, fix="yours", do=""):
+        """fix: "fixed" (put right now), "fixable" (The Crate puts it right once it may write) or "yours"."""
+        self.parts.setdefault(part, [0, 0])[1] += 1
+        self.counts["broken"] += 1
+        if fix in ("fixed", "fixable"):
+            self.counts[fix] += 1
+        self.items.append({"part": part, "what": what, "where": where, "fix": fix, "do": do})
+
+
+def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=None, hold=contextlib.nullcontext,
+        workers=max(2, (os.cpu_count() or 4) // 2)):
+    """hold: what each write step holds while it writes (once(): the deck runs' lock, shared), never the long
+    reads. Whether rekordbox is open is asked again before each write step (a run can take an hour)."""
+    import cues, place, usb_ask, usb_tidy
+    rep, cache, tool = Report(), Cache(dir), ffmpeg()
+    WHERE.clear()
+    usb_name = (read(dir, "usb.txt") or "").strip()
+    usb = os.path.join(volumes, usb_name) if usb_name and os.path.isdir(os.path.join(volumes, usb_name)) else ""
+    is_open = (lambda: rb_open) if rb_open is not None else cues.running
+
+    def why():
+        return "you asked for a look only" if read_only else "rekordbox is open" if is_open() else \
+            "the USB is waiting for your Go ahead" if usb and not usb_ask.ready(dir, usb) else ""
+
+    def may():  # songs and second copies: only with rekordbox closed and the USB allowed
+        return not why()
+
+    def may_anlz():  # analysis files: also while rekordbox is open (files settled a minute), as the minute mend does
+        return not read_only and (not usb or usb_ask.ready(dir, usb))
+    crate = place.folder(usb, dir) if usb else ""
+    backups = os.path.join(dir, "dj-backups")
+    cache.prune(src, usb)
+
+    # 1. every song plays from start to end: the Mac's music folder and every song on the USB
+    mac_songs = files(src, AUDIO)
+    usb_songs = files(usb, AUDIO, skip={os.path.join(crate, "All songs")}) if usb else []
+    played, names = {}, {}
+    for p in mac_songs:
+        names[layout_cf(os.path.basename(p))] = names.get(layout_cf(os.path.basename(p)), 0) + 1
+    with ThreadPoolExecutor(workers) as pool:
+        for p, why_not in zip(mac_songs + usb_songs, pool.map(lambda p: cache.get(p, "play", lambda q: decode(q, tool)),
+                                                             mac_songs + usb_songs)):
+            if why_not is None:
+                continue
+            played[p] = why_not
+    cache.save()
+    for p in mac_songs + usb_songs:
+        if p not in played:
+            continue
+        part = "Songs on the USB" if usb and p.startswith(usb + "/") else "Songs on this Mac"
+        rep.tick(part)
+        if not played[p]:
+            continue
+        other = twin(p, src, crate, names)
+        good = other and played.get(other) == "" and os.path.isfile(other)
+        ours = p.startswith(src + "/") or (crate and p.startswith(crate + "/"))
+        # (a USB copy is swapped only when it is the very file The Crate put there: one he copied or replaced by hand
+        # in Finder is his: usbcopy.py)
+        ours = ours and not (crate and p.startswith(crate + "/") and not usbcopy.mine(dir, crate, p))
+        if good and ours:
+            with hold():
+                done = may() and fix_copy(dir, p, other, src, crate)
+            if done:
+                rep.bad(part, f"didn't play through ({played[p]}): the good copy from the "
+                              f"{'Mac' if other.startswith(src) else 'USB'} put in its place", p, "fixed")
+                cache.drop(p)
+            else:
+                rep.bad(part, f"doesn't play through ({played[p]}); the {'Mac' if other.startswith(src) else 'USB'}'s"
+                              f" copy is good, so The Crate puts it in its place", p, "fixable")
+        else:
+            rep.bad(part, f"doesn't play through ({played[p]})", p, "yours",
+                    "Press Wrong or bad file on it: The Crate looks for a new copy." if p.startswith(src) else
+                    "Copy it again from where you got it." if not ours else
+                    "Press Wrong or bad file on it: The Crate gets a new copy and puts it on the USB.")
+
+    # 2. every rekordbox analysis file reads: on the USB, and rekordbox's own on this Mac
+    share = os.path.join(os.path.dirname(master_db or MASTER), "share", "PIONEER", "USBANLZ")
+    anlz = (files(os.path.join(usb, "PIONEER", "USBANLZ"), ANLZ) if usb else []) + \
+        (files(share, ANLZ) if os.path.isdir(share) else [])
+    broken_anlz = {}
+    for p in anlz:
+        why_not = cache.get(p, "anlz", anlz_check)
+        if why_not is None:
+            continue
+        rep.tick("Analysis files")
+        if why_not:
+            broken_anlz[p] = why_not
+    cache.save()
+
+    # 3. every deck library passes its check, and 4. every row points to a file that's there
+    pointed = set()  # (every file a deck library on the USB lists: a second copy of one of these stays)
+    libs, rows_of, blind = [], {}, False  # (blind: a library on the USB couldn't be read: no second copy is moved)
+    if usb:
+        lib = os.path.join(usb, "PIONEER", "rekordbox", "exportLibrary.db")
+        if os.path.isfile(lib):
+            bad, rows = onelibrary(lib, usb)
+            libs.append(("rekordbox on the USB (newest decks)", lib, bad))
+            rows_of["rekordbox on the USB"] = rows
+        for name in ("export.pdb", "exportExt.pdb"):
+            f = os.path.join(usb, "PIONEER", "rekordbox", name)
+            if os.path.isfile(f):
+                if name == "export.pdb":
+                    bad, rows = pdb(f, usb)
+                    rows_of["rekordbox on the USB (older decks)"] = [(r, "") for r in rows]
+                else:
+                    import backup
+                    bad = "" if backup.pdb_ok(f) else "not whole pages"
+                libs.append(("rekordbox on the USB (older decks)", f, bad))
+        eng = os.path.join(usb, "Engine Library", "Database2")
+        for f in files(eng, (".db",)) if os.path.isdir(eng) else []:
+            libs.append(("Engine DJ on the USB", f, sqlite_check(f)))
+            if os.path.basename(f) == "m.db":
+                try:
+                    rows_of["Engine DJ on the USB"] = [(r, "") for r in engine_rows(f, usb)]
+                except (OSError, sqlite3.Error):
+                    blind = True
+        ser = os.path.join(usb, "_Serato_")
+        for f in [os.path.join(ser, "database V2")] + files(os.path.join(ser, "Subcrates"), (".crate",)):
+            if os.path.isfile(f):
+                bad, rows = serato_file(f, usb)
+                libs.append(("Serato on the USB", f, bad))
+                rows_of.setdefault("Serato on the USB", []).extend((r, "") for r in rows)
+    bad, rows = master(master_db or MASTER)
+    if rows or bad:
+        libs.append(("rekordbox on this Mac", master_db or MASTER, bad))
+        rows_of["rekordbox on this Mac"] = rows
+    for name, f, bad in libs:
+        rep.tick("Deck libraries")
+        blind = blind or bool(bad and usb and f.startswith(usb + "/"))
+        if bad:
+            rep.bad("Deck libraries", f"{name}: fails its check ({bad})", f, "yours",
+                    "Backup & repair below puts back the last good copy." if usb and f.startswith(usb) else
+                    "rekordbox: File, Library, Restore library.")
+    for name, rows in rows_of.items():
+        seen, listed = set(), {s for s, _ in rows}
+        for song, a in rows:
+            for f, kind in ((song, "song"), (a, "analysis")):
+                if not f or f in seen or not checkable(f):
+                    continue
+                seen.add(f)
+                rep.tick("Library rows")
+                if usb and f.startswith(usb + "/"):
+                    pointed.add(nfc(f).casefold())
+                if not os.path.exists(f) and kind == "song" and other_row(f, listed):
+                    rep.bad("Library rows", f"{name} still lists the song as it was before it became "
+                                            f"{os.path.splitext(other_row(f, listed))[1][1:].upper()}: the new file has "
+                                            f"its own row", f, "yours",
+                            "rekordbox: Collection, the Missing files list: delete this old row (the song stays).")
+                elif not os.path.exists(f):
+                    rep.bad("Library rows", f"{name} lists a{'n analysis file' if kind == 'analysis' else ' song'}"
+                                            f" that isn't there", f, "yours",
+                            "rekordbox: find it in the Missing files list and relocate or remove it." if "rekordbox" in
+                            name else "Run the deck's library check (Engine DJ: Relocate; Serato: Files, rescan).")
+
+    # analysis files rekordbox left broken are mended, on the USB (any song's, as rekordbox_usb.mend does) and on
+    # this Mac (only while rekordbox is closed): only the cue lists made afresh from the cues the files hold, every
+    # other part byte for byte, backed up first; a file it can't mend so is left as it was and said
+    if broken_anlz:
+        base = {}  # file: (the folder its library paths start from, the song's first analysis file)
+        for p in broken_anlz:
+            if p[-4:].upper() == ".2EX":
+                continue
+            root = usb if usb and p.startswith(usb + "/") else os.path.dirname(os.path.dirname(share))
+            base[p] = (root, p[len(root):-3] + "DAT")
+        failed = set()
+        for root in sorted({r for r, _ in base.values()}):
+            mac = root != usb
+            if not may_anlz() or mac and is_open():
+                continue
+            with hold():
+                if mac and is_open():
+                    continue
+                n, bad = cues.anlz_mend(root, sorted({a for r, a in base.values() if r == root}), backups,
+                                        settled=60 if is_open() else 0)
+            failed |= set(bad)
+        for p, why_not in broken_anlz.items():
+            if p in base and p not in failed and anlz_check(p) == "":
+                rep.bad("Analysis files", f"was {why_not}: mended, cues kept", p, "fixed")
+                cache.drop(p)
+            elif p in base and p not in failed:
+                rep.bad("Analysis files", why_not, p, "fixable",
+                        "Mended once rekordbox is closed." if p.startswith(share) else "")
+            elif p[-4:].upper() == ".2EX":
+                rep.bad("Analysis files", why_not, p, "yours",
+                        "Only the 3-band waveform: the decks show the song's other waveforms, cues and grid as before.")
+            elif usb and p.startswith(usb + "/"):
+                rep.bad("Analysis files", why_not, p, "fixable",
+                        "The Crate's next deck run copies this song's analysis from rekordbox on this Mac, cues kept.")
+            else:
+                rep.bad("Analysis files", why_not, p, "yours",
+                        "Can't be mended in place: rekordbox shows this song with no waveform until it analyses it.")
+
+    # 5. no song twice on the USB: same size, then the same bytes
+    if usb:
+        by = {}
+        for p in usb_songs:
+            try:
+                by.setdefault(os.path.getsize(p), []).append(p)
+            except OSError:
+                pass
+        for size, group in sorted(by.items()):
+            if len(group) < 2:
+                continue
+            same = {}
+            for p in group:
+                h = cache.get(p, "sha", sha, bool)
+                if h:
+                    same.setdefault(h, []).append(p)
+            for twins_ in same.values():
+                if len(twins_) < 2:
+                    continue
+                keep = sorted(twins_, key=lambda p: (nfc(p).casefold() not in pointed, not p.startswith(crate + "/"),
+                                                     p))[0]
+                for p in twins_:
+                    if p == keep:
+                        continue
+                    rep.tick("Songs twice on the USB")
+                    spare = crate and p.startswith(crate + "/") and nfc(p).casefold() not in pointed and not blind \
+                        and usbcopy.mine(dir, crate, p)  # (a second copy he made by hand stays: usbcopy.py)
+                    if spare:
+                        with hold():
+                            to = may() and usb_tidy.trash(crate, p, dir)
+                        if to:
+                            rep.bad("Songs twice on the USB", f"the same song as {rel(keep, usb)}: moved to the USB's"
+                                                              f" Trash", p, "fixed")
+                            continue
+                    rep.bad("Songs twice on the USB", f"the same song as {rel(keep, usb)}", p,
+                            "fixable" if spare else "yours",
+                            "" if spare else "Both are listed by a deck library, outside The Crate's folder or put "
+                                             "there by you: remove the one you don't want in the deck's library, "
+                                             "then from the USB.")
+    cache.save()
+    left = [i for i in rep.items if i["fix"] != "fixed"]
+    said = why()
+    if said == "rekordbox is open" and rep.counts["fixed"]:
+        said = "rekordbox is open, so only analysis files were put right"
+    try:  # (what a past run already logged and is still broken: on the card, not in the banner again)
+        with open(os.path.join(dir, "health.json")) as f:
+            known = {tuple(k) for k in json.load(f).get("said") or []}
+    except (OSError, ValueError):
+        known = set()
+    now = {(i["part"], i["where"]) for i in left}
+    new = [i for i in left if (i["part"], i["where"]) not in known]
+    out = {"at": int(time.time()), "usb": usb_name if usb else "", "readOnly": said, "counts": rep.counts,
+           "parts": rep.parts, "items": left[:LIST] + [i for i in rep.items if i["fix"] == "fixed"][:LIST],
+           "left": len(left), "more": max(0, len(left) - LIST),
+           "said": sorted(map(list, known & now if read_only else now))}
+    write(os.path.join(dir, "health.json"), out)
+    # loud only for what broke since the last check (what was listed before stays on the card, not in the banner)
+    read_only or log(dir, f"HEALTH PROBLEM: {len(new)} newly broken ({new[0]['what']}: {rel(new[0]['where'], '/')}), "
+                          f"see Health check on the page" if new else
+                     f"health check: {rep.counts['checked']} checked, " +
+                     (f"{rep.counts['fixed']} put right, " if rep.counts["fixed"] else "") +
+                     (f"{len(left)} on the Health check card" if left else "all whole"))
+    return out
+
+
+def layout_cf(name):
+    import layout
+    return layout.cf(name)
+
+
+def twin(p, src, crate, names):
+    """The same song's other copy: the USB's for a Mac file, the Mac's for one in The Crate's folder on the USB (it
+    may sit in a genre folder there: the Mac's is by name). Only a song straight in the music folder and the only one
+    of its name (layout.plain), and only a copy The Crate made of it: the copy keeps the file's time (rsync -a), so
+    the two times agree within FAT's 2 s. Anything else is no twin: never the wrong song put in its place."""
+    if not crate:
+        return ""
+    if p.startswith(src + "/"):
+        if os.path.dirname(p) != src or names.get(layout_cf(os.path.basename(p))) != 1:
+            return ""
+        import layout
+        if crate not in WHERE:
+            WHERE[crate] = layout.where(crate)
+        at = WHERE[crate].get(layout_cf(os.path.basename(p))) or []
+        other = os.path.join(crate, *at[0]) if len(at) == 1 else ""
+    elif p.startswith(crate + "/"):
+        other = os.path.join(src, os.path.basename(p))
+        if names.get(layout_cf(os.path.basename(p))) != 1:
+            return ""
+    else:
+        return ""
+    try:
+        return other if other and abs(os.path.getmtime(other) - os.path.getmtime(p)) <= 2 else ""
+    except OSError:
+        return ""
+
+
+def fix_copy(dir, bad, good, src, crate):
+    """The good copy written beside the one that doesn't play (a copy coming into the music folder passes the safety
+    check first), then the bad one to the Trash (the USB's own Trash for one on the USB), then the good one in its
+    place: a copy that fails leaves the bad one where it was, never nothing."""
+    import aiff, safety, usb_tidy
+    tmp = os.path.join(os.path.dirname(bad), ".crate-tmp-" + os.path.basename(bad))
+    try:
+        shutil.copy2(good, tmp)
+        if bad.startswith(src + "/") and safety.vet(dir, tmp):  # (blocked: in Quarantine, the bad one stays)
+            return False
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+    to = usb_tidy.trash(crate, bad) if crate and bad.startswith(crate + "/") else \
+        aiff.trash(dir, bad, "didn't play through")
+    if not to:
+        os.remove(tmp)
+        return False
+    os.replace(tmp, bad)
+    if crate and bad.startswith(crate + "/"):  # (the new copy is The Crate's own, as the old one was)
+        usbcopy.put(dir, crate, bad, os.path.basename(good))
+    return True
+
+
+def rel(p, usb):
+    return os.path.relpath(p, usb)
+
+
+def read(dir, name):
+    try:
+        with open(os.path.join(dir, name)) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def write(path, data):
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def log(dir, text):
+    with open(os.path.join(dir, "dj.log"), "a") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+
+
+def once(dir, src, read_only=False):
+    """One check at a time: a run asked for while one is going is left (the next run looks again)."""
+    with open(os.path.join(dir, ".health.lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return None
+        if read_only:
+            return run(dir, src, read_only=True)
+        return run(dir, src, hold=lambda: held(dir))
+
+
+@contextlib.contextmanager
+def held(dir):
+    """The deck runs' lock, shared, for one write step: never while a deck run writes the libraries, and a deck run
+    waits only for that one step, never for the whole check."""
+    with open(os.path.join(dir, ".dj.lock"), "a") as runs:
+        fcntl.flock(runs, fcntl.LOCK_SH)
+        try:
+            yield
+        finally:
+            fcntl.flock(runs, fcntl.LOCK_UN)
+
+
+if __name__ == "__main__":
+    got = once(sys.argv[1], sys.argv[2].rstrip("/"), "--read-only" in sys.argv)
+    print(json.dumps(got and {"counts": got["counts"], "parts": got["parts"], "readOnly": got["readOnly"]}))

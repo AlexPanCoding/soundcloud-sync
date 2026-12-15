@@ -12,13 +12,15 @@ from pyrekordbox.anlz import AnlzFile
 
 import anlz, cues, place, rekordbox_usb, tempo
 
+os.environ.setdefault("REKORDBOX_DB", "/nonexistent-crate-test/master.db")  # (never this Mac's own library)
+
 G = {"bpm": 120.0, "first": 0.1, "bar": 0, "lead": 0.0, "secs": 20.0, "samples": 20 * 44100, "rate": 44100}
 CUES = {"hot:A": {"ms": 1000, "name": "", "color": 0}, "hot:B": {"ms": 2000, "name": "", "color": 0},
         "hot:C": {"ms": 3000, "name": "", "color": 0}, "mem:500": {"ms": 500, "name": "", "color": 0}}
 
 
 def made(path="/x/a.mp3"):
-    dat, ext = anlz.files(G, np.zeros((3000, 5), np.float32), path)
+    dat, ext = anlz.files(G, np.tile(np.linspace(0.1, 1, 3000, dtype=np.float32)[:, None], (1, 5)), path)
     return cues.anlz_apply(dat, CUES, False), cues.anlz_apply(ext, CUES, True)
 
 
@@ -388,6 +390,246 @@ class Run(unittest.TestCase):
             f.write(b"\1" * 1000)
         self.assertTrue(self.run_once(is_open=lambda: True).startswith(rekordbox_usb.OPEN))
         self.assertEqual(waiting.load(self.d)["parts"]["usb"], 1)  # (the new song only; the first is all there)
+
+
+class Outside(unittest.TestCase):
+    """A song outside The Crate's folder (rekordbox's own export) whose analysis rekordbox left broken is mended the
+    same way, its cues kept; one that can't be is copied from the same song in rekordbox on this Mac once it's
+    closed, the USB's cues put on it. Nothing whole there is ever touched, and nothing tells him to do a step."""
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.usb = os.path.join(self.d, "LEXAR")
+        self.first = "/PIONEER/USBANLZ/P02C/0002E0E8/ANLZ0000.DAT"
+        self.path = "/Contents/UnknownArtist/UnknownAlbum/b.mp3"
+        os.makedirs(os.path.dirname(self.usb + self.first))
+        os.makedirs(os.path.dirname(self.usb + self.path))
+        with open(self.usb + self.path, "wb") as f:
+            f.write(b"\0" * 1000)
+        self.dat, self.ext = made()
+        self.put("DAT", broken(self.dat))
+        self.put("EXT", self.ext)
+        self.job = {"usb": self.usb, "dir": self.d, "backups": os.path.join(self.d, "dj-backups")}
+
+    def put(self, part, data):
+        with open(self.usb + self.first[:-3] + part, "wb") as f:
+            f.write(data)
+
+    def got(self, part):
+        with open(self.usb + self.first[:-3] + part, "rb") as f:
+            return f.read()
+
+    def mend(self, is_open=lambda: False):
+        run = lambda sql, **p: [(self.path, self.first)]
+        return rekordbox_usb.mend(dict(self.job), run, {}, is_open)
+
+    def test_mended_cues_kept_backed_up(self):
+        said = self.mend()
+        self.assertIn("1 song’s analysis outside The Crate's folder mended", said)
+        self.assertNotIn("again in rekordbox", said)
+        self.assertEqual(self.got("DAT"), self.dat)
+        self.assertEqual(self.got("EXT"), self.ext)
+        self.assertEqual(sorted(cues.anlz_cues(self.got("DAT"))), sorted(cues.anlz_cues(self.dat)))
+        self.assertTrue(glob.glob(os.path.join(self.job["backups"], "mend-anlz-*", "PIONEER", "USBANLZ", "*", "*",
+                                               "ANLZ0000.DAT")))
+        self.assertEqual(self.mend(), "")  # (whole now: nothing more)
+
+    def test_a_whole_song_outside_is_never_touched(self):
+        self.put("DAT", self.dat)
+        before = os.stat(self.usb + self.first).st_mtime_ns
+        self.assertEqual(self.mend(), "")
+        self.assertEqual(os.stat(self.usb + self.first).st_mtime_ns, before)
+        self.assertFalse(os.path.exists(self.job["backups"]))
+
+    def mac(self):
+        """rekordbox on this Mac with the same song (same name and size) and its whole analysis."""
+        share = os.path.join(self.d, "rb", "share")
+        a = "/PIONEER/USBANLZ/abc/def/ANLZ0000.DAT"
+        os.makedirs(os.path.dirname(share + a))
+        mac_dat = made("/m/b.mp3")[0]
+        for part, data in (("DAT", mac_dat), ("EXT", self.ext)):
+            with open(share + a[:-3] + part, "wb") as f:
+                f.write(data)
+        song = os.path.join(self.d, "music", "b.mp3")
+        os.makedirs(os.path.dirname(song))
+        with open(song, "wb") as f:
+            f.write(b"\0" * 1000)
+        db = mock.MagicMock()
+        db.session.execute.return_value = [(song, a)]
+        db.engine.url.database = os.path.join(self.d, "rb", "master.db")
+        return db, mac_dat
+
+    def test_one_that_cannot_be_mended_comes_from_the_mac_once_rekordbox_is_closed(self):
+        self.put("DAT", b"PMAI" + b"\0" * 8)
+        db, mac_dat = self.mac()
+        for part in ("DAT", "EXT"):  # (settled: rekordbox isn't writing it)
+            old = os.stat(self.usb + self.first[:-3] + part).st_mtime - 120
+            os.utime(self.usb + self.first[:-3] + part, (old, old))
+        with mock.patch.object(cues, "mac_open", lambda mac_db: db):
+            said = self.mend(is_open=lambda: True)  # (open: the Mac's library waits)
+            self.assertIn("put right from rekordbox on this Mac once it's closed", said)
+            self.assertEqual(self.got("DAT"), b"PMAI" + b"\0" * 8)
+            said = self.mend()
+        self.assertIn("1 song’s analysis outside The Crate's folder mended", said)
+        got = self.got("DAT")
+        self.assertTrue(cues.anlz_ok(got))
+        self.assertEqual(sorted(cues.anlz_cues(got)), sorted(cues.anlz_cues(self.ext)))  # (the USB's cues kept)
+        self.assertEqual(self.got("EXT"), self.ext)  # (whole: untouched)
+        self.assertTrue(glob.glob(os.path.join(self.job["backups"], "mac-anlz-*")))
+
+    def test_not_on_the_mac_is_said_without_a_step_for_him(self):
+        self.put("DAT", b"PMAI" + b"\0" * 8)
+        db, _ = self.mac()
+        db.session.execute.return_value = []
+        with mock.patch.object(cues, "mac_open", lambda mac_db: db):
+            said = self.mend()
+        self.assertIn("the deck analyses that song itself", said)
+        self.assertNotIn("again in rekordbox", said)
+        self.assertEqual(self.got("DAT"), b"PMAI" + b"\0" * 8)
+
+
+
+def flat(path="/x/a.mp3"):
+    """Whole analysis files with nothing drawn: rekordbox shows such a song with no waveform."""
+    dat, ext = anlz.files(G, np.zeros((3000, 5), np.float32), path)
+    return cues.anlz_apply(dat, CUES, False), cues.anlz_apply(ext, CUES, True)
+
+
+def two_ex(path="/m/b.mp3"):
+    return anlz.whole([anlz.ppth(path), anlz.section(b"PWV7", struct.pack(">III", 3, 100, 0), bytes(range(1, 101)) * 3)])
+
+
+class FromMac(unittest.TestCase):
+    """Any song on the USB whose analysis is missing, blank or broken, where rekordbox on this Mac has a good analysis
+    of the same file (same name and size), gets the Mac's: .DAT, .EXT and .2EX, its place set to the USB's song, the
+    cues set on the USB kept, backed up first; only once rekordbox is closed. A good analysis is never touched."""
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.usb = os.path.join(self.d, "LEXAR")
+        self.first = "/PIONEER/USBANLZ/P031/00023209/ANLZ0000.DAT"
+        self.path = "/SoundCloud Sync/EDM/b.mp3"
+        os.makedirs(os.path.dirname(self.usb + self.path))
+        with open(self.usb + self.path, "wb") as f:
+            f.write(b"\0" * 1000)
+        self.job = {"usb": self.usb, "dir": self.d, "backups": os.path.join(self.d, "dj-backups")}
+        share = os.path.join(self.d, "rb", "share")
+        a = "/PIONEER/USBANLZ/761/474ff/ANLZ0000.DAT"
+        os.makedirs(os.path.dirname(share + a))
+        self.mac_dat, self.mac_ext = anlz.files(G, np.tile(np.linspace(0.1, 1, 3000, dtype=np.float32)[:, None],
+                                                           (1, 5)), "/m/b.mp3")  # (the Mac's: no cues)
+        self.mac_2ex = two_ex()
+        for part, data in (("DAT", self.mac_dat), ("EXT", self.mac_ext), ("2EX", self.mac_2ex)):
+            with open(share + a[:-3] + part, "wb") as f:
+                f.write(data)
+        song = os.path.join(self.d, "music", "b.mp3")
+        os.makedirs(os.path.dirname(song))
+        with open(song, "wb") as f:
+            f.write(b"\0" * 1000)
+        self.db = mock.MagicMock()
+        self.db.session.execute.return_value = [(song, a)]
+        self.db.engine.url.database = os.path.join(self.d, "rb", "master.db")
+
+    def put(self, part, data):
+        os.makedirs(os.path.dirname(self.usb + self.first), exist_ok=True)
+        with open(self.usb + self.first[:-3] + part, "wb") as f:
+            f.write(data)
+
+    def got(self, part):
+        with open(self.usb + self.first[:-3] + part, "rb") as f:
+            return f.read()
+
+    def mend(self, is_open=lambda: False):
+        run = lambda sql, **p: [(self.path, self.first)]
+        with mock.patch.object(cues, "mac_open", lambda mac_db: self.db):
+            return rekordbox_usb.mend(dict(self.job), run, {}, is_open)
+
+    def test_blank_analysis_gets_the_macs_with_the_usbs_cues(self):
+        dat, ext = flat(self.path)
+        self.put("DAT", dat)
+        self.put("EXT", ext)
+        self.assertTrue(cues.anlz_ok(dat) and cues.anlz_blank(dat, "DAT") and cues.anlz_blank(ext, "EXT"))
+        said = self.mend()
+        self.assertIn("1 song’s missing or blank analysis put in from rekordbox on this Mac", said)
+        for part, mine in (("DAT", self.mac_dat), ("EXT", self.mac_ext)):
+            got = self.got(part)
+            self.assertTrue(cues.anlz_ok(got) and not cues.anlz_blank(got, part))
+            self.assertEqual(cues.anlz_rest(got), cues.anlz_rest(rekordbox_usb.repath(mine, self.path)))
+            self.assertEqual(sorted(cues.anlz_cues(got)), sorted(cues.anlz_cues(dat)))  # (the USB's cues win)
+            self.assertEqual(AnlzFile.parse(got).get("path"), self.path)
+        self.assertEqual(self.got("2EX"), rekordbox_usb.repath(self.mac_2ex, self.path))  # (was missing)
+        self.assertTrue(glob.glob(os.path.join(self.job["backups"], "mac-anlz-*", "PIONEER", "USBANLZ", "*", "*",
+                                               "ANLZ0000.DAT")))
+        self.assertEqual(self.mend(), "")  # (good now: nothing more)
+
+    def test_missing_analysis_is_put_in(self):
+        said = self.mend()
+        self.assertIn("1 song’s missing or blank analysis", said)
+        self.assertEqual(self.got("DAT"), rekordbox_usb.repath(self.mac_dat, self.path))
+        self.assertEqual(self.got("EXT"), rekordbox_usb.repath(self.mac_ext, self.path))
+
+    def test_a_good_analysis_is_never_touched(self):
+        dat, ext = made(self.path)
+        for part, data in (("DAT", dat), ("EXT", ext), ("2EX", two_ex(self.path))):
+            self.put(part, data)
+        before = [os.stat(self.usb + self.first[:-3] + p).st_mtime_ns for p in ("DAT", "EXT", "2EX")]
+        self.assertEqual(self.mend(), "")
+        self.assertEqual([os.stat(self.usb + self.first[:-3] + p).st_mtime_ns for p in ("DAT", "EXT", "2EX")], before)
+        self.assertFalse(os.path.exists(self.job["backups"]))
+
+    def test_waits_while_rekordbox_is_open(self):
+        dat, ext = flat(self.path)
+        self.put("DAT", dat)
+        self.put("EXT", ext)
+        self.assertEqual(self.mend(is_open=lambda: True), "")
+        self.assertEqual(self.got("DAT"), dat)
+
+    def test_a_blank_mac_analysis_is_not_copied(self):
+        dat, ext = flat(self.path)
+        self.put("DAT", dat)
+        self.put("EXT", ext)
+        share = os.path.dirname(self.db.engine.url.database) + "/share"
+        with open(share + self.db.session.execute.return_value[0][1], "wb") as f:
+            f.write(flat("/m/b.mp3")[0])
+        self.assertNotIn("put in from rekordbox", self.mend())
+        self.assertEqual(self.got("DAT"), dat)
+
+    def test_only_the_ext_taken_leaves_no_second_grid_beside_his_dat(self):
+        # (the Mac's .EXT carries rekordbox's second grid, PQT2; the USB's .DAT, maybe with a grid he moved, stays)
+        share = os.path.dirname(self.db.engine.url.database) + "/share"
+        e = self.mac_ext + b"PQT2" + struct.pack(">II", 56, 56) + b"\0" * 44
+        e = e[:8] + struct.pack(">I", len(e)) + e[12:]
+        with open(share + self.db.session.execute.return_value[0][1][:-3] + "EXT", "wb") as f:
+            f.write(e)
+        dat, _ = made(self.path)
+        self.put("DAT", dat)
+        self.put("2EX", two_ex(self.path))
+        self.assertIn("put in from rekordbox", self.mend())
+        self.assertEqual(self.got("DAT"), dat)
+        self.assertEqual(rekordbox_usb.part(self.got("EXT"), b"PQT2"), b"")
+        self.assertTrue(cues.anlz_ok(self.got("EXT")))
+
+    def test_a_write_that_fails_halfway_puts_the_songs_files_back(self):
+        dat, ext = flat(self.path)
+        self.put("DAT", dat)
+        self.put("EXT", ext)
+        real, n = os.replace, []
+        def replace(a, b):
+            n.append(b)
+            if len(n) == 2:
+                raise OSError("USB full")
+            return real(a, b)
+        with mock.patch("os.replace", replace):
+            self.assertNotIn("put in from rekordbox", self.mend())
+        self.assertEqual((self.got("DAT"), self.got("EXT")), (dat, ext))  # (all three or none)
+        self.assertFalse(os.path.exists(self.usb + self.first[:-3] + "2EX"))
+        self.assertEqual(glob.glob(os.path.dirname(self.usb + self.first) + "/*.crate-tmp"), [])
+
+    def test_another_size_is_not_the_same_song(self):
+        with open(self.usb + self.path, "ab") as f:
+            f.write(b"x")
+        self.assertEqual(self.mend(), "")
+        self.assertFalse(os.path.exists(self.usb + self.first))
 
 
 if __name__ == "__main__":
