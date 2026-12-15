@@ -565,3 +565,34 @@ class MoveToBar(unittest.TestCase):
         self.assertIn("did(D, '✓ Moved ' + LET[i] + ' to ' + r.at + '.')", js)
         self.assertIn("el.addEventListener('contextmenu'", js)
         self.assertIn("e.pointerType !== 'touch'", js)  # a finger held on a cue opens it too
+
+
+class DecksFold(unittest.TestCase):
+    """Your decks on /dj hides and shows on its name, like the USB section, and stays as he left it after a reload."""
+    page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+
+    def test_the_name_is_the_fold_and_the_list_its_body(self):
+        from html.parser import HTMLParser
+        found = {}
+
+        class P(HTMLParser):
+            stack = []
+            def handle_starttag(self, tag, attrs):
+                a = dict(attrs)
+                if tag not in ("br", "img", "input", "meta", "link"): self.stack.append((tag, a.get("id")))
+                if a.get("id") in ("decks", "hDecks", "smBoth"): found[a["id"]] = [i for _, i in self.stack]
+                if tag == "button" and a.get("data-help") == "hDecks": found["q"] = [t for t, _ in self.stack]
+            def handle_endtag(self, tag):
+                while self.stack and self.stack.pop()[0] != tag: pass
+        P().feed(self.page)
+        for k in ("decks", "hDecks", "smBoth"):
+            self.assertIn("deckList", found[k], k + " is inside the Your decks fold")
+        self.assertIn("summary", found["q"], "the ? sits on the fold's name")
+        self.assertRegex(self.page, r'<details class="deckList" id="deckList" open>\s*<summary class="hd"><b>Your decks</b>')
+
+    def test_shut_or_open_is_kept_in_this_browser(self):
+        self.assertIn("localStorage.getItem('crate-decks-hidden') === '1') $('deckList').open = false", self.page)
+        self.assertIn("$('deckList').addEventListener('toggle', () => { try { localStorage.setItem('crate-decks-hidden', $('deckList').open ? '0' : '1')", self.page)
+
+    def test_the_question_mark_never_shuts_the_fold(self):
+        self.assertIn("if (fold) { e.preventDefault(); if (!fold.open) { fold.open = true;", self.page)
