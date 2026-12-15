@@ -169,6 +169,13 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   leaves the USB (`usb-thrown.tsv`) and rekordbox on the Mac (`rekordbox-forget.txt`, taken out by `rekordbox.py`
   `forget()` only once rekordbox is closed; Delete queues it too); the sync never downloads it (`ytfilter`), and the
   to-get list, Soulseek, free downloads and Spotify Liked Songs skip it (`ignore.prune`, `Ignored.has`).
+- **Remove from USB / Remove from Mac / Delete everywhere (`removed.py`, `removed.json`; ⋯ menu and the ticked-songs
+  bar on `/dj`, one confirm line and one Undo per press, the list in Options):** "usb": its same-size copy goes to the
+  USB's Trash (`usb_tidy`) and `usb.sh` never copies it again (`removed.py filter`); kept on the Mac. "mac": the file
+  to the Trash, on the never-get list (`ignore.py`), kept on the USB and in its decks' libraries (`dj.deck_lists`,
+  the row as it was); nothing deletes the USB's copy. "all": both, and out of rekordbox on this Mac (`forget()`);
+  the main page's Delete is this. Undo brings the file back from the Trash (never over another file) and the song
+  may be got again. Rows show a small Mac or USB tag for songs on one side only.
 - **The maker is credited (`credit.py`, `scnames.py`):** a SoundCloud song whose artist lacks its maker (the
   uploader, when the title names them or it's their own upload; never a label's re-post) gets them joined on
   ("Selena Gomez, COSTA"); its title stays as the file has it, file names stay. Found only by its source link or

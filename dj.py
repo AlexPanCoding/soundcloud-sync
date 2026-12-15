@@ -13,7 +13,7 @@ Standard library only. Tempo and key need the private Python dj-setup.sh sets up
 still reach the decks, which then analyse them on load."""
 import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
-import cueedit, dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, smartedit, tempo, usb_ask, usb_tidy
+import cueedit, dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, removed, smartedit, tempo, usb_ask, usb_tidy
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -586,13 +586,20 @@ def once(dir, src, volumes):
     there = seen(dir, src, songs, stick)
     if adopt(dir, songs, there):  # a genre you changed on the decks' side is now your pick
         songs = library(dir, src)
-    place(dir, songs, stick, usb, file=True)  # then each into its folder (a song whose genre changed moves)
+    # What the USB's decks get: not the songs you took off it (Remove from USB), and still the ones you took off
+    # the Mac only (Remove from Mac), as long as their file is on it (removed.py)
+    off, kept = removed.off_usb(dir), removed.kept(dir) if stick else []
+    place(dir, songs + kept, stick, usb, file=True)  # then each into its folder (a song whose genre changed moves)
+    kept = [s for s in kept if os.path.isfile(os.path.join(fold.folder(stick), s.get("at") or s["rel"]))] if stick else []
     lists = playlists(songs, genres.load(dir), friend.load(dir)["lists"], layout.load(dir)["other"], liked.folder(dir))
+    deck = [s for s in songs if unicodedata.normalize("NFC", s["rel"]) not in off] + kept
+    deck_lists = playlists(deck, genres.load(dir), friend.load(dir)["lists"], layout.load(dir)["other"],
+                           liked.folder(dir)) if off or kept else lists
     wrote = False
     if stick:
         import engine
         try:
-            said = engine.write(stick, songs, lists, os.path.join(dir, "dj-backups"))
+            said = engine.write(stick, deck, deck_lists, os.path.join(dir, "dj-backups"))
             if said:
                 wrote = True
                 log(dir, f'Engine DJ on "{usb}": {said}')
@@ -602,14 +609,14 @@ def once(dir, src, volumes):
     if stick:  # Serato's crates on the USB: small files of its own, beside the songs
         import serato
         try:
-            said = serato.write(stick, songs, lists)
+            said = serato.write(stick, deck, deck_lists)
             if said:
                 log(dir, f'Serato on "{usb}": {said}')
         except Exception as e:
             log(dir, f'SERATO PROBLEM on "{usb}": {e}')
     wrote = rekordbox(dir, src, songs, lists) or wrote
     if stick:  # after the Mac's library: a track rekordbox knows takes its beat grid and waveform along
-        rekordbox_usb(dir, src, songs, lists, stick, usb)
+        rekordbox_usb(dir, src, deck, deck_lists, stick, usb)
     o = options(dir)  # (each yours to switch off on the page)
     if (stick and (o["cues"] or o["smartCues"] != "off")) or smart_due(dir, src, songs, o["smartCues"], o["smartBars"],
                                                                                  o["smartLook"]):
@@ -678,6 +685,16 @@ def forget(dir, path):
     takes its row out at the next write with rekordbox closed, only while the file is still gone."""
     with open(os.path.join(dir, FORGET), "a") as f:
         f.write(os.path.abspath(path) + "\n")
+
+
+def unforget(dir, path):
+    """Undo: a song back on the Mac stays in rekordbox there (only while its row hasn't gone yet)."""
+    p, left = os.path.abspath(path), [l for l in forgotten(dir) if l != os.path.abspath(path)]
+    if len(left) != len(forgotten(dir)):
+        with open(os.path.join(dir, FORGET) + ".tmp", "w") as f:
+            f.writelines(l + "\n" for l in left)
+        os.replace(os.path.join(dir, FORGET) + ".tmp", os.path.join(dir, FORGET))
+    return p
 
 
 def forgotten(dir):

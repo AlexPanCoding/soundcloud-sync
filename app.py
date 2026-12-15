@@ -8,7 +8,7 @@ import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, thr
 import audio, freedl, ignore, links, playlists, safety, soulseek, tour
 import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cuelearn, cueedit, mp3tools, naming, owncloud, place, smartedit, tempo
+import backup, cuelearn, cueedit, mp3tools, naming, owncloud, place, removed, smartedit, tempo
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1416,6 +1416,20 @@ def dj_state():
     for s in songs:
         if s["file"] in off:
             s["name"] = off[s["file"]]
+    # Remove from USB / Remove from Mac (removed.py): a song kept on one side only says which, and a song now only on
+    # the USB is still listed (its menu: Undo, or Delete everywhere)
+    away = removed.off_usb(DIR)
+    for s in songs:
+        if unicodedata.normalize("NFC", s["file"]) in away:
+            s["only"] = "mac"
+    for k in removed.kept(DIR):
+        songs.append({"key": k.get("key", ""), "title": k.get("title", ""), "artist": k.get("artist", ""),
+                      "bpm": k.get("bpm"), "tone": k.get("musical_key", ""), "genres": k.get("genres") or [],
+                      "file": k["rel"], "kind": os.path.splitext(k["rel"])[1][1:].upper(), "lists": [], "only": "usb"})
+    gone = {}
+    for r in removed.load(DIR):  # one Undo per press, newest first
+        b = gone.setdefault(r["id"], {"id": r["id"], "where": r["where"], "n": 0, "name": r.get("name", ""), "when": r.get("when", "")})
+        b["n"] += 1
     last = lambda *words: next((l for l in reversed(log[-40:]) if any(w in l for w in words)), "")
     return {"songs": songs, "list": g["list"], "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
             "rekordboxSoon": _rb["file"],
@@ -1434,6 +1448,7 @@ def dj_state():
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()),
             "options": dj.options(DIR), "learn": learn_state(),
+            "removed": sorted(gone.values(), key=lambda b: b["id"], reverse=True)[:30],
             "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
                          "when": r.get("when", "")} for r in reversed(ignore.load(DIR))], "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
             "recognise": bool(recognise.key(DIR)), "club": club.check([s["rel"] for s in lib], at, plugged, usb, club.kept(DIR, usb), OUT),
@@ -1882,6 +1897,8 @@ def song_do(body):
         return "That file isn't on your Mac any more."
     if do == "ok":
         return None if okmark.mark(DIR, OUT, file) else "That file isn't on your Mac any more."
+    if do in removed.WHERE:  # Remove from USB, Remove from Mac, Delete everywhere
+        return remove_songs({"where": do, "files": [file]})[0]
     if do not in ("delete", "ignore"):
         return "Which action?"
     link = link_of(file, p) if do == "ignore" else ""
@@ -1901,6 +1918,100 @@ def song_do(body):
     better_back(file, gone=True)  # a better copy being looked for: looked for no more
     dj_run(0)  # the decks' playlists follow, and its copy on the USB goes (now, or when the USB is next in)
     return said
+
+
+def remove_songs(body):
+    """Remove from USB, Remove from Mac and Delete everywhere, for one song or the ticked ones (removed.py). "usb":
+    off the USB (its copy to the USB's Trash), kept on the Mac. "mac": its file to the Trash and never got again, kept
+    on the USB and its decks. "all": both, and out of rekordbox on this Mac once it is closed. Returns (an error
+    line or None, what happened: {"id": the Undo's id, "n": how many})."""
+    where, files = str(body.get("where", "")), body.get("files")
+    if where not in removed.WHERE:
+        return "Which one?", {}
+    files = [f for f in (files if isinstance(files, list) else []) if isinstance(f, str) and f][:5000]
+    if not files:
+        return "Tick a song first.", {}
+    lib = {s["rel"]: s for s in dj.library(DIR, OUT)} if where == "mac" else {}
+    only = {unicodedata.normalize("NFC", r["rel"]): r for r in removed.usb_only(DIR)}
+    bid, now, rows, gone = removed.batch(), time.strftime("%F %R"), [], []
+    with soulseek.locked(DIR):
+        for rel in dict.fromkeys(files):
+            was = only.get(unicodedata.normalize("NFC", rel))
+            if was:  # only on the USB now: off the Mac already, so only taking it off the USB means anything
+                if where != "mac":
+                    with open(os.path.join(DIR, soulseek.USB_THROWN), "a") as f:
+                        f.write(f"{os.path.join(OUT, was['rel'])}\t{was.get('size', 0)}\n")
+                    rows.append({**was, "id": bid, "where": "all", "when": now})
+                continue
+            p = song_path(rel)
+            if not p:
+                continue
+            try:
+                size = os.path.getsize(p)
+            except OSError:
+                continue
+            row = {"id": bid, "rel": os.path.relpath(p, OUT), "where": where, "size": size, "when": now,
+                   "name": os.path.splitext(os.path.basename(p))[0]}
+            if where != "usb":
+                row["link"] = link_of(rel, p)
+                if where == "mac" and rel in lib:  # what its decks on the USB keep showing
+                    row["song"] = json.loads(json.dumps({k: v for k, v in lib[rel].items() if k not in ("at", "was")}, default=str))
+                to = soulseek.trash(DIR, p, "removed" if where == "mac" else "deleted")
+                if not to:
+                    continue
+                row["trash"] = to
+                if where == "all":
+                    with open(os.path.join(DIR, soulseek.USB_THROWN), "a") as f:
+                        f.write(f"{p}\t{size}\n")
+                dj.forget(DIR, p)
+                gone.append(row["rel"])
+            rows.append(row)
+        removed.add(DIR, rows)
+    for r in rows:
+        if r["where"] != "usb" and (r.get("link") or r.get("name")):  # (outside the to-get list's lock: ignore takes it too)
+            ignore.add(DIR, r.get("link", ""), r.get("name", ""), r["rel"])
+    for rel in gone:
+        better_back(rel, gone=True)  # a better copy being looked for: looked for no more
+    if not rows:
+        return "Those songs aren't on your Mac any more.", {}
+    dj_run(0)  # the decks' lists follow, and the USB's copies go (now, or when the USB is next in)
+    return None, {"id": bid, "n": len(rows)}
+
+
+def unremove(ident):
+    """Undo of a Remove or Delete everywhere: the whole press (its id), or one song ("rel:" + its place). Files come
+    back from the Trash, the song may be got again, and the USB gets its copy at the next copy. Error line or None."""
+    rows = removed.take(DIR, str(ident or ""))
+    if not rows:
+        return "That's already undone."
+    stuck = []
+    for r in rows:
+        if r["where"] == "usb":
+            continue
+        to = os.path.join(OUT, r["rel"])
+        t = r.get("trash", "")
+        if t and os.path.isfile(t):
+            if os.path.lexists(to) or not os.path.realpath(to).startswith(os.path.realpath(OUT) + os.sep):
+                stuck.append(r)  # another file has that name now: never overwritten
+                continue
+            try:
+                os.makedirs(os.path.dirname(to), exist_ok=True)
+                shutil.move(t, to)
+            except OSError:
+                stuck.append(r)
+                continue
+        elif not os.path.isfile(to):
+            stuck.append(r)
+            continue
+        ignore.remove(DIR, ignore.key(r.get("link", "")) or "name:" + ignore.fold(r.get("name", "")))
+        dj.unforget(DIR, to)
+    if stuck:
+        removed.add(DIR, stuck)  # still where they were: the Undo stays on the page
+    dj_run(0)
+    if stuck:
+        return (f"{len(stuck)} couldn't come back: no longer in the Trash, or another file has that name now. "
+                "The Undo stays here.")
+    return None
 
 
 def genre_name(raw):
@@ -2206,6 +2317,10 @@ def dj_post(path, body):
         return None
     if path == "/api/dj/song":  # the ⋯ menu on the Library Manager page: Mark OK, its Undo, Delete, Don't get
         return song_do(body)
+    if path == "/api/dj/remove":  # the ⋯ menu's and the ticked songs' Remove from USB / Remove from Mac / Delete everywhere
+        return remove_songs(body)[0]
+    if path == "/api/dj/unremove":  # Undo of Remove from USB / Remove from Mac / Delete everywhere
+        return unremove(body.get("id"))
     if path == "/api/dj/unignore":  # Options, Songs you never want: Undo (the song can come back from the next sync)
         return None if ignore.remove(DIR, str(body.get("id", ""))) else "That song isn't on the list any more."
     if path == "/api/dj/smart":  # smart cues: added to ticked songs, renamed, moved, taken off (smartedit.py)

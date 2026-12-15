@@ -252,6 +252,22 @@ def tidy(d, src, dest):
                     off += 1
                 else:
                     stuck += 1
+    import removed  # a song you took off the USB on the page (Remove from USB): its copy goes, the Mac keeps it
+    for r in removed.load(d):
+        if r["where"] != "usb" or not str(r.get("size", "")).isdigit():
+            continue
+        rel = inside(src, os.path.join(src, r["rel"]))
+        if not rel:
+            continue
+        base = os.path.basename(rel)
+        filed = [os.path.join(f, n) for f, n in spots.get(layout.cf(base), []) if f]
+        for at in dict.fromkeys((rel, base, *filed)):
+            p = os.path.join(dest, at)
+            if size(p) == int(r["size"]):
+                if trash(dest, p):
+                    off += 1
+                else:
+                    stuck += 1
     changed = {rel for rel, _ in rows(d, FILLED)}
     swapped, twice, more = doubles(src, dest, checked(d, src), changed)
     if changed and not more:  # every copy on this USB is the library's file now: only newer notes stay
@@ -275,7 +291,7 @@ def tidy(d, src, dest):
 
 def say(off, moved, stuck, swapped=0, twice=0):
     s = lambda n: "" if n == 1 else "s"
-    parts = ([f"{off} song{s(off)} you threw back taken off it (in the USB's Trash)"] if off else []) + \
+    parts = ([f"{off} song{s(off)} you threw back or removed taken off it (in the USB's Trash)"] if off else []) + \
             ([f"{moved} song{s(moved)} moved or renamed to match the Mac"] if moved else []) + \
             ([f"{swapped} file{s(swapped)} that {'was' if swapped == 1 else 'were'} another download of a song "
               "swapped for your library's (the old one is in the USB's Trash)"] if swapped else []) + \

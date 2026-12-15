@@ -889,10 +889,8 @@ function haveRow(t) {
       { label: 'Wrong or bad file', yes: 'Throw back',
         ask: (t.wrong ? 'It looks wrong: ' + t.wrong + '. ' : '') + 'Throw it back? It goes to the Trash, this file is never taken again, and another copy is looked for.' + offUsb,
         run: () => call('/api/soulseek-bad', { file: t.file }) },
-      { label: 'Delete', yes: 'Move to Trash', ask: 'Move to Trash? It isn\'t looked for again, and it leaves rekordbox on this Mac with its cues.' + offUsb,
-        run: () => call('/api/song', { file: t.file, do: 'delete' }) },
-      { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Move to Trash and never get it again? No sync, Soulseek search or free link brings it back, and it leaves rekordbox on this Mac with its cues. Undo is in Options on the Library Manager page.' + offUsb,
-        run: () => call('/api/song', { file: t.file, do: 'ignore' }) },
+      { label: 'Delete everywhere', yes: 'Delete everywhere', ask: 'Delete this song everywhere? Undo is in Options on the Library Manager page.',
+        run: () => call('/api/song', { file: t.file, do: 'all' }) },
     ]));
 }
 function draw() {
