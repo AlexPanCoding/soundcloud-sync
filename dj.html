@@ -1382,10 +1382,10 @@ function draw() {
   const both = (S.fix || {}).smartBoth || 0, sb = $('smBoth');
   sb.hidden = !both; sb.textContent = '';
   if (both) {
-    const off = el('button', { textContent: 'Take them off' }), keep = el('button', { className: 'ghost', textContent: 'Keep' });
+    const off = el('button', { textContent: 'Take smart cues off' }), keep = el('button', { className: 'ghost', textContent: 'Keep' });
     off.onclick = () => post('/api/dj/smart', { op: 'takeoff' }).then(ok => ok && say('Those smart cues come off at the next update. Yours stay.'));
     keep.onclick = () => post('/api/dj/smart', { op: 'keep' });
-    sb.append(el('b', { textContent: num(both) + (both === 1 ? ' song had your own cues and got smart cues too' : ' songs had your own cues and got smart cues too') }), off, keep);
+    sb.append(el('b', { textContent: num(both) + (both === 1 ? ' song has' : ' songs have') + ' your own cues plus smart cues. Yours stay either way.' }), off, keep);
   }
   const cn = $('cuesNote'), notes = (S.fix || {}).cuesNote || [];
   cn.hidden = !notes.length; cn.textContent = notes.length ? 'Not carried: ' + notes.join('; ') + '.' : '';

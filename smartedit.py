@@ -85,11 +85,20 @@ def bar(song, s):
     pts, size = song.get("points") or [], float(song.get("bar") or 0)
     if not pts or size <= 0:
         return ""
-    first = min(p["s"] for p in pts)
+    first = down(song)
     while first - size >= -0.02:  # (as the Cue Editor counts: cueeditor.js firstDown)
         first -= size
     beats = max(int(round((s - first) / size * 4)), 0)
     return f"{beats // 4 + 1}.{beats % 4 + 1}"
+
+
+def down(song):
+    """A downbeat of the song's bars, on rekordbox's clock: the first one where it was worked out ("down"); a song
+    worked out before that was noted counts from its earliest point, as its cues were named then."""
+    d = song.get("down")
+    if isinstance(d, (int, float)):
+        return float(d)
+    return min(p["s"] for p in song.get("points") or [{"s": 0.0}])
 
 
 def shown(song, p, bars=None):
@@ -125,11 +134,11 @@ def ids(song):
 
 
 def snap(song, s):
-    """A time moved to the nearest downbeat of the song's bars (they start where its first part does)."""
+    """A time moved to the nearest downbeat of the song's bars (bar())."""
     pts, bar = song.get("points") or [], float(song.get("bar") or 0)
     if not pts or bar <= 0:
         return round(max(s, 0.0), 3)
-    first = min(p["s"] for p in pts)
+    first = down(song)
     while first - bar >= 0:
         first -= bar
     return round(max(first + round((s - first) / bar) * bar, first), 3)
@@ -212,7 +221,7 @@ def apply(data, ops):
                 song.update(asked=True, done=[])
                 song.pop("off", None)
                 song.pop("own", None)
-                if not song.get("points"):  # worked out again at the next run
+                if not song.get("points") or song.pop("old", None):  # worked out again at the next run
                     song.pop("v", None)
                 n += 1
     return n
@@ -303,11 +312,69 @@ def spots(cues):
     return out
 
 
-def none_own(own, points):
-    """Your own cues (seconds) are none: no cue, or one where the song starts (at or just after its first part)."""
+def on(e, path=None):
+    """smartcues.points()'s grid= when the song has a settled grid (dj-tempo.json's entry, for this very file: same
+    size and time, as tempo.grid_said() asks)."""
+    if not isinstance(e, dict) or not isinstance(e.get("grid"), dict):
+        return {}
+    try:
+        st = os.stat(path) if path else None
+        if st and e.get("size") is not None and e["size"] != st.st_size:
+            return {}
+        if st and e.get("mtime") is not None and e["mtime"] != int(st.st_mtime):
+            return {}
+    except OSError:
+        return {}
+    return {"grid": e["grid"]}
+
+
+def gridtag(e, path):
+    """The settled grid a song's points were worked out on, as text (smartcues.find() works an uncued song out again
+    when it changes); "" for none."""
+    g = on(e, path).get("grid")
+    return json.dumps(g, sort_keys=True) if g else ""
+
+
+def grids(dir):
+    """Each song's settled grid (dj-tempo.json, tempo.py): {rel: its entry} (on() takes the grid out)."""
+    try:
+        import tempo
+        return {k: v for k, v in tempo.load(dir).items() if isinstance(v, dict) and isinstance(v.get("grid"), dict)}
+    except Exception:
+        return {}
+
+
+def waiting(song, e, path):
+    """Points not on a deck yet that aren't the ones to put there: worked out before the downbeat fix, or on a grid
+    settled since (e: its dj-tempo.json entry). They wait till smartcues.find() works them out again."""
+    if not song.get("points") or song.get("placed") or song.get("put") or song.get("done"):
+        return False
+    return int(song.get("v") or 0) < FIX or song.get("gs", "") != gridtag(e, path)
+
+
+FIX = 3  # smartcues.VERSION that put smart cues on bar 1's downbeats and counted their bar numbers from it
+
+
+def edited(song):
+    """True when one of the song's smart cues was changed on the page (renamed, moved or taken off) or worked out again."""
+    return bool(song.get("moved") or song.get("gone")) or any(p.get("name") or p.get("was") for p in song.get("points") or [])
+
+
+def upgrade(song):
+    """A song whose smart cues are on a deck, worked out before FIX: a sync works it out once more (smartcues.find),
+    as its cues may sit off the downbeat or be named from the wrong bar ("Drop (17.3)"); only the cues still as The
+    Crate put them follow. Not one taken off, nor one whose smart cues were changed on the page."""
+    return (bool(song.get("placed") or song.get("put") or song.get("done")) and bool(song.get("points"))
+            and not song.get("off") and (song.get("v") or 0) < FIX and not edited(song))
+
+
+def none_own(own, points, first=None):
+    """Your own cues (seconds) are none: no cue, or one where the song starts: at or just after its first downbeat
+    (first: the song's "down"; else its first part), whatever its name ("1.1 Bars", rekordbox's own start cue)."""
     at = spots(own)
     if not at:
         return True
     if len(at) > 1 or not points:
         return False
-    return at[0] <= min(p["s"] for p in points) + START_S
+    start = first if isinstance(first, (int, float)) else min(p["s"] for p in points)
+    return at[0] <= start + START_S
