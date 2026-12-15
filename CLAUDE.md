@@ -111,7 +111,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
 - **Waveform and Open in rekordbox (`waveform.py`, the player on `/dj`):** `afconvert` reads the file at 8 kHz
   mono into 600 slices (loudest point and average), kept in `.waves/`; `/wave?f=` serves it, music folder only.
   `/wave?fine=1&f=` is rekordbox's 3Band look (low/mid/high, 150 slices a second, `bands()`), drawn by `cueeditor.js`
-  (`window.crateWave`) in the Cue Editor and in the player, which scrolls past a still playhead like a deck (drag, flick, wheel).
+  (`window.crateWave`) in the Cue Editor and in the player, which scrolls past a still playhead like a deck (drag, flick, wheel). The Cue Editor plays each song decoded once
+  through Web Audio (`deckAudio`): a jump or scrub plays at once with a 5 ms crossfade, never a re-buffer; over
+  20 minutes it stays on `<audio>`. Every jump goes through `beatsOn` (playing: exact beats; stopped: onto the beat).
   `POST /api/dj/rekordbox` runs `open -a <rekordbox.app> <file>` (not while the libraries are being written);
   rekordbox has no documented way to load a track from outside, so the page also copies the song's name. Tests
   set `REKORDBOX_APP` to a stand-in and never open the real app.
