@@ -1493,7 +1493,8 @@ def learn_state():
     (progress: {step, done, total}, cuelearn.how_far), and how the last Learn went."""
     got, busy = cuelearn.load(DIR), _learning.locked()
     return {"songs": cuelearn.marked(DIR), "busy": busy, "line": (got.get("last") or {}).get("line", ""),
-            "learnt": bool(got.get("step") or got.get("style")), "progress": cuelearn.how_far(DIR) if busy else None}
+            "learnt": bool(got.get("step") or got.get("style")), "from": (got.get("last") or {}).get("from") or [],
+            "progress": cuelearn.how_far(DIR) if busy else None}
 
 
 def learn_go(more=False, quiet=0):

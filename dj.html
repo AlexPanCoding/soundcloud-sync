@@ -211,12 +211,13 @@
   #player audio[hidden], #player .cant[hidden] { display: none; }
   #player .cant { flex: 1 1 280px; color: var(--warn); font-size: 14.5px; }
   #player button { padding: 8px 14px; font-size: 14px; }
-  #pWaveBox { flex: 1 1 100%; order: -1; position: relative; }
+  #pWaveBox { flex: 1 1 100%; order: -1; position: relative; overflow: hidden; border-radius: 6px; }
   #pWaveBox:has(> canvas[hidden]) { display: none; }
-  #player canvas { width: 100%; height: 56px; cursor: pointer; display: block; }
+  #player canvas { width: 100%; height: 72px; cursor: grab; display: block; touch-action: none; }
+  #player canvas:active { cursor: grabbing; }
   /* cues on the waveform: yours dashed with the name on top, The Crate's smart ones in their colour below (drag them) */
   #pMarks { position: absolute; inset: 0; pointer-events: none; }
-  #pMarks .mk { position: absolute; top: 0; bottom: 0; pointer-events: auto; display: flex; align-items: flex-end; max-width: 96px;
+  #pMarks .mk { position: absolute; left: 0; top: 0; bottom: 0; pointer-events: auto; will-change: transform; display: flex; align-items: flex-end; max-width: 96px;
     background: none; border: 0; border-left: 2px solid var(--c, #9aa0a6); border-radius: 0; margin-left: -1px; padding: 0 3px;
     color: var(--c, #9aa0a6); font-size: 10.5px; line-height: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; touch-action: none; }
   #pMarks .mk.own { align-items: flex-start; border-left-style: dashed; color: var(--dim); cursor: pointer; }
@@ -232,7 +233,7 @@
   .seg button + button { border-left: 0; }
   .seg button[aria-pressed="true"] { background: var(--hot); border-color: var(--hot); color: #ffffff; }
   #player canvas[hidden], #player small[hidden] { display: none; }
-  @media (max-width: 820px) { #player canvas { height: 40px; } }
+  @media (max-width: 820px) { #player canvas { height: 52px; } }
   #player small { flex: 1 1 100%; order: -1; color: var(--warn); font-size: 13.5px; }
   /* How the songs sit on the USB: three choices, and one line to confirm before anything moves. */
   .folders { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); padding: 16px 24px; margin-bottom: 20px; display: grid; gap: 12px; }
@@ -375,15 +376,15 @@
   .ceGroup + .ceGroup { margin-left: 8px; }
   #cueEditor .ceMini { padding: 4px 8px; background: #23232e; color: var(--text); border: 1px solid var(--line); }
   #cueEditor .ceBar { width: 54px; }
-  .cePads { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .cePads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
   .cePads[inert], .ceTools[inert] { opacity: .5; }
-  #cueEditor .cePad { --c: #3a3a48; position: relative; height: 54px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--c) 82%, #000); color: #fff; text-align: left; display: flex; flex-direction: column; justify-content: space-between; border: 2px solid transparent; box-shadow: inset 0 -3px 0 #0004; }
+  #cueEditor .cePad { --c: #3a3a48; position: relative; min-width: 0; overflow: hidden; height: 60px; padding: 5px 8px 6px; border-radius: 6px; background: color-mix(in srgb, var(--c) 82%, #000); color: #fff; text-align: left; display: flex; flex-direction: column; justify-content: space-between; border: 2px solid transparent; box-shadow: inset 0 -3px 0 #0004; }
   #cueEditor .cePad.dark { color: #111; }
   #cueEditor .cePad.empty { background: #1c1c26; color: var(--dim); border: 1px dashed #343442; box-shadow: none; }
   #cueEditor .cePad.sel { border-color: #fff; }
   #cueEditor .cePad.over { outline: 2px dashed #fff; outline-offset: 2px; }
   .ceL { font-weight: 800; font-size: 13px; }
-  .ceN { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ceN { font-size: 12px; line-height: 1.2; font-weight: 600; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
   .ceStar { position: absolute; right: 6px; top: 4px; font-size: 10px; opacity: .8; }
   #cueEditor .ceName { width: 100%; padding: 1px 4px; font-size: 12px; background: #000c; color: #fff; border: 1px solid #fff8; }
   .ceTools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 32px; }
@@ -631,7 +632,7 @@
     <button class="ghost" id="pRb" hidden>Open in rekordbox</button>
     <button class="ghost" id="pShow">Show in Finder</button>
     <button class="ghost" id="pClose" aria-label="Close the player">&times;</button>
-    <div id="pWaveBox"><canvas id="pWave" hidden aria-label="Waveform: tap to jump"></canvas><div id="pMarks"></div></div>
+    <div id="pWaveBox"><canvas id="pWave" hidden aria-label="Waveform: drag to move through the song"></canvas><div id="pMarks"></div></div>
     <span id="pEdit" hidden><input id="pCueName" maxlength="40" aria-label="Smart cue name"><button class="x" id="pCueDel" aria-label="Delete this smart cue" title="Delete">&times;</button></span>
     <small id="pHint" hidden></small>
   </div>
@@ -665,6 +666,10 @@ let openUsb = '', ticked = new Set(), allLists = false;  // the USB opened to co
 let copying = false;          // a copy was running at the last look
 let playing = '';             // the file in the player
 let wave = null;              // its waveform (/wave), once it is in
+// its moving waveform (below): how close up, how a flick slows, and where it stands
+const PPS = 90;  // how close up: screen pixels a second of the song (about 13 seconds across a wide window)
+const PFRICTION = 0.32;  // seconds for a glide to lose about two thirds of its speed
+const P = { bands: null, grid: null, scrub: null, resume: false, glide: null, vt: null, vms: 0, raf: 0, dirty: false, letGo: 0 };
 let lay = null;               // the USB layout being looked at before it is picked: { mode, plan }
 let oneAsk = false;           // "Free … GB" tapped: its Go ahead question is open
 let opened = false;           // the USB section was opened by itself once, for something to do in it
@@ -724,7 +729,7 @@ const setRow = (label, value, ...acts) => el('div', { className: 'set' }, el('sp
 
 // The player: one song at a time, in a bar at the foot of the page.
 function stop() {
-  const a = $('pAudio'); playing = ''; wave = null; marks = null; pickCue = ''; $('pWave').hidden = true; $('pHint').hidden = true; drawMarks();
+  const a = $('pAudio'); playing = ''; wave = null; marks = null; pickCue = ''; pReset(); $('pWave').hidden = true; $('pHint').hidden = true; drawMarks();
   a.pause(); a.removeAttribute('src'); a.load();
   $('player').hidden = true; draw();
 }
@@ -735,8 +740,14 @@ function listen(song) {
   $('pCant').hidden = true; a.hidden = false; $('player').hidden = false;
   a.src = '/play?f=' + encodeURIComponent(song.file);
   a.play().catch(() => { /* the error handler below says why */ });
-  $('pRb').hidden = !S.rbApp; wave = null; marks = null; pickCue = ''; $('pWave').hidden = true; $('pHint').hidden = true; drawMarks();
-  fetch('/wave?f=' + encodeURIComponent(song.file)).then(r => r.ok ? r.json() : null).then(w => {
+  $('pRb').hidden = !S.rbApp; wave = null; marks = null; pickCue = ''; pReset(); $('pWave').hidden = true; $('pHint').hidden = true; drawMarks();
+  const f = encodeURIComponent(song.file);
+  // the moving waveform's three bands and the beat grid under it (the Cue Editor's own; until they're in, the plain one)
+  fetch('/wave?fine=1&f=' + f).then(r => r.ok ? r.json() : null).then(w => {
+    if (w && playing === song.file && window.crateWave) { P.bands = crateWave.bandWave(w); drawWave(); } }).catch(() => {});
+  fetch('/api/dj/padcues?f=' + f).then(r => r.ok ? r.json() : null).then(c => {
+    if (c && c.grid && c.grid.bpm > 0 && playing === song.file) { P.grid = c.grid; drawWave(); } }).catch(() => {});
+  fetch('/wave?f=' + f).then(r => r.ok ? r.json() : null).then(w => {
     if (!w || playing !== song.file) return;
     wave = w; $('pWave').hidden = false; drawWave(); getCues(song.file);
     // only what is plainly off: a file that never gets loud, or a silent stretch in the middle of it
@@ -815,37 +826,37 @@ function drawMarks() {
   const p = c && c.smart.find(x => x.id === pickCue);
   $('pEdit').hidden = !p || $('pWave').hidden;
   if (!c || !d || $('pWave').hidden) return;
-  const at = s => Math.max(0, Math.min(100, s / d * 100)) + '%';
   for (const m of c.own) {
     const b = el('button', { className: 'mk own', textContent: m.name, title: (m.name || 'Your cue') + ' · ' + clock(m.s) });
-    b.style.left = at(m.s); if (m.color) b.style.setProperty('--c', m.color);
+    b._s = m.s; if (m.color) b.style.setProperty('--c', m.color);
     b.setAttribute('aria-label', 'Your cue ' + (m.name || '') + ' at ' + clock(m.s));
-    b.onclick = () => { a.currentTime = Math.max(0, m.s); drawWave(); };
+    b.onclick = () => pJump(m.s);
     box.append(b);
   }
   for (const q of c.smart) {
     const b = el('button', { className: 'mk' + (q.id === pickCue ? ' on' : ''), textContent: q.name, title: q.name + ' · ' + clock(q.s) + ' · drag to move' });
-    b.style.left = at(q.s); b.style.setProperty('--c', q.color);
+    b._s = q.s; b.style.setProperty('--c', q.color);
     b.setAttribute('aria-label', 'Smart cue ' + q.name + ' at ' + clock(q.s));
     b.onpointerdown = e => {
       e.preventDefault(); b.setPointerCapture(e.pointerId);
-      const w = box.clientWidth, x0 = e.clientX; let moved = false, s = q.s;
+      const x0 = e.clientX; let moved = false, s = q.s;
       b.onpointermove = e2 => {
         if (Math.abs(e2.clientX - x0) > 3) moved = true;
         if (!moved) return;
-        s = snapTo(Math.max(0, Math.min(d, q.s + (e2.clientX - x0) / w * d))); b.style.left = at(s);
+        s = snapTo(Math.max(0, Math.min(d, q.s + (e2.clientX - x0) / PPS))); b._s = s; drawWave();
       };
       b.onpointerup = b.onpointercancel = async () => {
         b.onpointermove = b.onpointerup = b.onpointercancel = null;
-        if (!moved || Math.abs(s - q.s) < 0.01) { pickCue = q.id; a.currentTime = q.s; drawWave(); return drawMarks(); }
+        if (!moved || Math.abs(s - q.s) < 0.01) { pickCue = q.id; pJump(q.s); return drawMarks(); }
         const file = playing; q.s = s; pickCue = q.id; drawMarks();
         if (await post('/api/dj/smart', { op: 'move', file, id: q.id, s })) { say('Moved. Your decks get it at the next update.'); getCues(file); }
       };
     };
-    b.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickCue = q.id; a.currentTime = q.s; drawWave(); drawMarks(); } };
+    b.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickCue = q.id; pJump(q.s); drawMarks(); } };
     box.append(b);
   }
   if (p && document.activeElement !== $('pCueName')) $('pCueName').value = p.name;
+  pPlace($('pWave').clientWidth, pAt());
 }
 async function renameCue() {
   const p = marks && marks.smart.find(x => x.id === pickCue), name = $('pCueName').value.trim(), file = playing;
@@ -860,19 +871,105 @@ $('pCueDel').onclick = async () => {
   marks.smart = marks.smart.filter(x => x !== p); pickCue = ''; drawMarks();
   if (await post('/api/dj/smart', { op: 'delete', file, id: p.id })) { say('Deleted. It comes off your decks at the next update.'); getCues(file); }
 };
-// The waveform: the loudest point of each slice (dim) with its average over it, the part already played in red.
-function drawWave() {
-  const c = $('pWave'), a = $('pAudio');
-  if (!wave || c.hidden || !c.clientWidth) return;
-  const k = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight, n = wave.top.length;
-  if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); }
-  const x = c.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, w, h);
-  const at = (a.currentTime || 0) / (a.duration || wave.secs || 1), bar = w / n;
-  for (let i = 0; i < n; i++) {
-    const done = i / n < at, top = Math.max(1, wave.top[i] / 255 * h), avg = Math.max(1, wave.avg[i] / 255 * h * 1.4);
-    x.fillStyle = done ? '#6b1c2a' : '#3a3a48'; x.fillRect(i * bar, (h - top) / 2, Math.max(.5, bar - .3), top);
-    x.fillStyle = done ? '#c8102e' : '#c3c1d0'; x.fillRect(i * bar, (h - Math.min(avg, top)) / 2, Math.max(.5, bar - .3), Math.min(avg, top));
+// The waveform moves past a still playhead in the middle, as on rekordbox's decks: the song's three bands drawn as the
+// Cue Editor draws them (cueeditor.js, crateWave), its bars, and its cues riding along. Drag it (or swipe sideways)
+// to move through the song; let go while it's moving and it glides on. The bar under it still jumps anywhere.
+function pReset() { clearTimeout(P.letGo); Object.assign(P, { bands: null, grid: null, scrub: null, resume: false, glide: null, vt: null }); }
+const pLen = () => { const a = $('pAudio'); return (isFinite(a.duration) && a.duration) || (P.bands && P.bands.secs) || (wave && wave.secs) || 0; };
+// The time drawn: playing, the player's clock runs on smoothly between its own updates (it moves in steps) and is
+// eased back to it; moved by hand, where the drag or glide has got to.
+function pAt() { const a = $('pAudio'); return P.scrub != null ? P.scrub : !a.paused && P.vt != null ? P.vt : a.currentTime || 0; }
+function pAdvance(ms) {
+  const a = $('pAudio'), t = a.currentTime || 0;
+  if (a.paused || P.scrub != null) { P.vt = null; return; }
+  const est = P.vt == null ? t : P.vt + (ms - P.vms) / 1000 * (a.playbackRate || 1), err = t - est;
+  P.vt = Math.abs(err) > 0.12 ? t : est + err * 0.08; P.vms = ms;
+}
+function pHold() {  // start moving by hand: where it is now, the song paused for now
+  const a = $('pAudio');
+  if (P.scrub == null) { P.scrub = P.from = pAt(); P.resume = !a.paused; if (P.resume) a.pause(); }
+  P.glide = null; clearTimeout(P.letGo);
+}
+function pScrubTo(s) { const L = pLen(); P.scrub = Math.max(0, Math.min(L || s, s)); drawWave(); }
+// the song takes the place the hand left it at (still: a tap that moved nothing, so it just carries on); at the very
+// end it stays paused just before it (playing from the end would start it again, and reaching it closes the player)
+function pRelease(still) {
+  if (P.scrub == null) return;
+  const a = $('pAudio'), L = pLen(), go = P.resume && P.scrub < L - 0.05, s = go || !L ? P.scrub : Math.min(P.scrub, L - 0.05);
+  still = still && P.scrub === P.from; P.scrub = null; P.glide = null; P.resume = false; clearTimeout(P.letGo);
+  if (!still) a.currentTime = s;
+  if (go) a.play().catch(() => {});
+  drawWave();
+}
+function pGlide(ms) {  // one frame of a glide; true while it still moves
+  const G = P.glide; if (!G) return false;
+  // (worked out exactly for the time since the last frame, so slow or missed frames never slow the glide down)
+  const dt = Math.max(0, (ms - G.ms) / 1000), k = Math.exp(-dt / PFRICTION); G.ms = Math.max(G.ms, ms);
+  const was = P.scrub; pScrubTo(P.scrub + G.v * PFRICTION * (1 - k)); G.v *= k;
+  if (Math.abs(G.v) * PPS < 12 || (dt > 0 && P.scrub === was)) { pRelease(); return false; }
+  return true;
+}
+window.crateStopScrub = () => { P.resume = false; pRelease(); };  // the Cue Editor tab: no Library song plays on under it
+function pJump(s) { const a = $('pAudio'); s = Math.max(0, s); if (P.scrub != null) { P.scrub = s; pRelease(); } else a.currentTime = s; drawWave(); }
+// One frame at a time while the song plays or glides; otherwise only when something changed.
+function drawWave() { P.dirty = true; if (!P.raf) P.raf = requestAnimationFrame(pTick); }
+function pTick(ms) {
+  P.raf = -1;  // (a frame is under way: no second one asked for meanwhile)
+  if (!playing) { P.raf = 0; return; }
+  const moving = pGlide(ms); pAdvance(ms);
+  const on = !$('pAudio').paused;
+  if (on || moving || P.dirty) { pPaint(); P.dirty = false; }
+  P.raf = on || moving ? requestAnimationFrame(pTick) : 0;
+}
+function pPaint() {
+  const c = $('pWave'); if (!wave || c.hidden || !c.clientWidth || !window.crateWave) return;
+  const [x, w, h, k] = crateWave.size(c), t = pAt(), mid = w / 2, a = t - mid / PPS, b = t + mid / PPS, cy = h / 2, hh = h / 2 - 3;
+  x.fillStyle = '#07070b'; x.fillRect(0, 0, w, h);
+  if (P.bands) crateWave.drawBands(x, P.bands, a, b, mid - t * PPS, PPS, cy, hh);
+  else {  // the plain waveform until the three bands are in
+    const n = wave.top.length, per = wave.secs / n, i0 = Math.max(0, Math.floor(a / per)), i1 = Math.min(n - 1, Math.ceil(b / per));
+    x.fillStyle = '#3a3a48';
+    for (let i = i0; i <= i1; i++) { const v = Math.max(1, wave.top[i] / 255 * hh); x.fillRect(mid + (i * per - t) * PPS, cy - v, per * PPS - .5, 2 * v); }
   }
+  x.fillStyle = 'rgba(7,7,11,.5)'; x.fillRect(0, 0, mid, h);  // what has played, dimmed
+  if (P.grid) crateWave.drawGrid(x, P.grid, t, mid, PPS, 0, h, k, 15);  // beat lines named 5.1, 5.2... (between the cue names above and below)
+  x.fillStyle = '#ffffff'; x.fillRect(Math.round(mid) - 1, 0, 2, h);  // the playhead
+  pPlace(w, t);
+}
+function pPlace(w, t) {  // the cues ride along with the waveform; off it, out of sight
+  for (const m of $('pMarks').children) {
+    const X = w / 2 + (m._s - t) * PPS, off = X < -2 || X > w;
+    m.style.visibility = off ? 'hidden' : ''; if (!off) m.style.transform = 'translateX(' + X.toFixed(2) + 'px)';
+  }
+}
+// Drag the waveform to move through the song, as a jog wheel; a quick flick glides on. A two-finger sideways swipe
+// does the same, the song catching up once it stops.
+function pPointer() {
+  const c = $('pWave');
+  c.onpointerdown = e => {
+    if (!playing || !pLen()) return;
+    c.setPointerCapture(e.pointerId);
+    if (pickCue) { pickCue = ''; drawMarks(); }
+    pHold();
+    const x0 = e.clientX, t = P.scrub, trail = [[e.timeStamp, t]]; let moved = false;
+    c.onpointermove = e2 => {
+      if (Math.abs(e2.clientX - x0) > 2) moved = true; if (!moved) return;
+      pScrubTo(t - (e2.clientX - x0) / PPS); trail.push([e2.timeStamp, P.scrub]); if (trail.length > 8) trail.shift();
+    };
+    c.onpointerup = c.onpointercancel = e2 => {
+      c.onpointermove = c.onpointerup = c.onpointercancel = null;
+      // still moving as it was let go (the last ~80 ms of the drag): it glides on
+      const recent = trail.filter(p => e2.timeStamp - p[0] < 80), f = recent[0], l = trail[trail.length - 1];
+      // (measured over a frame at least, and no faster than a hard flick: 6000 screen px a second)
+      const v0 = e2.type === 'pointerup' && moved && f && l[0] > f[0] ? (l[1] - f[1]) / (Math.max(16, l[0] - f[0]) / 1000) : 0;
+      const v = Math.max(-6000 / PPS, Math.min(6000 / PPS, v0));
+      if (Math.abs(v) * PPS > 120) { P.glide = { v, ms: performance.now() }; drawWave(); } else pRelease(!moved);
+    };
+  };
+  c.onwheel = e => {
+    if (!playing || !pLen() || Math.abs(e.deltaX) < Math.abs(e.deltaY)) return;
+    e.preventDefault(); pHold(); pScrubTo(P.scrub + e.deltaX / PPS); P.letGo = setTimeout(() => pRelease(), 140);
+  };
 }
 // How the songs sit inside The Crate's folder on the USB. A tap shows what would move; nothing does until "Use this".
 const LAYOUTS = [['flat', 'One folder'], ['group', 'EDM and Other'], ['genre', 'By genre']];
@@ -1724,7 +1821,8 @@ $('pClose').onclick = stop;
 $('pAudio').ontimeupdate = drawWave;
 window.addEventListener('resize', () => { drawWave(); drawMarks(); });
 $('pAudio').onloadedmetadata = drawMarks;
-$('pWave').onclick = e => { const a = $('pAudio'), d = a.duration || (wave && wave.secs); if (pickCue) { pickCue = ''; drawMarks(); } if (d) { a.currentTime = e.offsetX / $('pWave').clientWidth * d; drawWave(); } };
+$('pAudio').onplay = $('pAudio').onseeked = drawWave;
+pPointer();
 // rekordbox comes to the front with the song handed to it. Its name is copied too: the song is already in your
 // Collection, so pasting the name into rekordbox's search finds it if rekordbox didn't load it by itself.
 $('pRb').onclick = async () => {

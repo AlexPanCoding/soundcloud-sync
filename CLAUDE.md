@@ -110,6 +110,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   The Crate's only if it is the default one or carries the `.thecrate` mark: a user's folder is never taken.
 - **Waveform and Open in rekordbox (`waveform.py`, the player on `/dj`):** `afconvert` reads the file at 8 kHz
   mono into 600 slices (loudest point and average), kept in `.waves/`; `/wave?f=` serves it, music folder only.
+  `/wave?fine=1&f=` is rekordbox's 3Band look (low/mid/high, 150 slices a second, `bands()`), drawn by `cueeditor.js`
+  (`window.crateWave`) in the Cue Editor and in the player, which scrolls past a still playhead like a deck (drag, flick, wheel).
   `POST /api/dj/rekordbox` runs `open -a <rekordbox.app> <file>` (not while the libraries are being written);
   rekordbox has no documented way to load a track from outside, so the page also copies the song's name. Tests
   set `REKORDBOX_APP` to a stand-in and never open the real app.
@@ -167,6 +169,13 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   leaves the USB (`usb-thrown.tsv`) and rekordbox on the Mac (`rekordbox-forget.txt`, taken out by `rekordbox.py`
   `forget()` only once rekordbox is closed; Delete queues it too); the sync never downloads it (`ytfilter`), and the
   to-get list, Soulseek, free downloads and Spotify Liked Songs skip it (`ignore.prune`, `Ignored.has`).
+- **The maker is credited (`credit.py`, `scnames.py`):** a SoundCloud song whose artist lacks its maker (the
+  uploader, when the title names them or it's their own upload; never a label's re-post) gets them joined on
+  ("Selena Gomez, COSTA"); its title stays as the file has it, file names stay. Found only by its source link or
+  its exact "uploader - title" file name, never a guess by title. Last step of every deck run (`dj.convert`, so a
+  new MP3 gets it) and in the sync; `naming.apply` never writes a name without it (`credit.keep`). Undo is the
+  page's name Undo (`names.json`); an undone or since-changed name stays (`credit.json`). `scnames.py` keeps each
+  track's name once seen (`sc-names.json`; one not found is asked again after a week, `sc-asked.json`).
 - **Liked Songs on the decks (`dj.liked_songs`, the SoundCloud side files them: `liked.py`):** a Liked Song is
   `liked` in `dj.library()` and `apart` (no genre reaches a deck, its guess kept as `guess`) until his own pick;
   apart songs skip the genre lists, "No genre yet", "Newest 50" and `layout.arrange`, and all sit on one playlist
