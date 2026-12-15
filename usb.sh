@@ -66,6 +66,8 @@ kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null || python3 "$DIR/safety
 LIST="$DIR/.usb-list"
 # "./" first: rsync would read a name starting with # or ; as a comment
 cut -f1 "$DIR/safety-ok.tsv" 2>/dev/null | while IFS= read -r p; do [ -f "$SRC/$p" ] && echo "./$p"; done >"$LIST"
+# a song you took off the USB on the page (Remove from USB, removed.py) stays off it
+python3 "$DIR/removed.py" filter "$DIR" "$SRC" <"$LIST" >"$LIST.new" && mv "$LIST.new" "$LIST"
 TOTAL=$(wc -l <"$LIST" | tr -d ' ')
 # Only the tracks not on the USB yet are copied, and counted for the notice below. On a USB laid out in folders
 # (layout.py: by genre, picked on the Library Manager page) a song already in its folder counts as on it; a new one

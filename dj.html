@@ -201,6 +201,7 @@
   button.play { background: transparent; border: 1px solid var(--line); color: var(--text); width: 36px; height: 36px; padding: 0; flex: none; font-size: 12px; line-height: 1; }
   button.play.on { background: var(--hot); border-color: var(--hot); }
   .tag.low { color: var(--warn); border-color: #6b5a1a; }
+  .tag.only { font-size: 11px; padding: 2px 5px; }
   .fix { margin: 6px 0 0 78px; color: var(--dim); font-size: 13.5px; display: flex; gap: 4px 14px; flex-wrap: wrap; align-items: baseline; }
   .fix button { background: none; border: 0; border-bottom: 1px dotted var(--dim); border-radius: 0; padding: 0; color: var(--text); font-weight: 600; font-size: 13.5px; }
   #player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: var(--panel); border-top: 1px solid var(--line); padding: 10px 20px; display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
@@ -623,6 +624,10 @@
       <button class="ghost" id="bulkAdd" title="Keeps their other genres">Add to genre</button>
       <button class="ghost go" id="bulkMove" title="Becomes their only genre">Move to genre</button>
       <button class="ghost" id="bulkSmart" title="In their empty pads, even where they have cues of yours">Add smart cues</button>
+      <button class="ghost" id="bulkUsb">Remove from USB</button>
+      <button class="ghost" id="bulkMac">Remove from Mac</button>
+      <button class="ghost" id="bulkAll">Delete everywhere</button>
+      <span id="bulkAsk" hidden><span id="bulkAskSay"></span> <button class="ghost go" id="bulkYes">Yes</button> <button class="ghost" id="bulkNo">Cancel</button></span>
     </span>
     <button class="ghost" id="doAiff" disabled>Convert to AIFF</button>
     <button class="ghost" id="doFill" disabled>Add cover &amp; details</button>
@@ -700,6 +705,29 @@ const TODO = [[' low', 'Below gig quality', s => s.low, 'Every song is gig quali
   [' tempo', 'Check tempo', s => !!s.check, 'Every tempo looks right.']];
 
 function say(text, bad) { const n = $('note'); n.textContent = text || ''; n.className = 'note' + (bad ? ' bad' : ''); }
+
+// Remove from USB / Remove from Mac / Delete everywhere (removed.py): one press, one Undo
+// each: the menu's name, the confirm button, the confirm line (how many, the one song's title), what's said after
+const GONE = {
+  usb: ['Remove from USB', 'Remove', (n, t) => 'Remove ' + songsN(n, 0, t) + ' from your USB? ' + (n === 1 ? 'It stays' : 'They stay') + ' on your Mac and in The Crate.',
+    n => songsN(n, 1) + ' off your USB, kept on your Mac.'],
+  mac: ['Remove from Mac', 'Remove', (n, t) => 'Remove ' + songsN(n, 0, t) + ' from your Mac and The Crate? ' + (n === 1 ? 'It stays' : 'They stay') + ' on your USB and won\'t download again.' + rbLater(),
+    n => songsN(n, 1) + ' in the Trash, kept on your USB.'],
+  all: ['Delete everywhere', 'Delete', (n, t) => 'Delete ' + songsN(n, 0, t) + ' from your Mac, The Crate and your USB? ' + (n === 1 ? 'It won\'t' : 'They won\'t') + ' download again.' + rbLater(),
+    n => songsN(n, 1) + ' deleted everywhere.'] };
+const songsN = (n, cap, title) => n === 1 ? (cap ? 'The song' : title ? '"' + title + '"' : 'this song') : num(n) + ' songs';
+const rbLater = () => S && S.rbOpen ? ' rekordbox: once you close it.' : '';
+async function removeSongs(files, where) {
+  if (files.includes(playing)) stop();
+  const before = new Set((S.removed || []).map(b => b.id));
+  if (!await post('/api/dj/remove', { files, where })) return false;
+  picks.clear(); draw();
+  const b = (S.removed || []).find(b => !before.has(b.id));
+  say(GONE[where][3](files.length));
+  if (b) $('note').append(' ', link('Undo', () => unremove(b.id)));
+  return true;
+}
+const unremove = id => post('/api/dj/unremove', { id }).then(ok => ok && say('Undone.'));
 
 async function load() {
   if (document.hidden || saving) return;
@@ -1179,7 +1207,15 @@ function picker(song) {
 }
 
 // Everything that can be done to one song, in its ⋯ menu (songmenu.js). Throwing back and Delete ask first there.
+function removeItems(song) {
+  const one = where => ({ label: GONE[where][0], yes: GONE[where][1], ask: GONE[where][2](1, song.title), run: () => removeSongs([song.file], where) });
+  const back = (label, rel) => ({ label, run: () => unremove('rel:' + rel) });
+  if (song.only === 'usb') return [back('Put back on Mac', song.file), one('all')];
+  return [song.only === 'mac' ? back('Put back on USB', song.file) : one('usb'), one('mac'), one('all')];
+}
+
 function menu(song) {
+  if (song.only === 'usb') return removeItems(song);  // only on the USB now: nothing else to do with it here
   const own = song.key.startsWith('file:');  // a file with no SoundCloud note: kept until a better copy is in
   const usb = S.usb ? ' It leaves your decks and your USB too.' : ' It leaves your decks too.';
   const undo = (txt, tip, path, body) => ({ label: 'Undo: ' + txt, hint: tip, run: () => post(path, body) });
@@ -1206,10 +1242,7 @@ function menu(song) {
     '-',
     { label: 'Wrong or bad file', yes: 'Throw back', ask: 'Throw it back? It goes to the Trash, this file is never taken again, and Soulseek is asked for another copy.' + usb,
       run: () => throwAway(song, 'In the Trash. Soulseek is being asked for another copy.') },
-    { label: 'Delete', yes: 'Move to Trash', ask: 'Move to Trash? It isn\'t looked for again, and it leaves rekordbox on this Mac with its cues.' + usb,
-      run: () => { if (playing === song.file) stop(); return post('/api/dj/song', { file: song.file, do: 'delete' }).then(ok => ok && say('In the Trash.')); } },
-    { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Move to Trash and never get it again? No sync, Soulseek search or free link brings it back, and it leaves rekordbox on this Mac with its cues. Undo is in Options.' + usb,
-      run: () => { if (playing === song.file) stop(); return post('/api/dj/song', { file: song.file, do: 'ignore' }).then(ok => ok && say('In the Trash, and it won\'t be got again. Undo is in Options.')); } },
+    ...removeItems(song),
   ];
 }
 
@@ -1236,7 +1269,10 @@ function row(song) {
       title: song.bpm ? 'Tempo (beats a minute)' + (song.bpmFrom ? ': ' + song.bpmFrom : '') : 'No tempo yet: your decks work it out when they load the song' }),
     el('span', { className: 'tag', textContent: song.tone ? song.tone + (WHEEL[song.tone] ? ' · ' + WHEEL[song.tone] : '') : '—', title: 'Key, and its number on the mixing wheel' }),
     el('span', { className: 'tag' + (song.low || deep ? ' low' : ''), textContent: song.low ? song.kind + ' ' + song.kbps : deep ? song.kind + ' 32-bit' : song.kind,
-      title: song.low ? 'Below gig quality: ' + song.kbps + ' kbps' : deep ? 'No club deck plays 32-bit: ⋯ makes a 24-bit copy' : song.ok ? 'You marked it OK' : '' }), edit, songMenu(song.file, song.title, () => menu(song)));
+      title: song.low ? 'Below gig quality: ' + song.kbps + ' kbps' : deep ? 'No club deck plays 32-bit: ⋯ makes a 24-bit copy' : song.ok ? 'You marked it OK' : '' }),
+    song.only ? el('span', { className: 'tag only', textContent: song.only === 'usb' ? 'USB' : 'Mac', title: song.only === 'usb' ? 'Only on your USB' : 'Only on your Mac' }) : '',
+    edit, songMenu(song.file, song.title, () => menu(song)));
+  if (song.only === 'usb') { play.disabled = true; play.title = 'Only on your USB'; edit.hidden = true; }
   const li = el('li', {}, top);
   if (song.better) li.append(el('div', { className: 'fix', title: 'On Soulseek. You keep this one until it lands.' }, 'Looking for a better copy'));
   if (song.check) {
@@ -1561,6 +1597,16 @@ function drawDoit(rows, songs) {
     const n = on.length;
     if (await post('/api/dj/smart', { op: 'add', files: on.map(s => s.file) })) { picks.clear(); draw(); say('Smart cues go on ' + num(n) + (n === 1 ? ' song' : ' songs') + ' at the next update.'); }
   };
+  const ask = where => () => {  // the ticked songs' Remove / Delete: one line to say yes to
+    $('bulkAsk').dataset.where = where; $('bulkAskSay').textContent = GONE[where][2](on.length, on.length === 1 && on[0].title); $('bulkYes').textContent = GONE[where][1];
+    $('bulkAsk').hidden = false; $('bulkYes').focus();
+  };
+  $('bulkUsb').onclick = ask('usb'); $('bulkMac').onclick = ask('mac'); $('bulkAll').onclick = ask('all');
+  $('bulkUsb').hidden = !on.some(s => !s.only); $('bulkMac').hidden = !on.some(s => s.only !== 'usb');
+  if (!$('bulkAsk').hidden && on.length) $('bulkAskSay').textContent = GONE[$('bulkAsk').dataset.where][2](on.length, on.length === 1 && on[0].title);  // ticks changed meanwhile
+  $('bulkNo').onclick = () => { $('bulkAsk').hidden = true; };
+  $('bulkYes').onclick = async () => { $('bulkAsk').hidden = true; await removeSongs(on.map(s => s.file), $('bulkAsk').dataset.where); };
+  if (!on.length) $('bulkAsk').hidden = true;
   const toAiff = on.filter(s => (s.kind === 'FLAC' || s.kind === 'WAV') && !s.deep), toFill = on.filter(s => s.lacks), off = songs.filter(s => s.usb === false).length;
   const set = (id, label, n, ok, why) => { const b = $(id); b.textContent = label + (n ? ' (' + num(n) + ')' : ''); b.disabled = !ok; b.title = ok ? '' : why; };
   set('doAiff', 'Convert to AIFF', toAiff.length, toAiff.length && !f.aiff && S.analyser, f.aiff ? 'Still converting the last ones.' : 'Tick FLAC or WAV songs first.');
@@ -1596,7 +1642,7 @@ function drawDoit(rows, songs) {
   fill.append(f.autoDetails ? 'New songs are filled in by themselves. ' : 'New songs are left as they are. ',
     link(f.autoDetails ? 'Switch off' : 'Switch on', () => post('/api/dj/details', { auto: !f.autoDetails })));
 }
-let ignoredOpen = false;  // Options: the list of songs you never want, shown
+let ignoredOpen = false, removedOpen = false;  // Options: the list of songs you never want, shown
 let wantOwn = false;  // "My own cloud" picked before signing in: it switches to it once you have
 // Options: every switch in one sheet. Your way is how it starts; anyone can change it here.
 // Customize: rename and recolour the five parts (smartedit.look); The Crate's untouched smart cues follow
@@ -1725,18 +1771,31 @@ function drawOpts() {
     }
     line('My own cloud', what, acts);
   }
-  // "Don't get this song" (⋯ menu): never downloaded, searched or listed again. Undo lets it come back next sync.
+  // Deleted songs (Delete everywhere, Remove from Mac, "Don't get this song"): never downloaded, searched or listed
+  // again. Restore brings its file back from the Trash if it's there, and lets it come back from the next sync.
   const ig = S.ignored || [];
   if (ig.length) {
     const b = el('button', { className: 'ghost mini', textContent: ignoredOpen ? 'Hide' : 'Show' });
     b.setAttribute('aria-expanded', ignoredOpen);
     b.onclick = () => { ignoredOpen = !ignoredOpen; drawOpts(); };
-    line('Songs you never want', ig.length + (ig.length === 1 ? ' song' : ' songs') + ' you chose "Don\'t get this song" for. No sync, Soulseek search or free link brings them back.', b);
+    line('Deleted songs', ig.length + (ig.length === 1 ? ' song that won\'t' : ' songs that won\'t') + ' download again.', b);
     if (ignoredOpen) box.append(el('div', { className: 'ignored' }, ...ig.map(r => {
-      const u = el('button', { className: 'linkish', textContent: 'Undo' });
-      u.setAttribute('aria-label', 'Undo: get ' + r.name + ' again');
-      u.onclick = () => setOpt({ id: r.id }, r.name + ' can come back from the next sync.', '/api/dj/unignore');
+      const u = el('button', { className: 'linkish', textContent: 'Restore' });
+      u.setAttribute('aria-label', 'Restore ' + r.name);
+      u.onclick = () => setOpt({ id: r.id }, r.name + ' is restored.', '/api/dj/unignore');
       return el('div', {}, el('span', { textContent: r.name, title: r.link || '' }), ' ', u);
+    })));
+  }
+  // Remove from USB / Remove from Mac / Delete everywhere: each press can be undone here
+  const rm = S.removed || [];
+  if (rm.length) {
+    const b = el('button', { className: 'ghost mini', textContent: removedOpen ? 'Hide' : 'Show', 'aria-expanded': removedOpen });
+    b.onclick = () => { removedOpen = !removedOpen; drawOpts(); };
+    line('Removed songs', 'Songs you removed from your USB or Mac, or deleted everywhere. Undo puts them back.', b);
+    if (removedOpen) box.append(el('div', { className: 'ignored' }, ...rm.map(r => {
+      const u = el('button', { className: 'linkish', textContent: 'Undo' });
+      u.onclick = () => setOpt({ id: r.id }, 'Put back.', '/api/dj/unremove');
+      return el('div', {}, el('span', { textContent: GONE[r.where][0] + ': ' + (r.n === 1 ? r.name : num(r.n) + ' songs'), title: r.when }), ' ', u);
     })));
   }
   go('USB folders', 'Where The Crate\'s folder sits on the USB, how songs are filed in it, and which genres count as EDM.', 'folders');

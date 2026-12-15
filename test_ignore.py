@@ -5,7 +5,7 @@ and soulseek.py, and rekordbox's forget queue in dj.py). Standard library only:
 
 Everything happens in a temp folder that stands in for the app's folder, the music folder and your home (so the
 Trash is a temp one too). Nothing of yours is touched, and nothing goes online."""
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 import app, dj, friend, ignore, soulseek
@@ -219,6 +219,79 @@ class Forget(Base):
         self.assertEqual(dj.forgotten(self.dir), ["/x/a.mp3"])
         self.run_rb("1 tracks in the library; 1 thrown-out song taken out\n")
         self.assertEqual(dj.forgotten(self.dir), [])
+
+
+class StaysGone(Base):
+    """A song deleted everywhere (or Remove from Mac, or "Don't get this song") never comes back: not from a synced
+    playlist it's still in, not from another upload or source of the same song, not from a friend's USB."""
+
+    def deleted(self):
+        p = self.put("Kaine - Discovered Lands.mp3")
+        with mock.patch.object(app, "link_of", lambda f, p: LINK):
+            self.assertIsNone(app.song_do({"file": os.path.basename(p), "do": "all"}))
+        return p
+
+    def test_still_in_a_synced_playlist(self):
+        self.deleted()
+        f = ignore.ytfilter(self.dir)  # what the sync hands yt-dlp: the playlist's entry for it doesn't pass
+        pat = re.search(r"!~= '(.*)'$", f).group(1)
+        self.assertTrue(re.search(pat, LINK))
+        self.assertTrue(re.search(pat, LINK + "?in=someone/sets/a-playlist"))
+        self.assertFalse(re.search(pat, "https://soundcloud.com/user-414484235/discovered-lands-2"))
+        # the to-get list (from the playlist, Spotify Liked Songs or a friend's list) leaves it off
+        self.write("to-buy.tsv", f"Kaine - Discovered Lands\t{LINK}\t\t2054\n")
+        ignore.prune(self.dir)
+        self.assertEqual(self.read("to-buy.tsv"), "")
+
+    def test_same_song_from_another_source(self):
+        self.deleted()
+        ig = ignore.Ignored(self.dir)
+        self.assertTrue(ig.has("https://open.spotify.com/track/abc", "KAINE – Discovered Lands"))  # by artist and title
+        self.assertFalse(ig.has("https://soundcloud.com/x/y", "Discovered Lands"))  # a bare title is never enough
+        ignore.add(self.dir, "https://soundcloud.com/a/b", "Just A Title")
+        self.assertFalse(ignore.Ignored(self.dir).has("", "Just A Title"))
+
+    def test_a_re_upload_that_came_in_anyway_goes_to_the_trash(self):
+        self.deleted()
+        rows = ignore.load(self.dir)
+        rows[0]["when"] = "2020-01-01 00:00"
+        ignore.save(self.dir, rows)
+        back = self.put("Kaine - Discovered Lands.wav")  # another upload of it, downloaded by the next sync
+        keep = self.put("Kaine - Discovered Lands (VIP).mp3")
+        self.assertEqual(ignore.sweep(self.dir, self.music), [back])
+        self.assertFalse(os.path.exists(back))
+        self.assertTrue(os.path.isfile(keep))
+        self.assertTrue(any("Discovered Lands" in f for f in os.listdir(os.path.join(self.home, ".Trash"))))
+
+    def test_a_file_from_before_stays(self):
+        ignore.add(self.dir, LINK, "Kaine - Discovered Lands")
+        p = self.put("Kaine - Discovered Lands.mp3")
+        rows = ignore.load(self.dir)
+        rows[0]["when"] = "2999-01-01 00:00"  # put on the list after this file came
+        ignore.save(self.dir, rows)
+        self.assertEqual(ignore.sweep(self.dir, self.music), [])
+        self.assertTrue(os.path.isfile(p))
+
+    def test_restore_brings_the_file_back(self):
+        p = self.deleted()
+        r = ignore.load(self.dir)[0]
+        self.assertIsNone(app.dj_post("/api/dj/unignore", {"id": ignore.ident(r)}))
+        self.assertTrue(os.path.isfile(p))
+        self.assertEqual(ignore.load(self.dir), [])
+
+    def test_not_copied_in_from_a_friends_usb(self):
+        self.deleted()
+        vols = os.path.join(self.tmp, "Volumes")
+        stick = os.path.join(vols, "Friend", "Music")
+        os.makedirs(stick)
+        for n in ("Kaine - Discovered Lands.mp3", "Other - Song.mp3"):
+            with open(os.path.join(stick, n), "wb") as f:
+                f.write(b"ID3" + b"\0" * 3000)
+        with mock.patch.dict(os.environ, {"VOLUMES": vols}):
+            ids = [i for i, _, _, _ in friend.pick(self.dir, "Friend")[0]]
+            n = friend.copy(self.dir, self.music, "Friend", ids)
+        self.assertEqual((n["copied"], n["thrown"]), (1, 1), n)
+        self.assertEqual(sorted(os.listdir(self.music)), ["Other - Song.mp3"])
 
 
 if __name__ == "__main__":
