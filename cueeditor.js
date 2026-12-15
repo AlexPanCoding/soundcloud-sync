@@ -47,7 +47,8 @@
   const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
   // n bars on: the first beat of that bar (a new cue), or the same beat of the bar (the playhead's bar jumps)
   const downbeat = (s, n, g) => barAt(barOf(s, g) + n, g);
-  const barsAway = (s, n, g) => snap(s + n * 4 * per(g), g);
+  // (the grid's own beats, also before its first marker: bar 1 may start before it)
+  const barsAway = (s, n, g) => { const p = per(g), t = s + n * 4 * p; return Math.max(0, Math.round((g.t0 + Math.round((t - g.t0) / p) * p) * 1000) / 1000); };
   // the letter a new cue at s takes: before the first cue later than it (pads in time order), else the first empty one
   const slot = (pads, s) => { const i = pads.findIndex(c => c && c.s > s + 0.01); return i >= 0 ? i : pads.indexOf(null); };
   // c in at letter `at`, the ones from there down a letter into the first empty pad (null: all 8 full)
@@ -286,30 +287,36 @@
   const FULL = 'All 8 pads are full: delete or move one first.';
   const here = D => quant ? snap(now(D), D.grid) : Math.round(now(D) * 1000) / 1000;
   const where = (s, D) => barBeat(s, D.grid) || clock(s, true);
-  function put(D, s, at) {  // (at: the letter; none: in time order)
-    if (!D.song || !D.ready) return;
+  function put(D, s, at) {  // (at: the letter; none: in time order). The pad it ends on, or -1
+    if (!D.song || !D.ready) return -1;
     const twin = D.pads.findIndex(c => c && Math.abs(c.s - s) < 0.05);
-    if (twin >= 0) { D.sel = twin; drawPads(D); drawTools(D); return say(D, LET[twin] + ' is already on ' + where(s, D) + '.'); }
+    if (twin >= 0) { D.sel = twin; drawPads(D); drawTools(D); say(D, LET[twin] + ' is already on ' + where(s, D) + '.'); return twin; }
     const i = at == null ? slot(D.pads, s) : at, p = slide(D.pads, i, fresh(s, D));
-    if (!p) return say(D, FULL, true);
+    if (!p) { say(D, FULL, true); return -1; }
     change(D, () => { D.pads = p; D.sel = i; });
     say(D, 'Added ' + LET[i] + ' on ' + where(s, D) + '.');
+    return i;
   }
   // Add before / after the pad you touched, at the playhead's beat; with the playhead still on that cue, 8 bars
   // before / after it. Nothing touched: at the playhead, in time order.
   function add(D, before) {
     const c = D.sel >= 0 ? D.pads[D.sel] : null;
-    if (c && D.grid && Math.abs(now(D) - c.s) < 0.1) return quick(D, before ? -8 : 8);
+    if (c && D.grid && Math.abs(now(D) - c.s) < 0.1) {  // the playhead follows (paused), so pressing again goes 8 bars on
+      const i = quick(D, before ? -8 : 8);
+      if (i >= 0 && D.audio && D.audio.paused) seek(D, D.pads[i].s);
+      return;
+    }
     put(D, here(D), c ? (before ? D.sel : D.sel + 1) : null);
   }
   // −16 −8 +8 +16: a cue that many bars from the pad you touched (else the playhead), on the bar's first beat
   function quick(D, n) {
-    if (!D.song) return;
-    if (!D.grid) return say(D, 'This song has no beat grid yet.', true);
+    if (!D.song) return -1;
+    if (!D.grid) { say(D, 'This song has no beat grid yet.', true); return -1; }
     const c = D.sel >= 0 ? D.pads[D.sel] : null;
-    const s = Math.round(downbeat(c ? c.s : now(D), n, D.grid) * 10000) / 10000;
-    if (s < 0 || (length(D) && s > length(D))) return say(D, n < 0 ? 'That’s before the song starts.' : 'That’s past the end of the song.', true);
-    put(D, s, null);
+    let s = Math.round(downbeat(c ? c.s : now(D), n, D.grid) * 10000) / 10000;
+    if (s < 0 && s > -0.03) s = 0;  // bar 1 a hair before the file starts: its first beat is the start
+    if (s < 0 || (length(D) && s > length(D))) { say(D, n < 0 ? 'That’s before the song starts.' : 'That’s past the end of the song.', true); return -1; }
+    return put(D, s, null);
   }
   // Delete: the cues after it move up a letter, so there's never a gap
   function del(D) {

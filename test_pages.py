@@ -107,6 +107,13 @@ class QuickBars(unittest.TestCase):
                      .replace("G", json.dumps(self.G)) % (self.bar(37), self.bar(37), self.bar(76, 3) + 0.07))
         self.assertEqual(out, ["45.1", "21.1", "84.3"])
 
+    def test_bar_1_a_hair_before_the_start_is_still_beat_1(self):
+        g = json.dumps({"bpm": 120, "t0": 0.49, "b0": 2})  # bar 1 starts at -0.01 s, the grid's first marker on beat 2
+        out = cue_js("[barsAway(15.99, -8, G), barBeat(barsAway(15.99, -8, G), G), barBeat(barsAway(16.49, -8, G), G), "
+                     "barBeat(barsAway(0, 8, G), G), downbeat(15.99, -8, G)]".replace("G", g))
+        self.assertEqual(out[:4], [0, "1.1", "1.2", "9.1"])
+        self.assertAlmostEqual(out[4], -0.01)  # quick() takes this as the start
+
     def test_a_new_cue_slots_in_by_time_and_the_rest_move_down(self):
         pads = [{"s": 1}, {"s": 9}, {"s": 41}, {"s": 73}, None, None, None, None]
         out = cue_js("[slot(P, 20), slide(P, slot(P, 20), {s: 20}).map(c => c && c.s), slot(P, 99), slide(P, 8, {s: 1})]"
