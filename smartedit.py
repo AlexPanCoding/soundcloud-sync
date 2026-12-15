@@ -29,6 +29,7 @@ def mode(v):
 
 # each kind of point's colour (smartcues.py, the page): here, so the web app needn't load the analysis (NumPy)
 START = "1.1 Bars"  # the cue on the song's first downbeat, in rekordbox's colour 22 (#28e214: color()'s own)
+HIT = "#ff127b"  # a drop's late hit ("Drop 1 Hit")
 COLORS = {"Intro": "#00e0ff", "Build-up": "#c3af04", "Drop": "#e62828", "Breakdown": "#305aff", "Outro": "#b432ff"}
 
 
@@ -58,6 +59,8 @@ def look(v):
 def color(p, lk=None):
     """The colour a point's cue gets: its phrase's, or the one you gave the phrase."""
     head = p["label"].split(" ")[0]
+    if p["label"].endswith(" Hit"):  # (a late drop hit: pink, as you colour yours)
+        return ((lk or {}).get("Hit") or {}).get("color") or HIT
     return ((lk or {}).get(head) or {}).get("color") or COLORS.get(head, "#28e214")
 
 
