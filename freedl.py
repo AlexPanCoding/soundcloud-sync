@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fetches the artist's own free download when their SoundCloud description links straight to a file host.
 
+  freedl.py have DIR OUT    notes still-to-get tracks already in OUT as another copy (see have())
   freedl.py inbox DIR OUT   takes still-to-get tracks you downloaded by hand out of ~/Downloads (see inbox())
   freedl.py DIR OUT   reads DIR/to-buy.tsv, downloads what it can into OUT, records it in DIR/free.tsv
                       (link, name, file) and takes it off DIR/to-buy.tsv
@@ -12,7 +13,8 @@ opened and only its audio is taken. A link that gave a non-audio or low-quality 
 """
 import json, os, re, shutil, stat, sys, tempfile, time, urllib.parse, urllib.request, zipfile
 import safety
-from soulseek import CUT, locked, split
+import soulseek
+from soulseek import CUT, locked, split, version_words
 from audio import info, top_quality
 
 MAX = 2_000_000_000  # bytes; nothing an artist gives away is bigger
@@ -140,7 +142,11 @@ def record(d, got):
         save_json(d, JUST, {**{k: t for k, t in load_json(d, JUST).items()
                                if isinstance(t, (int, float)) and now - t < JUST_SECS},
                             **{os.path.splitext(os.path.basename(g[2]))[0]: now for g in got}})
-    done = {g[1] for g in got}
+    drop(d, {g[1] for g in got})
+
+
+def drop(d, done):
+    """Takes the songs named in done off to-buy.tsv."""
     path = os.path.join(d, "to-buy.tsv")
     with locked(d):
         with open(path) as f:
@@ -148,6 +154,210 @@ def record(d, got):
         with open(path + ".tmp", "w") as f:
             f.writelines(rows)
         os.replace(path + ".tmp", path)
+
+
+LIBRARY = "library.tsv"  # (link, name, file): a song to get that is already in the music folder as another copy
+KINDS = {"remix", "flip", "edit", "bootleg", "vip", "rework", "mashup", "refix"}  # words that make it another version
+
+
+def library(d):
+    """[(link, name, file)] from library.tsv whose file is still there: only those count as got."""
+    try:
+        with open(os.path.join(d, LIBRARY)) as f:
+            rows = [l.rstrip("\n").split("\t") for l in f]
+    except OSError:
+        return []
+    return [tuple(r) for r in rows if len(r) == 3 and os.path.isfile(r[2])]
+
+
+def follow(d, out):
+    """A library copy you moved or renamed inside the music folder (Finder, the Library Manager) keeps its record:
+    dj.py notes each move in dj-moved.tsv (where it was, where it is, inside the music folder), and the row here
+    follows it, so the song still counts as got and nothing is fetched twice."""
+    path = os.path.join(d, LIBRARY)
+    try:
+        with open(path) as f:
+            rows = [l.rstrip("\n").split("\t") for l in f if l.strip()]
+        with open(os.path.join(d, "dj-moved.tsv")) as f:
+            went = dict((l.rstrip("\n").split("\t") + [""])[:2] for l in f if "\t" in l)
+    except OSError:
+        return
+    changed = False
+    for r in rows:
+        if len(r) != 3 or os.path.isfile(r[2]):
+            continue
+        rel, seen = os.path.relpath(r[2], out), set()
+        while rel in went and rel not in seen:  # moved more than once: to where it is now
+            seen.add(rel)
+            rel = went[rel]
+        if seen and os.path.isfile(os.path.join(out, rel)):
+            r[2], changed = os.path.join(out, rel), True
+    if changed:
+        with locked(d, ".library.lock"):
+            with open(path + ".tmp", "w") as f:
+                f.writelines("\t".join(r) + "\n" for r in rows)
+            os.replace(path + ".tmp", path)
+
+
+def same_version(name, base):
+    """True when the file is the same version as the playlist's song: a remix for that remix (the same names in its
+    brackets), the plain song never taken by a remix, flip or edit and the other way round."""
+    want, there = version_words(name), version_words(base)
+    if want or there:
+        return want == there
+    return not (set(words(base)) & KINDS) - set(words(name))
+
+
+BRACKET = re.compile(r"[(\[{]([^)\]}]*)[)\]}]")
+CREDIT = re.compile(r"^\s*(?:feat|ft|featuring|with|prod)\b", re.I)
+SAYS_NOTHING = {"original", "mix", "official", "audio", "video", "lyrics", "lyric", "free", "download", "dl", "explicit",
+                "hq", "hd", "m4a", "mp3", "wav", "flac", "aiff"}
+
+
+def title_parts(t):
+    """(the title's words, the words of its brackets that say which version) of one title: featured artists and
+    "(Official Audio)" say nothing about the version; "(Instrumental)", "(Levity VIP)", "(Live)" do."""
+    t = re.sub(r"\s+(?:feat|ft|featuring)\.?\s.*$", "", BRACKET.sub(" ", t), flags=re.I)
+    return tuple(words(t))
+
+
+def version_of(t):
+    return frozenset(w for b in BRACKET.findall(t) if not CREDIT.match(b) for w in words(b)) - SAYS_NOTHING
+
+
+def same_title(name, base, tag_title=""):
+    """True when a library file is exactly this song's title and version: "COSTA - You Got Me" is "You Got Me";
+    "You Got Me (Instrumental)", "Run Away" for "Run" and "Toxic (Levity VIP)" for the Levity Remix are not. The
+    file's own name after any " - ", or the title written inside it, must match."""
+    title = split(name)[1]
+    want, kind = title_parts(title), version_of(title)
+    pieces = base.split(" - ")
+    tries = [" - ".join(pieces[i:]) for i in range(len(pieces))] + ([tag_title] if tag_title else [])
+    return bool(want) and any(title_parts(t) == want and version_of(t) == kind for t in tries)
+
+
+ASK = "library-ask.json"  # {"ask": {link: {name, file, secs, fileSecs}}, "yes": [[link, file]], "no": [[link, file]]}
+UNSURE_SECS = 10  # a copy this close in length (but over 3 s off) is asked about, never taken by itself
+
+
+def artists(name):
+    """Every artist a song names, each as its words: "Destinys Child, Beyoncé - Jumpin Jumpin (feat. X)" ->
+    [[destinys, child], [beyonce], [x]], plus the uploader's for an "uploader - artist - title" name."""
+    artist, title = split(name)
+    parts = re.split(r"\s*(?:,|&|\band\b|\bx\b|\bvs\.?|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b)\s*",
+                     ", ".join([artist, name.partition(" - ")[0] if " - " in name else ""] + soulseek.feats(title)[1]),
+                     flags=re.I)
+    return [list(w) for w in {tuple(words(x)) for x in parts} if w]
+
+
+def asking(d):
+    """The library copies waiting for his "Same song?" (link -> what the page shows)."""
+    return load_json(d, ASK).get("ask", {})
+
+
+def answer(d, link, file, yes):
+    """His tap on "Same song?": yes, the copy counts as got at once (have()); no, it is never asked about again."""
+    with locked(d, ".library.lock"):
+        v = load_json(d, ASK)
+        q = v.get("ask", {}).pop(link, None)
+        if not q or os.path.realpath(q["file"]) != os.path.realpath(file):
+            return "That question is no longer open."
+        v.setdefault("yes" if yes else "no", []).append([link, q["file"]])
+        save_json(d, ASK, v)
+
+
+def have(d, out):
+    """Songs still to get that are already in the music folder as another copy: a Spotify Liked Song, another
+    playlist's file, one moved by hand into a folder. Certain, it counts with no question: the song's title (whole
+    words) in the file's name, one of its artists (featured ones too, in any order) in the name or the file's own
+    tags, the same version with the same remixer (same_version: RL Grime's Hills is not SPOONE's), the real length
+    within 3 s of SoundCloud's (a row with no length, or a preview's, is left alone) and the right-song check
+    (soulseek.judge). Close but not certain (the length 3 to 10 s off, or no artist named on it) waits for his
+    one tap on the page ("Same song?", library-ask.json); his no is never asked again. Noted in library.tsv, which
+    counts as got only while that file is there, and taken off to-buy.tsv. Nothing is copied, moved or changed:
+    never a second copy, on the Mac or the USB."""
+    try:
+        with open(os.path.join(d, "to-buy.tsv")) as f:
+            rows = [(l.rstrip("\n").split("\t") + ["", "", "", ""])[:4] for l in f if l.strip()]
+    except OSError:
+        return []
+    rows = [r for r in rows if r[3] and not CUT.search(r[0]) and len(song_key(r[0])[0]) >= 3]
+    if not rows:
+        return []
+    files = []
+    for root, dirs, names in os.walk(out):
+        dirs[:] = [x for x in dirs if not x.startswith(".")]  # never .sockseek-staging and the like
+        files += [os.path.join(root, n) for n in names if n.lower().endswith(AUDIO_EXT) and not n.startswith(".")]
+    follow(d, out)  # a copy you moved keeps its record
+    known = {r[0] for r in library(d)}
+    # Only a file that passed every check counts: one sockseek fetched that record() hasn't judged yet (its
+    # damage, fake-quality and version checks), or one the safety check hasn't passed, is left for them.
+    recorded = {os.path.realpath(g[2]) for g in soulseek.load_got(d)}
+    pending = {os.path.realpath(p) for p in soulseek.finished(out).values()} - recorded
+    safe = set()
+    try:
+        with open(os.path.join(d, "safety-ok.tsv")) as f:
+            safe = {os.path.realpath(os.path.join(out, l.split("\t")[0])) for l in f if l.strip()}
+    except OSError:
+        pass
+    files = [p for p in files if os.path.realpath(p) in safe and os.path.realpath(p) not in pending]
+    thrown = {}
+    for w in soulseek.load_wrong(d):
+        if len(w) > 2 and w[2].isdigit():
+            thrown.setdefault(w[0], set()).add(int(w[2]))
+    told = load_json(d, ASK)
+    said = {k: {(l, os.path.realpath(f)) for l, f in told.get(k, []) if isinstance(f, str)} for k in ("yes", "no")}
+    got, ask, seen = [], {}, {}
+    for name, link, _, secs in rows:
+        if link in known:
+            continue
+        short, _, _ = wanted(name)
+        who = artists(name)
+        for p in sorted(files):
+            base = os.path.splitext(os.path.basename(p))[0]
+            w = words(base)
+            if (link, os.path.realpath(p)) in said["no"] or not (has(w, short) and same_version(name, base)):
+                continue
+            if p not in seen:
+                seen[p] = soulseek.inside(p)
+            real, tag_artist, tag_title = seen[p]
+            if not same_title(name, base, tag_title):
+                continue  # another version (instrumental, live, VIP) or a longer title that only contains this one
+            named = not who or any(has(w, x) or has(words(tag_artist), x) for x in who)
+            try:
+                off = abs(real - float(secs)) if real else 99
+            except ValueError:
+                continue
+            yes = (link, os.path.realpath(p)) in said["yes"]
+            if not (named or yes) and (" - " in base or tag_artist.strip()):
+                continue  # the file names another artist: a cover or another song, never asked about
+            # The right-song check as for a Soulseek file (the song named inside it, a size thrown back before):
+            # a wrong file left under the song's name (an MP3 copy of one thrown back) never counts, nor is asked
+            if soulseek.judge(p, name, float(secs) if off <= 3 else real, thrown=thrown.get(link, ()),
+                              damage=False, sound=False):
+                continue
+            if not (yes or (named and off <= 3)):
+                if off <= UNSURE_SECS:  # close, not certain: one tap on the page
+                    ask.setdefault(link, {"name": name, "file": p, "secs": float(secs), "fileSecs": round(real, 1)})
+                continue
+            got.append((link, name, p))
+            ask.pop(link, None)
+            print(f"already in the library: {name} is {os.path.relpath(p, out)}")
+            break
+    with locked(d, ".library.lock"):
+        v = load_json(d, ASK)
+        if v.get("ask", {}) != ask:
+            v["ask"] = ask
+            save_json(d, ASK, v)
+        if got:
+            keep = [r for r in library(d) if r[0] not in {g[0] for g in got}]
+            path = os.path.join(d, LIBRARY)
+            with open(path + ".tmp", "w") as f:
+                f.writelines("\t".join(r) + "\n" for r in keep + got)
+            os.replace(path + ".tmp", path)
+    if got:
+        drop(d, {g[1] for g in got})
+    return got
 
 
 CLAIM_MINS = 45  # how long after a Free Download click a new file in Downloads may count as that track
@@ -459,6 +669,8 @@ def main(d, out):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "inbox":
         inbox(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] == "have":
+        have(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 3:
         main(sys.argv[1], sys.argv[2])
     else:

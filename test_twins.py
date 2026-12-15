@@ -38,6 +38,17 @@ class Find(unittest.TestCase):
     def test_a_remix_and_the_original_are_two_songs(self):
         self.assertEqual(self.pairs([song("a/X - Song.mp3", "X", "Song", 200.0), song("b/X - Song (Y Remix).mp3", "X", "Song (Y Remix)", 200.0)]), [])
 
+    def test_the_same_title_rule_as_freedl_have(self):
+        """twins reads titles with freedl.title_parts / version_of, the rule that counts a library copy as got."""
+        both = lambda a, b: self.pairs([song("a/X - " + a + ".mp3", "X", a, 200.0, bitrate=320, mtime=1),
+                                        song("b/X - " + b + ".mp3", "X", b, 200.2, bitrate=320, mtime=2)],
+                                       {"a/X - " + a + ".mp3": 1, "b/X - " + b + ".mp3": 1})
+        self.assertEqual(both("Run Away", "Run"), [])  # a longer title is another song
+        self.assertEqual(both("Song (Official Audio)", "Song (Original Mix)")[0][2], "sure")  # say nothing
+        self.assertEqual(both("Song feat. Y", "Song (prod. Z)")[0][2], "sure")  # credits
+        self.assertNotIn("sure", [w for _, _, w in both("Song (Levity VIP)", "Song")])  # another version: asked at most
+        self.assertNotIn("sure", [w for _, _, w in both("Song (Instrumental)", "Song")])
+
     def test_lossless_is_kept_over_mp3(self):
         got = self.pairs([song("X - Song.mp3", "X", "Song", 200.0, bitrate=320), song("X - Song.flac", "X", "Song", 200.2)], {"X - Song.mp3": 1, "X - Song.flac": 1})
         self.assertEqual(got[0][:2], ("X - Song.flac", "X - Song.mp3"))

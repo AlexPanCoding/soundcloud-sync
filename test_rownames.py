@@ -188,5 +188,25 @@ class Fetched(unittest.TestCase):
         self.assertEqual(self.tags(self.path), ("Promo", "Can't Hold Me Down"))
 
 
+class PerStick(unittest.TestCase):
+    """A deck library's name record is kept per stick, as the other hand-edit records are (usbcopy.ident)."""
+
+    def test_a_renamed_stick_keeps_its_record_and_another_of_the_same_name_has_its_own(self):
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top)
+        d = os.path.join(top, "state")
+        os.makedirs(d)
+        a, b = os.path.join(top, "A", "LEXAR"), os.path.join(top, "B", "LEXAR")
+        for stick, mark in ((a, "one"), (b, "two")):
+            os.makedirs(place.folder(stick, d))
+            with open(os.path.join(place.folder(stick, d), ".thecrate"), "w") as f:
+                f.write(mark + "\n")
+        self.assertEqual(rownames.key("engine", a, d), "engine@id:one")
+        self.assertNotEqual(rownames.key("engine", a, d), rownames.key("engine", b, d))
+        renamed = os.path.join(top, "A", "GIGS")
+        os.rename(a, renamed)
+        self.assertEqual(rownames.key("engine", renamed, d), "engine@id:one")
+
+
 if __name__ == "__main__":
     unittest.main()

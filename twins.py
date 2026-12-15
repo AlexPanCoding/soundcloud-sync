@@ -22,6 +22,7 @@ Usage: twins.py run DIR SRC          find and merge (dj.py runs it each time)
 """
 import json, os, re, sys, time, unicodedata
 
+import freedl
 import soulseek
 
 FILE = "twins.json"  # {"merged": [{keep, gone, link, trash, size, at}], "ask": [{a, b, why}], "no": [[a, b]], "yes": [[a, b]]}
@@ -29,7 +30,6 @@ SURE, NEAR = 1.0, 3.0  # seconds apart: the same song for sure, or a question
 LOSSLESS = (".flac", ".aiff", ".aif", ".wav")
 GUESTS = re.compile(r"\s*[\(\[](?:feat\.?|ft\.?|featuring|with)\s[^\)\]]*[\)\]]", re.I)
 TAIL = re.compile(r"\s+-\s+(.+)$")  # Spotify's "Song - X Remix"
-BRACKETS = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
 
 
 def load(d):
@@ -71,13 +71,21 @@ def _bare(s):
     return right if dash and right.strip() and w and w <= _artists(s) else t
 
 
-def _title(s):
-    t = GUESTS.sub("", _bare(s))
-    return TAIL.sub(r" (\1)", t).strip()
+def _full(s):
+    """The title as freedl reads it, Spotify's "Song - X Remix" as "Song (X Remix)"."""
+    return TAIL.sub(r" (\1)", _bare(s)).strip()
 
 
 def _base(s):
-    return soulseek.norm(BRACKETS.sub(" ", _title(s)))
+    """The song's title words: the same rule freedl.have uses to count a library copy as got (title_parts:
+    guests and brackets left out, whole words, "Run Away" is not "Run")."""
+    return freedl.title_parts(_full(s))
+
+
+def _kind(s):
+    """Which version the name says (freedl.version_of: "(Levity Remix)", "Instrumental", "Radio Edit"; credits and
+    "Original Mix", "Explicit", "Official Audio" say nothing)."""
+    return freedl.version_of(_full(s))
 
 
 KINDS = set("remix flip edit bootleg vip rework mashup refix radio extended original mix club dub version the".split())
@@ -102,15 +110,6 @@ def _artists(s):
     a = s.get("artist") or os.path.basename(s["rel"]).partition(" - ")[0]
     parts = re.split(r"\s*[,;/&]\s*|\s+(?:x|feat\.?|ft\.?|with|and)\s+", a, flags=re.I)
     return soulseek.words(a) | {soulseek.norm(p) for p in parts if soulseek.norm(p)}
-
-
-PLAIN = {soulseek.norm(x) for x in ("original mix", "original", "explicit", "")}  # (what a store adds to a name that says no other version)
-
-
-def _extras(s):
-    """What the name says beyond the song (guests left out): "Instrumental", "Extended Mix", "Clean", "Live"..."""
-    t = TAIL.sub(r" (\1)", GUESTS.sub("", _bare(s).replace("{", "(").replace("}", ")")))
-    return {soulseek.norm(m.group(0)) for m in BRACKETS.finditer(t)} - PLAIN
 
 
 SMART = re.compile(r"^\s*(1\.1\s*bars|start|intro|build-?up|drop|breakdown|outro)\b", re.I)
@@ -160,10 +159,10 @@ def _same(a, b):
     """"" when not the same song; else "sure" or the reason to ask."""
     if not a.get("length") or not b.get("length") or _base(a) != _base(b) or not _base(a):
         return ""
-    if _versions(a) != _versions(b) or not (_artists(a) & _artists(b)):
+    if _versions(a) != _versions(b) or not (_artists(a) & _artists(b)):  # another remixer: another song, never asked
         return ""
     gap = abs(a["length"] - b["length"])
-    if _extras(a) != _extras(b):  # "Song" and "Song (Instrumental)", "(Extended Mix)" and "(Club Mix)"
+    if _kind(a) != _kind(b):  # "Song" and "Song (Instrumental)", "(Extended Mix)" and "(Club Mix)", "Radio Edit"
         return "the names say different versions" if gap <= NEAR else ""
     if not (_named(a) and _named(b)):  # its name says another version than its tags: maybe a wrong file, not a twin
         return "one file's name says another version than the song in it" if gap <= NEAR else ""

@@ -18,8 +18,9 @@ What a row showed before its first follow is kept in names-sweep.json, and each 
 was written (dj-backups/). The older USB library (export.pdb) and Serato follow:
 export.pdb copies the USB's rekordbox library's names (rekordbox_pdb.py), Serato reads the USB copy's own tags.
 
-Standard library only (dj.py's Python). Libraries: "rekordbox" (this Mac), "usb:<USB>" (its rekordbox library),
-"engine:<USB>" (its Engine DJ library)."""
+Standard library only (dj.py's Python). Libraries: "rekordbox" (this Mac), "rekordbox-usb@<stick>" (its rekordbox
+library), "engine@<stick>" (its Engine DJ library): per stick by usbcopy.ident(), as the other hand-edit records
+(ledger.py, dj.seen), so a stick renamed in Finder keeps its record and one formatted again starts with none."""
 import json, os, re, subprocess, unicodedata
 
 FILE, SWEEP = "names-shown.json", "names-sweep.json"
@@ -73,6 +74,16 @@ def run(py, args, job):
     return json.loads(r.stdout or "null")
 
 
+def key(kind, stick, d):
+    """A deck library's record on this stick: "engine@id:..." (usbcopy.ident of The Crate's folder there)."""
+    import place, usbcopy
+    try:
+        who = usbcopy.ident(place.folder(stick, d))
+    except Exception:  # (never stops the run: by the stick's name then)
+        who = ""
+    return f"{kind}@{who or os.path.basename(stick)}"
+
+
 def read(d, src, songs, deck, stick, py):
     """({library: {rel: [artist, title]}}, [rekordbox rows on this Mac that are only leftovers: shown.left]). A
     library that isn't there (or can't be read) is left out: nothing about it changes."""
@@ -85,11 +96,11 @@ def read(d, src, songs, deck, stick, py):
         if stick:
             usb = run(py, ["--usb"], {"usb": stick, "songs": deck})
             if usb is not None:
-                shown["usb:" + os.path.basename(stick)] = usb
+                shown[key("rekordbox-usb", stick, d)] = usb
     if stick:
         e = engine.names_there(stick, deck)
         if e is not None:
-            shown["engine:" + os.path.basename(stick)] = e
+            shown[key("engine", stick, d)] = e
     return shown, left
 
 

@@ -13,13 +13,24 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   get from `~/Downloads` (a free gate, Bandcamp $0, or a purchase) when its title is in the file name, the length
   matches and it's top quality; (5) shop links on the page to buy lossless (Bandcamp, Beatport, Traxsource, Juno, Qobuz). Never YouTube or a
   recorded stream (lossy).
+- **Already here counts as got (`freedl.py have`, each sync and every minute from `app.py`):** a to-get track whose
+  song is already in the music folder under another copy (a Spotify Liked Song, a song moved into a folder by hand):
+  its title in the file's name, one of its artists (featured too, any order) in the name or the file's tags, the
+  same version and remixer, its real length within 3 s and the right-song check (`soulseek.judge`). Close but not
+  sure (3 to 10 s off, or no artist on the file) is one "Same song?" tap on the main page (`library-ask.json`,
+  `/api/same-song`); a No is never asked again, a file naming another artist is never asked. Noted in `library.tsv`
+  (link, name, path) while the file is there; it follows a move in `dj-moved.tsv` (`freedl.follow`).
 - **Top quality only** for anything fetched beyond the artist's upload: lossless, or 320 kbps (`audio.py`, macOS
   `afinfo`). The page flags any file under 320 kbps.
 - **`soulseek.sh`:** last fallback: sockseek (`~/.local/bin/sockseek`, pinned in `install.sh`) searches every track
   still to get; pass 1 lossless only, pass 2 MP3 at a confirmed 320 kbps; exact title and within 5 s of the
-  SoundCloud length (same version). Into the music folder with everything else (no folder of its own; `soulseek.py`
-  `flatten` moves an older `From Soulseek/` in once, noting each move in `soulseek-moved.tsv` so the records, the
-  decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives.
+  SoundCloud length (same version). A track it missed, or whose file was thrown back, is also searched up to three
+  other ways, in that sync's both passes and then with its waits (`also()`, `soulseek-also.tsv`): whoever made the
+  version first ("Levity - Toxic" for "Toxic (Levity Remix)"), its featured artists as artists, then plain spelling
+  (no feat, prod., catalogue number, emoji, [FREE DL], doubled artist); a file found that way must name the maker,
+  a file another track holds is never taken, and a second file for one track goes to the Trash. Into the music folder with everything else (no folder of its own; `soulseek.py`
+  `flatten` moves an older `From Soulseek/` in once (`soulseek-flattened`: never again), noting each move in `soulseek-moved.tsv` so the records, the
+  decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives (the copy to the Trash).
   Download-only. Sign-in: `soulseek-login.sh` once (Keychain `soundcloud-sync-soulseek`).
 - **The right-song check (`soulseek.py` `judge`):** sockseek only sees what the other person's computer says about
   a file, so every file is checked again once it's here: its real length against the playlist's, the song named
@@ -171,9 +182,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   free-download file is written with the SoundCloud (or Spotify) name it was fetched for, once `review.doubt` finds
   it is that song (a placeholder artist like "Promo" counts as empty, `NOBODY`); the artist's own file keeps its
   title (credit.py). Deck rows written before the fix follow (`rownames.py`: what each library shows, from
-  `shown.py` and `engine.names_there`, joins `named`); a name typed on a deck is kept (`hand`, `rownames.json`).
+  `shown.py` and `engine.names_there`, joins `named`); a name typed on a deck is kept (`hand`, `names-shown.json`, per stick by `usbcopy.ident` as the other hand-edit records).
 - **The same song twice (`twins.py`, `twins.json`; in `dj.once()` after the names):** one from SoundCloud and one
-  from Spotify Liked Songs (or two fetches) that are the same song (same title without guests, same version, an
+  from Spotify Liked Songs (or two fetches) that are the same song (the title and version by `freedl.title_parts`/`version_of`, the rule `freedl.have` uses, an
   artist shared, within 1 s) become one file: the best (lossless, then 320, the artist's own upload, the name that
   fits, the older) stays and sits on both lists; the other goes to the Trash, off the USB and out of rekordbox on
   the Mac; its link stays on record so it is never fetched again. 1 to 3 s apart, or a name that says another
@@ -229,6 +240,16 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   on both pages (Quit rekordbox, Later), "USB ready" once done. rekordbox, Engine DJ or Serato closing runs `dj.py` at
   once (`app.rekordbox_closes`). A genre typed in rekordbox on the USB becomes his pick too (`rekordbox-usb` in
   `dj.seen`); `test_hand_edits` holds one test per hand-edited field.
+- **His playlist edits stick (`ledger.py`, `dj-lists-written.json` under `.lists.lock`, per library id and stick):** what The
+  Crate last wrote to each playlist in its folder (JL, genre lists, All songs) is kept; a song he adds, removes or
+  reorders there in rekordbox (Mac, `exportLibrary.db`), Engine DJ or Serato stays, a list he deleted isn't remade,
+  only songs new to the library are added; when unsure it is his. `export.pdb` with his edits is left alone (PROBLEM:
+  re-export from rekordbox). Gone rows go only when The Crate took the file off; a moved file is re-pointed
+  (`dj.moved`, renames too). The USB: only The Crate's own copies (`usbcopy.py`, `usb-copied.json`) are swapped,
+  trashed or filed, and a song he deleted there isn't copied back (keyed per stick by its `.thecrate` mark, a
+  reformatted or same-named stick is a new one; `usbcopy.follow` carries Mac moves). A library made anew (another
+  rekordbox DBID, a rebuilt `_Serato_`) gets the folder again; a folder he deleted stays deleted. Liked Songs are filed once (`liked-filed.json`).
+  Tests: `test_handmade`.
 - **Beat grid edit (`gridedit.py`, the Cue Editor's Grid row in `cueeditor.js`, `/api/dj/grid`):** rekordbox's GRID
   EDIT: 1.1 here, shift 1 ms (Shift 10), Narrow/Widen 0.01 BPM (Shift 0.1), ×2/÷2, TAP, To cue, Reset, Undo, the
   same ⌥ keys; edited lines blue, red bar marks. Kept as (BPM, a downbeat in ms on rekordbox's clock) in

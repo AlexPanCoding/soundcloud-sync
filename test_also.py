@@ -1,0 +1,214 @@
+"""Checks for the other way a missed track is searched on Soulseek (soulseek.also, prepare, record):
+
+    python3 -m unittest test_also
+
+Temp folders stand in; the file check (soulseek.judge) and the tag reader (soulseek.inside) are replaced, so no
+sound is decoded, nothing of yours is read or written and the real Trash is never touched."""
+import csv, os, shutil, tempfile, time, unittest
+from unittest import mock
+
+import soulseek
+
+LINK = "https://soundcloud.com/levity/toxic"
+
+
+# Real titles from the to-get list and Liked Songs, and the ways each is also searched, best first
+TABLE = [
+    (("COSTA", "You Got Me (Feat. Fortune Favor)"), [("COSTA, Fortune Favor", "You Got Me"), ("COSTA", "You Got Me")]),
+    (("COSTA", "COSTA - You Got Me (feat. Fortune Favor)"),
+     [("COSTA, Fortune Favor", "You Got Me"), ("COSTA", "You Got Me")]),
+    (("COSTA", "You Got Me ft. Fortune Favor"), [("COSTA, Fortune Favor", "You Got Me"), ("COSTA", "You Got Me")]),
+    (("Britney Spears", "Toxic (Levity Pre-release Remix)"), [("Levity", "Toxic")]),
+    (("Wiz Khalifa x Juicy J", "Erryday (TAPE P FLIP)"),
+     [("TAPE P", "Erryday"), ("Wiz Khalifa", "Erryday (TAPE P FLIP)")]),
+    (("BONES", "HDMI (Smoked Out By SativaMane)"), [("SativaMane", "HDMI")]),
+    (("Of The Tree’s", "Codeine Dreaming x Spanish Moss overeazy flip"),
+     [("overeazy", "Codeine Dreaming x Spanish Moss"), ("Of The Tree's", "Codeine Dreaming x Spanish Moss overeazy flip")]),
+    (("HerShe", "SWANGIN' (JADŪ282)"), [("HerShe", "SWANGIN'")]),
+    (("Wiz Khalifa", "So High Feat. Ghost Loft (SPOONE x PAPAJAY Flip)"),
+     [("SPOONE", "So High"), ("Wiz Khalifa, Ghost Loft", "So High (SPOONE x PAPAJAY Flip)"),
+      ("Wiz Khalifa", "So High (SPOONE x PAPAJAY Flip)")]),
+    (("Flume", "Say It ft. Tove Lo (RAVENSCOON FLIP)"),
+     [("RAVENSCOON", "Say It"), ("Flume, Tove Lo", "Say It (RAVENSCOON FLIP)"), ("Flume", "Say It (RAVENSCOON FLIP)")]),
+    (("Flight Facilities", "Crave You (Adventure Club Remix) [DENNETT Edit]"), [("DENNETT", "Crave You")]),
+    (("ABBA", "Gimmie x3 (Jkyl & Hyde Redo)"), [("Jkyl & Hyde", "Gimmie x3")]),
+    (("Knock2", "Rock Ur World (DENNETT Re - Colour)[Remix]"), [("DENNETT", "Rock Ur World")]),
+    (("DENNETT", "BBL Drizzy (DENNETT RE-COLOUR) [Remix]"), [("DENNETT", "BBL Drizzy")]),
+    (("PUGZ", "mamacita (GRiZ Unreleased ID)"), [("PUGZ", "mamacita")]),  # GRiZ played it; the song is PUGZ's
+    (("GRiZ & Big Gigantic", "Infinite x The Little Things (JVNGLE JIM MASHVP)"),
+     [("JVNGLE JIM", "Infinite x The Little Things"), ("GRiZ", "Infinite x The Little Things (JVNGLE JIM MASHVP)")]),
+    (("Owl City", "Fireflies (BassWar & CaoX x Averro Hardstyle Bootleg)"), [("BassWar & CaoX", "Fireflies")]),
+    (("2 Chainz", "Birthday Song - BIG FLORIDA REMIX (FESTIVAL WEAPON)"),
+     [("BIG FLORIDA", "Birthday Song"), ("2 Chainz", "Birthday Song - BIG FLORIDA REMIX")]),
+    (("xylo", "Yeah! (full remix) hairitage edit"), [("hairitage", "Yeah!")]),
+    (("LIU KANG, NJOY", "World Ender"), [("LIU KANG", "World Ender")]),
+    (("Destinys Child, Beyoncé", "Jumpin Jumpin (LYNY Remix)"),
+     [("LYNY", "Jumpin Jumpin"), ("Destinys Child", "Jumpin Jumpin (LYNY Remix)")]),
+    (("Kill The Noise", "KILLTHENOISE AND HAIRITAGE RUNNING_AWAY"),
+     [("Kill The Noise", "KILLTHENOISE AND HAIRITAGE RUNNING AWAY")]),
+    (("✦ Somebody ✦", "Song [FREE DL] (prod. by Other)"), [("Somebody", "Song")]),
+    (("Hostage Situation", "Rodgy Dodgy"), []),
+    (("Eurythmics", "Sweet Dreams (Are Made of This)"), []),
+]
+
+
+class Also(unittest.TestCase):
+    def test_every_naming_case(self):
+        for (artist, title), want in TABLE:
+            self.assertEqual(soulseek.also(artist, title), want, title)
+
+    def test_a_version_is_never_searched_as_the_original_alone(self):
+        # dropping "(X Flip)" while keeping the original artist would find the original song: only the maker's
+        # name stands with the bare title, and record() then needs that maker named on the file
+        for (artist, title), _ in TABLE:
+            who = soulseek.maker(title)[0]
+            for a, t in soulseek.also(artist, title):
+                if who and t == soulseek.maker(title)[1]:
+                    self.assertTrue(soulseek.words(who) & soulseek.words(a), (title, a, t))
+
+
+class Searched(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.music = os.path.join(self.d, "music")
+        self.bin = os.path.join(self.d, "bin")
+        os.makedirs(self.music)
+        os.makedirs(self.bin)
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.write(f"Levity - Britney Spears - Toxic (Levity Remix)\t{LINK}\t\t204\n"
+                    "Someone - Plain Song\thttps://soundcloud.com/someone/plain\t\t200\n")
+        moved = lambda d, p, word="thrown back": shutil.move(p, os.path.join(self.bin, os.path.basename(p)))
+        self.patches = [mock.patch.object(soulseek, "trash", side_effect=moved),
+                        mock.patch.object(soulseek, "check_all"), mock.patch.object(soulseek, "strays"),
+                        mock.patch.object(soulseek, "suspects", return_value={})]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        shutil.rmtree(self.d)
+
+    def searched(self):
+        with open(os.path.join(self.d, "soulseek.csv"), newline="") as f:
+            return [(r["Artist"], r["Title"]) for r in csv.DictReader(f)]
+
+    def test_a_new_track_is_searched_its_own_way_only(self):
+        soulseek.prepare(self.d, self.music)
+        self.assertEqual(self.searched(), [("Britney Spears", "Toxic (Levity Remix)"), ("Someone", "Plain Song")])
+
+    def missed(self, link, q, n, at=None):
+        with open(os.path.join(self.d, "soulseek-missed.tsv"), "w") as f:
+            f.write(soulseek.SEARCH + f"{link}\t{q}\t{n}\t{int(at or time.time())}\n")
+
+    def test_a_missed_track_is_searched_the_other_way_at_once_then_waits(self):
+        q = "Britney Spears - Toxic (Levity Remix)"
+        self.missed(LINK, q, 7, time.time() - 60)  # missed a minute ago: waiting its days
+        soulseek.prepare(self.d, self.music)
+        self.assertEqual(self.searched()[:2], [("Britney Spears", "Toxic (Levity Remix)"), ("Levity", "Toxic")])
+        soulseek.prepare(self.d, self.music)  # the MP3 pass of the same sync searches it that way too
+        self.assertIn(("Levity", "Toxic"), self.searched())
+        self.missed(LINK, q, 8, time.time() + 1)  # both passes missed it (missed()): back to waiting its days
+        soulseek.prepare(self.d, self.music)
+        self.assertNotIn(("Levity", "Toxic"), self.searched())
+        self.assertNotIn(("Britney Spears", "Toxic (Levity Remix)"), self.searched())
+
+    def index(self, *rows):
+        with open(os.path.join(self.music, ".index.sldl"), "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["filepath", "artist", "title", "state"])
+            for path, artist, title in rows:
+                with open(path, "wb") as g:
+                    g.write(b"x" * 100)
+                w.writerow([path, artist, title, "1"])
+        with open(os.path.join(self.d, soulseek.ALSO), "w") as f:
+            f.write(f"{LINK}\tLevity\tToxic\n")
+
+    def got(self):
+        return [g[2] for g in soulseek.load_got(self.d)]
+
+    def test_found_the_other_way_with_the_maker_named_is_kept(self):
+        p = os.path.join(self.music, "Levity - Toxic.flac")
+        self.index((p, "Levity", "Toxic"))
+        with mock.patch.object(soulseek, "judge", return_value=""), \
+                mock.patch.object(soulseek, "inside", return_value=(204.0, "Britney Spears", "Toxic (Levity Remix)")):
+            soulseek.record(self.d, self.music)
+        self.assertEqual(self.got(), [p])
+        self.assertNotIn(LINK, open(os.path.join(self.d, "to-buy.tsv")).read())
+
+    def test_found_the_other_way_without_the_maker_is_thrown_back(self):
+        # the original song, the same length: it never stands for the remix
+        p = os.path.join(self.music, "Levity - Toxic.flac")
+        self.index((p, "Levity", "Toxic"))
+        with mock.patch.object(soulseek, "judge", return_value=""), \
+                mock.patch.object(soulseek, "inside", return_value=(204.0, "Britney Spears", "Toxic")):
+            soulseek.record(self.d, self.music)
+        self.assertEqual(self.got(), [])
+        self.assertFalse(os.path.exists(p))
+        self.assertIn("Levity isn't named on it", open(os.path.join(self.d, soulseek.WRONG)).read())
+
+    def test_a_wrong_file_thrown_back_also_brings_the_other_ways(self):
+        with open(os.path.join(self.d, soulseek.WRONG), "w") as f:
+            f.write(f"{LINK}\tx.flac\t1\tsomeone\tx.flac\tcheck\twrong length\t{int(time.time())}\n")
+        with mock.patch.object(soulseek, "strikes", return_value={LINK: [time.time()]}), \
+                mock.patch.object(soulseek, "resting", return_value=False):
+            soulseek.prepare(self.d, self.music)
+        self.assertIn(("Levity", "Toxic"), self.searched())
+
+    def test_a_file_another_track_holds_is_never_this_ones(self):
+        # "Levity - Toxic" is also some other to-get track's own search: its kept file is never trashed or judged
+        # as this track's second copy
+        p = os.path.join(self.music, "Levity - Toxic.flac")
+        self.index((p, "Levity", "Toxic"))
+        with open(os.path.join(self.d, "soulseek.tsv"), "a") as f:
+            f.write(f"https://soundcloud.com/levity/toxic-vip\tLevity - Toxic\t{p}\n")
+        with mock.patch.object(soulseek, "judge", return_value="wrong length"), \
+                mock.patch.object(soulseek, "inside", return_value=(100.0, "Levity", "Toxic")):
+            soulseek.record(self.d, self.music)
+        self.assertTrue(os.path.exists(p))
+        self.assertEqual(self.got(), [p])
+
+    def test_found_both_ways_keeps_one(self):
+        own = os.path.join(self.music, "Britney Spears - Toxic (Levity Remix).flac")
+        alt = os.path.join(self.music, "Levity - Toxic.flac")
+        self.index((own, "Britney Spears", "Toxic (Levity Remix)"), (alt, "Levity", "Toxic"))
+        with mock.patch.object(soulseek, "judge", return_value=""), \
+                mock.patch.object(soulseek, "inside", return_value=(204.0, "Britney Spears", "Toxic (Levity Remix)")):
+            soulseek.record(self.d, self.music)
+        self.assertEqual(self.got(), [own])
+        self.assertFalse(os.path.exists(alt))
+        self.assertTrue(os.path.exists(os.path.join(self.bin, "Levity - Toxic.flac")))
+
+    def test_a_folder_named_after_the_maker_says_nothing(self):
+        # Soulseek finds every searched word anywhere in the path: "Levity\\Britney Spears - Toxic.flac" is the
+        # original song in someone's Levity folder
+        p = os.path.join(self.music, "Levity - Toxic.flac")
+        self.index((p, "Levity", "Toxic"))
+        with open(os.path.join(self.d, "soulseek-run.log"), "w") as f:
+            f.write("SongJob: succeeded: Levity - Toxic: peer1\\Music\\Levity\\Britney Spears - Toxic.flac\n")
+        with mock.patch.object(soulseek, "judge", return_value=""), \
+                mock.patch.object(soulseek, "inside", return_value=(204.0, "Britney Spears", "Toxic")):
+            soulseek.record(self.d, self.music)
+        self.assertEqual(self.got(), [])
+        self.assertIn("peer1", open(os.path.join(self.d, soulseek.WRONG)).read())
+
+    def test_each_file_is_judged_by_the_search_that_found_it(self):
+        # the own search's peer file says "(Levity Remix)"; the other way's file must name Levity by itself
+        own = os.path.join(self.music, "Britney Spears - Toxic (Levity Remix).flac")
+        alt = os.path.join(self.music, "Levity - Toxic.flac")
+        self.index((own, "Britney Spears", "Toxic (Levity Remix)"), (alt, "Levity", "Toxic"))
+        os.remove(own)  # the own search's file is gone; only the other way's is left to judge
+        with open(os.path.join(self.d, "soulseek-run.log"), "w") as f:
+            f.write("SongJob: succeeded: Levity - Toxic: peer2\\Britney Spears - Toxic.flac\n"
+                    "SongJob: succeeded: Britney Spears - Toxic (Levity Remix): peer1\\Toxic (Levity Remix).flac\n")
+        with mock.patch.object(soulseek, "judge", return_value=""), \
+                mock.patch.object(soulseek, "inside", return_value=(204.0, "Britney Spears", "Toxic")):
+            soulseek.record(self.d, self.music)
+        self.assertEqual(self.got(), [])
+        wrong = open(os.path.join(self.d, soulseek.WRONG)).read()
+        self.assertIn("peer2", wrong)
+        self.assertNotIn("peer1", wrong)
+
+
+if __name__ == "__main__":
+    unittest.main()

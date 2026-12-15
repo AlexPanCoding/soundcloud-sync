@@ -201,7 +201,8 @@ def read(url, d=None):
 
 
 def got(d):
-    """Links already on the Mac: from the artist's own link or Downloads (free.tsv) or from Soulseek (soulseek.tsv)."""
+    """Links already on the Mac: from the artist's own link or Downloads (free.tsv), from Soulseek (soulseek.tsv), or
+    another copy already in the music folder (library.tsv)."""
     have = set()
     for name, col, n in (("free.tsv", 0, 3), ("soulseek.tsv", 0, 3)):
         try:
@@ -209,6 +210,11 @@ def got(d):
                 have |= {g[col] for g in (l.rstrip("\n").split("\t") for l in f) if len(g) == n}
         except OSError:
             pass
+    try:  # already in the music folder as another copy (freedl.have), while that file is there
+        with open(os.path.join(d, "library.tsv")) as f:
+            have |= {g[0] for g in (l.rstrip("\n").split("\t") for l in f) if len(g) == 3 and os.path.isfile(g[2])}
+    except OSError:
+        pass
     return have
 
 
