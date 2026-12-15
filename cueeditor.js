@@ -814,11 +814,20 @@
   // the Library's ⋯ "Open in Cue Editor": on the free deck (deck 1 when both hold a song), ready to play
   window.crateCueOpen = s => { show('cues'); const on = decks.find(d => d.song && d.song.file === s.file);  // already on a deck: that deck
     const D = on || decks.find(d => !d.song) || decks[0]; active = D.n; if (!on) { D.gone = null; load(D, s); } return D.n; };
+  // the main page's ⋯ "Open in Cue Editor" comes here as /dj?cue=<file>#cues: loaded once the Library's songs are in
+  let asked = new URLSearchParams(location.search).get('cue');
+  function opened() {
+    if (!asked || !songs().length) return;
+    const f = asked, s = songs().find(x => x.file === f); asked = null;
+    const q = new URLSearchParams(location.search); q.delete('cue');
+    history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash);
+    if (s) window.crateCueOpen(s); else { show('cues'); say(decks[0], 'That song isn\'t in the library yet.', true); }
+  }
   window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };  // the Library's player draws its moving waveform the same way
   build();
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
   document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };
   // the Library's state comes in later and changes: the smart cue choice and the playlists follow it
-  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(gone); decks.forEach(filled); busy(); return r; }; }
+  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(gone); opened(); decks.forEach(filled); busy(); return r; }; }
   if (location.hash === '#cues') show('cues');
 })();
