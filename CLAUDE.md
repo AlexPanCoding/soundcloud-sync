@@ -25,7 +25,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   a file, so every file is checked again once it's here: its real length against the playlist's, the song named
   inside it, a remix by someone else, the same size as a file thrown back before. A wrong one is thrown back: into
   the Trash (never deleted), back on the to-get list, remembered in `soulseek-wrong.tsv` so that file and that
-  person are never taken again (`--banned-users`); three wrong files in a row and the track rests 30 days. The page
+  person are never taken again (`--banned-users`); a file it threw back that had reached the USB leaves it too, and
+  a Soulseek leftover under a to-get track's name (its MP3 copy, say) is checked the same way each run (`strays`; never a purchase, free download, friend's song or original); three wrong files in a row and the track rests 30 days. The page
   has "Wrong or bad file" under every song on the Mac, wherever it came from (`soulseek.py` `bad`), for what the
   check can't hear (a bad copy); a file he marks is looked for again at once (`.soulseek-again`, `soulseek-now.sh`:
   the Soulseek step alone, one at a time with a sync) and leaves the USB too (`usb-thrown.tsv`, below).
@@ -204,9 +205,11 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   files are written only while it is closed (`app.py` runs `dj.py` when it closes). Not carried, and said on the
   page (`cues-unmapped.txt`): MP3/M4A cues to or from Engine, memory cues to Engine, beat grids. Tests must set
   `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
-- **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** Intro, Build-up, Drop, Breakdown,
-  Outro (never Chorus/Verse) from rekordbox's PSSI phrases, else the song's energy on its downbeats; results in
-  `smart-cues.json`. Only empty hot pads, skipped within a bar of his cue; full pads → rekordbox memory cues.
+- **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** as he cues (`phrased()`, step
+  `grid: "phrase"`; `"free"` is the older setter): A is 1.1 Bars, every cue on the 8-bar lines from 1.1, Build-up N
+  before Drop N (a drop is where the bass is full: `full` dB), Drop N Hit for a fake-out, Breakdown, Outro; at most
+  8, kept 1.1 → Drop 1 → Build-up 1 → Drop 2 → Build-up 2 → Outro → Breakdown → Hit (`FIRST`). Lines from
+  rekordbox's PSSI phrases, else the song's energy on its downbeats; results in `smart-cues.json`. Only empty hot pads, skipped within a bar of his cue; full pads → rekordbox memory cues.
   Serato: only each Serato USB's copy, in its tag's spare room (same size and time, so `usb_tidy` never swaps
   it), noted per USB (`serato@<USB>`); the Mac's file is never changed.
 - **The Crate on the iPhone (`phone.py`, `m.html` at `/m/`, `sw.js`, `manifest.webmanifest`):** reached only over

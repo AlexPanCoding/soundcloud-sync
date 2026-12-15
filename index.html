@@ -881,6 +881,8 @@ function haveRow(t) {
       { label: 'Open in rekordbox', hint: 'Opens this file in rekordbox on your Mac, to see its waveform and try it on your deck',
         run: () => call('/api/dj/rekordbox', { file: t.file }).then(j => {  // decks being updated: it opens once they're done
           if (j && j.rekordboxSoon === t.file && last) { last.rekordboxSoon = t.file; draw(); } }) },
+      { label: 'Open in Cue Editor', hint: 'On the Library Manager page: on a free deck (deck 1 when both hold a song), ready to play',
+        run: () => { location.href = '/dj?cue=' + encodeURIComponent(t.file) + '#cues'; } },
       t.ok ? { label: 'Marked OK · Undo', hint: 'Its warnings come back, as before you marked it',
                run: () => call('/api/song', { file: t.file, do: 'unok' }) }
            : { label: 'Mark OK', hint: 'This song is fine as it is: no check flags it or throws it back again',

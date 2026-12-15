@@ -192,3 +192,5 @@ rekordbox-forget.txt.tmp
 phone.json
 phone-sync.json
 phone-reviewed.json
+.quality-cache.json
+.quality-cache.json.*.tmp
