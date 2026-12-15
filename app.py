@@ -1717,8 +1717,8 @@ def song_grid(rel, shift):
     """(A song's beat grid on the player's clock, as cueedit.grid gives it, or None; True when it's one you set):
     your grid (gridedit.py) the moment you set it, else the settled one (dj-tempo.json)."""
     e = gridedit.load(DIR).get(rel)
-    if isinstance(e, dict) and e.get("bpm"):
-        return gridedit.page(e, shift), True
+    if isinstance(e, dict) and e.get("bpm"):  # (put back as it came, by Reset: not yours any more)
+        return gridedit.page(e, shift), not gridedit.same(e.get("base"), (e["bpm"], e["ms"]))
     g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
     return (cueedit.grid(g, shift) if g else None), False
 
