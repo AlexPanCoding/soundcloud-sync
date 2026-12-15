@@ -786,6 +786,14 @@ class Upgrade(unittest.TestCase):
             smartcues.save = real
         self.assertEqual([p["label"] for p in smartcues.load(self.dir)["songs"]["a.mp3"]["points"]], ["Drop"])
         self.assertEqual(len(saves), 1)
+        self.assertNotIn("pst", smartcues.load(self.dir)["songs"]["a.mp3"])  # (a Replace works it out afresh)
+
+    def test_your_cues_read_only_for_songs_this_run_gets_to(self):
+        mac = self.placed(start=False)
+        asked = []
+        cues.smart_start(self.dir, self.src, ["a.mp3", "b.mp3"], [mac], "all", 0,
+                         more=lambda rel: asked.append(rel) or [])
+        self.assertEqual(asked, [])
 
     def test_your_serato_start_cue_counts_too(self):
         """A start cue only in the USB copy's Serato tag: The Crate's Intro doesn't move onto it either."""

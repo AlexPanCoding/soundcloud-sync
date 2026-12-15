@@ -476,13 +476,14 @@ def fresh(dir, src, rel):
     return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step, **on(grids(dir).get(rel), os.path.join(src, rel)))
 
 
-def find(dir, src, rels, pssi, budget=240.0, data=None, before=None):
+def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None):
     """Works out the parts of the songs not cued yet (or changed since, or worked out with other settings than the
     ones learnt since), for up to budget seconds; the rest next run. A song whose cues are in is never worked out
     again here, whatever changed (redo() does that, when you ask for it), except once after the fix (upgrade()): then,
     as in redo(), only the cues still as The Crate put them move and are renamed; yours are never touched. pssi:
     {rel: (ext, dat)} where rekordbox has analysed the song. before(data): run on the data just before it is saved
-    (cues.smart_clear: the move and what it takes off land together). Returns the data (saved)."""
+    (cues.smart_clear: the move and what it takes off land together). ahead(rel, song): run on a song cued before
+    the fix just before it is worked out again (cues.py reads your cues then). Returns the data (saved)."""
     data = data or load(dir)
     songs = data["songs"]
     first = set(data.get("both") or [])  # (the songs the page asks about: worked out first)
@@ -512,6 +513,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None):
         if time.time() - t0 > budget:
             break
         if cued(have):  # (worked out before FIX: once more, its cues The Crate put follow)
+            if ahead is not None:
+                ahead(rel, have)
             got, phrases = None, have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
             if rb or not phrases:  # (cued from rekordbox's phrases: only with them again, not by ear)
                 try:

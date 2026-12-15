@@ -844,7 +844,7 @@ def smart_seen(rel, song, places, truth):
     return out
 
 
-def smart_find(dir, src, rels, places, budget, data=None, before=None):
+def smart_find(dir, src, rels, places, budget, data=None, before=None, ahead=None):
     """Each song's parts (smart-cues.json), with rekordbox's own phrases where it analysed the song."""
     import smartcues
     mac = next((p for p in places if p.kind == "mac"), None)
@@ -857,7 +857,7 @@ def smart_find(dir, src, rels, places, budget, data=None, before=None):
             if h.get("anlz"):
                 dat = share + h["anlz"] if h["anlz"].startswith("/") else os.path.join(share, h["anlz"])
                 pssi[rel] = (dat[:-4] + ".EXT", dat)
-    return smartcues.find(dir, src, rels, pssi, budget, data, before)
+    return smartcues.find(dir, src, rels, pssi, budget, data, before, ahead)
 
 
 def smart_place(rel, song, places, truth, writes, marks, keep, more=lambda: ()):
@@ -1425,10 +1425,13 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     up = [r for r in rels if smartedit.upgrade(data["songs"].get(r) or {})]
     # (songs cued before smartedit.FIX, whatever the choice now: the cues The Crate put go onto bar 1's downbeats)
     fix = [r for r in up if r not in wanted]
-    own = {r: smart_own(r, data["songs"][r], places, truth(r), more(r)) for r in up}  # (yours, before anything moves)
+    own = {}  # (yours, read just before a song's cues move: only the songs this run gets to)
+
+    def ahead(rel, song):
+        own[rel] = smart_own(rel, song, places, truth(rel), more(rel))
     if want or fix:
         data = stamp(smart_find(dir, src, want + fix, places, budget, data,  # (a song worked out just now too)
-                                before=lambda d: smart_clear(d, own)))  # (one save with the move)
+                                before=lambda d: smart_clear(d, own), ahead=ahead))  # (one save with the move)
     return data, wanted
 
 
@@ -1450,6 +1453,7 @@ def smart_clear(data, own):
             continue
         song["gone"] = song.get("gone", []) + [list(w) for p in drop for w in p["was"]]
         song["points"] = [p for p in song["points"] if p not in drop]
+        song.pop("pst", None)  # (not what working it out gives any more: a Replace works it out afresh)
         song["rev"] = song.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
         changed = True
     return changed
