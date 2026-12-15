@@ -496,6 +496,7 @@
   <footer id="foot"></footer>
 </main>
 <script src="/songmenu.js"></script>
+<script src="/rbwait.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const LOSSLESS = ['WAV', 'FLAC', 'AIF', 'AIFF'];
@@ -558,6 +559,7 @@ function paintAsk(u) {
 
 let version = '', updateAsked = false;
 function render(s) {
+  if (window.crateRbWait) crateRbWait(s.rbWait);
   if (version && s.version && s.version !== version) return location.reload();  // updated: the new page
   version = s.version || version;
   const up = $('update'); up.hidden = !s.update && !s.updating && !(updateAsked && !s.updateSaid);

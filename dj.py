@@ -13,7 +13,7 @@ Standard library only. Tempo and key need the private Python dj-setup.sh sets up
 still reach the decks, which then analyse them on load."""
 import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
-import cueedit, dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, removed, smartedit, tempo, usb_ask, usb_tidy
+import cueedit, dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, removed, smartedit, tempo, usb_ask, usb_tidy, waiting
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -478,6 +478,18 @@ def run(dir, src, volumes="/Volumes", wait=False):
     while os.path.exists(again):
         os.remove(again)
         once(dir, src, volumes)
+    try:  # what waits for rekordbox to close: one notice, and "USB ready" once it's all there (waiting.py)
+        usb = read(dir, "usb.txt").strip()
+        waiting.told(dir, rb_open(), plugged=bool(usb and os.path.isdir(os.path.join(volumes, usb))))
+    except Exception as e:
+        log(dir, f"REKORDBOX notice PROBLEM: {e!r}"[:300])
+
+
+def rb_open():
+    try:
+        return subprocess.run(["/usr/bin/pgrep", "-x", "rekordbox"], capture_output=True).returncode == 0
+    except OSError:
+        return False
 
 
 def reading(lock):
@@ -825,7 +837,8 @@ def cues_back(dir, src, volumes):
 
 
 def seen(dir, src, songs, stick):
-    """The genre each deck library shows for each track right now: {"rekordbox": {rel: genre}, "engine": {...}}.
+    """The genre each deck library shows for each track right now: {"rekordbox": {rel: genre}, "rekordbox-usb":
+    {...}, "engine": {...}}.
     A library that isn't there is left out. Reads only. A library that can't be read is left out too: the write
     that follows says what's wrong with it."""
     out = {}
@@ -839,6 +852,16 @@ def seen(dir, src, songs, stick):
             got = None
         if isinstance(got, dict):
             out["rekordbox"] = got
+    if stick and os.path.exists(PY):  # rekordbox on the USB (read only, safe while rekordbox is open)
+        try:
+            r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "rekordbox_usb.py"),
+                                "--genres"], capture_output=True, text=True, timeout=300, input=json.dumps(
+                {"usb": stick, "songs": [{"rel": s["rel"], "at": s.get("at")} for s in songs]}))
+            got = json.loads(r.stdout) if not r.returncode else None
+        except (subprocess.TimeoutExpired, ValueError):
+            got = None
+        if isinstance(got, dict):
+            out["rekordbox-usb"] = got
     if stick:
         import engine
         try:
@@ -865,7 +888,7 @@ def remember(dir, there):
 
 
 def adopt(dir, songs, there):
-    """A genre you changed in rekordbox (or in Engine DJ, on the USB) becomes your pick on the page, so the page,
+    """A genre you changed in rekordbox (on the Mac or the USB) or in Engine DJ becomes your pick on the page, so the page,
     the other library and the genre playlists follow it instead of The Crate writing its own genre back over
     yours. Only a track whose genre is different from what The Crate last saw there counts; a genre you emptied
     doesn't, and neither does the file's own label showing up (the deck software read the file again, you didn't
@@ -876,7 +899,7 @@ def adopt(dir, songs, there):
         return 0
     table = genres.table_of(genres.load(dir))
     picks, said = {}, []
-    for where, name in (("rekordbox", "rekordbox"), ("engine", "Engine DJ")):
+    for where, name in (("rekordbox", "rekordbox"), ("rekordbox-usb", "rekordbox on the USB"), ("engine", "Engine DJ")):
         old, now = (was.get(where) or {}) if isinstance(was, dict) else {}, there.get(where) or {}
         for s in songs:
             new = str(now.get(s["rel"]) or "").strip()[:60]

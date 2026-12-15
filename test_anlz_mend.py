@@ -1,7 +1,7 @@
 """A song's analysis on the USB that rekordbox 7.3 left broken (a hot cue outside its list, the list's count and
 the file's length not updated: rekordbox then shows the song with no waveform and no cues) is made whole again by
-The Crate (cues.anlz_ok, anlz_mend; rekordbox_usb.mend in every run), cues kept, never while rekordbox is open,
-backed up first. Run with:
+The Crate (cues.anlz_ok, anlz_mend; rekordbox_usb.mend in every run and every minute while rekordbox is open),
+cues kept, backed up first; while rekordbox is open only a file it hasn't touched for a minute. Run with:
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_anlz_mend"""
 import glob, os, shutil, struct, tempfile, unittest
@@ -169,6 +169,12 @@ class Run(unittest.TestCase):
         with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {k: dict(v) for k, v in known.items()}):
             return rekordbox_usb.one(self.job, is_open=is_open)
 
+    def settle(self, dat):
+        """As if every analysis file of this song was written two minutes ago."""
+        for f in glob.glob(dat[:-3] + "*"):
+            old = os.stat(f).st_mtime - 120
+            os.utime(f, (old, old))
+
     def usb_dat(self):
         from sqlalchemy import text
         lib = rekordbox_usb.opened(os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db"))
@@ -178,7 +184,7 @@ class Run(unittest.TestCase):
             lib.close()
         return self.usb + a
 
-    def test_every_run_mends_only_while_rekordbox_is_closed(self):
+    def test_every_run_mends_and_while_rekordbox_is_open_only_settled_files(self):
         self.run_once()
         dat = self.usb_dat()
         with open(dat, "rb") as f:
@@ -189,12 +195,43 @@ class Run(unittest.TestCase):
             f.write(broken(good))
         self.assertEqual(self.run_once(is_open=lambda: True), "")
         with open(dat, "rb") as f:
-            self.assertEqual(f.read(), broken(good))  # rekordbox open: left as it is
-        said = self.run_once()
+            self.assertEqual(f.read(), broken(good))  # rekordbox open and the file just written: it may still be
+        self.settle(dat)  # writing it, so it's left for the next run
+        said = self.run_once(is_open=lambda: True)  # a minute later, rekordbox still open: mended
         self.assertIn("1 song’s analysis mended", said)
         with open(dat, "rb") as f:
             self.assertEqual(f.read(), good)
         self.assertEqual(self.run_once(), "")
+        with open(dat, "wb") as f:
+            f.write(broken(good))
+        self.assertIn("1 song’s analysis mended", self.run_once())  # rekordbox closed: at once
+
+    def test_the_minute_watch_mends_and_only_reads_the_library(self):
+        self.run_once()
+        dat, db = self.usb_dat(), os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db")
+        with open(dat, "rb") as f:
+            good = f.read()
+        with open(dat, "wb") as f:
+            f.write(broken(good))
+        self.settle(dat)
+        before = os.stat(db).st_mtime_ns, os.path.getsize(db)
+        self.assertIn("1 song’s analysis mended", rekordbox_usb.mend_now(dict(self.job), is_open=lambda: True))
+        with open(dat, "rb") as f:
+            self.assertEqual(f.read(), good)
+        self.assertEqual((os.stat(db).st_mtime_ns, os.path.getsize(db)), before)
+        self.assertEqual(rekordbox_usb.mend_now(dict(self.job), is_open=lambda: True), "")
+
+    def test_rekordbox_open_says_how_many_songs_wait(self):
+        import waiting
+        self.assertEqual(self.run_once(is_open=lambda: True), rekordbox_usb.OPEN)  # (a USB with no library yet)
+        self.assertEqual(waiting.load(self.d)["parts"]["usb"], 1)
+        self.run_once()
+        self.assertEqual(waiting.load(self.d)["parts"]["usb"], 0)
+        self.job["songs"].append({"rel": "House/b.mp3", "bpm": 120})
+        with open(os.path.join(place.folder(self.usb), "House/b.mp3"), "wb") as f:
+            f.write(b"\1" * 1000)
+        self.assertTrue(self.run_once(is_open=lambda: True).startswith(rekordbox_usb.OPEN))
+        self.assertEqual(waiting.load(self.d)["parts"]["usb"], 1)  # (the new song only; the first is all there)
 
 
 if __name__ == "__main__":

@@ -208,7 +208,14 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   Engine, named on the page. Not carried, and said on the page (`cues-unmapped.txt`): memory cues to Engine, beat
   grids. A USB .DAT that rekordbox 7.3 left broken (a hot cue outside its list: no waveform, no cues there) is made
   whole each run (`cues.anlz_ok`, `anlz_mend`; `rekordbox_usb.mend`), cues kept, backed up; songs outside The Crate's
-  folder are only counted. Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
+  folder are only counted, even while rekordbox is open (only files untouched 60 s, `SETTLE`: rekordbox never holds
+  them open; its databases still wait), and every minute while it is open (`app.usb_mend`, `rekordbox_usb.py mend`,
+  library only read). Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
+- **Close rekordbox to finish (`waiting.py`, `rekordbox-waiting.json`, `rbwait.js`):** what only a closed rekordbox
+  can take (`rekordbox_usb.waits`, cues' `heldSongs`) is counted; one Mac notice per plug-in or bigger batch, a banner
+  on both pages (Quit rekordbox, Later), "USB ready" once done. rekordbox, Engine DJ or Serato closing runs `dj.py` at
+  once (`app.rekordbox_closes`). A genre typed in rekordbox on the USB becomes his pick too (`rekordbox-usb` in
+  `dj.seen`); `test_hand_edits` holds one test per hand-edited field.
 - **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** as he cues (`phrased()`, step
   `grid: "phrase"`; `"free"` is the older setter): A is 1.1 Bars, every cue on the 8-bar lines from 1.1, Build-up N
   before Drop N (a drop is where the bass is full: `full` dB), Drop N Hit for a fake-out, Breakdown, Outro; at most

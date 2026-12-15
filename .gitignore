@@ -197,3 +197,5 @@ phone-reviewed.json
 .quality-cache.json.*.tmp
 dj-anlz-whole.json
 dj-anlz-whole.json.tmp
+rekordbox-waiting.json
+rekordbox-waiting.json.tmp
