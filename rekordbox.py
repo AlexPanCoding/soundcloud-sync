@@ -161,6 +161,11 @@ def sync(db, job, models, running, db_file):
     path = {s["rel"]: os.path.join(src, s["rel"]) for s in songs}
     songs = [s for s in songs if os.path.isfile(path[s["rel"]])]
     have = {nfc(c.FolderPath): c for c in db.get_content().all() if c.FolderPath}
+    # A song he threw out on the page ("Delete", "Don't get this song": dj.py's forget list) leaves rekordbox too, its
+    # cues and playlist places with it: only a row in the music folder, on the list, whose file is gone from the Mac.
+    root = nfc(os.path.join(src, ""))
+    gone = [have.pop(p) for p in sorted({nfc(f) for f in job.get("forget") or []})
+            if p in have and p.startswith(root) and not os.path.exists(p)]
     # A file that moved inside the music folder (dj.py's "was") is the same track at a new place: its row follows,
     # cues and all, instead of a second row being added beside one whose file is gone.
     moved = []
@@ -216,7 +221,8 @@ def sync(db, job, models, running, db_file):
     # covers: tracks whose file carries one and whose row has none yet
     arts = {s["rel"]: a for s in songs if not getattr(have.get(nfc(path[s["rel"]])), "ImagePath", "")
             for a in [art(path[s["rel"]])] if a}
-    if not new and not regenre and same_lists and not stale and not arts and not moved and not rename and not retempo:
+    if not new and not regenre and same_lists and not stale and not arts and not moved and not rename and not retempo \
+            and not gone:
         return ""
     if running():
         return "rekordbox is open, so its library was left alone; it catches up when you close it"
@@ -228,7 +234,8 @@ def sync(db, job, models, running, db_file):
         where = cover(share, str(c.UUID), arts.pop(rel)) if c.UUID else ""
         if where:
             covers[rel] = where
-    if not new and not regenre and same_lists and not stale and not covers and not moved and not rename and not retempo:
+    if not new and not regenre and same_lists and not stale and not covers and not moved and not rename and not retempo \
+            and not gone:
         return ""
     saved = backup(file, job["backups"])
 
@@ -251,6 +258,11 @@ def sync(db, job, models, running, db_file):
             keys[name] = k.ID
         return keys[name]
     try:
+        if gone:
+            for c in gone:
+                forget(db, models, c)
+            db.flush()
+            db.session.expire_all()  # playlists re-read without the rows just taken out
         for now, c, s in moved:
             c.FolderPath = now
             if os.path.splitext(now)[1].lower() != os.path.splitext(c.FileNameL or now)[1].lower():
@@ -325,9 +337,43 @@ def sync(db, job, models, running, db_file):
         said += f"; {len(rename)} name{'s' if len(rename) != 1 else ''} put right"
     if retempo:
         said += f"; {len(retempo)} tempo{'s' if len(retempo) != 1 else ''} put right"
+    if gone:
+        said += f"; {len(gone)} thrown-out song{'s' if len(gone) != 1 else ''} taken out"
     if skipped:
         said += f"; {skipped} left out (a file type rekordbox doesn't play)"
     return said
+
+
+# Every table that points at a track: its rows go with it. Those with a place in a list (TrackNo) close the gap
+# after, as rekordbox's own "remove from playlist" does, without a commit part-way.
+PARENT = {"DjmdSongPlaylist": "PlaylistID", "DjmdSongHistory": "HistoryID", "DjmdSongHotCueBanklist": "HotCueBanklistID",
+          "DjmdSongMyTag": "MyTagID", "DjmdSongRelatedTracks": "RelatedTracksID", "DjmdSongSampler": "SamplerID"}
+POINTS = ["ContentActiveCensor", "ContentCue", "ContentFile", "DjmdActiveCensor", "DjmdCue", "DjmdMixerParam",
+          "DjmdSongTagList"] + list(PARENT)
+
+
+def forget(db, models, c):
+    import datetime
+    now, moved = datetime.datetime.now(), []
+    for name in POINTS:
+        m = getattr(models, name, None)
+        if m is None:
+            continue
+        for row in db.query(m).filter_by(ContentID=c.ID).all():
+            parent, no = (getattr(row, PARENT[name]), row.TrackNo) if name in PARENT else (None, None)
+            db.delete(row)
+            if parent is None or no is None:
+                continue
+            db.flush()
+            col = getattr(m, PARENT[name])
+            with db.registry.disabled():
+                for other in db.query(m).filter(col == parent, m.TrackNo > no).order_by(m.TrackNo):
+                    other.TrackNo -= 1
+                    other.updated_at = now
+                    moved.append(other)
+    if moved:
+        db.registry.on_move(moved)
+    db.delete(c)
 
 
 def have_crate(have, path):

@@ -25,11 +25,14 @@ if sys.argv[1:2] == ["--unread"]:
         except ValueError:
             return None
     known = ids(sys.argv[3], lambda l: l.split()[-1]) | ids(sys.argv[4], listed)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ignore
+    skip = ignore.Ignored(os.path.dirname(os.path.abspath(sys.argv[3])))  # never asked for again (ignore.py)
     try:
         with open(sys.argv[2]) as f:
             for l in f:
                 tid, _, url = l.strip().partition(" ")
-                if tid and url and tid not in known:
+                if tid and url and tid not in known and not skip.has(url):
                     print(url)
     except OSError:
         pass
@@ -140,6 +143,9 @@ except OSError:
     pass
 
 clean = lambda s: re.sub(r"\s+", " ", str(s or "")).strip()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ignore
+skip = ignore.Ignored(os.path.dirname(os.path.abspath(out_path)))  # "Don't get this song" (ignore.py)
 rows = []
 for line in sys.stdin:
     try:
@@ -147,6 +153,8 @@ for line in sys.stdin:
     except ValueError:
         continue
     if str(t.get("id")) in have or t.get("webpage_url") in have:
+        continue
+    if skip.has(t.get("webpage_url"), f"{t.get('uploader', '')} - {t.get('title', '')}"):
         continue
     links = [m.group(0).rstrip(".,") for m in FREE.finditer(t.get("description") or "")]
     # A link straight to the file (freedl.py fetches those) beats a gate or a link page.

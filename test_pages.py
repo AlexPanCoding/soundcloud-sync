@@ -90,6 +90,42 @@ class Replace(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "needs node")
+class QuickBars(unittest.TestCase):
+    """The Cue Editor's −16 −8 +8 +16: a new cue on a bar's first beat, the playhead on the same beat, pads in time order."""
+    G = {"bpm": 120, "t0": 0.25, "b0": 1}  # a bar: 2 s, bar 1 at 0.25
+
+    def bar(self, n, beat=1):
+        return 0.25 + (n - 1) * 2 + (beat - 1) * 0.5
+
+    def test_a_cue_16_bars_before_37_1_is_on_21_1(self):
+        out = cue_js("[downbeat(%r, -16, G), downbeat(%r, 8, G), downbeat(%r, -8, G)].map(s => barBeat(s, G))"
+                     .replace("G", json.dumps(self.G)) % (self.bar(37), self.bar(37), self.bar(76, 3)))
+        self.assertEqual(out, ["21.1", "45.1", "68.1"])
+
+    def test_the_playhead_jumps_8_bars_on_the_same_beat(self):
+        out = cue_js("[barsAway(%r, 8, G), barsAway(%r, -16, G), barsAway(%r, 8, G)].map(s => barBeat(s, G))"
+                     .replace("G", json.dumps(self.G)) % (self.bar(37), self.bar(37), self.bar(76, 3) + 0.07))
+        self.assertEqual(out, ["45.1", "21.1", "84.3"])
+
+    def test_bar_1_a_hair_before_the_start_is_still_beat_1(self):
+        g = json.dumps({"bpm": 120, "t0": 0.49, "b0": 2})  # bar 1 starts at -0.01 s, the grid's first marker on beat 2
+        out = cue_js("[barsAway(15.99, -8, G), barBeat(barsAway(15.99, -8, G), G), barBeat(barsAway(16.49, -8, G), G), "
+                     "barBeat(barsAway(0, 8, G), G), downbeat(15.99, -8, G)]".replace("G", g))
+        self.assertEqual(out[:4], [0, "1.1", "1.2", "9.1"])
+        self.assertAlmostEqual(out[4], -0.01)  # quick() takes this as the start
+
+    def test_a_new_cue_slots_in_by_time_and_the_rest_move_down(self):
+        pads = [{"s": 1}, {"s": 9}, {"s": 41}, {"s": 73}, None, None, None, None]
+        out = cue_js("[slot(P, 20), slide(P, slot(P, 20), {s: 20}).map(c => c && c.s), slot(P, 99), slide(P, 8, {s: 1})]"
+                     .replace("P", json.dumps(pads)))
+        self.assertEqual(out, [2, [1, 9, 20, 41, 73, None, None, None], 4, None])
+
+    def test_all_eight_full_takes_nothing_off(self):
+        pads = [{"s": n} for n in range(8)]
+        self.assertEqual(cue_js("slide(%s, 3, {s: 2.5})" % json.dumps(pads)), None)
+
+
+@unittest.skipUnless(NODE, "needs node")
 class Saves(unittest.TestCase):
     def test_quick_edits_save_one_at_a_time_newest_last(self):
         """Three edits fast, the first save slow: the server gets them in order, the last with the newest pads (Codex)."""
@@ -130,6 +166,26 @@ setTimeout(() => console.log(JSON.stringify(sent)), 300);
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         self.assertEqual(json.loads(r.stdout), [["a.mp3", None, "A1"], ["a.mp3", "A1", "A2"]])
 
+
+class DragUndo(unittest.TestCase):
+    def test_undo_after_a_drag_brings_the_cue_back_with_its_own_time(self):
+        """A dragged cue let go, then Undo: it goes back with its rekordbox ms, so the save never snaps it (review)."""
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  const snapshot = D =>"):js.index("  // One save at a time per deck")]
+        code = """
+const renumber = c => c; const sent = []; function drawPads() {} function drawTools() {}
+function save(D) { sent.push(D.pads.map(c => c && { ...c })); }
+%s
+const D = { ready: true, pads: [{ s: 10.003, ms: 10051, name: 'Mine' }], mem: [], undo: [], sel: 0 };
+D.pads[0].s = 12.0; delete D.pads[0].ms;  // the drag, as pointermove does it
+dropped(D, 0, 10.003, 10051); undo(D);
+console.log(JSON.stringify(sent));
+""" % part
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        moved, back = json.loads(r.stdout)
+        self.assertEqual(moved[0], {"s": 12.0, "name": "Mine"})  # moved: no ms, so the save puts it on the beat
+        self.assertEqual(back[0], {"s": 10.003, "ms": 10051, "name": "Mine"})  # Undo: exactly where it was
 
 class Fill(unittest.TestCase):
     def test_after_fill_the_loaded_song_shows_its_smart_cues_once_the_update_is_done(self):
@@ -229,11 +285,21 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
                           "[$('ceSaid').kids, decks[0].taught, $('ceBusy').kids]")
         self.assertEqual(got, [["Learnt from 1 songs: 2 → 5 of your 6 cues right."], 0, []])
 
+    def test_a_pressed_learn_spins_at_once_and_gives_up_after_20_s(self):
+        got = self.run_js("S = { learn: { busy: false, songs: ['a.mp3'], line: 'L' } }; decks[0].taught = 1; decks[0].taughtAt = Date.now(); busy();"
+                          " const was = decks[0].taught; decks[0].taughtAt -= 21000; busy();", "[was, decks[0].taught, $('ceSaid').kids]")
+        self.assertEqual(got, [1, 0, ["L"]])
+
     def test_learn_is_a_button_on_each_deck(self):
         """Michael, Dec 14: "if there learn right there it should be like a button": one press marks the song and
         learns (op teach, app.learn_go); no trip to Options, no Learn hidden in the Smart cues list."""
         self.assertIn("smartSel(D), learnBtn(D));", self.js)
-        self.assertIn("op: on ? 'teach' : 'unmark'", self.js)
+        self.assertIn("op: 'teach'", self.js)
+        self.assertIn("on && l.learnt && (l.from || []).includes(D.song.file)", self.js)  # (learnt from THIS song)
+        self.assertIn("done ? 'Learnt ✓' : 'Learn'", self.js)
+        self.assertIn("k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => D.taught || 0)]", self.js)  # (Reset redraws it too)
+        self.assertIn("const wait = D.taught === 1 || (on && l.busy);", self.js)  # (spinner the moment it's pressed, not 3 s later)
+        self.assertNotIn("'unmark'", self.js)  # (taking a song off: the × in Options)
         self.assertIn("b.append(mk('span', { className: 'spin' }), 'Learning…')", self.js)
         self.assertNotIn("Learn from this song", self.js)
         self.assertNotIn("Learn in Options", self.js)

@@ -889,8 +889,8 @@ function haveRow(t) {
       { label: 'Wrong or bad file', yes: 'Throw back',
         ask: (t.wrong ? 'It looks wrong: ' + t.wrong + '. ' : '') + 'Throw it back? It goes to the Trash, this file is never taken again, and another copy is looked for.' + offUsb,
         run: () => call('/api/soulseek-bad', { file: t.file }) },
-      { label: 'Delete', yes: 'Move to Trash', ask: 'Move to Trash? It isn\'t looked for again.' + offUsb,
-        run: () => call('/api/song', { file: t.file, do: 'delete' }) },
+      { label: 'Delete everywhere', yes: 'Delete', ask: 'Delete "' + (t.song || t.name) + '" from your Mac, The Crate and your USB? It won\'t download again.' + (last && last.rbOpen ? ' rekordbox: once you close it.' : ''),
+        run: () => call('/api/song', { file: t.file, do: 'all' }) },
     ]));
 }
 function draw() {
@@ -980,6 +980,10 @@ function draw() {
         : [el('button', { className: 'ghost', onclick: () => openHelper('free') }, '✨ Have ', agentName('claude'), ' or ', agentName('codex'), ' download them')]))] : []),
       ...(freeMsg ? [line('need', freeMsg)] : [])]));
   const BY = { claude: 'Claude', codex: 'Codex', you: 'you' };
+  // ⋯ on a song still to get: "Don't get this song" by its link (ignore.py); Undo is in Options on the Library Manager page.
+  const skipMenu = t => t.link ? [songMenu('get:' + t.link, t.name, () => [
+    { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Never download "' + t.name + '"? It comes off this list.',
+      run: () => call('/api/song', { link: t.link, name: t.name, do: 'ignore' }) }])] : [];
   const missRow = t => { const [k, txt, chip, by] = why(t, s), say = txt || chip || BY[by] || (s.inboxFile || {})[t.link];
     const row = el('li', { className: 'shop' }, nameEl(t), ...(say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
       ...(chip ? [el('b', { className: 'chip', textContent: chip })] : []), txt,
@@ -988,12 +992,12 @@ function draw() {
         el('button', { className: 'undo', title: 'Clear this, so the song counts as free again', onclick: () => call('/api/needs', { link: t.link, kind: '' }) }, 'Not right?')] : []),
       // The file was turned away only for its length: one tap says it IS this song (still quality and safety checked)
       ...((s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }) }, 'Use this file')] : []))] : []),
-    ...shopLinks(t));
+    ...shopLinks(t), ...skipMenu(t));
     if (t.why) row.title = t.why;
     return row; };
   const waitRow = t => el('li', { className: s.soulseekReady ? '' : 'shop' }, nameEl(t),
     ...(t.state === 'queued' ? [el('span', { className: 'state' }, el('i', { className: 'dot' }), 'Next up')] : []),
-    ...(s.soulseekReady ? [] : shopLinks(t)));
+    ...(s.soulseekReady ? [] : shopLinks(t)), ...skipMenu(t));
   const byTurn = l => l.sort((a, b) => (b.state === 'queued') - (a.state === 'queued'));
   const rows = view === 'wait' ? byTurn(wait).map(waitRow) : view === 'miss' ? missBy(miss, missView).map(missRow) : free.map(missRow);
   const none = !s.buy.length ? 'Nothing left to get. Every track is on your Mac.' : q ? 'No match.'

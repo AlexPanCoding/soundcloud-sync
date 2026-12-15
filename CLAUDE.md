@@ -69,7 +69,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   only its own; written from Serato's published layout, not yet tried in Serato itself). A song can have several
   genres: the first is the decks' Genre column, and it sits in every one of its genre playlists. Both libraries get
   one folder, "The Crate" (All songs, Newest 50, the SoundCloud playlist, one list per genre); nothing outside that
-  folder is read or changed, no track is ever deleted, the decks' own analysis and grids are never touched, and
+  folder is read or changed (one exception: a song deleted on the page leaves rekordbox on the Mac, `forget()`, after
+  the backup), no track is ever deleted, the decks' own analysis and grids are never touched, and
   the library file is copied to `dj-backups/` before every change (last 20 kept). Music files change only through
   `aiff.py` and `details.py`, cues only through `cues.py` (all below).
   New rows are "not analysed", so the deck draws its own grid and waveform on first load. rekordbox rows get the
@@ -109,6 +110,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   The Crate's only if it is the default one or carries the `.thecrate` mark: a user's folder is never taken.
 - **Waveform and Open in rekordbox (`waveform.py`, the player on `/dj`):** `afconvert` reads the file at 8 kHz
   mono into 600 slices (loudest point and average), kept in `.waves/`; `/wave?f=` serves it, music folder only.
+  `/wave?fine=1&f=` is rekordbox's 3Band look (low/mid/high, 150 slices a second, `bands()`), drawn by `cueeditor.js`
+  (`window.crateWave`) in the Cue Editor and in the player, which scrolls past a still playhead like a deck (drag, flick, wheel).
   `POST /api/dj/rekordbox` runs `open -a <rekordbox.app> <file>` (not while the libraries are being written);
   rekordbox has no documented way to load a track from outside, so the page also copies the song's name. Tests
   set `REKORDBOX_APP` to a stand-in and never open the real app.
@@ -161,6 +164,28 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   after a dash) or iTunes/MusicBrainz confirms ONE reading, and never from the file's name alone; else the ways wait
   for a pick (`names.json`: fixed with its undo, ask, fine, and the names each song went by). A deck's row follows
   only where it still shows a name the song went by (`naming.follows`): a name typed on a deck stays.
+- **Don't get this song (`ignore.py`, `ignored.json`; ⋯ menu on both pages; Options on `/dj`, "Deleted songs", Restore):** a song he never
+  wants, keyed by its SoundCloud or Spotify link (or its name when no link is known). The file goes to the Trash and
+  leaves the USB (`usb-thrown.tsv`) and rekordbox on the Mac (`rekordbox-forget.txt`, taken out by `rekordbox.py`
+  `forget()` only once rekordbox is closed; Delete queues it too); the sync never downloads it (`ytfilter`), and the
+  to-get list, Soulseek, free downloads, Spotify Liked Songs and a friend's USB skip it (`ignore.prune`,
+  `Ignored.has`, also by its "artist - title"); the same song come in under another link goes to the Trash (`sweep`,
+  each sync). Delete everywhere and Remove from Mac put it there; Restore brings its file back from the Trash too.
+- **Remove from USB / Remove from Mac / Delete everywhere (`removed.py`, `removed.json`; ⋯ menu and the ticked-songs
+  bar on `/dj`, one confirm line and one Undo per press, the list in Options):** "usb": its same-size copy goes to the
+  USB's Trash (`usb_tidy`) and `usb.sh` never copies it again (`removed.py filter`); kept on the Mac. "mac": the file
+  to the Trash, on the never-get list (`ignore.py`), out of rekordbox on this Mac (`forget()`), kept on the USB and
+  in its decks' libraries (`dj.deck_lists`, the row as it was; `friend.prune` keeps its record); nothing deletes the
+  USB's copy; on a song already off the USB it is "all". "all": both; the main page's Delete is this. Undo brings
+  the file back from the Trash (never over another file), takes back its USB-trash note, and the song may be got
+  again. A "usb" record follows a rename or conversion (`removed.follow`). Rows show a small Mac or USB tag for songs on one side only.
+- **The maker is credited (`credit.py`, `scnames.py`):** a SoundCloud song whose artist lacks its maker (the
+  uploader, when the title names them or it's their own upload; never a label's re-post) gets them joined on
+  ("Selena Gomez, COSTA"); its title stays as the file has it, file names stay. Found only by its source link or
+  its exact "uploader - title" file name, never a guess by title. Last step of every deck run (`dj.convert`, so a
+  new MP3 gets it) and in the sync; `naming.apply` never writes a name without it (`credit.keep`). Undo is the
+  page's name Undo (`names.json`); an undone or since-changed name stays (`credit.json`). `scnames.py` keeps each
+  track's name once seen (`sc-names.json`; one not found is asked again after a week, `sc-asked.json`).
 - **Liked Songs on the decks (`dj.liked_songs`, the SoundCloud side files them: `liked.py`):** a Liked Song is
   `liked` in `dj.library()` and `apart` (no genre reaches a deck, its guess kept as `guess`) until his own pick;
   apart songs skip the genre lists, "No genre yet", "Newest 50" and `layout.arrange`, and all sit on one playlist

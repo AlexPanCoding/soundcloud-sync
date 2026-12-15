@@ -43,6 +43,7 @@ STRIKES, STRIKE_DAYS = 3, 30  # 3 wrong files in a row for one track: Soulseek h
 # on the page (a few real masters do stop that low, so he decides). Fakes never count toward the rest above.
 FAKE_TRIES = 2
 from audio import FAKE  # (how a fake's reason starts)
+import ignore  # "Don't get this song": never looked for
 import okmark  # songs you marked OK: not doubted again
 # Words that don't say which song it is.
 FILLER = set("the and with feat featuring free download remix flip edit bootleg vip rework mashup refix original mix "
@@ -93,13 +94,13 @@ def to_get(d):
     """The tracks to look for: the to-get list, then the songs you asked a better copy of on the Library Manager
     page (better.tsv, written by app.py; its rows have the same first six columns, and dj.py takes one off once
     its better copy is in)."""
-    rows = []
+    rows, skip = [], ignore.Ignored(d)  # "Don't get this song" (ignore.py): never looked for
     for file in ("to-buy.tsv", BETTER):
         try:
             with open(os.path.join(d, file)) as f:
                 for line in f:
                     name, link, _, secs, artist, title = (line.rstrip("\n").split("\t") + [""] * 5)[:6]
-                    if name and link:
+                    if name and link and not skip.has(link, name):
                         # Spotify and Apple Music rows carry the artist and title apart (playlists.py): taken as
                         # they are, first artist only (the one in file names), without a " - Remastered 2011" tail.
                         at = (artist.split(", ")[0], REMASTER.sub("", title)) if artist and title else split(name)
@@ -858,12 +859,36 @@ def bad(d, slsk, file="", ytdlp="yt-dlp", damaged_only=False):
                     lines = f.read().splitlines()
             except OSError:
                 lines = []
-            there = {l.split("\t")[1] for l in lines if l.count("\t")}
-            lines += [f"{name}\t{link}\t\t{round(secs.get(link, 0)) or ''}" for link, name in back if link not in there]
+            there, skip = {l.split("\t")[1] for l in lines if l.count("\t")}, ignore.Ignored(d)
+            lines += [f"{name}\t{link}\t\t{round(secs.get(link, 0)) or ''}" for link, name in back
+                      if link not in there and not skip.has(link, name)]
             with open(tsv + ".tmp", "w") as f:
                 f.write("".join(l + "\n" for l in lines))
             os.replace(tsv + ".tmp", tsv)
     return len(back)
+
+
+def late_ignored(d, done, got):
+    """Files sockseek got for a song marked "Don't get this song" while its search was already on (the song is off
+    the to-get list by then, so nothing above took the file): on this run's search list, not kept, and its artist
+    and title both in an ignored song's name."""
+    names = [ignore.fold(r.get("name")) for r in ignore.load(d)]
+    names = [n for n in names if n]
+    if not names:
+        return []
+    try:
+        with open(os.path.join(d, "soulseek.csv"), newline="") as f:
+            asked = {(r.get("Artist", "").lower(), r.get("Title", "").lower()) for r in csv.DictReader(f)}
+    except OSError:
+        return []
+    kept = {os.path.realpath(g[2]) for g in got}
+    out = []
+    for (artist, title), p in done.items():
+        a, t = ignore.fold(artist), ignore.fold(title)
+        if (artist, title) in asked and t and os.path.realpath(p) not in kept and os.path.exists(p) \
+                and any(t in n and a in n for n in names):
+            out.append(p)
+    return out
 
 
 def record(d, slsk):
@@ -890,6 +915,9 @@ def record(d, slsk):
                 got.append([link, name, p])
                 have.add(link)
                 came[p] = at
+        for p in late_ignored(d, done, got):
+            if trash(d, p, "ignored"):
+                print(f"not kept, you said don't get it: {os.path.basename(p)}")
         save_got(d, got)
         save_from(d, came)
         path = os.path.join(d, "to-buy.tsv")
