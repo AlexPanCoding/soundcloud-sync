@@ -374,6 +374,37 @@ class SeratoHand(Base):
         self.assertIn(mark, data)
         self.assertEqual(self.listed("JL"), ["a.mp3", "b.mp3", "d.mp3"])
 
+    def test_songs_the_crate_moved_stay_in_their_crates(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels)
+        self.set("JL", ["b.mp3", "a.mp3"])  # his order
+        os.makedirs(os.path.join(self.crate, "EDM"))
+        for r in rels:  # The Crate files them into folders (a layout switch, or a move on the Mac followed here)
+            os.rename(os.path.join(self.crate, r), os.path.join(self.crate, "EDM", r))
+        songs = [dict(song(r, self.g[r]), at="EDM/" + r) for r in rels]
+        lists = [["JL", ["a.mp3", "b.mp3"]], ["House", ["a.mp3", "b.mp3"]], ["Techno", ["c.mp3"]]]
+        self.se.write(self.usb, songs, lists, self.dir)
+        f = os.path.join(self.sub, "The Crate%%JL.crate")
+        with open(f, "rb") as fh:
+            self.assertEqual(self.se.tracks(fh.read()), ["SoundCloud Sync/EDM/b.mp3", "SoundCloud Sync/EDM/a.mp3"])
+        self.assertEqual(self.listed("Techno"), ["c.mp3"])
+        self.assertEqual(self.se.write(self.usb, songs, lists, self.dir), "")
+        # a line left at a place with no file, whose name only one song has: that song (no record of the place)
+        with open(f, "wb") as fh:
+            fh.write(self.se.crate(["SoundCloud Sync/Old/b.mp3", "SoundCloud Sync/EDM/a.mp3"]))
+        self.se.write(self.usb, songs, lists, self.dir)
+        with open(f, "rb") as fh:
+            self.assertEqual(self.se.tracks(fh.read()), ["SoundCloud Sync/EDM/b.mp3", "SoundCloud Sync/EDM/a.mp3"])
+
+    def test_a_library_made_anew_gets_the_crates_again(self):
+        self.write(["a.mp3", "b.mp3"])
+        os.rename(os.path.join(self.sub, "The Crate%%JL.crate"), os.path.join(self.tmp, "JL.crate"))  # he deleted it
+        self.write(["a.mp3", "b.mp3"])
+        self.assertFalse(os.path.exists(os.path.join(self.sub, "The Crate%%JL.crate")))
+        os.rename(os.path.join(self.usb, "_Serato_"), os.path.join(self.tmp, "_Serato_ old"))  # Serato's made anew
+        self.write(["a.mp3", "b.mp3"])
+        self.assertEqual(self.listed("JL"), ["a.mp3", "b.mp3"])
+
 
 @unittest.skipUnless(analyser(), "needs the analyser's Python (pyrekordbox)")
 class OlderLibraryHand(Base):
@@ -412,7 +443,7 @@ class OlderLibraryHand(Base):
 
     def test_his_edit_in_the_older_library_stays(self):
         last = [("JL", ["/SoundCloud Sync/a.mp3", "/SoundCloud Sync/b.mp3"])]
-        ledger.keep(self.dir, "pdb@LEXAR", {"lists": [[n, ps] for n, ps in last]})
+        ledger.keep(self.dir, "pdb@LEXAR@", {"lists": [[n, ps] for n, ps in last]})
         self.run_with(last)  # the usual run: the older library lags by The Crate's own new song; brought in step
         self.assertEqual(len(self.wrote), 1)
         his = [("JL", ["/SoundCloud Sync/b.mp3"])]  # then he took a song out there alone
@@ -422,6 +453,17 @@ class OlderLibraryHand(Base):
         self.assertEqual(len(self.wrote), 1)  # left as it was
         with open(self.file, "rb") as fh:
             self.assertEqual(fh.read(), b"old")
+
+    def test_what_the_newer_library_also_lists_is_no_hand_change(self):
+        last = [("JL", ["/SoundCloud Sync/a.mp3"])]
+        ledger.keep(self.dir, "pdb@LEXAR@", {"lists": [[n, ps] for n, ps in last]})
+        both = [("JL", ["/SoundCloud Sync/a.mp3", "/SoundCloud Sync/b.mp3"])]  # what both libraries listed before
+        # this run (rekordbox's own export, or his edit in both); this run The Crate then added d to the newer one
+        with mock.patch.object(self.pdb, "lists", lambda data, folder: both), \
+             mock.patch.object(self.pdb, "sync", lambda data, want: (b"new", {"new": 1, "changed": 0, "gone": 0})):
+            self.ru.older(self.job, is_open=lambda: False, before=both)
+        self.assertEqual(len(self.wrote), 1)
+        self.assertEqual(ledger.one(self.dir, "pdb@LEXAR@")["lists"], [[n, ps] for n, ps in self.newer])
 
 
 @unittest.skipUnless(analyser(), "needs the analyser's Python (pyrekordbox)")
@@ -455,6 +497,7 @@ class RekordboxMacHand(Base):
             con.execute(sqlalchemy.text("INSERT INTO agentRegistry (registry_id, int_1) VALUES ('localUpdateCount', 0)"))
             con.execute(sqlalchemy.text("INSERT INTO djmdMenuItems (ID, Class, Name) VALUES ('1', 0, 'TRACK')"))
             con.execute(sqlalchemy.text("INSERT INTO djmdDevice (ID, MasterDBID, Name) VALUES ('1', '7', 'Mac')"))
+            con.execute(sqlalchemy.text("INSERT INTO djmdProperty (DBID) VALUES ('100')"))
         eng.dispose()
         self.db = MasterDatabase(path=self.file, unlock=False)
         unused = self.db.generate_unused_id
@@ -511,6 +554,20 @@ class RekordboxMacHand(Base):
         self.assertEqual(self.titles(), before)
         self.assertEqual(self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"]), "")  # in step: nothing to do
 
+    def test_a_library_made_anew_gets_the_folder_again(self):
+        self.write(["a.mp3", "b.mp3"])
+        self.db.delete_playlist(self.top())  # he deleted The Crate's folder: it stays deleted
+        self.db.commit()
+        self.db.session.expire_all()
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.assertIsNone(self.top())
+        import sqlalchemy  # then the library is made anew (rekordbox reset, a new Mac): another library id
+        self.db.session.execute(sqlalchemy.text("UPDATE djmdProperty SET DBID = '200'"))
+        self.db.session.commit()
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.assertIsNotNone(self.top())
+        self.assertEqual(self.members("JL"), ["a.mp3", "b.mp3"])
+
 
 class FinderMoveHand(Base):
     """A song he moved or renamed in Finder inside the music folder is followed (dj.moved/follow), not added again;
@@ -564,6 +621,30 @@ class FinderMoveHand(Base):
         self.assertTrue(os.path.isfile(p))
 
 
+class LedgerFile(Base):
+    """The lists' record has its own file, written under a lock: a page request rewriting dj-written.json (dj.follow)
+    or another library's writer can never put an older copy back."""
+    def test_a_rewrite_of_the_genres_file_leaves_the_lists(self):
+        ledger.keep(self.dir, "engine@u-1", {"lists": {"JL": {"ours": ["1"]}}})
+        stale = os.path.join(self.dir, "dj-written.json")  # (dj.follow's read-modify-write, from before the run)
+        with open(stale, "w") as fh:
+            json.dump({"engine@u-1": {"1": "House"}, "lists": {}}, fh)
+        self.assertEqual(ledger.one(self.dir, "engine@u-1"), {"lists": {"JL": {"ours": ["1"]}}})
+
+    def test_two_writers_at_once_both_stay(self):
+        import threading
+        def run(k):
+            for i in range(40):
+                ledger.keep(self.dir, k, {"n": i})
+        ts = [threading.Thread(target=run, args=(k,)) for k in ("rekordbox@1", "serato@x", "engine@u")]
+        for x in ts:
+            x.start()
+        for x in ts:
+            x.join()
+        self.assertEqual({k: ledger.one(self.dir, k) for k in ("rekordbox@1", "serato@x", "engine@u")},
+                         {k: {"n": 39} for k in ("rekordbox@1", "serato@x", "engine@u")})
+
+
 class UsbCopyHand(Base):
     """The USB copy record (usbcopy.py): usb.sh, usb_tidy and layout.arrange change only The Crate's own copies."""
     def setUp(self):
@@ -584,6 +665,35 @@ class UsbCopyHand(Base):
         self.assertEqual((off, followed), (["b.mp3"], 1))
         self.assertEqual(usbcopy.keep(self.dir, self.src, self.crate, missing)[0], ["d.mp3"])  # and never after
         self.assertTrue(usbcopy.took(self.dir, self.crate, "b.mp3") is False)  # (he took it off, not The Crate)
+
+    def test_another_stick_of_the_same_name_gets_every_song(self):
+        os.rename(self.crate, os.path.join(self.tmp, "old stick"))  # another stick called LEXAR, or this one formatted
+        os.makedirs(self.crate)
+        out, off, _ = usbcopy.keep(self.dir, self.src, self.crate, self.rels)
+        self.assertEqual((out, off), (self.rels, []))
+        self.assertEqual(usbcopy.keep(self.dir, self.src, self.crate, self.rels)[0], self.rels)
+        for r in self.rels:  # (copied, then he takes every song off by hand: that stays his)
+            self.put(r, self.rels.index(r) + 1, where=self.crate)
+        usbcopy.note(self.dir, self.src, self.crate, self.rels)
+        for r in self.rels:
+            os.rename(os.path.join(self.crate, r), os.path.join(self.tmp, "off-" + r))
+        out, off, _ = usbcopy.keep(self.dir, self.src, self.crate, self.rels)
+        self.assertEqual((out, off), ([], self.rels))
+
+    def test_his_usb_delete_stays_when_the_song_moves_on_the_mac(self):
+        os.rename(os.path.join(self.crate, "b.mp3"), os.path.join(self.tmp, "b.mp3"))  # he took it off the USB
+        self.assertEqual(usbcopy.keep(self.dir, self.src, self.crate, ["b.mp3"])[1], ["b.mp3"])
+        os.makedirs(os.path.join(self.src, "JL"))  # then the song moves on the Mac (into JL by the page)
+        os.rename(os.path.join(self.src, "b.mp3"), os.path.join(self.src, "JL", "b.mp3"))
+        with open(os.path.join(self.dir, usb_tidy.MOVES), "a") as fh:
+            fh.write("b.mp3\tJL/b.mp3\n")
+        self.assertEqual(usbcopy.keep(self.dir, self.src, self.crate, ["JL/b.mp3"])[0], [])
+        # and a copy he renamed on the USB, then moved on the Mac, isn't copied a second time
+        os.rename(os.path.join(self.crate, "c.mp3"), os.path.join(self.crate, "c (gig).mp3"))
+        os.rename(os.path.join(self.src, "c.mp3"), os.path.join(self.src, "JL", "c.mp3"))
+        with open(os.path.join(self.dir, usb_tidy.MOVES), "a") as fh:
+            fh.write("c.mp3\tJL/c.mp3\n")
+        self.assertEqual(usbcopy.keep(self.dir, self.src, self.crate, ["JL/c.mp3"])[0], [])
 
     def test_a_file_he_replaced_is_not_swapped(self):
         p = os.path.join(self.crate, "a.mp3")

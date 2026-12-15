@@ -1398,26 +1398,42 @@ def keep(file, folder, name):
     return out
 
 
-def older(job, is_open=running):
-    """The older library beside it (export.pdb, what the CDJ-3000, CDJ-2000NXS2, XDJ-RX3 and earlier read, and what
-    rekordbox 7 checks the newer one against): The Crate's part of the newer library is mirrored into it, row for
-    row (rekordbox_pdb.py), and the two are then compared. Only a library rekordbox made itself is written; a USB
-    without one is left as it is. What was said, "" when the two were in step already."""
+def crate_lists(job):
+    """The Crate's part of the USB's newer library as the older one would take it: (want, its lists, the library's
+    made date), or None when the USB hasn't both libraries."""
     import rekordbox_pdb
     from sqlalchemy import text
     usb = job["usb"].rstrip("/")
     db_file = os.path.join(usb, "PIONEER", "rekordbox", "exportLibrary.db")
-    file = os.path.join(os.path.dirname(db_file), "export.pdb")
-    if not (os.path.isfile(file) and os.path.isfile(db_file)):
-        return ""
+    if not (os.path.isfile(os.path.join(os.path.dirname(db_file), "export.pdb")) and os.path.isfile(db_file)):
+        return None
     lib = opened(db_file)
     try:
+        run = lambda sql, **p: lib.session.execute(text(sql), p)
         roots = tuple("/" + m + "/" for m in [place.web(usb)] + place.others(usb))
-        want = rekordbox_pdb.fitted(mirror(lambda sql, **p: lib.session.execute(text(sql), p), roots))
+        want = rekordbox_pdb.fitted(mirror(run, roots))
+        created = run("SELECT createdDate FROM property").scalar()
+        created = created if isinstance(created, str) else ""
     finally:
         lib.close()
     path = {t["id"]: nfc(t["path"]) for t in want["tracks"]}
     lists = [(nfc(n), [path[i] for i in ids]) for _, n, ids in want["lists"]] if want["top"] and want["lists"] else None
+    return want, lists, created
+
+
+def older(job, is_open=running, before=None):
+    """The older library beside it (export.pdb, what the CDJ-3000, CDJ-2000NXS2, XDJ-RX3 and earlier read, and what
+    rekordbox 7 checks the newer one against): The Crate's part of the newer library is mirrored into it, row for
+    row (rekordbox_pdb.py), and the two are then compared. Only a library rekordbox made itself is written; a USB
+    without one is left as it is. What was said, "" when the two were in step already. `before`: crate_lists()'s lists
+    before this run wrote the newer library (an older library that lists the same is no hand change of its own)."""
+    import rekordbox_pdb
+    usb = job["usb"].rstrip("/")
+    file = os.path.join(usb, "PIONEER", "rekordbox", "export.pdb")
+    got = crate_lists(job)
+    if got is None:
+        return ""
+    want, lists, created = got
 
     def agree(data):  # what a player would list from the older library, against the newer one
         if rekordbox_pdb.lists(data, FOLDER) != lists:
@@ -1426,13 +1442,15 @@ def older(job, is_open=running):
     # difference now that the newer library doesn't share was made by hand there (an older rekordbox, a deck), and
     # is never written over. (The first time, with no record, the file is the one The Crate itself kept in step.)
     app = os.path.dirname(os.path.abspath(job["backups"]))
-    key = "pdb@" + os.path.basename(usb)
+    key = f"pdb@{os.path.basename(usb)}@{created}"  # (this stick's library: another stick of the same name has its own)
     shape = lambda ls: [[n, list(ps)] for n, ps in ls] if ls is not None else None
     try:
         with open(file, "rb") as f:
             now = f.read()
         was, left = rekordbox_pdb.lists(now, FOLDER), ledger.one(app, key)
-        if "lists" in left and shape(was) != left["lists"] and shape(was) != shape(lists):
+        # A difference from the record that the newer library shares (now, or before this run wrote it: rekordbox's
+        # own export, or his edit made in both) is in step, not a hand change of the older one alone.
+        if "lists" in left and shape(was) not in (left["lists"], shape(lists), shape(before)):
             raise RuntimeError("the older rekordbox library on the USB (export.pdb) has playlist changes made "
                                "outside The Crate (an older rekordbox or a deck); they are kept, so it was left as "
                                "it was. Export the USB from rekordbox once to bring the two libraries together")
@@ -1459,10 +1477,14 @@ def older(job, is_open=running):
 
 def write(job, master=None, is_open=running):
     """Both of the USB's rekordbox libraries: the newer one first, then the older one brought in step with it."""
+    try:
+        got = crate_lists(job)
+    except Exception:  # (an unreadable newer library is one()'s to say)
+        got = None
     said = one(job, master, is_open)
     if said.startswith(OPEN) or said == OLDER:
         return said
-    more = older(job, is_open)
+    more = older(job, is_open, got[1] if got else None)
     if more == OPEN:
         return said or OPEN
     return "; ".join(x for x in (said, more) if x)

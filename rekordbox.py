@@ -221,7 +221,9 @@ def sync(db, job, models, running, db_file):
         return [(n, [str(have[nfc(path[r])].ID) for r in rels if nfc(path[r]) in have]) for n, rels in w]
     # The lists in The Crate's folder follow what you did there (ledger.py): a song you put in or took out, your
     # order, a list you deleted or made stay as you left them. (job["backups"] sits in the app's folder)
-    app, key = os.path.dirname(os.path.abspath(job["backups"])), "rekordbox"
+    app = os.path.dirname(os.path.abspath(job["backups"]))
+    prop = db.query(models.DjmdProperty).first()  # (this very library: one made anew, reset or on a new Mac, has
+    key = "rekordbox@" + str(prop.DBID) if prop is not None and prop.DBID else "rekordbox"  # another, and starts fresh)
     rec = ledger.one(app, key)
     look = copy.deepcopy(rec)
     current = [(nfc(p.Name), members(p)) for p in kids]

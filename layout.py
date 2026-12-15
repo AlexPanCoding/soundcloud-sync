@@ -637,13 +637,13 @@ def arrange(dest, songs, cfg, dry=False, d=None):
     moved = stuck = twice = 0
     at = {}
     rec = usbcopy.load(d) if d else None
-    lab = usbcopy.label(dest)
+    put_here = usbcopy.entry(rec, dest).get("files", {}) if d else {}
 
     def ours(f, n):  # The Crate's own copy, where it put it
         if not d:
             return True
         p = os.path.join(dest, f, n)
-        e = rec.get(lab, {}).get("files", {}).get(usbcopy.inside(dest, p))
+        e = put_here.get(usbcopy.inside(dest, p))
         return bool(e) and not e.get("his") and usbcopy.matches(e, p)
 
     for s in songs:

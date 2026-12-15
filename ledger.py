@@ -1,5 +1,5 @@
 """What The Crate itself put in each playlist of its folder ("The Crate"), per deck library, so a change he made by
-hand there is told apart from The Crate's own and is never undone (dj-written.json, under "lists").
+hand there is told apart from The Crate's own and is never undone (dj-lists-written.json).
 
 On each run the writer reads what the library holds now and hands it here with what The Crate would like:
 - a song The Crate put in a list and he took out stays out (`dropped`), even when it still fits that list;
@@ -11,36 +11,50 @@ Where it can't tell whether a change was his (the first run with this record), i
 
 Standard library only: engine.py and serato.py run on the Mac's own Python, the others in the analyser's.
 """
+import contextlib
+import fcntl
 import json
 import os
 import tempfile
 
-FILE, PART = "dj-written.json", "lists"  # the one record of what each deck library showed after The Crate's
-# last write (dj.py keeps each library's genres there, by the same keys: "rekordbox", "engine@<USB>"...); the
-# playlists' part sits under "lists", by library
+FILE = "dj-lists-written.json"  # its own file, written only under LOCK: dj.py rewrites dj-written.json (the genres
+# each library showed) from page requests too, which must never put an older copy of the lists back
+LOCK = ".lists.lock"
+OLD, PART = "dj-written.json", "lists"  # (where the lists sat for a while: read once, the first time)
 
 
-def whole(d):
+@contextlib.contextmanager
+def held(d):
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, LOCK), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def read(d, name):
     try:
-        with open(os.path.join(d, FILE)) as f:
+        with open(os.path.join(d, name)) as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
-        return {}
+        return None
 
 
 def load(d):
-    got = whole(d).get(PART)
+    got = read(d, FILE)
+    if got is None:
+        got = (read(d, OLD) or {}).get(PART)
     return got if isinstance(got, dict) else {}
 
 
 def save(d, data):
     os.makedirs(d, exist_ok=True)
-    every = whole(d)  # (read again just before the write: the genres' part is dj.py's)
-    every[PART] = data
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".written-", suffix=".json")
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".lists-", suffix=".json")
     with os.fdopen(fd, "w") as f:
-        json.dump(every, f, indent=0, sort_keys=True, ensure_ascii=False)
+        json.dump(data, f, indent=0, sort_keys=True, ensure_ascii=False)
     os.replace(tmp, os.path.join(d, FILE))
 
 
@@ -50,10 +64,13 @@ def one(d, key):
 
 
 def keep(d, key, lib):
-    data = load(d)
-    if data.get(key) != lib:
-        data[key] = lib
-        save(d, data)
+    """This library's record from now on; read again and written under the lock, so another library's record
+    written meanwhile stays."""
+    with held(d):
+        data = load(d)
+        if data.get(key) != lib:
+            data[key] = lib
+            save(d, data)
 
 
 def merge(entry, now, want, fresh=(), hold=()):
@@ -74,12 +91,18 @@ def merge(entry, now, want, fresh=(), hold=()):
     ours &= have
     gone = {k for k in ours if k not in wanted and k not in hold}  # The Crate's own song, no longer for this list
     add = [k for k in want if k not in have and k not in dropped]
-    if now == entry.get("last") and all(k in ours for k in now):  # untouched by him since: The Crate's order
+    last = entry.get("last") or []
+    was = set(last)  # he put songs in another order there: his order from now on, not for one run only
+    his = bool(entry.get("his")) or [k for k in now if k in was] != [k for k in last if k in have]
+    if not his and now == last and all(k in ours for k in now):  # untouched by him since: The Crate's order
         out = [k for k in want if k not in dropped] + [k for k in now if k not in wanted and k not in gone]
     else:  # his order: The Crate's new songs at the end
         out = [k for k in now if k not in gone] + add
     ours = (ours - gone) | set(add)
-    return out, {"ours": sorted(ours), "dropped": sorted(dropped & wanted), "last": out}
+    rec = {"ours": sorted(ours), "dropped": sorted(dropped & wanted), "last": out}
+    if his:
+        rec["his"] = True
+    return out, rec
 
 
 def plan(lib, current, wanted, fresh=(), hold=(), forget=()):

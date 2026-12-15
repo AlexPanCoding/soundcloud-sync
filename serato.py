@@ -66,11 +66,21 @@ def safe(name):
     return out.strip(" .") or "Playlist"
 
 
+def library(usb):
+    """Which Serato library this is, for its record (ledger.py): this stick's, and this _Serato_ folder's (made
+    again by Serato, or the stick formatted, it is a new library: The Crate's folder of crates is made afresh)."""
+    import usbcopy
+    try:
+        born = repr(os.stat(os.path.join(usb, "_Serato_")).st_birthtime)
+    except (OSError, AttributeError):
+        born = "new"
+    return f"serato@{usbcopy.volume(place.folder(usb))}@{born}"
+
+
 def write(usb, songs, lists, app=None):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
     crates, and a crate of The Crate's he deleted all stay as he left them."""
-    import ledger
     music = place.web(usb)  # The Crate's folder on this USB (place.py)
     path = lambda rel: music + "/" + unicodedata.normalize("NFC", rel).replace(os.sep, "/")
     at = {s["rel"]: s.get("at") or s["rel"] for s in songs}  # the folder each sits in on this USB (layout.py)
@@ -83,8 +93,30 @@ def write(usb, songs, lists, app=None):
         want.append((f"{FOLDER}%%{safe(name)}.crate", [r for r in rels if r in there]))
     # a crate's songs by the song (rel), so a song moved between folders on the USB stays the same song;
     # a path no song of the library sits at is kept as it is
+    # A line at a place The Crate itself moved the song from (a layout switch, a move on the Mac followed here, a
+    # FLAC made an AIFF, a name made USB-safe) is that song still: by the places it wrote before (the ledger's
+    # "paths"), else, its file gone, by a file name only one song of the library has.
+    import ledger
+    serato_dir = os.path.join(usb, "_Serato_")
+    led = os.path.join(app or serato_dir, "")
+    name = library(usb)
+    lib = ledger.one(led, name) if app else {}
     rel_of = {path(at[r]): r for r in at}
-    key = lambda p: rel_of.get(unicodedata.normalize("NFC", p), "path:" + p)
+    wrote_at = {p: r for p, r in lib.get("paths", {}).items() if r in at}
+    by_name = {}
+    for r in at:
+        by_name.setdefault(os.path.basename(at[r]).lower(), []).append(r)
+
+    def key(p):
+        p = unicodedata.normalize("NFC", p)
+        if p in rel_of:
+            return rel_of[p]
+        if os.path.exists(os.path.join(usb, p.lstrip("/"))):
+            return "path:" + p  # (a file of his, or one no song of the library is)
+        if p in wrote_at:
+            return wrote_at[p]
+        one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])
+        return one[0] if len(one) == 1 else "path:" + p
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:
         mine = sorted(f for f in os.listdir(folder) if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%")))
@@ -97,10 +129,12 @@ def write(usb, songs, lists, app=None):
                 raw[f] = fh.read()
         except OSError:
             continue
-        current.append((f, [key(p) for p in tracks(raw[f])]))
-    led = os.path.join(app or os.path.join(usb, "_Serato_"), "")
-    name = "serato@" + os.path.basename(os.path.normpath(usb))
-    lib = ledger.one(led, name) if app else {}
+        keys = []
+        for p in tracks(raw[f]):  # (a song twice in one crate after a move: once)
+            k = key(p)
+            if k.startswith("path:") or k not in keys:
+                keys.append(k)
+        current.append((f, keys))
     seen = set(lib.get("seen", [])) if "seen" in lib else {k for _, ks in current for k in ks}
     fresh = {r for _, rs in want for r in rs if r not in seen}  # a song no crate of The Crate's had: new here
     hold = {r for r in at if r not in there}  # its file isn't on the USB now: its line stays where it is
@@ -126,6 +160,10 @@ def write(usb, songs, lists, app=None):
         os.replace(file + ".tmp", file)
         wrote += 1
     if app:
+        lib["paths"] = {**{p: r for p, r in lib.get("paths", {}).items() if r in at},
+                        **{path(at[r]): r for _, rs in lists_now for r in rs if not r.startswith("path:") and r in at}}
+        if library(usb) != name:  # (the library was made just now: its record goes under its own name)
+            name = library(usb)
         ledger.keep(led, name, lib)
     if not wrote and not gone:
         return ""

@@ -192,6 +192,7 @@ def follow(dir, src):
             turned[new] = old
     was.update({new: old for new, old in turned.items()
                 if os.path.isfile(os.path.join(src, new)) and not os.path.lexists(os.path.join(src, old))})
+    usbcopy.follow(dir, src)  # (what each USB got of it, and a copy he took off one, go along too)
     if not was:
         return was
     # a song can be converted and renamed between two looks here (Song?.flac -> Song?.aiff -> Song？.aiff): followed

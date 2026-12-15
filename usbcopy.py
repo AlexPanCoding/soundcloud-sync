@@ -3,7 +3,7 @@
 is never undone: a song he deleted is not copied back, a file he moved or renamed is not moved back, and a file of
 his own is never swapped or taken off.
 
-usb-copied.json: {USB name: {"files": {place in The Crate's folder: {"rel": the song in the music folder, "size",
+usb-copied.json: {the stick (stick()): {"files": {place in The Crate's folder: {"rel": the song in the music folder, "size",
 "mtime"}}, "trashed": {place: when The Crate took it off}, "off": {rel: when he took it off by hand}}}
 
 A file counts as The Crate's own only while it is at the place on record with the same size and time (rsync -a and
@@ -45,18 +45,61 @@ def save(d, data):
     os.replace(tmp, os.path.join(d, FILE))
 
 
-def label(dest):
-    """The USB's name (the drive The Crate's folder is on)."""
+def root(dest):
     p = os.path.abspath(dest)
     while not os.path.ismount(p) and os.path.dirname(p) != p:
         p = os.path.dirname(p)
-    return os.path.basename(p) or os.path.abspath(dest)
+    return p
+
+
+def label(dest):
+    """The USB's name (the drive The Crate's folder is on)."""
+    return os.path.basename(root(dest)) or os.path.abspath(dest)
+
+
+def volume(dest):
+    """The drive by its name and size: two sticks called "NO NAME" of another size are told apart (one of the same
+    size, or the same stick formatted again, by what is on it: keep())."""
+    try:
+        s = os.statvfs(root(dest))
+        return f"{label(dest)}:{s.f_blocks * s.f_frsize}"
+    except OSError:
+        return label(dest)
+
+
+def mark(dest):
+    """The id in The Crate's note in its folder (.thecrate, place.py / usb_ask.py): that very stick, "" without."""
+    try:
+        with open(os.path.join(dest, ".thecrate")) as f:
+            return next((x.strip()[:64] for x in f if x.strip() and not x.startswith("was: ")), "")
+    except (OSError, ValueError):
+        return ""
+
+
+def key(data, dest):
+    """Which record is this stick's: by its note's id, else by volume(); (the one it has now, the one it moves to)."""
+    m, v = mark(dest), volume(dest)
+    want = "id:" + m if m else v
+    for k in (want, v, label(dest)):  # (kept by its name and size before it had a note; by its name before that)
+        if k in data and (k == want or not k.startswith("id:")):
+            return k, want
+    return want, want
+
+
+def entry(data, dest):
+    """This stick's record, read only ({} when there is none, or it is another stick's: stale())."""
+    s = data.get(key(data, dest)[0]) or {}
+    return {} if s and stale(s, dest) else s
 
 
 def stick(data, dest):
-    s = data.setdefault(label(dest), {})
+    k, want = key(data, dest)
+    if k != want and k in data:
+        data[want] = data.pop(k)
+    s = data.setdefault(want, {})
     for k in ("files", "trashed", "off"):
         s.setdefault(k, {})
+    fresh(s, dest)
     return s
 
 
@@ -83,7 +126,7 @@ def mine(d, dest, p, data=None):
     if not d:
         return True  # (no record asked for: a caller of old, a test)
     data = load(d) if data is None else data
-    e = data.get(label(dest), {}).get("files", {}).get(inside(dest, p))
+    e = entry(data, dest).get("files", {}).get(inside(dest, p))
     return bool(e) and matches(e, p)
 
 
@@ -92,7 +135,7 @@ def known(d, dest, p, data=None):
     if not d:
         return True
     data = load(d) if data is None else data
-    return inside(dest, p) in data.get(label(dest), {}).get("files", {})
+    return inside(dest, p) in entry(data, dest).get("files", {})
 
 
 def put(d, dest, p, rel, data=None):
@@ -144,7 +187,7 @@ def trashed(d, dest, p):
 
 def took(d, dest, at):
     """Did The Crate itself take the file at this place (inside dest) off the USB?"""
-    return nfc(at) in load(d).get(label(dest), {}).get("trashed", {}) if d else False
+    return nfc(at) in entry(load(d), dest).get("trashed", {}) if d else False
 
 
 def seed(d, dest, src, places):
@@ -172,7 +215,7 @@ def seed(d, dest, src, places):
 
 def where(d, dest, rel):
     """Where The Crate's copy of rel sits on this USB by the record, when it is still there as put: else ""."""
-    s = load(d).get(label(dest), {}) if d else {}
+    s = entry(load(d), dest) if d else {}
     for at, e in s.get("files", {}).items():
         if e.get("rel") == nfc(rel) and matches(e, os.path.join(dest, at)):
             return at
@@ -206,6 +249,7 @@ def keep(d, src, dest, rels):
     """usb.sh: of the songs not on the USB (by name), the ones to copy. A song The Crate copied here before and
     whose file is gone was taken off by hand (or moved or renamed: then its record follows the file, found by its
     size and time); it is not copied back. Returns (to copy, taken off by hand just now, followed)."""
+    follow(d, src)
     data = load(d)
     s = stick(data, dest)
     by_rel = {}
@@ -252,6 +296,98 @@ def keep(d, src, dest, rels):
         off.append(rel)
     save(d, data)
     return out, off, followed
+
+
+def born(dest):
+    """When The Crate's folder on the stick was made: a stick of the same name, or this one formatted again, has
+    another (its folder is made anew)."""
+    try:
+        return os.stat(dest).st_birthtime or None  # (0: a drive that keeps no such time)
+    except (OSError, AttributeError):
+        return None
+
+
+def stale(s, dest):
+    """Is this record another stick's under this one's name and size (or this stick's before it was formatted
+    again)? Told by when The Crate's folder was made (born()); a record from before that was kept, by not one of
+    its files being on the stick. With The Crate's note in the folder it is that very stick: the record stands."""
+    if not (s.get("files") or s.get("off") or s.get("trashed")) or mark(dest):
+        return False
+    was, b = s.get("born"), born(dest)
+    if was is not None:
+        return b is not None and was != b
+    return bool(s.get("files")) and not present(dest, s["files"])
+
+
+def fresh(s, dest):
+    """A stale() record is let go, so the new stick gets every song and nothing on it counts as "taken off by
+    hand"; the record then carries when this stick's folder was made."""
+    if stale(s, dest):
+        s["files"], s["trashed"], s["off"] = {}, {}, {}
+    b = born(dest)
+    if b is not None and (s["files"] or s["off"] or s["trashed"] or os.path.isdir(dest)):
+        s["born"] = b
+
+
+def present(dest, files):
+    """Is any file on record still on the stick, where it was put or anywhere in The Crate's folder?"""
+    if any(matches(e, os.path.join(dest, at)) for at, e in files.items()):
+        return True
+    sizes = {}
+    for root_, dirs, fs in os.walk(dest):
+        dirs[:] = [x for x in dirs if not x.startswith(".")]
+        for f in fs:
+            if not f.startswith("."):
+                sizes.setdefault(stat(os.path.join(root_, f)), True)
+    return any((e.get("size"), int(e.get("mtime") or 0) + dt) in sizes
+               for e in files.values() for dt in range(-SLACK, SLACK + 1))
+
+
+def moves(d, src):
+    """Songs whose file moved on the Mac, oldest first: [(was, is)], both inside the music folder. From the notes
+    dj.py keeps (dj-moved.tsv: a move in Finder or by the page; dj-converted.tsv: FLAC to AIFF and back;
+    soulseek-moved.tsv: Soulseek's old folder flattened)."""
+    out = []
+    for name in ("soulseek-moved.tsv", "dj-moved.tsv", "dj-converted.tsv"):
+        try:
+            with open(os.path.join(d, name)) as f:
+                rows = f.read().splitlines()
+        except OSError:
+            continue
+        for line in rows:
+            a, b = (line.split("\t") + [""])[:2]
+            if not a or not b:
+                continue
+            a, b = (os.path.relpath(x, src) if os.path.isabs(x) else x for x in (a, b))
+            if not a.startswith("..") and not b.startswith(".."):
+                out.append((nfc(a), nfc(b)))
+    return out
+
+
+def follow(d, src):
+    """A song that moved on the Mac is the same song on every stick: what The Crate copied of it, and that he took
+    it off one by hand, go with it (else a song he deleted from a USB would come back under its new name, and a
+    copy he renamed there would be copied a second time). Only where the old file is gone from the Mac."""
+    if not d:
+        return 0
+    data, n = load(d), 0
+    for a, b in moves(d, src):
+        if os.path.lexists(os.path.join(src, a)) or not os.path.lexists(os.path.join(src, b)):
+            continue
+        for s in data.values():
+            if not isinstance(s, dict):
+                continue
+            off = s.get("off", {})
+            if a in off:
+                off.setdefault(b, off.pop(a))
+                n += 1
+            for e in s.get("files", {}).values():
+                if e.get("rel") == a:
+                    e["rel"] = b
+                    n += 1
+    if n:
+        save(d, data)
+    return n
 
 
 def note(d, src, dest, rels):

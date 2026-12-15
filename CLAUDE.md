@@ -228,6 +228,16 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   on both pages (Quit rekordbox, Later), "USB ready" once done. rekordbox, Engine DJ or Serato closing runs `dj.py` at
   once (`app.rekordbox_closes`). A genre typed in rekordbox on the USB becomes his pick too (`rekordbox-usb` in
   `dj.seen`); `test_hand_edits` holds one test per hand-edited field.
+- **His playlist edits stick (`ledger.py`, `dj-lists-written.json` under `.lists.lock`, per library id and stick):** what The
+  Crate last wrote to each playlist in its folder (JL, genre lists, All songs) is kept; a song he adds, removes or
+  reorders there in rekordbox (Mac, `exportLibrary.db`), Engine DJ or Serato stays, a list he deleted isn't remade,
+  only songs new to the library are added; when unsure it is his. `export.pdb` with his edits is left alone (PROBLEM:
+  re-export from rekordbox). Gone rows go only when The Crate took the file off; a moved file is re-pointed
+  (`dj.moved`, renames too). The USB: only The Crate's own copies (`usbcopy.py`, `usb-copied.json`) are swapped,
+  trashed or filed, and a song he deleted there isn't copied back (keyed per stick by its `.thecrate` mark, a
+  reformatted or same-named stick is a new one; `usbcopy.follow` carries Mac moves). A library made anew (another
+  rekordbox DBID, a rebuilt `_Serato_`) gets the folder again; a folder he deleted stays deleted. Liked Songs are filed once (`liked-filed.json`).
+  Tests: `test_handmade`.
 - **Beat grid edit (`gridedit.py`, the Cue Editor's Grid row in `cueeditor.js`, `/api/dj/grid`):** rekordbox's GRID
   EDIT: 1.1 here, shift 1 ms (Shift 10), Narrow/Widen 0.01 BPM (Shift 0.1), ×2/÷2, TAP, To cue, Reset, Undo, the
   same ⌥ keys; edited lines blue, red bar marks. Kept as (BPM, a downbeat in ms on rekordbox's clock) in
