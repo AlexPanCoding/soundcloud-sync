@@ -36,8 +36,12 @@ class UsbMp3(unittest.TestCase):
         song(self.usb + "/Contents/.hidden.flac")
         self.ours = mock.patch.object(um, "ours", lambda usb, dir: {um.nfc(os.path.realpath(usb + "/SoundCloud Sync"))})
         self.ours.start()
+        import rekordbox_usb  # (rekordbox open on this Mac must not change what the tests see)
+        self.rb = mock.patch.object(rekordbox_usb, "running", lambda: False)
+        self.rb.start()
 
     def tearDown(self):
+        self.rb.stop()
         self.ours.stop()
 
     def test_waiting(self):

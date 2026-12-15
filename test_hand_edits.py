@@ -11,6 +11,8 @@ from sqlalchemy import text
 
 import anlz, cues, dj, genres, naming, place, rekordbox_usb, tempo
 
+os.environ.setdefault("REKORDBOX_DB", "/nonexistent-crate-test/master.db")  # (never this Mac's own library)
+
 G = {"bpm": 120.0, "first": 0.1, "bar": 0, "lead": 0.0, "secs": 20.0, "samples": 20 * 44100, "rate": 44100}
 
 

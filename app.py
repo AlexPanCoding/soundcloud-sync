@@ -1300,6 +1300,7 @@ def rekordbox_closes():
             dj_run(5)
         elif "rekordbox" in now:
             try:
+                waiting.still(DIR)  # (Restart pressed but it didn't quit: not opened again later by itself)
                 usb_mend(seen)
             except Exception as e:  # never stop this watch
                 dj.log(DIR, f"REKORDBOX USB PROBLEM: the minute's check stopped ({e!r})"[:300])
@@ -1348,14 +1349,18 @@ def dj_problem(lines):
     """The newest PROBLEM line that still stands: one the same deck's later run didn't put right."""
     fine = {"ENGINE": "Engine DJ on", "REKORDBOX": "rekordbox: ", "REKORDBOX USB": 'rekordbox on "',
             "SERATO": "Serato on", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
-            "COPY": "USB copy from", "BACKUP": "backup: ", "ANALYSIS": 'rekordbox analysis on "'}
+            "COPY": "USB copy from", "BACKUP": "backup: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "'}
+    health = ""  # (the health check's line is said only when no deck's own problem stands: it never hides one)
     for i in range(len(lines) - 1, -1, -1):
         if "PROBLEM" in lines[i]:
             m = re.search(r"((?:REKORDBOX )?[A-Z]+) PROBLEM", lines[i])
             after = fine.get(m.group(1)) if m else None
             if not (after and any(after in l and "PROBLEM" not in l for l in lines[i + 1:])):
+                if m and m.group(1) == "HEALTH":
+                    health = health or lines[i]
+                    continue
                 return lines[i]
-    return ""
+    return health
 
 
 def usb_asking():
@@ -1501,6 +1506,19 @@ def fix_song(rel, lacks, det, back, left, on):
     return out
 
 
+def health_state():
+    """The last health check (health.py): its counts and what is still broken, for the card on /dj."""
+    try:
+        with open(os.path.join(DIR, "health.json")) as f:
+            h = json.load(f)
+    except (OSError, ValueError):
+        return None
+    left = [i for i in h.get("items") or [] if i.get("fix") != "fixed"]
+    n = h.get("left", len(left) + (h.get("more") or 0))
+    return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts")} | \
+        {"items": left[:30], "more": max(0, n - min(len(left), 30))}
+
+
 def dj_state():
     """Everything the DJ library page shows: each track with its tempo, key and genres, the genre list, and where
     the decks' libraries stand."""
@@ -1590,6 +1608,7 @@ def dj_state():
             "lastSerato": last("Serato on", "SERATO PROBLEM"),
             # another USB with songs on it: the page asks what's on each (/api/dj/usbs) only when this list changes
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
+            "health": health_state(),
             "others": friend.volumes(), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "problem": dj_problem(log[-6:])}
 
@@ -2572,6 +2591,8 @@ def dj_post(path, body):
         return None
     if path == "/api/dj/rekordbox-quit":  # the banner's Quit rekordbox: asked to quit as Cmd+Q would (it saves first);
         if rb_running():  # when it has closed, rekordbox_closes() finishes the USB at once
+            if body.get("again"):  # (Restart rekordbox: opened again once that run is done, waiting.told)
+                waiting.again(DIR)
             subprocess.Popen(["/usr/bin/osascript", "-e", 'tell application id "com.pioneerdj.rekordboxdj" to quit'],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
