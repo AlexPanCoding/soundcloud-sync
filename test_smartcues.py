@@ -749,6 +749,22 @@ class Upgrade(unittest.TestCase):
         data, _ = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac], "all", 60)
         self.assertEqual([p["label"] for p in data["songs"]["a.mp3"]["points"]], ["Intro", "Drop"])
 
+    def test_your_cue_kept_in_step_counts_too(self):
+        """Cues kept in step: a cue of yours from a deck not plugged in now (the shared cues) counts as well."""
+        mac = self.placed(start=False)
+        data, _ = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac], "all", 60,
+                                   truth=lambda rel: {"hot:A": {"ms": 894, "name": "1.1Bars"}})
+        self.assertEqual([p["label"] for p in data["songs"]["a.mp3"]["points"]], ["Drop"])
+
+    def test_given_up_is_not_taken_as_worked_out(self):
+        self.placed()
+        data = smartcues.load(self.dir)
+        data["songs"]["a.mp3"].update(rb=True, tries=smartcues.TRIES - 1, pst="")
+        smartcues.save(self.dir, data)
+        smartcues.find(self.dir, self.src, ["a.mp3"], {})
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertEqual((song["v"], "pst" in song), (smartcues.VERSION, False))
+
     def test_your_serato_start_cue_counts_too(self):
         """A start cue only in the USB copy's Serato tag: The Crate's Intro doesn't move onto it either."""
         mac = self.placed(start=False)

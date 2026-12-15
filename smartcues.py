@@ -521,10 +521,12 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
                 continue
             if got and got["points"]:
                 song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **remap(have, got)}
-            else:  # (nothing found, or not now after TRIES runs: its cues stay as they were)
+                song["pst"] = tag
+            else:  # (nothing found, or not now after TRIES runs: its cues stay as they were, not new work)
                 song = have
+                song.pop("pst", None)  # (so a Replace or Learn works it out afresh: fresh() won't take these)
             song.pop("tries", None)
-            song.update(v=VERSION, size=st.st_size, rb=rb, pst=tag, **({"st": tag} if tag else {}))
+            song.update(v=VERSION, size=st.st_size, rb=rb, **({"st": tag} if tag else {}))
             songs[rel] = song
             changed = True
             continue

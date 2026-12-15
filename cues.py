@@ -1386,10 +1386,11 @@ def apply(places, usb, writes, backups, problems, is_open):
     return done
 
 
-def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, more=lambda rel: []):
+def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, more=lambda rel: [],
+                truth=lambda rel: {}):
     """The smart cues data, with your edits from the page in, and the songs that get smart cues by your choice
     (smart: True for every song, else one of smartedit.MODES) worked out. bars: "Show the bar" in their names.
-    more: Serato's cues in the USB's copy of a song (serato_reader)."""
+    more: Serato's cues in the USB's copy of a song (serato_reader). truth: the shared cues (kept in step)."""
     import smartcues, smartedit
     how = "all" if smart is True else smartedit.mode(smart) if smart else "off"
     data = smartcues.load(dir)
@@ -1424,7 +1425,7 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     up = [r for r in rels if smartedit.upgrade(data["songs"].get(r) or {})]
     # (songs cued before smartedit.FIX, whatever the choice now: the cues The Crate put go onto bar 1's downbeats)
     fix = [r for r in up if r not in wanted]
-    own = {r: smart_own(r, data["songs"][r], places, {}, more(r)) for r in up}  # (yours, before anything moves)
+    own = {r: smart_own(r, data["songs"][r], places, truth(r), more(r)) for r in up}  # (yours, before anything moves)
     if want or fix:
         data = stamp(smart_find(dir, src, want + fix, places, budget, data))  # (a song worked out just now too)
     if own and smart_clear(data, own):
@@ -1504,7 +1505,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         old_truth, marks, edits = {}, [], set()
         pads, taken, force = cueedit.pending(dir), {}, {}  # the Cue Editor tab's edits
         serato_of = serato_reader(dir, usb, rels)
-        data, want = smart_start(dir, src, rels, places, smart, budget, bars, look, serato_of)
+        data, want = smart_start(dir, src, rels, places, smart, budget, bars, look, serato_of,
+                                 lambda r: (state["tracks"].get(r) or {}).get("truth") or {} if keep else {})
         songs = data["songs"]
         seen, both = {}, []
         if not keep:  # cues not kept in step: smart cues only, each place on its own

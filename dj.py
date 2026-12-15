@@ -727,7 +727,8 @@ def smart_due(dir, src, songs, how="all", bars=None, look=None):
     lib = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
     if data.get("held") and os.path.isfile(lib):
         return True
-    if any(smartedit.upgrade(data["songs"].get(s["rel"]) or {}) for s in songs):  # (cued before the downbeat fix)
+    if any(smartedit.upgrade(data["songs"].get(s["rel"]) or {}) and os.path.isfile(os.path.join(src, s["rel"]))
+           for s in songs):  # (cued before the downbeat fix; a song whose file is gone waits for it)
         return True
     todo = [s for s in songs if "v" not in (data["songs"].get(s["rel"]) or {})]  # not worked out yet
     if any((data["songs"].get(s["rel"]) or {}).get("asked") for s in todo):  # asked for on the page, whatever the choice
