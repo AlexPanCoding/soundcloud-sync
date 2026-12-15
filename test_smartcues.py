@@ -706,6 +706,29 @@ class Upgrade(unittest.TestCase):
         smartcues.find(self.dir, self.src, ["b.mp3"], {})
         self.assertEqual(smartcues.load(self.dir)["songs"]["b.mp3"]["tries"], 1)
 
+    def test_not_by_ear_for_a_song_cued_from_rekordbox(self):
+        """rekordbox's file for the song is there but can't be read: worked out by ear, which doesn't count."""
+        self.placed()
+        data = smartcues.load(self.dir)
+        data["songs"]["a.mp3"]["rb"] = True
+        smartcues.save(self.dir, data)
+        fake = smartcues.points
+        smartcues.points = lambda *a, **k: {**fake(*a, **k), "from": "sound"}
+        smartcues.find(self.dir, self.src, ["a.mp3"], {"a.mp3": ("x.EXT", "x.DAT")})
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertEqual((song["tries"], [p["s"] for p in song["points"]]), (1, [0.025, 28.72]))
+
+    def test_your_serato_start_cue_counts_too(self):
+        """A start cue only in the USB copy's Serato tag: The Crate's Intro doesn't move onto it either."""
+        mac = self.placed(start=False)
+        serato = {"a.mp3": [("serato", {"hot:A": {"ms": 894, "name": "1.1Bars"}})]}
+        data, _ = cues.smart_start(self.dir, self.src, ["a.mp3", "b.mp3"], [mac], "all", 60,
+                                   more=lambda rel: serato.get(rel, []))
+        a, b = data["songs"]["a.mp3"], data["songs"]["b.mp3"]
+        self.assertEqual([p["label"] for p in a["points"]], ["Drop"])
+        self.assertEqual([w[0] for w in a["gone"]][:1], [0.025])
+        self.assertEqual([p["label"] for p in b["points"]], ["Intro", "Drop"])
+
     def test_smart_cues_changed_on_the_page_stay(self):
         mac = self.placed()
         data = smartcues.load(self.dir)

@@ -1386,9 +1386,10 @@ def apply(places, usb, writes, backups, problems, is_open):
     return done
 
 
-def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None):
+def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, more=lambda rel: []):
     """The smart cues data, with your edits from the page in, and the songs that get smart cues by your choice
-    (smart: True for every song, else one of smartedit.MODES) worked out. bars: "Show the bar" in their names."""
+    (smart: True for every song, else one of smartedit.MODES) worked out. bars: "Show the bar" in their names.
+    more: Serato's cues in the USB's copy of a song (serato_reader)."""
     import smartcues, smartedit
     how = "all" if smart is True else smartedit.mode(smart) if smart else "off"
     data = smartcues.load(dir)
@@ -1419,15 +1420,16 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None):
         data["since"] = time.time() if data["songs"] else 0
         smartcues.save(dir, data)
     want = [r for r in rels if smartedit.wanted(data, r, how, os.path.join(src, r))]
-    # (songs cued before smartedit.FIX, whatever the choice now: the cues The Crate put go onto bar 1's downbeats)
-    fix = [r for r in rels if r not in set(want) and smartedit.upgrade(data["songs"].get(r) or {})]
+    wanted = set(want)
     up = [r for r in rels if smartedit.upgrade(data["songs"].get(r) or {})]
-    own = {r: smart_own(r, data["songs"][r], places, {}) for r in up}  # (yours, told apart before anything moves)
+    # (songs cued before smartedit.FIX, whatever the choice now: the cues The Crate put go onto bar 1's downbeats)
+    fix = [r for r in up if r not in wanted]
+    own = {r: smart_own(r, data["songs"][r], places, {}, more(r)) for r in up}  # (yours, before anything moves)
     if want or fix:
         data = stamp(smart_find(dir, src, want + fix, places, budget, data))  # (a song worked out just now too)
     if own and smart_clear(data, own):
         smartcues.save(dir, data)
-    return data, set(want)
+    return data, wanted
 
 
 def smart_clear(data, own):
@@ -1500,9 +1502,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         writes, brought, hist, unmapped, saved_bases, memory, held = {}, {}, [], [], {}, [], set()
         old_truth, marks, edits = {}, [], set()
         pads, taken, force = cueedit.pending(dir), {}, {}  # the Cue Editor tab's edits
-        data, want = smart_start(dir, src, rels, places, smart, budget, bars, look)
-        songs = data["songs"]
         serato_of = serato_reader(dir, usb, rels)
+        data, want = smart_start(dir, src, rels, places, smart, budget, bars, look, serato_of)
+        songs = data["songs"]
         seen, both = {}, []
         if not keep:  # cues not kept in step: smart cues only, each place on its own
             reached = {}

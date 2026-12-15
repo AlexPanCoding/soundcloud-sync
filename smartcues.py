@@ -512,6 +512,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
                     got = points(path, pssi.get(rel), step, **on(grid.get(rel), path))
                 except Exception:  # (a file that couldn't be read just now)
                     got = None
+            if got is not None and have.get("rb") and got.get("from") != "rekordbox":  # (its phrases unreadable now)
+                got = None
             if got is None and have.get("tries", 0) + 1 < TRIES:  # tried again next run
                 have["tries"] = have.get("tries", 0) + 1
                 changed = True
