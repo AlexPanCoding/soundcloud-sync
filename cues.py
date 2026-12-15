@@ -712,10 +712,11 @@ def smart_back(place, rel, lead):
     return lambda ms: ms / 1000
 
 
-def smart_ours(song, place, rel, cues):
+def smart_ours(song, place, rel, cues, named=None):
     """Which of a place's cues ({key: cue}) are The Crate's smart cues, still with the name and time it gave them
     (or that you gave them on the page): {key: point id, or None for one you took off}. A cue you renamed or moved on
-    a deck is yours. (The USB's DAT files keep no names: a nameless cue there goes by its time alone.)"""
+    a deck is yours. (The USB's DAT files keep no names: a nameless cue there goes by its time alone, unless named,
+    the same pads in a library that keeps names, shows a cue of yours on that pad: then it's yours.)"""
     import smartedit
     mine = smartedit.placed(song)
     pts = [p for p in smartedit.ids(song) if p["id"] in mine]
@@ -732,8 +733,9 @@ def smart_ours(song, place, rel, cues):
         if not v:
             continue
         for ms, name, pid in marks:  # (a point before one taken off: they can't both be at one time)
-            if abs(v["ms"] - ms) <= smartedit.NEAR_MS and (v.get("name") in name or
-                                                           (place == "usbanlz" and not v.get("name"))):
+            if abs(v["ms"] - ms) <= smartedit.NEAR_MS and (v.get("name") in name or (
+                    place == "usbanlz" and not v.get("name") and not (named or {}).get(key)) or (
+                    place == "usbanlz" and not v.get("name") and (named[key].get("name") or "") in name)):
                 out[key] = pid
                 break
     return out
@@ -747,11 +749,11 @@ def smart_want(song, p, place, key, rel, lead):
     return cue if place == "serato" else project(place, key, cue, "")
 
 
-def smart_fix(song, place, rel, cues):
+def smart_fix(song, place, rel, cues, named=None):
     """What a place must get so The Crate's smart cues on it are as on the page: {key: cue, or None to take off}."""
     import smartedit
     pts = {p["id"]: p for p in smartedit.ids(song)}
-    out, ours = {}, smart_ours(song, place, rel, cues)
+    out, ours = {}, smart_ours(song, place, rel, cues, named)
     for key, pid in ours.items():
         v, p = cues[key], pts.get(pid)
         if p is None:
@@ -799,12 +801,14 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
         cues = p.mp3[rel]["cues"] if apart else p.cues(rel)
         if cues is None:
             continue
-        out = smart_fix(song, p.kind, rel, cues)
+        named = (truth or next((q.cues(rel) for q in places if q.kind == "usbdb" and q.cues(rel)), None)
+                 if p.kind == "usbanlz" else None)  # (its pads with their names: a nameless cue of yours stays)
+        out = smart_fix(song, p.kind, rel, cues, named)
         if out and not p.writable:  # (kept in step: merge() holds the change too, but the page's edit waits here)
             held.add(rel)
             continue
         if keep and not apart:
-            for key in smart_ours(song, p.kind, rel, cues):  # merge() mustn't take the old one for your edit
+            for key in smart_ours(song, p.kind, rel, cues, named):  # merge() mustn't take the old one for your edit
                 bases.setdefault(p.name, {})[key] = cues[key]
             out = {k: v for k, v in out.items() if v is None}
         if out:
@@ -1385,31 +1389,12 @@ def apply(places, usb, writes, backups, problems, is_open):
     return done
 
 
-def smart_put_known(data, tracks):
-    """Songs cued before The Crate noted which smart points it put on a deck (no "put"): placed() took them all,
-    even one left out because your cue was there, and taking them off then took your nameless cue at that time
-    off the USB's analysis files. Worked out once here from the shared cues: a point is put when its named cue is."""
-    import smartedit
-    for rel, song in (data.get("songs") or {}).items():
-        if not isinstance(song, dict) or "put" in song or not song.get("done") or not song.get("points"):
-            continue
-        truth = ((tracks.get(rel) or {}).get("truth")) or {}
-        if not truth:
-            continue  # (nothing to tell by: as it was)
-        looks = [song.get("look")] + list(song.get("looks") or []) + [None]
-        song["put"] = sorted(p["id"] for p in smartedit.ids(song) if any(
-            v and abs(v.get("ms", -9e9) - p["s"] * 1000) <= smartedit.NEAR_MS and
-            v.get("name") in set().union(*(smartedit.forms(song, p["s"], smartedit.name(p, lk)) for lk in looks))
-            for v in truth.values()))
-
-
 def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None):
     """The smart cues data, with your edits from the page in, and the songs that get smart cues by your choice
     (smart: True for every song, else one of smartedit.MODES) worked out. bars: "Show the bar" in their names."""
     import smartcues, smartedit
     how = "all" if smart is True else smartedit.mode(smart) if smart else "off"
     data = smartcues.load(dir)
-    smart_put_known(data, load(os.path.join(dir, "cues-state.json"), {"tracks": {}}).get("tracks") or {})
     smartedit.take(dir, data, lambda d: smartcues.save(dir, d))
     if data.get("bars", False) != bool(bars):  # "Show the bar" switched: The Crate's smart cues are renamed everywhere
         data["bars"] = bool(bars)
