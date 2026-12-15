@@ -297,6 +297,19 @@ class RekordboxUsbHand(Base):
         self.assertEqual(self.titles(), before)
         self.assertEqual(self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"]), "")  # in step: nothing to do
 
+    def test_a_stick_renamed_in_finder_keeps_his_deleted_list(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        tech = self.pid("Techno")
+        self.sql("DELETE FROM playlist_content WHERE playlist_id = :p", p=tech)
+        self.sql("DELETE FROM playlist WHERE playlist_id = :p", p=tech)  # he deleted The Crate's Techno list
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        renamed = os.path.join(self.tmp, "LEXAR 2")
+        os.rename(self.usb, renamed)  # then renamed the stick in Finder
+        self.usb, self.crate = renamed, os.path.join(renamed, "SoundCloud Sync")
+        self.db = os.path.join(renamed, "PIONEER", "rekordbox", "exportLibrary.db")
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.assertNotIn("Techno", self.titles())
+
     def test_file_moved_renamed_or_deleted_on_the_usb(self):
         self.write(["a.mp3", "b.mp3", "c.mp3"])
         a, b = self.cid("a.mp3"), self.cid("b.mp3")
@@ -405,6 +418,47 @@ class SeratoHand(Base):
         self.write(["a.mp3", "b.mp3"])
         self.assertEqual(self.listed("JL"), ["a.mp3", "b.mp3"])
 
+    def test_a_stick_renamed_in_finder_keeps_his_deleted_crate(self):
+        jl = os.path.join(self.sub, "The Crate%%JL.crate")
+        with mock.patch.object(usbcopy, "label", lambda dest: "DJ USB"):
+            self.write(["a.mp3", "b.mp3"])
+            os.rename(jl, os.path.join(self.tmp, "JL.crate"))  # he deleted it in Serato
+            self.write(["a.mp3", "b.mp3"])
+        with mock.patch.object(usbcopy, "label", lambda dest: "DJ USB 2"):  # then renamed the stick in Finder
+            self.write(["a.mp3", "b.mp3"])
+        self.assertFalse(os.path.exists(jl))
+        # a record kept by the stick's name and size (before this): read once, moved over to the stick's id
+        data = ledger.load(self.dir)
+        with mock.patch.object(usbcopy, "label", lambda dest: "DJ USB 2"):
+            new, old = self.se.library(self.usb), self.se.library(self.usb, old=True)
+        data[old] = data.pop(new)
+        ledger.save(self.dir, data)
+        with open(os.path.join(self.crate, ".thecrate"), "w") as fh:  # (and since then he said Go ahead: its id)
+            fh.write("abc123\n")
+        with mock.patch.object(usbcopy, "label", lambda dest: "DJ USB 2"):
+            self.write(["a.mp3", "b.mp3"])
+        self.assertFalse(os.path.exists(jl))
+        keys = [k for k in ledger.load(self.dir) if k.startswith("serato@")]
+        self.assertEqual(len(keys), 1)
+        self.assertTrue(keys[0].startswith("serato@id:abc123@"))
+        with mock.patch.object(usbcopy, "label", lambda dest: "DJ USB 3"):
+            self.assertEqual(self.write(["a.mp3", "b.mp3"]), "")
+        self.assertFalse(os.path.exists(jl))
+
+    def test_his_line_to_a_file_outside_the_crates_folder_stays(self):
+        self.write(["a.mp3", "b.mp3"])
+        his = self.put("a.mp3", 9, where=os.path.join(self.usb, "Mine"))  # his own file, the same name as a song
+        jl = os.path.join(self.sub, "The Crate%%JL.crate")
+        with open(jl, "rb") as fh:
+            paths = self.se.tracks(fh.read()) + ["Mine/a.mp3"]
+        with open(jl, "wb") as fh:  # he put it in The Crate's JL crate
+            fh.write(self.se.crate(paths))
+        self.write(["a.mp3", "b.mp3"])
+        os.rename(his, os.path.join(self.tmp, "his a.mp3"))  # then his file left the stick
+        self.write(["a.mp3", "b.mp3"])
+        with open(jl, "rb") as fh:
+            self.assertEqual(self.se.tracks(fh.read()), paths)
+
 
 @unittest.skipUnless(analyser(), "needs the analyser's Python (pyrekordbox)")
 class OlderLibraryHand(Base):
@@ -463,7 +517,20 @@ class OlderLibraryHand(Base):
              mock.patch.object(self.pdb, "sync", lambda data, want: (b"new", {"new": 1, "changed": 0, "gone": 0})):
             self.ru.older(self.job, is_open=lambda: False, before=both)
         self.assertEqual(len(self.wrote), 1)
-        self.assertEqual(ledger.one(self.dir, "pdb@LEXAR@")["lists"], [[n, ps] for n, ps in self.newer])
+        self.assertEqual(ledger.one(self.dir, f"pdb@{usbcopy.ident(self.crate)}@")["lists"],
+                         [[n, ps] for n, ps in self.newer])
+
+    def test_a_stick_renamed_in_finder_keeps_its_record(self):
+        last = [("JL", ["/SoundCloud Sync/a.mp3", "/SoundCloud Sync/b.mp3"])]
+        ledger.keep(self.dir, "pdb@LEXAR@", {"lists": [[n, ps] for n, ps in last]})  # (kept by the stick's name)
+        self.run_with(last)
+        self.assertNotIn("pdb@LEXAR@", ledger.load(self.dir))  # moved over to the stick's own id, once
+        renamed = os.path.join(self.tmp, "LEXAR 2")
+        os.rename(self.usb, renamed)  # he renamed the stick in Finder
+        self.usb, self.crate, self.job["usb"] = renamed, os.path.join(renamed, "SoundCloud Sync"), renamed
+        with self.assertRaises(RuntimeError):  # his edit in the older library alone is still told apart
+            self.run_with([("JL", ["/SoundCloud Sync/b.mp3"])])
+        self.assertEqual(len(self.wrote), 1)
 
 
 @unittest.skipUnless(analyser(), "needs the analyser's Python (pyrekordbox)")
@@ -679,6 +746,33 @@ class UsbCopyHand(Base):
             os.rename(os.path.join(self.crate, r), os.path.join(self.tmp, "off-" + r))
         out, off, _ = usbcopy.keep(self.dir, self.src, self.crate, self.rels)
         self.assertEqual((out, off), ([], self.rels))
+
+    def test_a_stick_renamed_in_finder_keeps_his_delete(self):
+        data = usbcopy.load(self.dir)  # (a record kept by the stick's name and size, from before: moved over once)
+        data[usbcopy.volume(self.crate)] = data.pop(usbcopy.ident(self.crate))
+        usbcopy.save(self.dir, data)
+        os.rename(os.path.join(self.crate, "b.mp3"), os.path.join(self.tmp, "b.mp3"))  # he took it off the USB
+        self.assertEqual(usbcopy.keep(self.dir, self.src, self.crate, ["b.mp3"])[1], ["b.mp3"])
+        self.assertEqual(list(usbcopy.load(self.dir)), [usbcopy.ident(self.crate)])
+        with mock.patch.object(usbcopy, "label", lambda dest: "DJ USB 2"):  # then renamed the stick in Finder
+            self.assertEqual(usbcopy.keep(self.dir, self.src, self.crate, ["b.mp3"])[0], [])
+
+    def test_two_writers_at_once_both_stay(self):
+        import threading
+        names = {k: [f"{k}{i}.mp3" for i in range(25)] for k in "xyz"}
+        for k, rels in names.items():
+            for r in rels:
+                self.put(r, 5)
+        def run(rels):  # (usb.sh noting its copies while dj.py notes what it trashed or moved)
+            for r in rels:
+                usbcopy.put(self.dir, self.crate, os.path.join(self.crate, r), r)
+        ts = [threading.Thread(target=run, args=(rels,)) for rels in names.values()]
+        for x in ts:
+            x.start()
+        for x in ts:
+            x.join()
+        got = usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]
+        self.assertEqual(set(got), set(self.rels) | {r for rels in names.values() for r in rels})
 
     def test_his_usb_delete_stays_when_the_song_moves_on_the_mac(self):
         os.rename(os.path.join(self.crate, "b.mp3"), os.path.join(self.tmp, "b.mp3"))  # he took it off the USB

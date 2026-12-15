@@ -13,15 +13,22 @@ a move keep the time). A file never on record counts as The Crate's only when it
     usbcopy.py keep DIR SRC CRATE <list    # usb.sh: the "./rel" lines still to copy, without the songs he took off
     usbcopy.py note DIR SRC CRATE <copied  # usb.sh: after the copy, the files it just put there
 
+Every change is read, made and written under LOCK (held()): usb.sh (keep, note) and dj.py (usb_tidy, layout,
+follow) write it, and one must never put back an older copy over the other's.
+
 Standard library only."""
+import contextlib
+import fcntl
 import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 
 FILE = "usb-copied.json"
+LOCK = ".usb-copied.lock"
 SLACK = 2  # seconds: FAT32 keeps a file's time to 2 s
 
 
@@ -36,6 +43,33 @@ def load(d):
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+_held = threading.local()
+
+
+@contextlib.contextmanager
+def held(d):
+    """The record's lock, for one read-change-write (taken again inside it, by the same thread, it is a no-op)."""
+    k = os.path.realpath(d)
+    got = getattr(_held, "dirs", None)
+    if got is None:
+        got = _held.dirs = {}
+    if got.get(k):
+        got[k] += 1
+        try:
+            yield
+        finally:
+            got[k] -= 1
+        return
+    with open(os.path.join(d, LOCK), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        got[k] = 1
+        try:
+            yield
+        finally:
+            got[k] = 0
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def save(d, data):
@@ -76,12 +110,22 @@ def mark(dest):
         return ""
 
 
+def ident(dest):
+    """This stick, by what a rename in Finder leaves as it is: the id in The Crate's note in its folder (mark()),
+    else when that folder was made (born()), else (a drive that keeps no such time) its name and size."""
+    m = mark(dest)
+    if m:
+        return "id:" + m
+    b = born(dest)
+    return f"born:{b!r}" if b is not None else volume(dest)
+
+
 def key(data, dest):
-    """Which record is this stick's: by its note's id, else by volume(); (the one it has now, the one it moves to)."""
-    m, v = mark(dest), volume(dest)
-    want = "id:" + m if m else v
-    for k in (want, v, label(dest)):  # (kept by its name and size before it had a note; by its name before that)
-        if k in data and (k == want or not k.startswith("id:")):
+    """Which record is this stick's: by ident(); (the one it has now, the one it moves to)."""
+    want, b = ident(dest), born(dest)
+    # (kept by when its folder was made before it had a note; by its name and size, or its name, before that)
+    for k in (want, f"born:{b!r}" if b is not None else "", volume(dest), label(dest)):
+        if k and k in data and (k == want or not k.startswith("id:")):
             return k, want
     return want, want
 
@@ -142,47 +186,52 @@ def put(d, dest, p, rel, data=None):
     """p (inside dest) is The Crate's copy of the song rel, as it is now."""
     if not d:
         return
-    own = data is None
-    data = load(d) if own else data
+    if data is None:
+        with held(d):
+            data = load(d)
+            if put(d, dest, p, rel, data):
+                save(d, data)
+        return
     s = stick(data, dest)
     size, mtime = stat(p)
     if size < 0:
-        return
+        return False
     at = inside(dest, p)
     s["files"][at] = {"rel": nfc(rel), "size": size, "mtime": mtime}
     s["trashed"].pop(at, None)
     s["off"].pop(nfc(rel), None)
-    if own:
-        save(d, data)
+    return True
 
 
 def moved(d, dest, a, b, rel=None):
     """The Crate moved its file from a to b (both inside dest)."""
     if not d:
         return
-    data = load(d)
-    s = stick(data, dest)
-    e = s["files"].pop(inside(dest, a), None)
-    if e is None:
-        return
-    if rel:
-        e["rel"] = nfc(rel)
-    size, mtime = stat(b)
-    e.update(size=size, mtime=mtime) if size >= 0 else None
-    s["files"][inside(dest, b)] = e
-    save(d, data)
+    with held(d):
+        data = load(d)
+        s = stick(data, dest)
+        e = s["files"].pop(inside(dest, a), None)
+        if e is None:
+            return
+        if rel:
+            e["rel"] = nfc(rel)
+        size, mtime = stat(b)
+        e.update(size=size, mtime=mtime) if size >= 0 else None
+        s["files"][inside(dest, b)] = e
+        save(d, data)
 
 
 def trashed(d, dest, p):
     """The Crate took the file at p off the USB (to its Trash): a deck's row for it may go."""
     if not d:
         return
-    data = load(d)
-    s = stick(data, dest)
-    at = inside(dest, p)
-    s["files"].pop(at, None)
-    s["trashed"][at] = int(time.time())
-    save(d, data)
+    with held(d):
+        data = load(d)
+        s = stick(data, dest)
+        at = inside(dest, p)
+        s["files"].pop(at, None)
+        s["trashed"][at] = int(time.time())
+        save(d, data)
 
 
 def took(d, dest, at):
@@ -195,6 +244,11 @@ def seed(d, dest, src, places):
     inside dest}) with the Mac file's very size and time is The Crate's copy. Anything else stays his."""
     if not d:
         return 0
+    with held(d):
+        return _seed(d, dest, src, places)
+
+
+def _seed(d, dest, src, places):
     data = load(d)
     s = stick(data, dest)
     n = 0
@@ -250,6 +304,11 @@ def keep(d, src, dest, rels):
     whose file is gone was taken off by hand (or moved or renamed: then its record follows the file, found by its
     size and time); it is not copied back. Returns (to copy, taken off by hand just now, followed)."""
     follow(d, src)
+    with held(d):
+        return _keep(d, src, dest, rels)
+
+
+def _keep(d, src, dest, rels):
     data = load(d)
     s = stick(data, dest)
     by_rel = {}
@@ -370,6 +429,11 @@ def follow(d, src):
     copy he renamed there would be copied a second time). Only where the old file is gone from the Mac."""
     if not d:
         return 0
+    with held(d):
+        return _follow(d, src)
+
+
+def _follow(d, src):
     data, n = load(d), 0
     for a, b in moves(d, src):
         if os.path.lexists(os.path.join(src, a)) or not os.path.lexists(os.path.join(src, b)):
@@ -392,10 +456,11 @@ def follow(d, src):
 
 def note(d, src, dest, rels):
     """usb.sh: the files rsync just copied (rels as they sit in the music folder and here)."""
-    data = load(d)
-    for rel in rels:
-        put(d, dest, os.path.join(dest, rel), rel, data)
-    save(d, data)
+    with held(d):
+        data = load(d)
+        for rel in rels:
+            put(d, dest, os.path.join(dest, rel), rel, data)
+        save(d, data)
 
 
 def lines(f):

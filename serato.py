@@ -66,15 +66,18 @@ def safe(name):
     return out.strip(" .") or "Playlist"
 
 
-def library(usb):
-    """Which Serato library this is, for its record (ledger.py): this stick's, and this _Serato_ folder's (made
-    again by Serato, or the stick formatted, it is a new library: The Crate's folder of crates is made afresh)."""
+def library(usb, old=False):
+    """Which Serato library this is, for its record (ledger.py): this stick's (usbcopy.ident(): its name changed in
+    Finder, it is the same stick), and this _Serato_ folder's (made again by Serato, or the stick formatted, it is a
+    new library: The Crate's folder of crates is made afresh). `old`: the name it had before (by the stick's name
+    and size), read once and moved over."""
     import usbcopy
     try:
         born = repr(os.stat(os.path.join(usb, "_Serato_")).st_birthtime)
     except (OSError, AttributeError):
         born = "new"
-    return f"serato@{usbcopy.volume(place.folder(usb))}@{born}"
+    at = place.folder(usb)
+    return f"serato@{usbcopy.volume(at) if old else usbcopy.ident(at)}@{born}"
 
 
 def write(usb, songs, lists, app=None):
@@ -99,13 +102,15 @@ def write(usb, songs, lists, app=None):
     import ledger
     serato_dir = os.path.join(usb, "_Serato_")
     led = os.path.join(app or serato_dir, "")
-    name = library(usb)
-    lib = ledger.one(led, name) if app else {}
+    name, olds = library(usb), [library(usb, old=True)]
+    was = ledger.find(led, name, *olds) if app else name
+    lib = ledger.one(led, was) if app else {}
     rel_of = {path(at[r]): r for r in at}
     wrote_at = {p: r for p, r in lib.get("paths", {}).items() if r in at}
     by_name = {}
     for r in at:
         by_name.setdefault(os.path.basename(at[r]).lower(), []).append(r)
+    roots = tuple(unicodedata.normalize("NFC", w).strip("/") + "/" for w in [music] + place.others(usb))
 
     def key(p):
         p = unicodedata.normalize("NFC", p)
@@ -115,6 +120,8 @@ def write(usb, songs, lists, app=None):
             return "path:" + p  # (a file of his, or one no song of the library is)
         if p in wrote_at:
             return wrote_at[p]
+        if not p.lstrip("/").startswith(roots):  # (a line to a file outside The Crate's folder is his, gone or not)
+            return "path:" + p
         one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])
         return one[0] if len(one) == 1 else "path:" + p
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
@@ -164,7 +171,7 @@ def write(usb, songs, lists, app=None):
                         **{path(at[r]): r for _, rs in lists_now for r in rs if not r.startswith("path:") and r in at}}
         if library(usb) != name:  # (the library was made just now: its record goes under its own name)
             name = library(usb)
-        ledger.keep(led, name, lib)
+        ledger.keep(led, name, lib, was)
     if not wrote and not gone:
         return ""
     n = len([f for f, _ in lists_now if f != FOLDER + ".crate"])

@@ -63,13 +63,22 @@ def one(d, key):
     return load(d).get(key) or {}
 
 
-def keep(d, key, lib):
+def find(d, key, *old):
+    """The name this library's record is under: `key`, else the first of `old` that has one (the name it was kept
+    under before: keep(..., was=) moves it over, once), else `key`."""
+    data = load(d)
+    return next((k for k in (key,) + old if k and k in data), key)
+
+
+def keep(d, key, lib, was=None):
     """This library's record from now on; read again and written under the lock, so another library's record
-    written meanwhile stays."""
+    written meanwhile stays. `was`: the old name it was found under (find()), which then goes."""
     with held(d):
         data = load(d)
-        if data.get(key) != lib:
+        if data.get(key) != lib or (was and was != key and was in data):
             data[key] = lib
+            if was and was != key:
+                data.pop(was, None)
             save(d, data)
 
 

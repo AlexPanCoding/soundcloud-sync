@@ -1033,8 +1033,11 @@ def one(job, master=None, is_open=running):
             hold.add(own[p]["id"])
             missing.append(rel or p)
         created = run("SELECT createdDate FROM property").scalar() or ""
-        key = f"rbusb@{name}@{created}"
-        rec = ledger.one(app, key)
+        # this stick's library (usbcopy.ident(): a stick renamed in Finder is the same stick; the name it had
+        # before, by the stick's name, is read once and moved over)
+        key = f"rbusb@{usbcopy.ident(folder)}@{created}"
+        under = ledger.find(app, key, f"rbusb@{name}@{created}")
+        rec = ledger.one(app, under)
         new_missing = sorted(set(missing) - set(rec.get("missing", [])))
         rec["missing"] = sorted(missing)
         # Analysis The Crate filed where rekordbox wouldn't have (its track moved, or from before it knew where a
@@ -1094,7 +1097,7 @@ def one(job, master=None, is_open=running):
         mended = mend(job, run, own, is_open)
         if not (made or new or moved or gone or followed or resite or regenre or fill or fixed or old_covers
                 or lists_due or rename or retempo):
-            ledger.keep(app, key, rec)  # (what is missing, and the first look's record)
+            ledger.keep(app, key, rec, under)  # (what is missing, and the first look's record)
             keep_copies(job, cp, seen, cp0)
             note(job, name, [s["rel"] for s in songs], sum(bool(own[at[s["rel"]]]["anlz"]) for s in songs))
             waits(job, 0)
@@ -1300,7 +1303,7 @@ def one(job, master=None, is_open=running):
                 restore(saved, db_file)
             raise RuntimeError("the USB's rekordbox library didn't pass its check after the change, so it was put "
                                "back as it was" if saved else "the new rekordbox library on the USB didn't pass its check")
-        ledger.keep(app, key, rec)  # what The Crate put where, once it is in the library (never before)
+        ledger.keep(app, key, rec, under)  # what The Crate put where, once it is in the library (never before)
         clear(junk)
         keep_copies(job, cp, seen, cp0)
         there = [s["rel"] for s in songs if at[s["rel"]] in own]
@@ -1442,12 +1445,15 @@ def older(job, is_open=running, before=None):
     # difference now that the newer library doesn't share was made by hand there (an older rekordbox, a deck), and
     # is never written over. (The first time, with no record, the file is the one The Crate itself kept in step.)
     app = os.path.dirname(os.path.abspath(job["backups"]))
-    key = f"pdb@{os.path.basename(usb)}@{created}"  # (this stick's library: another stick of the same name has its own)
+    # (this stick's library: another stick of the same name has its own; renamed in Finder, it is the same stick:
+    # usbcopy.ident(); the name it had before, by the stick's name, is read once and moved over)
+    key = f"pdb@{usbcopy.ident(place.folder(usb))}@{created}"
+    under = ledger.find(app, key, f"pdb@{os.path.basename(usb)}@{created}")
     shape = lambda ls: [[n, list(ps)] for n, ps in ls] if ls is not None else None
     try:
         with open(file, "rb") as f:
             now = f.read()
-        was, left = rekordbox_pdb.lists(now, FOLDER), ledger.one(app, key)
+        was, left = rekordbox_pdb.lists(now, FOLDER), ledger.one(app, under)
         # A difference from the record that the newer library shares (now, or before this run wrote it: rekordbox's
         # own export, or his edit made in both) is in step, not a hand change of the older one alone.
         if "lists" in left and shape(was) not in (left["lists"], shape(lists), shape(before)):
@@ -1458,14 +1464,14 @@ def older(job, is_open=running, before=None):
         if new is None:
             agree(now)
             waits(job, 0, "pdb")
-            ledger.keep(app, key, {"lists": shape(was)})
+            ledger.keep(app, key, {"lists": shape(was)}, under)
             return ""
         if is_open():
             waits(job, sum(did.get(k, 0) for k in ("new", "changed", "gone")) or 1, "pdb")
             return OPEN
         rekordbox_pdb.update(file, want, lambda f: keep(f, job["backups"], os.path.basename(usb)), agree)
         waits(job, 0, "pdb")
-        ledger.keep(app, key, {"lists": shape(lists)})
+        ledger.keep(app, key, {"lists": shape(lists)}, under)
     except rekordbox_pdb.Bad as e:
         raise RuntimeError(f"the older rekordbox library on the USB (export.pdb) was left as it was: {e}")
     s = lambda n: "" if n == 1 else "s"

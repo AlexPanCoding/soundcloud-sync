@@ -210,3 +210,4 @@ dj-lists-written.json
 .lists-*.json
 .written-*.json
 .lists.lock
+.usb-copied.lock
