@@ -603,18 +603,20 @@
     D.glide = null; clearTimeout(D.letGo);
   }
   function scrubTo(D, s) { D.scrub = Math.max(0, Math.min(length(D) || s, s)); D.dirty = true; drawTrans(D); loop(); }
-  function release(D) {  // the player takes the place the hand left it at
+  // the player takes the place the hand left it at (still: it never moved, so the song just carries on); at the very
+  // end it stays paused there (playing from the end would start the song again)
+  function release(D, still) {
     if (D.scrub == null) return;
-    const s = D.scrub, go = D.resume; D.scrub = null; D.glide = null; D.resume = false;
-    if (D.audio) { D.audio.currentTime = s; if (go) D.audio.play().catch(() => {}); }
+    const s = D.scrub, go = D.resume && s < length(D) - 0.05; D.scrub = null; D.glide = null; D.resume = false; clearTimeout(D.letGo);
+    if (D.audio) { if (!still) D.audio.currentTime = s; if (go) D.audio.play().catch(() => {}); }
     D.dirty = true; drawTrans(D);
   }
   function glide(D, ms) {  // one frame of a glide; true while it still moves
     const G = D.glide; if (!G) return false;
-    const dt = Math.min(0.05, (ms - G.ms) / 1000); G.ms = ms;
-    G.v *= Math.exp(-dt / FRICTION);
-    const was = D.scrub; scrubTo(D, D.scrub + G.v * dt);
-    if (Math.abs(G.v) * G.pps < 12 || D.scrub === was) { release(D); return false; }
+    // (worked out exactly for the time since the last frame, so slow or missed frames never slow the glide down)
+    const dt = Math.max(0, (ms - G.ms) / 1000), k = Math.exp(-dt / FRICTION); G.ms = Math.max(G.ms, ms);
+    const was = D.scrub; scrubTo(D, D.scrub + G.v * FRICTION * (1 - k)); G.v *= k;
+    if (Math.abs(G.v) * G.pps < 12 || (dt > 0 && D.scrub === was)) { release(D); return false; }
     return true;
   }
   // On the close-up: drag a cue's flag to move it (on the beat with Quantize); drag anywhere else to move through
@@ -649,8 +651,10 @@
         }
         // still moving as it was let go (the last ~80 ms of the drag): it glides on
         const recent = trail.filter(p => e2.timeStamp - p[0] < 80), f = recent[0], l = trail[trail.length - 1];
-        const v = e2.type === 'pointerup' && moved && f && l[0] > f[0] ? (l[1] - f[1]) / ((l[0] - f[0]) / 1000) : 0;
-        if (Math.abs(v) * pps > 120) { D.glide = { v, ms: performance.now(), pps }; loop(); } else release(D);
+        // (measured over a frame at least, and no faster than a hard flick: 6000 screen px a second)
+        const v0 = e2.type === 'pointerup' && moved && f && l[0] > f[0] ? (l[1] - f[1]) / (Math.max(16, l[0] - f[0]) / 1000) : 0;
+        const v = Math.max(-6000 / pps, Math.min(6000 / pps, v0));
+        if (Math.abs(v) * pps > 120) { D.glide = { v, ms: performance.now(), pps }; loop(); } else release(D, !moved);
       };
     };
     // a two-finger swipe (the Mac's own swipe glides on by itself): the same, the player catching up once it stops
@@ -708,11 +712,12 @@
     if (tab === 'cues') {
       const pa = $('pAudio'); if (pa && !pa.paused) pa.pause();  // one song at a time: the Library's player stops
       decks.forEach(D => { D.dirty = true; fillLists(D); }); top(); loop();
-    } else decks.forEach(D => D.audio && D.audio.pause());
+    } else decks.forEach(D => { if (D.scrub != null) { D.resume = false; release(D); } if (D.audio) D.audio.pause(); });  // a swipe left mid-way stops there
     const want = tab === 'cues' ? '#cues' : '';
     if (location.hash !== want && !(tab === 'lib' && location.hash && location.hash !== '#cues')) history.replaceState(null, '', location.pathname + location.search + want);
   }
   window.crateTab = name => { if (name) show(name); return tab; };
+  window.crateWave = { bandWave, drawBands, size, per, firstDown };  // the Library's player draws its moving waveform the same way
   build();
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
   document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };

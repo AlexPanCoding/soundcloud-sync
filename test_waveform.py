@@ -166,6 +166,96 @@ console.log(JSON.stringify([Math.min(...steps), Math.max(...steps), drawn[119]])
         self.assertLess(high, 0.05)  # never jumps a 0.1 s step at once
         self.assertAlmostEqual(end, 119 / 60, delta=0.2)
 
+    def test_playing_flung_to_the_end_stays_there_paused(self):
+        """Playing from the very end would start the song again: it stops there instead."""
+        code = STUBS + """const D = { audio: { currentTime: 290, paused: false, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } } };
+hold(D); D.glide = { v: 60, pps: 50, ms: 0 }; let ms = 0; while (glide(D, ms += 16)) {}
+console.log(JSON.stringify([D.audio.currentTime, D.audio.paused]));"""
+        self.assertEqual(page(*MOVE, code), [300, True])
+
+    def test_a_tap_without_moving_leaves_the_song_where_it_is(self):
+        code = STUBS + """const D = { audio: { currentTime: 10, paused: false, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } } };
+hold(D); D.audio.currentTime = 10.4; release(D, true);
+console.log(JSON.stringify([D.audio.currentTime, D.audio.paused, D.scrub]));"""
+        self.assertEqual(page(*MOVE, code), [10.4, False, None])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class Player(unittest.TestCase):
+    """The Library's player: its waveform moves past a still playhead in the middle (dj.html)."""
+
+    def run_player(self, code):
+        html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        head = html[html.index("const PPS = "):html.index("const P = {")]
+        head += html[html.index("const P = {"):html.index("\n", html.index("const P = {"))]
+        part = html[html.index("// The waveform moves past a still playhead"):html.index("// How the songs sit inside The Crate's folder")]
+        stubs = """let frames = []; const requestAnimationFrame = f => { frames.push(f); return frames.length; };
+const audio = { currentTime: 0, duration: 300, paused: false, playbackRate: 1, played: 0,
+  pause() { this.paused = true; }, play() { this.paused = false; this.played++; return Promise.resolve(); } };
+const marksBox = { children: [] }, canvas = { hidden: false, clientWidth: 900 };
+const $ = id => ({ pAudio: audio, pMarks: marksBox, pWave: canvas })[id];
+let playing = 'a.mp3', wave = { secs: 300, top: [] }, pickCue = '';
+const drawMarks = () => {}, performance = { now: () => 0 };
+const calls = []; const ctx = { fillRect() {}, set fillStyle(v) {} };
+const window = { crateWave: { size: () => [ctx, 900, 72, 2], drawBands: (...a) => calls.push(a), per: g => 60 / g.bpm, firstDown: g => g.t0 } };
+const crateWave = window.crateWave;
+const run = n => { for (let i = 0; i < n && frames.length; i++) { const f = frames.shift(); f(i * 1000 / 60); } };
+"""
+        r = subprocess.run([NODE, "-e", stubs + head + "\n" + part + "\n" + code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        return json.loads(r.stdout)
+
+    def test_the_song_is_drawn_around_the_playhead_in_the_middle(self):
+        got = self.run_player("""P.bands = { secs: 300 }; audio.currentTime = 100; audio.paused = true; drawWave(); run(1);
+const c = calls[0]; console.log(JSON.stringify({ a: c[2], b: c[3], x0: c[4], pps: c[5], frames: frames.length }));""")
+        self.assertAlmostEqual(got["a"], 100 - 450 / 90)
+        self.assertAlmostEqual(got["b"], 100 + 450 / 90)
+        self.assertAlmostEqual(got["x0"] + 100 * got["pps"], 450)  # the playing moment sits in the middle
+        self.assertEqual(got["frames"], 0)  # paused: one frame, then the loop rests
+
+    def test_playing_it_keeps_moving_every_frame(self):
+        got = self.run_player("""P.bands = { secs: 300 }; audio.currentTime = 50; drawWave();
+for (let f = 1; f <= 30; f++) { audio.currentTime = 50 + Math.floor(f * 1000 / 60 / 100) * 0.1; frames.shift()(f * 1000 / 60); }
+const ts = calls.map(c => c[2] + 5); console.log(JSON.stringify([ts.length, Math.min(...ts.slice(1).map((t, i) => t - ts[i])), frames.length]));""")
+        self.assertEqual(got[0], 30)
+        self.assertGreater(got[1], 0)  # moves on, never back, between the player's steps
+        self.assertEqual(got[2], 1)  # and asks for the next frame
+
+    def test_cues_ride_along_and_hide_off_the_edge(self):
+        got = self.run_player("""const mk = s => ({ _s: s, style: {} }); marksBox.children = [mk(101), mk(99), mk(200)];
+pPlace(900, 100); console.log(JSON.stringify(marksBox.children.map(m => [m.style.transform || '', m.style.visibility])));""")
+        self.assertEqual(got[0], ["translateX(540.00px)", ""])  # a second ahead: 90 px right of the middle
+        self.assertEqual(got[1], ["translateX(360.00px)", ""])
+        self.assertEqual(got[2][1], "hidden")
+
+    def test_flung_it_glides_slows_and_plays_on(self):
+        got = self.run_player("""audio.currentTime = 100; pHold(); pScrubTo(102); P.glide = { v: 4, ms: 0 };
+let ms = 0, n = 0; while (pGlide(ms += 16)) n++;
+console.log(JSON.stringify([audio.currentTime - 102, audio.paused, P.scrub, n]));""")
+        self.assertAlmostEqual(got[0], 4 * 0.32, delta=0.15)
+        self.assertFalse(got[1])
+        self.assertIsNone(got[2])
+        self.assertLess(got[3], 120)
+
+    def test_a_tap_leaves_it_playing_where_it_was(self):
+        got = self.run_player("""audio.currentTime = 30; pHold(); audio.currentTime = 30.2; pRelease(true);
+console.log(JSON.stringify([audio.currentTime, audio.paused]));""")
+        self.assertEqual(got, [30.2, False])
+
+    def test_slow_frames_glide_as_far_as_smooth_ones(self):
+        """A page in the background gets a frame a second: the glide still lands where it would have, at once."""
+        got = self.run_player("""const go = step => { audio.currentTime = 100; audio.paused = false; pHold(); P.glide = { v: 10, ms: 0 };
+  let ms = 0, n = 0; while (pGlide(ms += step)) n++; return [audio.currentTime, n]; };
+console.log(JSON.stringify([go(16), go(1000)]));""")
+        (smooth, _), (slow, frames) = got
+        self.assertAlmostEqual(slow, smooth, delta=0.05)
+        self.assertLessEqual(frames, 2)
+
+    def test_never_past_the_end_and_stays_paused_there(self):
+        got = self.run_player("""audio.currentTime = 290; pHold(); P.glide = { v: 80, ms: 0 }; let ms = 0; while (pGlide(ms += 16)) {}
+console.log(JSON.stringify([audio.currentTime, audio.paused]));""")
+        self.assertEqual(got, [300, True])
+
 
 if __name__ == "__main__":
     unittest.main()
