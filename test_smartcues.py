@@ -831,6 +831,19 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(smartcues.fresh(self.dir, self.src, "a.mp3")["points"], [{"s": 0.4, "label": "Intro"}])
         self.assertNotEqual(smartcues.gridtag(e, path), smartcues.gridtag({**e, "grid": {"first": 0.4, "bpm": 128}}, path))
 
+    def test_not_cued_with_its_grid_moved_waits_to_be_worked_out(self):
+        path = os.path.join(self.src, "a.mp3")
+        st = os.stat(path)
+        smartcues.save(self.dir, {"songs": {"a.mp3": {"points": [{"s": 0.025, "label": "Intro"}], "bar": 1.875,
+                                                      "lead": 0, "v": smartcues.VERSION, "size": st.st_size,
+                                                      "rb": False, "gs": ""}}, "since": 0})
+        with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
+            json.dump({"a.mp3": {"grid": {"first": 0.9, "bpm": 128}, "size": st.st_size, "mtime": int(st.st_mtime)}}, f)
+        mac = Fake("mac", "mac", {"a.mp3": {}})
+        mac.file = os.path.join(self.dir, "master.db")
+        _, wanted = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 0)  # (no time left)
+        self.assertNotIn("a.mp3", wanted)
+
     def test_your_serato_start_cue_counts_too(self):
         """A start cue only in the USB copy's Serato tag: The Crate's Intro doesn't move onto it either."""
         mac = self.placed(start=False)
