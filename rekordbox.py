@@ -21,9 +21,9 @@ What it does to the library:
     playlists, smart lists, cues and My Tags stay exactly as they are.
 Never deletes a track. Only when rekordbox is closed (it would write over the change otherwise); when it's open the
 change waits for the next run. Before any change the library file is copied to dj-backups/ (the last 20 kept)."""
-import json, os, shutil, subprocess, sys, time, unicodedata
+import copy, json, os, shutil, subprocess, sys, time, unicodedata
 
-import naming, tempo
+import ledger, naming, tempo
 
 FOLDER = "The Crate"
 KINDS = (".mp3", ".m4a", ".mp4", ".flac", ".wav", ".aiff")  # what rekordbox plays and pyrekordbox can add
@@ -209,20 +209,35 @@ def sync(db, job, models, running, db_file):
     wanted = [(n, r) for n, r in wanted if r]
     top = db.get_playlist(Name=FOLDER, ParentID="root", Attribute=1).first()
     kids = sorted(db.get_playlist(ParentID=top.ID).all(), key=lambda p: p.Seq) if top else []
-    same_lists = [nfc(p.Name) for p in kids] == [n for n, _ in wanted]
+
+    def songs_of(p):  # (read afresh: a playlist's Songs list isn't brought up to date within a change)
+        m = models.DjmdSongPlaylist
+        return sorted(db.query(m).filter(m.PlaylistID == p.ID).all(), key=lambda x: x.TrackNo or 0)
 
     def members(p):
-        return [sp.ContentID for sp in sorted(p.Songs, key=lambda x: x.TrackNo)]
-    stale = []
-    if same_lists and not new:
-        for p, (n, rels) in zip(kids, wanted):
-            if members(p) != [have[nfc(path[r])].ID for r in rels]:
-                stale.append(n)
+        return [str(sp.ContentID) for sp in songs_of(p)]
+
+    def ids(w):
+        return [(n, [str(have[nfc(path[r])].ID) for r in rels if nfc(path[r]) in have]) for n, rels in w]
+    # The lists in The Crate's folder follow what you did there (ledger.py): a song you put in or took out, your
+    # order, a list you deleted or made stay as you left them. (job["backups"] sits in the app's folder)
+    app = os.path.dirname(os.path.abspath(job["backups"]))
+    prop = db.query(models.DjmdProperty).first()  # (this very library: one made anew, reset or on a new Mac, has
+    key = "rekordbox@" + str(prop.DBID) if prop is not None and prop.DBID else "rekordbox"  # another, and starts fresh)
+    rec = ledger.one(app, key)
+    look = copy.deepcopy(rec)
+    current = [(nfc(p.Name), members(p)) for p in kids]
+    plan = ledger.plan(look, current, ids(wanted), (), (), {str(c.ID) for c in gone}) if top else ([], [])
+    lists_due = bool(new) or (top is None and "lists" not in rec and bool(wanted)) or (
+        top is not None and (bool(plan[1]) or plan[0] != current))
+    same_lists, stale = not lists_due, []
     # covers: tracks whose file carries one and whose row has none yet
     arts = {s["rel"]: a for s in songs if not getattr(have.get(nfc(path[s["rel"]])), "ImagePath", "")
             for a in [art(path[s["rel"]])] if a}
     if not new and not regenre and same_lists and not stale and not arts and not moved and not rename and not retempo \
             and not gone:
+        if top is not None:
+            ledger.keep(app, key, look)  # (the first look's record)
         return ""
     if running():
         return "rekordbox is open, so its library was left alone; it catches up when you close it"
@@ -236,6 +251,8 @@ def sync(db, job, models, running, db_file):
             covers[rel] = where
     if not new and not regenre and same_lists and not stale and not covers and not moved and not rename and not retempo \
             and not gone:
+        if top is not None:
+            ledger.keep(app, key, look)
         return ""
     saved = backup(file, job["backups"])
 
@@ -302,25 +319,45 @@ def sync(db, job, models, running, db_file):
                 covers[rel] = where
         for rel, where in covers.items():
             have[nfc(path[rel])].ImagePath = where
-        if top is None:
+        # The Crate's folder is made once (not again if you deleted it); in it, only the differences are written: a
+        # song in or out, the order. Never a list laid out again, never one of yours touched.
+        if top is None and wanted and "lists" not in rec:
             top = db.create_playlist_folder(FOLDER)
-        if not same_lists:  # the lists or their order changed: The Crate's folder is laid out again
-            for p in kids:
-                db.delete_playlist(p)
-            kids = []
-        db.flush()
-        kids = {nfc(p.Name): p for p in kids}
-        for i, (n, rels) in enumerate(wanted):
-            ids = [have[nfc(path[r])].ID for r in rels]
-            p = kids.get(n)
-            if p is not None and members(p) == ids:
-                continue
-            if p is not None:
-                db.delete_playlist(p)
+        lists_now = 0
+        if top is not None:
+            db.flush()
+            kids = sorted(db.get_playlist(ParentID=top.ID).all(), key=lambda p: p.Seq)
+            current = [(nfc(p.Name), members(p)) for p in kids]
+            final, delete = ledger.plan(rec, current, ids(wanted), {str(have[nfc(path[s["rel"]])].ID) for s in new},
+                                        (), {str(c.ID) for c in gone})
+            kid = {nfc(p.Name): p for p in kids}
+            for n in delete:  # a list The Crate made that holds nothing of yours any more
+                db.delete_playlist(kid.pop(n))
                 db.flush()
-            p = db.create_playlist(n, parent=top, seq=i + 1)
-            for cid in ids:
-                db.add_to_playlist(p, cid)
+            for i, (n, keys) in enumerate(final, 1):
+                p = kid.get(n)
+                if p is None:
+                    p = kid[n] = db.create_playlist(n, parent=top, seq=i)
+                elif p.Seq != i:
+                    db.move_playlist(p, seq=i)
+                db.flush()
+                if members(p) == keys:
+                    continue
+                out = [sp for sp in songs_of(p) if str(sp.ContentID) not in keys]
+                for sp in out:
+                    drop_song(db, models, sp)
+                db.flush()
+                there = set(members(p))
+                for k in keys:
+                    if k not in there:
+                        db.add_to_playlist(p, k)
+                db.flush()
+                for j, k in enumerate(keys, 1):
+                    sp = next(x for x in songs_of(p) if str(x.ContentID) == k)
+                    if sp.TrackNo != j:
+                        db.move_song_in_playlist(p, sp, j)
+                db.flush()
+            lists_now = len(final)
         db.commit()
     except Exception:
         db.rollback()
@@ -328,7 +365,8 @@ def sync(db, job, models, running, db_file):
     ok = db.session.execute(__import__("sqlalchemy").text("PRAGMA integrity_check")).scalar()
     if ok != "ok":
         raise RuntimeError(f"the library didn't pass its check after the change; the copy from before is {saved}")
-    said = f"{len(have_crate(have, path))} tracks in the library ({len(new)} new), {len(wanted)} playlists in \"{FOLDER}\""
+    ledger.keep(app, key, rec)  # what The Crate put where, once it is in the library (never before)
+    said = f"{len(have_crate(have, path))} tracks in the library ({len(new)} new), {lists_now} playlists in \"{FOLDER}\""
     if moved:
         said += f"; {len(moved)} followed to where their file{'s are' if len(moved) != 1 else ' is'} now"
     if covers:
@@ -374,6 +412,22 @@ def forget(db, models, c):
     if moved:
         db.registry.on_move(moved)
     db.delete(c)
+
+
+def drop_song(db, models, sp):
+    """One song out of one list, the later ones moved up (as rekordbox does; pyrekordbox's own way commits halfway)."""
+    import datetime
+    now, parent, no, moved = datetime.datetime.now(), sp.PlaylistID, sp.TrackNo, []
+    db.delete(sp)
+    db.flush()
+    m = models.DjmdSongPlaylist
+    with db.registry.disabled():
+        for other in db.query(m).filter(m.PlaylistID == parent, m.TrackNo > no).order_by(m.TrackNo):
+            other.TrackNo -= 1
+            other.updated_at = now
+            moved.append(other)
+    if moved:
+        db.registry.on_move(moved)
 
 
 def have_crate(have, path):
