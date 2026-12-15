@@ -263,6 +263,15 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   page, mode 600, never sent back to the page) or `KEY`, the one the app ships with; without a key nothing runs.
   Only the fingerprint and the length leave the Mac, never file names; one question at a time, inside both
   services' limits. Standard library only at import (Essentia only when it runs, in the analyser's Python).
+- **Health check (`health.py`, `health.json`, the card on `/dj`):** after every deck run (detached, `.health.lock`):
+  every song on the Mac and the USB played through to the end (ffmpeg, else afinfo; cached by size and time in
+  `health-cache.json`), every ANLZ .DAT/.EXT/.2EX on both read as the decks do (`cues.anlz_ok` and pyrekordbox),
+  exportLibrary.db, export.pdb, Engine's databases, Serato's crates and the Mac's master.db checked whole, every row
+  pointing to a file that is there, and no song twice on the USB. Puts right only: a song copy that won't play when its
+  twin does (bad one to the Trash first), a broken .DAT of The Crate's own song (`cues.anlz_mend`), a second copy in
+  The Crate's folder no deck lists (USB's Trash); never while rekordbox is open (analysis files aside, settled 60 s),
+  never past the `usb_ask` gate, never a rekordbox row deleted. The rest is listed with what to do.
+  `--read-only` changes nothing and logs nothing.
 - **Club check (`club.py`, shown on the Library Manager page):** would the music play on a club's Pioneer decks: the
   USB's format (from `mount`; FAT32 or Mac OS Extended is read by all, exFAT only by the newest), FLAC (older decks
   skip it), songs no club deck plays (32-bit, or above 96 kHz) or only the newer ones do (above 48 kHz), whether the songs are in the USB's own rekordbox library (`dj-rekordbox-usb.json`, the newest decks),

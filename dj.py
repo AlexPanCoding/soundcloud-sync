@@ -663,6 +663,12 @@ def once(dir, src, volumes):
     # read again after any write (the USB's rekordbox library is written whenever the stick is in), so a genre The
     # Crate wrote is never taken for one you typed there
     remember(dir, seen(dir, src, songs, stick) if wrote or stick else there)
+    here = os.path.dirname(os.path.abspath(__file__))
+    if os.path.exists(PY) and os.path.realpath(dir) == os.path.realpath(here):  # the health check (health.py), on its
+        # own: it plays every new song through to the end. (Only for the app's own folder: never a test's scratch one)
+        subprocess.Popen([PY, os.path.join(here, "health.py"), dir, src],
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=open(os.path.join(dir, "dj.log"), "a"))
     if recognise.key(dir) and os.path.exists(PY):  # on its own: it asks the internet, and comes back here when it learns something
         subprocess.Popen([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "recognise.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

@@ -1348,7 +1348,7 @@ def dj_problem(lines):
     """The newest PROBLEM line that still stands: one the same deck's later run didn't put right."""
     fine = {"ENGINE": "Engine DJ on", "REKORDBOX": "rekordbox: ", "REKORDBOX USB": 'rekordbox on "',
             "SERATO": "Serato on", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
-            "COPY": "USB copy from", "BACKUP": "backup: ", "ANALYSIS": 'rekordbox analysis on "'}
+            "COPY": "USB copy from", "BACKUP": "backup: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "'}
     for i in range(len(lines) - 1, -1, -1):
         if "PROBLEM" in lines[i]:
             m = re.search(r"((?:REKORDBOX )?[A-Z]+) PROBLEM", lines[i])
@@ -1501,6 +1501,17 @@ def fix_song(rel, lacks, det, back, left, on):
     return out
 
 
+def health_state():
+    """The last health check (health.py): its counts and what is still broken, for the card on /dj."""
+    try:
+        with open(os.path.join(DIR, "health.json")) as f:
+            h = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts", "more")} | \
+        {"items": [i for i in h.get("items") or [] if i.get("fix") != "fixed"][:30]}
+
+
 def dj_state():
     """Everything the DJ library page shows: each track with its tempo, key and genres, the genre list, and where
     the decks' libraries stand."""
@@ -1584,6 +1595,7 @@ def dj_state():
             "lastSerato": last("Serato on", "SERATO PROBLEM"),
             # another USB with songs on it: the page asks what's on each (/api/dj/usbs) only when this list changes
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
+            "health": health_state(),
             "others": friend.volumes(), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "problem": dj_problem(log[-6:])}
 
