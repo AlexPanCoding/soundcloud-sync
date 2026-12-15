@@ -594,12 +594,6 @@ def trash(d, path, word="thrown back"):
     return ""
 
 
-def on_usb(d, slsk, p):
-    """Whether a file has passed the safety check, so it may be on the USB (usb.sh copies only those)."""
-    r = _key(os.path.relpath(p, slsk))
-    return any(_key(row[0]) == r for row in rows_of(d, "safety-ok.tsv", 4))
-
-
 def throw_back(d, path, link, who, why, src=None, usb=False):
     """One file out: to the Trash, and remembered so the same file is never taken again. With usb (you threw it
     back on the page, or a file kept before is found wrong), its copy on the USB goes as well, the next time the USB
@@ -916,7 +910,7 @@ def record(d, slsk):
                 fakes = sum(w[5] == "check" and w[6].startswith(FAKE) for w in mine)
                 why = "" if os.path.realpath(p) in fine else judge(
                     p, name, length_of(secs, link, name), at[1], {int(w[2]) for w in mine}, sound=fakes < FAKE_TRIES)
-                if why and throw_back(d, p, link, "check", why, at, usb=on_usb(d, slsk, p)):
+                if why and throw_back(d, p, link, "check", why, at, usb=True):  # (harmless if it never reached the USB)
                     print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
                     continue
                 got.append([link, name, p])

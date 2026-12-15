@@ -103,12 +103,6 @@ class Strays(unittest.TestCase):
             f.write(f"{LINK}\tSomeone - Heaven Trap\t{upper[:-4]}.mp3\n")
         self.never_judged()
 
-    def test_the_checks_own_throw_back_leaves_the_usb_only_if_it_could_be_there(self):
-        with open(os.path.join(self.d, "safety-ok.tsv"), "w") as f:
-            f.write("Someone - Heaven Trap.mp3\t1234\t1\t1\n")
-        self.assertTrue(soulseek.on_usb(self.d, self.music, self.song))
-        self.assertFalse(soulseek.on_usb(self.d, self.music, os.path.join(self.music, "New - Song.flac")))
-
 
 if __name__ == "__main__":
     unittest.main()
