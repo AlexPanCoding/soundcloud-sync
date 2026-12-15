@@ -50,7 +50,7 @@ async function route(req, env) {
   if (path === '/auth/signout' && m === 'POST') return auth.signOut(req, env);
 
   // the phone (and any browser) signed in with its cookie
-  const web = ['/link', '/account', '/billing/checkout', '/billing/portal', '/m/aac', '/play', '/art', '/m/art'].includes(path) || path.startsWith('/m/api/') || path.startsWith('/api/');
+  const web = ['/link', '/account', '/billing/checkout', '/billing/portal', '/crew/add', '/crew/remove', '/m/aac', '/play', '/art', '/m/art'].includes(path) || path.startsWith('/m/api/') || path.startsWith('/api/');
   if (!web) return env.ASSETS ? env.ASSETS.fetch(req) : fail(404, 'not found');
   if (m === 'GET' && path !== '/link' && foreign(req)) return fail(403, 'wrong origin');
   const user = await auth.who(req, env);
@@ -58,6 +58,8 @@ async function route(req, env) {
   if (path === '/account' && m === 'GET') return user && user.kind === 'web' ? billing.account(req, env, user) :
     new Response(null, {status: 303, headers: {Location: '/signin?next=/account'}});
   if (!user || user.kind !== 'web') return fail(401, 'Sign in again.');
+  if (path.startsWith('/m/api/') && !allows(env, user.plan, 'phone'))
+    return fail(402, 'The Crate on your phone is part of Pro. Upgrade on your account page.');
   if (m === 'GET') {
     if (path === '/m/api/songs') return lib.songs(env, user);
     if (path === '/m/api/pack') {
@@ -78,6 +80,7 @@ async function route(req, env) {
     if (path === '/api/devices/revoke') return auth.deviceRevoke(req, env, user);
     if (path === '/billing/checkout') return billing.checkout(req, env, user);
     if (path === '/billing/portal') return billing.portal(req, env, user);
+    if (path === '/crew/add' || path === '/crew/remove') return billing.crew(req, env, user, path === '/crew/add');
     if (path === '/api/account/delete') {
       try { await billing.cancelAll(env, user); } catch (err) {
         console.error('PROBLEM billing: could not end the plan before deleting', err);
@@ -99,6 +102,7 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/songs') return lib.putSongs(req, env, user);
   if (m === 'POST' && path === '/api/mac/remove') return lib.removeSongs(req, env, user);
   if (m === 'POST' && path === '/api/mac/gc') return lib.gc(env, user);
+  if (m === 'POST' && path === '/api/mac/fix') return lib.useFix(env, user);
   if (m === 'POST' && path === '/api/mac/signout') return auth.signOut(req, env);
   return fail(404, 'not found');
 }

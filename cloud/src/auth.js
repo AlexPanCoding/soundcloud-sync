@@ -1,6 +1,7 @@
 // Signing in: an email link, Google, Apple; a cookie session on the phone, a token for the Mac. No passwords.
 // Only SHA-256 hashes of tokens are kept; every session names its user and nothing else.
 import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
+import {recompute} from './billing.js';  // (circular, used only inside functions)
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10;
 const enc = new TextEncoder();
@@ -64,6 +65,7 @@ async function account(env, provider, subject, email) {
   if (!user) {
     user = newId();
     await env.DB.prepare('INSERT INTO users (id, email, created) VALUES (?, ?, ?)').bind(user, email, t).run();
+    await recompute(env, user, false);  // (a seat on someone's Crew plan, waiting for this email)
   }
   await env.DB.prepare('INSERT OR IGNORE INTO identities (provider, subject, user_id, created) VALUES (?, ?, ?, ?)')
     .bind(provider, subject, user, t).run();
