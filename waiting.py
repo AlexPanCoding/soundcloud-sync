@@ -9,10 +9,18 @@ written while it's open. Everything that is safe is done first; this only says w
     waiting after a notice: "USB ready".
   - view(dir): what the page's banner shows ({} when nothing waits). later(dir): "Later" on the banner, which
     stays hidden until more songs wait.
+  - swapped(dir, n): analysis files of n songs were mended on the USB while rekordbox was open (rekordbox_usb.mend).
+    rekordbox read the old ones when it showed those songs and keeps showing them (blank waveform, no cues) until it
+    is restarted; it has no way to be told to read them again. So: one Mac notice, and the banner offers "Restart
+    rekordbox": asked to quit as Cmd+Q would (it saves first), the USB finished at once (app.rekordbox_closes), and
+    rekordbox opened again by told() at the end of that run (again(dir), only within AGAIN of the press). Closed
+    since, it reads the new files when it opens: the count goes.
 Kept in rekordbox-waiting.json. Standard library only."""
 import json, os, subprocess, time
 
 FILE = "rekordbox-waiting.json"
+AGAIN = 15 * 60  # (seconds: "Restart rekordbox" opens it again only after a run finishing within this of the press)
+RB = "com.pioneerdj.rekordboxdj"
 
 
 def load(dir):
@@ -68,9 +76,17 @@ def words(n):
     return f"{n} song{'s' * (n != 1)} waiting for waveforms and cues."
 
 
-def told(dir, rb_open, plugged=True, say=notify):
+def reopen():
+    try:
+        subprocess.run(["/usr/bin/open", "-b", RB], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def told(dir, rb_open, plugged=True, say=notify, open_rb=reopen):
     """The notice for this run, if one is due: what was said ("" when nothing). The USB taken out: nothing waits
-    on it any more, and nothing is said."""
+    on it any more, and nothing is said. rekordbox closed: what it showed stale is gone, and after "Restart
+    rekordbox" it is opened again here, once The Crate's run is done."""
     data = load(dir)
     if "now" in data:  # (a part this run didn't reach waits on nothing now)
         ran = data.pop("now")
@@ -80,6 +96,12 @@ def told(dir, rb_open, plugged=True, say=notify):
         if data.get("parts") or data.get("since"):
             save(dir, {"stick": data.get("stick", "")})
         return ""
+    if not rb_open and (data.get("stale") or data.get("again")):  # (closed: it reads the mended files when it opens)
+        if data.get("again") and time.time() - data["again"] < AGAIN:
+            open_rb()
+        for k in ("stale", "staleLater", "again"):
+            data.pop(k, None)
+        save(dir, data)
     n = total(data)
     if rb_open and n > data.get("told", 0):
         say("Close rekordbox to finish your USB", words(n))
@@ -95,15 +117,50 @@ def told(dir, rb_open, plugged=True, say=notify):
 
 
 def view(dir, rb_open):
-    """{"songs": n, "open": bool} for the page's banner, or {} when nothing waits or "Later" was pressed for it."""
+    """{"songs": n, "open": bool} for the page's banner, or {} when nothing waits or "Later" was pressed for it.
+    With "stale": songs rekordbox shows from before a mend until it is restarted (swapped())."""
     data = load(dir)
-    n = total(data)
-    if not n or (rb_open and data.get("later", 0) >= n):
+    n, old = total(data), (data.get("stale", 0) if rb_open else 0)
+    if old and old <= data.get("staleLater", 0):
+        old = 0
+    if n and rb_open and data.get("later", 0) >= n:
+        n = 0
+    if not (n or old):
         return {}
-    return {"songs": n, "open": rb_open, "text": words(n)}
+    out = {"songs": n or old, "open": rb_open, "text": words(n) if n else ""}
+    if not n:
+        out["restart"] = True  # (only the stale view: the banner says Restart rekordbox)
+    if old:
+        out["stale"] = old
+        out["text"] = (out["text"] + " " if out["text"] else "") + stale_words(old)
+    return out
+
+
+def stale_words(n):
+    return (f"{n} song{'s’' if n != 1 else '’s'} waveform and cues were mended on your USB while rekordbox was open: "
+            f"rekordbox shows the old {'ones' if n != 1 else 'one'} until it's restarted.")
+
+
+def swapped(dir, n, say=notify):
+    """n songs' analysis files mended on the USB while rekordbox was open. One Mac notice per rekordbox session."""
+    if not n or not dir:
+        return
+    data = load(dir)
+    if not data.get("stale"):
+        say("Restart rekordbox to see the mended waveforms", stale_words(n))
+    data["stale"] = data.get("stale", 0) + n
+    save(dir, data)
+
+
+def again(dir):
+    """The banner's Restart rekordbox: open it again after the run its closing starts (told())."""
+    data = load(dir)
+    data["again"] = int(time.time())
+    save(dir, data)
 
 
 def later(dir):
     data = load(dir)
     data["later"] = total(data)
+    data["staleLater"] = data.get("stale", 0)
     save(dir, data)

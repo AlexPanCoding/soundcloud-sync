@@ -674,6 +674,7 @@ def mend(job, run, own, is_open=running):
     # but the cue lists kept byte for byte, the cues it holds kept); one that can't be is copied from rekordbox on
     # this Mac once it's closed (from_mac), the USB's cues put on it
     song = {a: p for p, a in run("SELECT path, analysisDataFilePath FROM content") if a and p}
+    song.update({o["anlz"]: p for p, o in own.items() if o["anlz"]})  # (a file he moved by hand: its row's new place)
     theirs = sorted(set(song) - set(mine))
     m, bad = cues.anlz_mend(usb, theirs, job["backups"], whole, SETTLE if is_open() else 0, later)
     if bad and not is_open():
@@ -682,6 +683,12 @@ def mend(job, run, own, is_open=running):
     if m:
         said.append(f"{m} song{'s’' if m != 1 else '’s'} analysis outside The Crate's folder mended (waveform and "
                     f"cues show again)")
+    if (n or m) and is_open():  # (rekordbox keeps showing what it read before until it's restarted: waiting.swapped)
+        try:
+            import waiting
+            waiting.swapped(job.get("dir"), n + m)
+        except Exception:  # (only the notice and the banner: never stops the mend)
+            pass
     # any song on the USB whose analysis is missing a part, or has one that is blank (no waveform drawn) or still
     # broken, where rekordbox on this Mac has a good analysis of the same file: the Mac's put in, the USB's cues on it
     if not is_open():

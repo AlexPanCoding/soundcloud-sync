@@ -2572,6 +2572,8 @@ def dj_post(path, body):
         return None
     if path == "/api/dj/rekordbox-quit":  # the banner's Quit rekordbox: asked to quit as Cmd+Q would (it saves first);
         if rb_running():  # when it has closed, rekordbox_closes() finishes the USB at once
+            if body.get("again"):  # (Restart rekordbox: opened again once that run is done, waiting.told)
+                waiting.again(DIR)
             subprocess.Popen(["/usr/bin/osascript", "-e", 'tell application id "com.pioneerdj.rekordboxdj" to quit'],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)

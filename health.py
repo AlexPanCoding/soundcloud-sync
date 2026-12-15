@@ -19,6 +19,8 @@ reads what changed; a failure is always looked at again.
 import contextlib, fcntl, hashlib, json, os, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
+import usbcopy  # (which files on a USB The Crate put there itself; anything else is his and stays)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 AUDIO = (".mp3", ".flac", ".aif", ".aiff", ".wav", ".m4a", ".mp4", ".aac", ".alac", ".ogg")
@@ -357,6 +359,9 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         other = twin(p, src, crate, names)
         good = other and played.get(other) == "" and os.path.isfile(other)
         ours = p.startswith(src + "/") or (crate and p.startswith(crate + "/"))
+        # (a USB copy is swapped only when it is the very file The Crate put there: one he copied or replaced by hand
+        # in Finder is his: usbcopy.py)
+        ours = ours and not (crate and p.startswith(crate + "/") and not usbcopy.mine(dir, crate, p))
         if good and ours:
             with hold():
                 done = may() and fix_copy(dir, p, other, src, crate)
@@ -515,18 +520,20 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                     if p == keep:
                         continue
                     rep.tick("Songs twice on the USB")
-                    spare = crate and p.startswith(crate + "/") and nfc(p).casefold() not in pointed and not blind
+                    spare = crate and p.startswith(crate + "/") and nfc(p).casefold() not in pointed and not blind \
+                        and usbcopy.mine(dir, crate, p)  # (a second copy he made by hand stays: usbcopy.py)
                     if spare:
                         with hold():
-                            to = may() and usb_tidy.trash(crate, p)
+                            to = may() and usb_tidy.trash(crate, p, dir)
                         if to:
                             rep.bad("Songs twice on the USB", f"the same song as {rel(keep, usb)}: moved to the USB's"
                                                               f" Trash", p, "fixed")
                             continue
                     rep.bad("Songs twice on the USB", f"the same song as {rel(keep, usb)}", p,
                             "fixable" if spare else "yours",
-                            "" if spare else "Both are listed by a deck library or outside The Crate's folder: "
-                                             "remove one in the deck's library, then from the USB.")
+                            "" if spare else "Both are listed by a deck library, outside The Crate's folder or put "
+                                             "there by you: remove the one you don't want in the deck's library, "
+                                             "then from the USB.")
     cache.save()
     left = [i for i in rep.items if i["fix"] != "fixed"]
     said = why()
@@ -607,6 +614,8 @@ def fix_copy(dir, bad, good, src, crate):
         os.remove(tmp)
         return False
     os.replace(tmp, bad)
+    if crate and bad.startswith(crate + "/"):  # (the new copy is The Crate's own, as the old one was)
+        usbcopy.put(dir, crate, bad, os.path.basename(good))
     return True
 
 

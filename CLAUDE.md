@@ -230,7 +230,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
 - **Close rekordbox to finish (`waiting.py`, `rekordbox-waiting.json`, `rbwait.js`):** what only a closed rekordbox
   can take (`rekordbox_usb.waits`, cues' `heldSongs`) is counted; one Mac notice per plug-in or bigger batch, a banner
   on both pages (Quit rekordbox, Later), "USB ready" once done. rekordbox, Engine DJ or Serato closing runs `dj.py` at
-  once (`app.rekordbox_closes`). A genre typed in rekordbox on the USB becomes his pick too (`rekordbox-usb` in
+  once (`app.rekordbox_closes`). Analysis mended on the USB while rekordbox is open (`rekordbox_usb.mend`) is right on the stick, but rekordbox keeps
+  showing what it read before (blank waveform) and has no way to be told to look again: `waiting.swapped` gives one
+  Mac notice and the banner "Restart rekordbox" (quits as Cmd+Q, the USB is finished, `waiting.told` opens it again). A genre typed in rekordbox on the USB becomes his pick too (`rekordbox-usb` in
   `dj.seen`); `test_hand_edits` holds one test per hand-edited field.
 - **His playlist edits stick (`ledger.py`, `dj-lists-written.json` under `.lists.lock`, per library id and stick):** what The
   Crate last wrote to each playlist in its folder (JL, genre lists, All songs) is kept; a song he adds, removes or
@@ -292,7 +294,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   every song on the Mac and the USB played through to the end (ffmpeg, else afinfo; cached by size and time in
   `health-cache.json`), every ANLZ .DAT/.EXT/.2EX on both read as the decks do (`cues.anlz_ok` and pyrekordbox),
   exportLibrary.db, export.pdb, Engine's databases, Serato's crates and the Mac's master.db checked whole, every row
-  pointing to a file that is there, and no song twice on the USB. Puts right only: a song copy that won't play when its
+  pointing to a file that is there, and no song twice on the USB. Puts right only (on the USB, only copies The Crate put there itself: `usbcopy.mine`; his are listed): a song copy that won't play when its
   twin does (a copy The Crate made: same top-level name, time within 2 s; good one copied beside it first, then the
   bad one to the Trash), a broken analysis file of any song (`cues.anlz_mend`; the Mac's only while rekordbox is
   closed), a second copy in The Crate's folder no deck lists (USB's Trash; none while a library can't be read); never

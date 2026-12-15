@@ -3,7 +3,7 @@ touched. Run in the analyser's Python (it plays songs through with ffmpeg when t
 import json, os, shutil, struct, tempfile, unittest, wave
 from unittest import mock
 
-import cues, health
+import cues, health, usbcopy
 
 
 def song(path, secs=1, tone=0):
@@ -67,6 +67,7 @@ class Health(unittest.TestCase):
     def test_a_usb_copy_that_wont_play_gets_the_macs_good_copy_and_goes_to_the_usbs_trash(self):
         song(os.path.join(self.src, "a.wav"))
         junk(os.path.join(self.crate, "a.wav"))
+        usbcopy.put(self.dir, self.crate, os.path.join(self.crate, "a.wav"), "a.wav")  # (The Crate's own copy)
         out = self.go(read_only=True)
         self.assertEqual(out["counts"]["fixable"], 1)
         self.assertEqual(out["counts"]["fixed"], 0)
@@ -107,11 +108,33 @@ class Health(unittest.TestCase):
         shutil.copy2(os.path.join(self.src, "a.wav"), self.crate)
         os.makedirs(os.path.join(self.crate, "EDM"))
         shutil.copy2(os.path.join(self.src, "a.wav"), os.path.join(self.crate, "EDM", "a.wav"))
+        for at in ("a.wav", "EDM/a.wav"):
+            usbcopy.put(self.dir, self.crate, os.path.join(self.crate, at), "a.wav")
         out = self.go(read_only=True)
         self.assertEqual(out["counts"]["fixable"], 1)
         out = self.go()
         self.assertEqual(out["counts"]["fixed"], 1)
         self.assertEqual(sum(f.endswith(".wav") for _, _, fs in os.walk(self.crate) for f in fs), 1)
+
+    def test_a_copy_he_replaced_by_hand_on_the_usb_is_his(self):
+        # (#133: a file The Crate didn't put there, or one he changed since, is never swapped or taken off)
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        out = self.go()
+        self.assertEqual(out["counts"]["fixed"], 0)
+        self.assertEqual(out["items"][0]["fix"], "yours")
+        self.assertTrue(health.decode(os.path.join(self.crate, "a.wav")))
+
+    def test_a_second_copy_he_made_by_hand_stays(self):
+        song(os.path.join(self.src, "a.wav"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), self.crate)
+        os.makedirs(os.path.join(self.crate, "EDM"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), os.path.join(self.crate, "EDM", "a.wav"))
+        usbcopy.put(self.dir, self.crate, os.path.join(self.crate, "EDM", "a.wav"), "a.wav")  # (only this one is ours)
+        out = self.go()
+        self.assertEqual(out["counts"]["fixed"], 0)
+        self.assertEqual(out["items"][0]["fix"], "yours")
+        self.assertEqual(sum(f.endswith(".wav") for _, _, fs in os.walk(self.crate) for f in fs), 2)
 
     def test_a_copy_outside_the_crates_folder_is_never_moved(self):
         song(os.path.join(self.src, "a.wav"))
