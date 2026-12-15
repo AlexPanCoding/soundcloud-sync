@@ -83,7 +83,7 @@ class LeavesAndComesBack(unittest.TestCase):
 const songs = () => S.songs; const told = []; const loaded = [];
 function songMenu() {} function drawHead() {} function drawPads() {} function drawTools() {} function drawTrans() {} function busy() {}
 function say(D, t) { told.push(t); } function load(D, s) { D.song = s; loaded.push(s.file); }
-const audio = { paused: false, pause() { this.paused = true; }, removeAttribute() {}, load() {} };
+const audio = { paused: false, close() { this.paused = true; } };  // deckAudio (PR 111): close() stops it and lets it go
 %s
 const A = { file: 'a.mp3', title: 'A' }, B = { file: 'b.mp3', title: 'B' };
 const D1 = { n: 0, song: A, audio, pads: [1] }, D2 = { n: 1, song: B, audio: null };
@@ -129,6 +129,54 @@ console.log(JSON.stringify([D1.song.file, D2.song, D2.gone.file, loaded, told]))
 
     def test_the_draw_hook_checks_each_deck(self):
         self.assertIn("decks.forEach(gone)", JS)
+
+
+MAIN = open(os.path.join(HERE, "index.html"), encoding="utf-8").read()
+
+
+@unittest.skipUnless(NODE, "needs node")
+class FromTheMainPage(unittest.TestCase):
+    def test_it_sits_right_under_open_in_rekordbox_there_too(self):
+        m = MAIN[MAIN.index("songMenu(t.file"):]
+        rb, ce = m.index("label: 'Open in rekordbox'"), m.index("label: 'Open in Cue Editor'")
+        self.assertNotIn("label:", m[rb + 10:ce])
+        self.assertIn("location.href = '/dj?cue=' + encodeURIComponent(t.file) + '#cues'", m)
+
+    def go(self, search, songs):
+        i = JS.index("  let asked = new URLSearchParams"); part = JS[i:JS.index("  window.crateWave =", i)]
+        return run("""
+let url = null; const told = []; const opened_ = [];
+const location = { search: %s, pathname: '/dj', hash: '#cues' };
+const history = { replaceState(a, b, u) { url = u; } };
+const window = { crateCueOpen: s => opened_.push(s.file) };
+let S = { songs: [] }; const songs = () => S.songs; const decks = [{ n: 0 }];
+function show() {} function say(D, t) { told.push(t); }
+%s
+opened();  // the songs aren't in yet: it waits
+const early = [opened_.length, url];
+S = { songs: %s }; opened(); opened();  // in: loaded once
+console.log(JSON.stringify([early, opened_, url, told]));
+""" % (json.dumps(search), part, json.dumps(songs)))
+
+    def test_the_song_is_loaded_once_the_library_is_in(self):
+        self.assertEqual(self.go("?cue=Spotify%20Liked%20Songs%2Fa.mp3", [{"file": "b.mp3"}, {"file": "Spotify Liked Songs/a.mp3"}]),
+                         [[0, None], ["Spotify Liked Songs/a.mp3"], "/dj#cues", []])
+
+    def test_a_song_not_in_the_library_says_so(self):
+        self.assertEqual(self.go("?cue=gone.mp3", [{"file": "b.mp3"}]), [[0, None], [], "/dj#cues", ["That song isn't in the library yet."]])
+
+    def test_no_ask_nothing_happens(self):
+        self.assertEqual(self.go("", [{"file": "b.mp3"}]), [[0, None], [], None, []])
+
+    def test_the_draw_hook_runs_it(self):
+        self.assertIn("decks.forEach(gone); opened();", JS)
+
+
+class WrongSong(unittest.TestCase):
+    def test_the_deck_menu_has_the_wrong_song_throw_back(self):
+        # "Wrong or bad file" is the wrong-song action: Trash, never taken again, the right copy looked for
+        self.assertIn("const deckItems = song => song.only === 'usb' ? removeItems(song) : [badItem(song), ...removeItems(song)];", PAGE)
+        self.assertIn("/api/soulseek-bad", PAGE[PAGE.index("async function throwAway"):PAGE.index("async function throwAway") + 600])
 
 
 if __name__ == "__main__":
