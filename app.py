@@ -2613,6 +2613,28 @@ def dj_post(path, body):
             return "That file isn't on your Mac any more."
         subprocess.Popen(["open", "-R", p], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return None
+    if path == "/api/dj/health-get":  # "Get a good copy" on a song of his the health check found doesn't play through
+        rel, p = str(body.get("file", "")), song_path(body.get("file", ""))
+        if not p:
+            return "That file isn't on your Mac any more."
+        try:
+            with open(os.path.join(DIR, "health.json")) as f:
+                h = json.load(f)
+        except (OSError, ValueError):
+            h = {}
+        items = [i for i in h.get("items") or [] if i.get("fix") == "ask" and i.get("file") == rel]
+        if not items:
+            return "The health check doesn't list that song as not playing through."
+        if not soulseek_ready():
+            return "Sign in to Soulseek on The Crate's main page first: that's where good copies come from."
+        import health
+        if not health.want_good(DIR, OUT, p):
+            return "The Crate doesn't know this song's real length, so it won't guess a copy."
+        for i in items:  # (the card says so at once; the next health check says the same)
+            i["fix"], i["do"] = "fixable", ""
+        health.write(os.path.join(DIR, "health.json"), h)
+        search_again()
+        return None
     if path == "/api/dj/better":  # a song below gig quality: Soulseek is asked for a better copy, and the file you
         key = str(body.get("key", ""))  # have stays to play until one lands (dj.better swaps them); off: stop looking
         s = next((s for s in dj.library(DIR, OUT) if s["key"] == key), None)

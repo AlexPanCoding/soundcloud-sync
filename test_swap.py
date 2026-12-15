@@ -15,6 +15,14 @@ def noise(path, secs=8, lead=0.0, seed=1):
                       b"".join(struct.pack("<h", r.randint(-12000, 12000)) for _ in range(22050 * secs)))
 
 
+def wav24(path, secs=2, bits=3, rate=44100):
+    """A lossless WAV of quiet noise, bits*8 bits deep."""
+    r = random.Random(7)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(bits), w.setframerate(rate)
+        w.writeframes(b"".join(r.randint(0, 40).to_bytes(bits, "little") for _ in range(rate * secs)))
+
+
 def read(path):
     with open(path) as f:
         return f.read()
@@ -135,6 +143,98 @@ class Damaged(unittest.TestCase):
                          workers=2, master_db=os.path.join(self.t, "no-master.db"))
         self.assertEqual(out["items"][0]["fix"], "yours")
         self.assertEqual(friend.wanted(self.dir), [])
+
+    def check(self, **kw):
+        return health.run(self.dir, self.src, os.path.join(self.t, "Volumes"), rb_open=False, workers=2,
+                          master_db=os.path.join(self.t, "no-master.db"), **kw)
+
+    def test_his_own_file_is_asked_about_never_queued_by_itself(self):
+        """Bought, placed by hand or edited (here: picked up from Downloads): one tap, "Get a good copy"."""
+        os.remove(os.path.join(self.dir, "soulseek.tsv"))
+        with open(os.path.join(self.dir, "free.tsv"), "w") as f:
+            f.write(f"https://soundcloud.com/a/song\tA - Song\t{self.bad}\n")
+        with mock.patch.object(soulseek, "lengths", lambda d: {"https://soundcloud.com/a/song": 201.0}):
+            out = self.check()
+            self.assertEqual((out["items"][0]["fix"], out["items"][0]["file"]), ("ask", "A - Song.mp3"))
+            self.assertIn("Get a good copy?", out["items"][0]["do"])
+            self.assertEqual(friend.wanted(self.dir), [])
+            import app  # (his tap on the page)
+            health.write(os.path.join(self.dir, "health.json"), out)
+            with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "OUT", self.src), \
+                    mock.patch.object(app, "soulseek_ready", lambda: True), \
+                    mock.patch.object(app, "search_again", lambda new=True: None):
+                self.assertIsNone(app.dj_post("/api/dj/health-get", {"file": "A - Song.mp3"}))
+        self.assertEqual(friend.wanted(self.dir)[0][2:4], [swap.DAMAGED, "201"])
+        self.assertEqual(json.load(open(os.path.join(self.dir, "health.json")))["items"][0]["fix"], "fixable")
+        self.assertTrue(os.path.exists(self.bad))
+
+    def test_a_file_the_crate_fetched_itself_is_still_replaced_by_itself(self):
+        """The sync's originals are noted in fetched.tsv by name (an AIFF made from one keeps its name)."""
+        os.remove(os.path.join(self.dir, "soulseek.tsv"))
+        with open(os.path.join(self.dir, "fetched.tsv"), "w") as f:
+            f.write("a - song\n")
+        with open(os.path.join(self.dir, ".listing"), "w") as f:
+            f.write(json.dumps({"webpage_url": "https://soundcloud.com/a/song", "title": "Song", "uploader": "A"}) + "\n")
+        with mock.patch.object(soulseek, "lengths", lambda d: {"https://soundcloud.com/a/song": 201.0}):
+            out = self.check()
+        self.assertEqual(out["items"][0]["fix"], "fixable")
+        self.assertEqual(friend.wanted(self.dir)[0][3], "201")
+
+    def test_no_copy_is_looked_for_by_the_damaged_files_own_length(self):
+        """A cut-off file's length is wrong: with no SoundCloud or Spotify length, nothing is guessed."""
+        with mock.patch.object(soulseek, "lengths", lambda d: {}):
+            out = self.check()
+        self.assertEqual(out["items"][0]["fix"], "yours")
+        self.assertIn("won't guess", out["items"][0]["what"])
+        self.assertEqual(friend.wanted(self.dir), [])
+        self.assertFalse(health.want_good(self.dir, self.src, self.bad))
+
+    def test_running_out_of_time_is_not_damage(self):
+        with mock.patch.object(soulseek, "lengths", lambda d: {"https://soundcloud.com/a/song": 201.0}), \
+                mock.patch.object(health, "decode", lambda p, tool=None: "took over 15 minutes to play through"):
+            out = self.check()
+        self.assertEqual(out["items"][0]["fix"], "yours")
+        self.assertIn("couldn't be played through this time", out["items"][0]["what"])
+        self.assertEqual(friend.wanted(self.dir), [])
+        self.assertEqual(json.load(open(os.path.join(self.dir, "health-cache.json"))) if os.path.exists(
+            os.path.join(self.dir, "health-cache.json")) else {}, {})  # (looked at again next run)
+
+    def test_a_copy_that_came_in_slowly_is_kept_waiting_not_thrown_back(self):
+        new = self.arrive()
+        with mock.patch.object(health, "decode", lambda p: "took over 2 minutes to open"):
+            dj.better(self.dir, self.src)
+        self.assertEqual(self.trashed, [])
+        self.assertEqual(len(friend.wanted(self.dir)), 1)
+        self.assertTrue(os.path.exists(new) and os.path.exists(self.bad))
+
+    def test_a_lower_quality_copy_never_replaces_the_song(self):
+        """A 24-bit WAV that doesn't play through is never swapped for a 16-bit (or a lossy) copy."""
+        os.remove(self.bad)
+        self.bad = os.path.join(self.src, "A - Song.wav")
+        wav24(self.bad)
+        friend.save_wanted(self.dir, [["A - Song", "better:A - Song.wav", swap.DAMAGED, "2", "", "", "A - Song.wav", ""]])
+        new = os.path.join(self.src, "A - Song (1).wav")
+        wav24(new, bits=2)
+        with open(os.path.join(self.dir, "soulseek.tsv"), "a") as f:
+            f.write(f"better:A - Song.wav\tA - Song\t{new}\n")
+        with mock.patch.object(health, "decode", lambda p: ""):
+            dj.better(self.dir, self.src)
+        self.assertEqual(self.trashed, [new])  # (thrown back: to the Trash, another looked for)
+        self.assertTrue(os.path.exists(self.bad))
+        self.assertEqual(swap.rows(self.dir), [])
+        self.assertEqual(len(friend.wanted(self.dir)), 1)
+        self.assertIn("lower quality", read(os.path.join(self.dir, "dj.log")))
+
+    def test_quality_is_compared_as_the_decks_hear_it(self):
+        hi, lo = os.path.join(self.t, "hi.wav"), os.path.join(self.t, "lo.wav")
+        wav24(hi), wav24(lo, bits=2)
+        aac = os.path.join(self.t, "lo.m4a")
+        import subprocess
+        subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "128000", hi, aac], check=True)
+        self.assertIn("16-bit", swap.worse(lo, hi))
+        self.assertEqual(swap.worse(hi, lo), "")  # (better is fine)
+        self.assertEqual(swap.worse(aac, hi), "lossy, for a lossless file")
+        self.assertEqual(swap.worse(hi, os.path.join(self.t, "gone.mp3")), "")  # (unreadable: no bar)
 
     def arrive(self, good=True):
         friend.save_wanted(self.dir, [["A - Song", "better:A - Song.mp3", swap.DAMAGED, "8", "", "", "A - Song.mp3", ""]])

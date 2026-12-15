@@ -105,6 +105,40 @@ def clock(dir, rel, path):
     return head["trim"] / head["rate"] if head else 0.0
 
 
+def grade(path):
+    """(lossless, bit depth, sample rate, kbps) of a file, by macOS's own afinfo; None when it can't be read."""
+    import re
+    try:
+        out = subprocess.run(["afinfo", path], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    import audio
+    t = re.search(r"^File type ID:\s*(\S+)", out, re.M)
+    if not t or t.group(1) not in {**audio.LOSSLESS, **audio.LOSSY}:
+        return None
+    fmt = (re.search(r"^Data format:(.*)$", out, re.M) or [None, ""])[1]
+    bits = re.search(r"^source bit depth:\s*[IF](\d+)", out, re.M)
+    rate = re.search(r"(\d+) Hz", fmt)
+    kbps = re.search(r"^bit rate:\s*(\d+)", out, re.M)
+    return (t.group(1) in audio.LOSSLESS or " alac " in fmt, int(bits.group(1)) if bits else 0,
+            int(rate.group(1)) if rate else 0, round(int(kbps.group(1)) / 1000) if kbps else 0)
+
+
+def worse(new, old):
+    """Why the copy that came in is of lower quality than the song it would replace ("" when it isn't, or when the
+    old file can't be read to tell): lossy for lossless, fewer bits or a lower rate, a lower bit rate."""
+    a, b = grade(new), grade(old)
+    if not a or not b:
+        return ""
+    if b[0] and not a[0]:
+        return "lossy, for a lossless file"
+    if a[0] and b[0] and (a[1] and b[1] and a[1] < b[1] or a[2] and b[2] and a[2] < b[2]):
+        return f"{a[1]}-bit {a[2] / 1000:g} kHz, for {b[1]}-bit {b[2] / 1000:g} kHz"
+    if not a[0] and not b[0] and a[3] and b[3] and a[3] < b[3] - 8:
+        return f"{a[3]} kbps, for {b[3]} kbps"
+    return ""
+
+
 def jload(dir, name):
     try:
         with open(os.path.join(dir, name)) as f:

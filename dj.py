@@ -773,6 +773,17 @@ def better(dir, src):
             if row[2] == swap.DAMAGED and os.path.isfile(was) and not os.path.samefile(was, new):
                 import health  # a good copy for one that doesn't play through must play through itself
                 why = health.decode(new)
+                if health.slow(why):  # (ran out of time: not thrown back, looked at again next run)
+                    left.append(row)
+                    continue
+                low = "" if why else swap.worse(new, was)  # never a lower quality than the song it replaces
+                if low:
+                    soulseek.throw_back(dir, new, link, "The Crate", f"lower quality than the song it would replace ({low})")
+                    soulseek.save_got(dir, [g for g in soulseek.load_got(dir) if g[0] != link])
+                    log(dir, f"the copy of {name} that came in is of lower quality ({low}): thrown back, another is "
+                             "looked for")
+                    left.append(row)
+                    continue
                 if why:
                     soulseek.throw_back(dir, new, link, "The Crate", f"{soulseek.DAMAGED} ({why})"[:200])
                     soulseek.save_got(dir, [g for g in soulseek.load_got(dir) if g[0] != link])

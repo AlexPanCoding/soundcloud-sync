@@ -93,6 +93,8 @@ python3 "$DIR/scnames.py" "$DIR" >"$DIR/.sc-ask" 2>>"$DIR/last-run.log"
 python3 "$DIR/safety.py" check "$DIR" "$OUT" 2>>"$DIR/safety.log"
 while IFS=$'\t' read -r key p; do
   [ -n "$p" ] && [ ! -e "$p" ] && echo "${key:l}" >>"$DIR/blocked-originals.txt"
+  # (fetched by The Crate itself: one that stops playing through is replaced without asking, health.fetched)
+  [ -n "$p" ] && [ -e "$p" ] && print -r -- "${${p:t:r}:l}" >>"$DIR/fetched.tsv"
 done <"$DIR/.originals"
 touch "$DIR/blocked-originals.txt"
 grep -vxFf "$DIR/blocked-originals.txt" "$DIR/archive.txt" >"$DIR/.archive-have" || :  # (exit 1: none left)

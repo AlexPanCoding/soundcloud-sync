@@ -388,6 +388,10 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         rep.tick(part)
         if not played[p]:
             continue
+        if slow(played[p]):  # (it ran out of time: not damaged, nothing replaced; played through again next run)
+            rep.bad(part, f"couldn't be played through this time ({played[p]})", p, "yours",
+                    "Nothing is changed: it is played through again on the next run.")
+            continue
         other = twin(p, src, crate, names)
         good = other and played.get(other) == "" and os.path.isfile(other)
         ours = p.startswith(src + "/") or (crate and p.startswith(crate + "/"))
@@ -405,14 +409,27 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 rep.bad(part, f"doesn't play through ({played[p]}); the {'Mac' if other.startswith(src) else 'USB'}'s"
                               f" copy is good, so The Crate puts it in its place", p, "fixable")
         elif ours and (p.startswith(src + "/") or played.get(os.path.join(src, os.path.basename(p)))):
-            # no good copy here: one is got (Soulseek, the same length; the artist's own file whenever SoundCloud
-            # has it) and swapped in on the Mac, then the USB, his cues and grid kept (dj.better, swap.py)
+            # no good copy here: one is got (Soulseek, the song's own length from SoundCloud or Spotify) and swapped
+            # in on the Mac, then the USB, his cues and grid kept (dj.better, swap.py). By itself only for a copy
+            # The Crate fetched (fetched()); his own (bought, placed by hand, edited) waits for his "Get a good copy"
             mac = p if p.startswith(src + "/") else os.path.join(src, os.path.basename(p))
-            asked = read_only and wanted(dir, src, mac) or not read_only and want_good(dir, src, mac)
-            rep.bad(part, f"doesn't play through ({played[p]}); " + (
-                "The Crate is getting a good copy (Soulseek, the same length) and swaps it in, cues and grid kept"
-                if asked else "no good copy here yet"), p, "fixable" if asked else "yours",
-                "" if asked else "Press Wrong or bad file on it: The Crate looks for a new copy.")
+            asked = wanted(dir, src, mac)
+            mine = fetched(dir, mac)
+            if not asked and not read_only and mine:
+                asked = want_good(dir, src, mac)
+            rel_mac = os.path.relpath(mac, src)
+            if asked:
+                rep.bad(part, f"doesn't play through ({played[p]}); The Crate is getting a good copy (Soulseek, the "
+                              "song's own length, never a lower quality) and swaps it in, cues and grid kept", p, "fixable")
+            elif not mine and length(dir, mac):
+                rep.bad(part, f"doesn't play through ({played[p]})", p, "ask",
+                        "Get a good copy? The Crate looks for one the same length and quality and swaps it in, your "
+                        "cues and grid kept; this file stays until then.")
+                rep.items[-1]["file"] = rel_mac
+            else:
+                rep.bad(part, f"doesn't play through ({played[p]}); The Crate doesn't know this song's real length, "
+                              "so it won't guess a copy", p, "yours",
+                        "Copy it again from where you got it, or press Wrong or bad file on it.")
         else:
             rep.bad(part, f"doesn't play through ({played[p]})", p, "yours",
                     "Press Wrong or bad file on it: The Crate looks for a new copy." if p.startswith(src) else
@@ -668,31 +685,70 @@ def wanted(dir, src, mac):
     return any(w[6] == r for w in friend.wanted(dir))
 
 
+SLOW = "took over"  # decode()'s words when it ran out of time: that is not damage
+
+
+def slow(why):
+    return bool(why) and why.startswith(SLOW)
+
+
+FETCHED = "fetched.tsv"  # the name (no extension, lower case) of every file The Crate fetched itself: the sync's
+# originals (sync.sh) and free downloads it fetched (freedl.py main; never the Downloads pickup: a purchase is his)
+
+
+def fetched(dir, mac):
+    """The Crate itself fetched this file (its Soulseek copies, the sync's originals, its own free downloads): one
+    that doesn't play through is replaced without asking. Anything else (bought, placed by hand, edited) is his."""
+    import soulseek
+    if any(os.path.realpath(g[2]) == os.path.realpath(mac) for g in soulseek.load_got(dir)):
+        return True
+    stem = os.path.splitext(os.path.basename(mac))[0].lower()
+    return stem in {l.strip() for l in read(dir, FETCHED).splitlines()}
+
+
+def source(dir, mac):
+    """(link, name) of the playlist track this file is, by The Crate's records: ("", "") when none says."""
+    import soulseek
+    for g in soulseek.load_got(dir) + soulseek.rows_of(dir, "free.tsv", 3) + soulseek.rows_of(dir, "library.tsv", 3):
+        if len(g) >= 3 and os.path.realpath(g[2]) == os.path.realpath(mac):
+            return g[0], g[1]
+    import dj  # (the artist's own file: by its exact "uploader - title" name, as the sync names it)
+    stem = dj.flat(os.path.splitext(os.path.basename(mac))[0])
+    for r in dj.listing(dir):
+        if stem and dj.flat(r.get("uploader", "") + " - " + r.get("title", "")) == stem:
+            return r.get("url", ""), r.get("uploader", "") + " - " + r.get("title", "")
+    return "", ""
+
+
+def length(dir, mac):
+    """The song's real length from its source (SoundCloud's playlist, Spotify's row): never the damaged file's own,
+    which can be cut short. 0 when no source says."""
+    import soulseek
+    link, _ = source(dir, mac)
+    try:
+        return float(soulseek.lengths(dir).get(link) or 0) if link else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 def want_good(dir, src, mac):
     """A Mac song that doesn't play through, with no good copy here: Soulseek is asked for one (better.tsv, as the
-    page's "Find a better copy"), by its track's name and the playlist's length when The Crate knows them, else by
-    the file's own. The damaged file stays to play until the good one is in. True when it is asked for."""
+    page's "Find a better copy"), by its track's name and its source's length (never the file's own: a damaged file
+    can be cut short). The damaged file stays to play until the good one is in. True when it is asked for; False
+    when no source says how long the song is."""
     import friend, soulseek, swap
     if not os.path.isfile(mac):
         return False
     r = os.path.relpath(mac, src)
+    secs = length(dir, mac)
     with soulseek.locked(dir):
         rows = friend.wanted(dir)
         if any(w[6] == r for w in rows):
             return True
-        link = name = ""
-        for g in soulseek.load_got(dir) + soulseek.rows_of(dir, "free.tsv", 3) + soulseek.rows_of(dir, "library.tsv", 3):
-            if len(g) >= 3 and os.path.realpath(g[2]) == os.path.realpath(mac):
-                link, name = g[0], g[1]
-        secs = soulseek.lengths(dir).get(link) if link else None
         if not secs:
-            try:
-                import audio
-                secs = (audio.info(mac) or {}).get("secs") or ""
-            except Exception:
-                secs = ""
-        name = name or os.path.splitext(os.path.basename(mac))[0]
-        rows.append([name, "better:" + r, swap.DAMAGED, round(float(secs)) if secs else "", "", "", r, ""])
+            return False
+        name = source(dir, mac)[1] or os.path.splitext(os.path.basename(mac))[0]
+        rows.append([name, "better:" + r, swap.DAMAGED, round(secs), "", "", r, ""])
         friend.save_wanted(dir, rows)
     return True
 

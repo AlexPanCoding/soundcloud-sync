@@ -97,7 +97,10 @@ class Health(unittest.TestCase):
 
     def test_a_song_with_no_good_copy_here_gets_one_looked_for(self):
         junk(os.path.join(self.src, "b.mp3"))
-        out = self.go()
+        with open(os.path.join(self.dir, "soulseek.tsv"), "w") as f:  # (one The Crate fetched: test_swap has his own)
+            f.write(f"https://soundcloud.com/b/b\tb\t{os.path.join(self.src, 'b.mp3')}\n")
+        with mock.patch("soulseek.lengths", lambda d: {"https://soundcloud.com/b/b": 200.0}):
+            out = self.go()
         self.assertEqual(out["counts"]["broken"], 1)
         self.assertEqual(out["items"][0]["fix"], "fixable")  # (swap.py: Soulseek, the same length; test_swap.py)
         self.assertIn("good copy", out["items"][0]["what"])
