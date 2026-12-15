@@ -756,6 +756,9 @@ def anlz_blank(data, part):
         return True
 
 
+AGED = 600  # (seconds: a broken file older than this wasn't rekordbox's own write of the last minutes)
+
+
 def anlz_lacking(usb, firsts, whole=None, settled=0, later=None):
     """{first file: {parts}} for each song whose analysis on the USB lacks a part: a .DAT, .EXT or .2EX that isn't
     there, isn't whole (anlz_ok) or is blank (anlz_blank). Only songs with a first file are looked at; whole: as
@@ -840,12 +843,13 @@ def anlz_broken(usb, firsts, whole=None, settled=0, later=None):
     return bad
 
 
-def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None):
+def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None, aged=None):
     """Each song's analysis files on the USB (firsts: their first file, as the library names it) that aren't whole
     (anlz_ok) made whole again: the cue lists made afresh from the cues the files hold (the .EXT's win, as in
     anlz_read), every other part kept byte for byte. Copied to dj-backups/mend-anlz-<USB>-<time>/ first; each file
     written beside its place, then put in place. whole: as anlz_broken. Returns (songs mended, [files that couldn't
-    be])."""
+    be]). aged: a set given gets each mended song whose file was broken for over AGED seconds (not one rekordbox
+    has just written: it may have shown it broken, waiting.swapped)."""
     bad = anlz_broken(usb, firsts, whole, settled, later)
     if not bad:
         return 0, []
@@ -885,10 +889,13 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None):
                 if later is not None:
                     later.append(a)
                 continue
+            was = mtime(f)
             try:
                 with open(f + ".crate-tmp", "wb") as fh:
                     fh.write(new)
                 os.replace(f + ".crate-tmp", f)
+                if aged is not None and time.time() - was > AGED:
+                    aged.add(a)
             except OSError:  # (the USB full or read-only: this file stays as it was, said as not mended)
                 try:
                     os.remove(f + ".crate-tmp")
@@ -901,7 +908,7 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None):
                 os.remove(os.path.join(os.path.dirname(f), "._" + os.path.basename(f)))
             except OSError:
                 pass
-            if whole is not None:
+            if whole is not None and not anlz_blank(new, f[-3:]):  # (a blank one: anlz_lacking looks at it again)
                 st = os.stat(f)
                 whole[f] = [st.st_size, st.st_mtime_ns]
         n += done

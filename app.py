@@ -1300,6 +1300,7 @@ def rekordbox_closes():
             dj_run(5)
         elif "rekordbox" in now:
             try:
+                waiting.still(DIR)  # (Restart pressed but it didn't quit: not opened again later by itself)
                 usb_mend(seen)
             except Exception as e:  # never stop this watch
                 dj.log(DIR, f"REKORDBOX USB PROBLEM: the minute's check stopped ({e!r})"[:300])

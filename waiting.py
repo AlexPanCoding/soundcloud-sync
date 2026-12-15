@@ -13,13 +13,14 @@ written while it's open. Everything that is safe is done first; this only says w
     rekordbox read the old ones when it showed those songs and keeps showing them (blank waveform, no cues) until it
     is restarted; it has no way to be told to read them again. So: one Mac notice, and the banner offers "Restart
     rekordbox": asked to quit as Cmd+Q would (it saves first), the USB finished at once (app.rekordbox_closes), and
-    rekordbox opened again by told() at the end of that run (again(dir), only within AGAIN of the press). Closed
+    rekordbox opened again by told() at the end of that run (again(dir), only within AGAIN of the press, never
+    once it was seen still open QUIT seconds after: still()). Closed
     since, it reads the new files when it opens: the count goes.
 Kept in rekordbox-waiting.json. Standard library only."""
 import json, os, subprocess, time
 
 FILE = "rekordbox-waiting.json"
-AGAIN = 15 * 60  # (seconds: "Restart rekordbox" opens it again only after a run finishing within this of the press)
+AGAIN = 60 * 60  # (seconds: "Restart rekordbox" opens it again only after a run finishing within this of the press)
 RB = "com.pioneerdj.rekordboxdj"
 
 
@@ -92,16 +93,18 @@ def told(dir, rb_open, plugged=True, say=notify, open_rb=reopen):
         ran = data.pop("now")
         data["parts"] = {p: n for p, n in (data.get("parts") or {}).items() if p in ran}
         save(dir, data)
-    if not plugged:
-        if data.get("parts") or data.get("since"):
-            save(dir, {"stick": data.get("stick", "")})
-        return ""
     if not rb_open and (data.get("stale") or data.get("again")):  # (closed: it reads the mended files when it opens)
         if data.get("again") and time.time() - data["again"] < AGAIN:
             open_rb()
         for k in ("stale", "staleLater", "again"):
             data.pop(k, None)
         save(dir, data)
+    elif rb_open:
+        still(dir, data)
+    if not plugged:
+        if data.get("parts") or data.get("since"):
+            save(dir, {"stick": data.get("stick", "")})
+        return ""
     n = total(data)
     if rb_open and n > data.get("told", 0):
         say("Close rekordbox to finish your USB", words(n))
@@ -150,6 +153,18 @@ def swapped(dir, n, say=notify):
         say("Restart rekordbox to see the mended waveforms", stale_words(n))
     data["stale"] = data.get("stale", 0) + n
     save(dir, data)
+
+
+def still(dir, data=None):
+    """rekordbox still open QUIT seconds after Restart was pressed (its quit cancelled, or opened again by him): it
+    is not opened again later by itself. app.rekordbox_closes asks this every 30 s while it's open."""
+    data = load(dir) if data is None else data
+    if data.get("again") and time.time() - data["again"] > QUIT:
+        data.pop("again")
+        save(dir, data)
+
+
+QUIT = 120  # (seconds rekordbox gets to quit after Restart rekordbox)
 
 
 def again(dir):

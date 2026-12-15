@@ -652,10 +652,11 @@ def mend(job, run, own, is_open=running):
     and rewrites whole when a cue changes; each mended file is written beside its place and swapped in, so it reads
     the old file or the new, and while it's open a file changed in the last minute is left for the next run (it may
     still be writing it). Songs outside The Crate's folder are only counted. Files found whole are remembered by
-    size and time (dj-anlz-whole.json), so a run reads only what changed. What was said, "" when all were whole."""
+    size and time (dj-anlz-ok.json; whole and not blank), so a run reads only what changed. What was said, "" when all were whole."""
     import cues
     usb = job["usb"].rstrip("/")
-    keep = os.path.join(job.get("dir") or job["backups"], "dj-anlz-whole.json")
+    keep = os.path.join(job.get("dir") or job["backups"], "dj-anlz-ok.json")  # (before: dj-anlz-whole.json, blank
+    # files cached too, so they were never looked at again)
     try:
         with open(keep) as f:
             whole = json.load(f)
@@ -664,7 +665,8 @@ def mend(job, run, own, is_open=running):
     was, said = json.dumps(whole, sort_keys=True), []
     mine = sorted({o["anlz"] for o in own.values() if o["anlz"]})
     later = job.setdefault("later", [])  # (songs left for the next run: changed too lately to be sure of)
-    n, failed = cues.anlz_mend(usb, mine, job["backups"], whole, SETTLE if is_open() else 0, later)
+    aged = set()  # (songs whose file was broken long before this mend: rekordbox may show them so: waiting.swapped)
+    n, failed = cues.anlz_mend(usb, mine, job["backups"], whole, SETTLE if is_open() else 0, later, aged)
     if n:
         said.append(f"{n} song{'s’' if n != 1 else '’s'} analysis mended (waveform and cues show again)")
     if failed:
@@ -676,17 +678,18 @@ def mend(job, run, own, is_open=running):
     song = {a: p for p, a in run("SELECT path, analysisDataFilePath FROM content") if a and p}
     song.update({o["anlz"]: p for p, o in own.items() if o["anlz"]})  # (a file he moved by hand: its row's new place)
     theirs = sorted(set(song) - set(mine))
-    m, bad = cues.anlz_mend(usb, theirs, job["backups"], whole, SETTLE if is_open() else 0, later)
+    m, bad = cues.anlz_mend(usb, theirs, job["backups"], whole, SETTLE if is_open() else 0, later, aged)
     if bad and not is_open():
         k, bad = from_mac(usb, bad, song, job["backups"], whole, job.get("mac_db"))
         m += k
     if m:
         said.append(f"{m} song{'s’' if m != 1 else '’s'} analysis outside The Crate's folder mended (waveform and "
                     f"cues show again)")
-    if (n or m) and is_open():  # (rekordbox keeps showing what it read before until it's restarted: waiting.swapped)
+    if aged and is_open():  # (rekordbox keeps showing what it read before until it's restarted: waiting.swapped; a
+        # file it broke itself a minute ago it shows right, so that one isn't counted)
         try:
             import waiting
-            waiting.swapped(job.get("dir"), n + m)
+            waiting.swapped(job.get("dir"), len(aged))
         except Exception:  # (only the notice and the banner: never stops the mend)
             pass
     # any song on the USB whose analysis is missing a part, or has one that is blank (no waveform drawn) or still
@@ -773,6 +776,8 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
                     if not cues.anlz_ok(d) or cues.anlz_blank(d, x):
                         break
                     d = repath(d, song[a])
+                    if x == "EXT" and "DAT" not in want[a] and part(d, b"PQT2"):
+                        d = swap(d, b"PQT2")  # (the USB's .DAT and its grid stay: no second grid that disagrees)
                     if have is not None and x != "2EX":
                         d = cues.anlz_apply(d, have, x == "EXT")
                 except Exception:
@@ -785,11 +790,14 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
         if len(new) != len(parts):
             left += bad
             continue
+        old = [f for f in new if os.path.isfile(f)]
+        saved, added = "", []
         try:
-            old = [f for f in new if os.path.isfile(f)]
             if old:
-                cues.anlz_backup(usb, old, backups, "mac")
+                saved = cues.anlz_backup(usb, old, backups, "mac")
             for f, d in new.items():
+                if f not in old:
+                    added.append(f)
                 os.makedirs(os.path.dirname(f), exist_ok=True)
                 with open(f + ".crate-tmp", "wb") as fh:
                     fh.write(d)
@@ -797,12 +805,22 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
                 with open(f, "rb") as fh:  # (read back: what is there is what was meant)
                     if fh.read() != d:
                         raise OSError(f)
-                if whole is not None:
-                    st = os.stat(f)
-                    whole[f] = [st.st_size, st.st_mtime_ns]
-        except OSError:
+        except OSError:  # (the USB full or pulled out: the song's files as they were, all three or none)
+            for f in new:
+                try:
+                    os.remove(f + ".crate-tmp")
+                except OSError:
+                    pass
+            try:
+                put_back(usb, saved, added)
+            except OSError:
+                pass
             left += bad
             continue
+        if whole is not None:
+            for f in new:
+                st = os.stat(f)
+                whole[f] = [st.st_size, st.st_mtime_ns]
         n += 1
     return n, left
 

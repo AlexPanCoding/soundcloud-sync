@@ -142,6 +142,22 @@ class Stale(unittest.TestCase):
         waiting.told(self.d, False, say=self.say, open_rb=self.open)
         self.assertEqual(self.opened, [])
 
+    def test_usb_taken_out_with_rekordbox_closed_clears_it_too(self):
+        waiting.swapped(self.d, 3, say=self.say)
+        waiting.again(self.d)
+        waiting.told(self.d, False, plugged=False, say=self.say, open_rb=self.open)
+        self.assertEqual(waiting.view(self.d, True), {})
+
+    def test_a_quit_he_cancelled_never_opens_it_later(self):
+        waiting.swapped(self.d, 1, say=self.say)
+        waiting.again(self.d)
+        data = waiting.load(self.d)
+        data["again"] -= waiting.QUIT + 1
+        waiting.save(self.d, data)
+        waiting.still(self.d)  # (seen open two minutes after the press)
+        waiting.told(self.d, False, say=self.say, open_rb=self.open)  # (he quits by hand later)
+        self.assertEqual(self.opened, [])
+
     def test_closed_by_hand_clears_it_and_opens_nothing(self):
         waiting.swapped(self.d, 1, say=self.say)
         waiting.told(self.d, False, say=self.say, open_rb=self.open)
@@ -152,8 +168,11 @@ class Stale(unittest.TestCase):
         import rekordbox_usb
         job = {"usb": self.d, "dir": self.d, "backups": os.path.join(self.d, "b")}
         run = lambda *a, **k: []
-        for is_open, want in ((False, None), (True, 4)):  # (2 in The Crate's folder, 2 outside: mocked)
-            with mock.patch("cues.anlz_mend", return_value=(2, [])), mock.patch("cues.anlz_lacking", return_value={}), \
+        for is_open, want in ((False, None), (True, 2)):
+            def mended(usb, firsts, *a):  # (2 here, 2 outside: one old file each time, one rekordbox just wrote)
+                a[-1].add(firsts[0] if firsts else "x")
+                return 2, []
+            with mock.patch("cues.anlz_mend", mended), mock.patch("cues.anlz_lacking", return_value={}), \
                     mock.patch("waiting.notify"):
                 rekordbox_usb.mend(job, run, {"/x.mp3": {"anlz": "/PIONEER/USBANLZ/x/ANLZ0000.DAT"}},
                                    lambda: is_open)

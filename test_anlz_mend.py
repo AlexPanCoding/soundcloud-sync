@@ -594,6 +594,37 @@ class FromMac(unittest.TestCase):
         self.assertNotIn("put in from rekordbox", self.mend())
         self.assertEqual(self.got("DAT"), dat)
 
+    def test_only_the_ext_taken_leaves_no_second_grid_beside_his_dat(self):
+        # (the Mac's .EXT carries rekordbox's second grid, PQT2; the USB's .DAT, maybe with a grid he moved, stays)
+        share = os.path.dirname(self.db.engine.url.database) + "/share"
+        e = self.mac_ext + b"PQT2" + struct.pack(">II", 56, 56) + b"\0" * 44
+        e = e[:8] + struct.pack(">I", len(e)) + e[12:]
+        with open(share + self.db.session.execute.return_value[0][1][:-3] + "EXT", "wb") as f:
+            f.write(e)
+        dat, _ = made(self.path)
+        self.put("DAT", dat)
+        self.put("2EX", two_ex(self.path))
+        self.assertIn("put in from rekordbox", self.mend())
+        self.assertEqual(self.got("DAT"), dat)
+        self.assertEqual(rekordbox_usb.part(self.got("EXT"), b"PQT2"), b"")
+        self.assertTrue(cues.anlz_ok(self.got("EXT")))
+
+    def test_a_write_that_fails_halfway_puts_the_songs_files_back(self):
+        dat, ext = flat(self.path)
+        self.put("DAT", dat)
+        self.put("EXT", ext)
+        real, n = os.replace, []
+        def replace(a, b):
+            n.append(b)
+            if len(n) == 2:
+                raise OSError("USB full")
+            return real(a, b)
+        with mock.patch("os.replace", replace):
+            self.assertNotIn("put in from rekordbox", self.mend())
+        self.assertEqual((self.got("DAT"), self.got("EXT")), (dat, ext))  # (all three or none)
+        self.assertFalse(os.path.exists(self.usb + self.first[:-3] + "2EX"))
+        self.assertEqual(glob.glob(os.path.dirname(self.usb + self.first) + "/*.crate-tmp"), [])
+
     def test_another_size_is_not_the_same_song(self):
         with open(self.usb + self.path, "ab") as f:
             f.write(b"x")
