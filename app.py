@@ -5,7 +5,7 @@ Listens on 127.0.0.1 only. Every write checks the Host and Origin headers, so an
 in the browser cannot press the buttons.
 """
 import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
-import audio, freedl, links, playlists, safety, soulseek, tour
+import audio, freedl, ignore, links, playlists, safety, soulseek, tour
 import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import backup, cuelearn, cueedit, mp3tools, naming, owncloud, place, smartedit, tempo
@@ -1433,7 +1433,9 @@ def dj_state():
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()),
-            "options": dj.options(DIR), "learn": learn_state(), "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
+            "options": dj.options(DIR), "learn": learn_state(),
+            "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
+                         "when": r.get("when", "")} for r in reversed(ignore.load(DIR))], "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
             "recognise": bool(recognise.key(DIR)), "club": club.check([s["rel"] for s in lib], at, plugged, usb, club.kept(DIR, usb), OUT),
             "lastRecognise": last("song recognition", "RECOGNISE PROBLEM"),
             "engine": plugged and os.path.isfile(os.path.join(at, "Engine Library", "Database2", "m.db")),
@@ -1820,10 +1822,11 @@ def song_path(rel):
     return p if ok else ""
 
 
-def better_back(file):
+def better_back(file, gone=False):
     """After "Wrong or bad file" on the page (soulseek.bad). A better copy that was itself thrown back goes on being
     looked for, for a month: its row moves from the to-get list back to better.tsv (the to-get list is SoundCloud's,
-    rewritten at each sync), with the day. And a song you threw away while a better copy was being looked for is looked for no more."""
+    rewritten at each sync), with the day. And a song you threw away (gone: Delete, Don't get this song) while a better
+    copy was being looked for is looked for no more."""
     with soulseek.locked(DIR):
         tsv = os.path.join(DIR, "to-buy.tsv")
         try:
@@ -1843,17 +1846,34 @@ def better_back(file):
                 rows = [r for r in rows if r[1] != p[1]] + [[p[0], p[1], "", p[3] if len(p) > 3 else "",
                                                              old[4] if old else "", old[5] if old else "",
                                                              old[6] if old else file, time.strftime("%F")]]
-        elif file:
+        if file and (gone or not back):  # gone: deleted or ignored, so no better copy of it is wanted at all
             rows = [r for r in rows if r[6] != file]
         if rows != was:
             friend.save_wanted(DIR, rows)
 
 
+def link_of(file, p):
+    """The playlist link a file on the Mac is (for "Don't get this song"): its Soulseek or free-link record, else the
+    playlist song of its name, else a SoundCloud link written inside it that is a playlist song. "" when none is."""
+    by_name, by_link, by_path = song_of()
+    if p in by_path:
+        return by_path[p][0]
+    stem = os.path.splitext(os.path.basename(file))[0]
+    if soulseek.norm(stem) in by_name:
+        return by_name[soulseek.norm(stem)]
+    return next((u for u in soulseek.links_inside(p) if u in by_link), "")
+
+
 def song_do(body):
     """The ⋯ menu beside a song (both pages). "ok": the song is fine as it is, so no check doubts it again (okmark.py);
     "unok" takes that back; "delete": to the Trash (never rm), and its USB copy goes too (usb-thrown.tsv), but unlike
-    "Wrong or bad file" it isn't looked for again and nobody is banned. Returns an error line, or None when done."""
+    "Wrong or bad file" it isn't looked for again and nobody is banned. "ignore" ("Don't get this song") is a delete
+    that also puts its link on the never-get list (ignore.py), so no sync, Soulseek search or free link brings it back.
+    Both take it out of rekordbox on this Mac too, once rekordbox is closed (dj.forget). Returns an error line, or
+    None when done."""
     do, file = str(body.get("do", "")), str(body.get("file", ""))
+    if do == "ignore" and not file:  # a song still to get, by its link: off the to-get list and never back
+        return None if ignore.add(DIR, str(body.get("link", "")), str(body.get("name", ""))) else "That isn't a song's link."
     if do == "unok":
         okmark.unmark(DIR, file)
         return None
@@ -1862,8 +1882,9 @@ def song_do(body):
         return "That file isn't on your Mac any more."
     if do == "ok":
         return None if okmark.mark(DIR, OUT, file) else "That file isn't on your Mac any more."
-    if do != "delete":
+    if do not in ("delete", "ignore"):
         return "Which action?"
+    link = link_of(file, p) if do == "ignore" else ""
     with soulseek.locked(DIR):
         try:
             size = os.path.getsize(p)
@@ -1873,9 +1894,13 @@ def song_do(body):
             return "That file couldn't be moved to the Trash."
         with open(os.path.join(DIR, soulseek.USB_THROWN), "a") as f:
             f.write(f"{p}\t{size}\n")
-    better_back(file)  # a better copy being looked for: looked for no more
+        dj.forget(DIR, p)
+    said = None
+    if do == "ignore" and not ignore.add(DIR, link, os.path.splitext(os.path.basename(file))[0], file):
+        said = "Moved to the Trash, but it couldn't go on the never-get list (no link and no name to know it by)."
+    better_back(file, gone=True)  # a better copy being looked for: looked for no more
     dj_run(0)  # the decks' playlists follow, and its copy on the USB goes (now, or when the USB is next in)
-    return None
+    return said
 
 
 def genre_name(raw):
@@ -2179,8 +2204,10 @@ def dj_post(path, body):
             return "rekordbox isn't on this Mac."
         rekordbox_open(rb, str(body.get("file", "")), p)  # (a run can take minutes: the song waits for it)
         return None
-    if path == "/api/dj/song":  # the ⋯ menu on the Library Manager page: Mark OK, its Undo, Delete
+    if path == "/api/dj/song":  # the ⋯ menu on the Library Manager page: Mark OK, its Undo, Delete, Don't get
         return song_do(body)
+    if path == "/api/dj/unignore":  # Options, Songs you never want: Undo (the song can come back from the next sync)
+        return None if ignore.remove(DIR, str(body.get("id", ""))) else "That song isn't on the list any more."
     if path == "/api/dj/smart":  # smart cues: added to ticked songs, renamed, moved, taken off (smartedit.py)
         return smart_do(body)
     if path == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues as you left them (cueedit.py)

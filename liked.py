@@ -21,7 +21,7 @@ Usage: liked.py read DIR       read details and kinds of every pasted song (the 
 import json, os, re, shutil, sys, time, unicodedata, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-import genres, playlists, soulseek
+import genres, ignore, playlists, soulseek
 
 FILE = "liked.json"  # {"ids": [...newest first], "at": when pasted}
 KINDS = ".liked-kinds.json"  # song id -> "EDM" | "Other" | "" (Deezer had no match)
@@ -285,10 +285,10 @@ def add(d, out, say=print):
         on_mac = {soulseek.norm(os.path.splitext(f)[0]) for f in os.listdir(out) + (os.listdir(sub) if folder(d) and os.path.isdir(sub) else [])}
     except OSError:
         on_mac = set()
-    fresh, waiting = [], []
+    fresh, waiting, skip = [], [], ignore.Ignored(d)  # skip: "Don't get this song" (ignore.py)
     for i in order(d):
         s, link = cache.get(i), f"https://open.spotify.com/track/{i}"
-        if not s or link in have or link in listed or soulseek.norm(name(s)) in on_mac:
+        if not s or link in have or link in listed or soulseek.norm(name(s)) in on_mac or skip.has(link, name(s)):
             continue
         m = miss.get(link)
         if m and not soulseek.due(m, m[0], now):

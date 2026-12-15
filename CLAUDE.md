@@ -69,7 +69,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   only its own; written from Serato's published layout, not yet tried in Serato itself). A song can have several
   genres: the first is the decks' Genre column, and it sits in every one of its genre playlists. Both libraries get
   one folder, "The Crate" (All songs, Newest 50, the SoundCloud playlist, one list per genre); nothing outside that
-  folder is read or changed, no track is ever deleted, the decks' own analysis and grids are never touched, and
+  folder is read or changed (one exception: a song deleted on the page leaves rekordbox on the Mac, `forget()`, after
+  the backup), no track is ever deleted, the decks' own analysis and grids are never touched, and
   the library file is copied to `dj-backups/` before every change (last 20 kept). Music files change only through
   `aiff.py` and `details.py`, cues only through `cues.py` (all below).
   New rows are "not analysed", so the deck draws its own grid and waveform on first load. rekordbox rows get the
@@ -163,6 +164,11 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   after a dash) or iTunes/MusicBrainz confirms ONE reading, and never from the file's name alone; else the ways wait
   for a pick (`names.json`: fixed with its undo, ask, fine, and the names each song went by). A deck's row follows
   only where it still shows a name the song went by (`naming.follows`): a name typed on a deck stays.
+- **Don't get this song (`ignore.py`, `ignored.json`; ⋯ menu on both pages, Undo in Options on `/dj`):** a song he never
+  wants, keyed by its SoundCloud or Spotify link (or its name when no link is known). The file goes to the Trash and
+  leaves the USB (`usb-thrown.tsv`) and rekordbox on the Mac (`rekordbox-forget.txt`, taken out by `rekordbox.py`
+  `forget()` only once rekordbox is closed; Delete queues it too); the sync never downloads it (`ytfilter`), and the
+  to-get list, Soulseek, free downloads and Spotify Liked Songs skip it (`ignore.prune`, `Ignored.has`).
 - **The maker is credited (`credit.py`, `scnames.py`):** a SoundCloud song whose artist lacks its maker (the
   uploader, when the title names them or it's their own upload; never a label's re-post) gets them joined on
   ("Selena Gomez, COSTA"); its title stays as the file has it, file names stay. Found only by its source link or

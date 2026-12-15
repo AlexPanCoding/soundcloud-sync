@@ -670,13 +670,32 @@ def better(dir, src):
         friend.save_wanted(dir, left)
 
 
+FORGET = "rekordbox-forget.txt"  # songs thrown out on the page, to leave rekordbox on the Mac once it is closed
+
+
+def forget(dir, path):
+    """Queues a song he threw out (Delete, "Don't get this song") to leave rekordbox's library on this Mac. rekordbox.py
+    takes its row out at the next write with rekordbox closed, only while the file is still gone."""
+    with open(os.path.join(dir, FORGET), "a") as f:
+        f.write(os.path.abspath(path) + "\n")
+
+
+def forgotten(dir):
+    try:
+        with open(os.path.join(dir, FORGET)) as f:
+            return [l for l in f.read().splitlines() if l.strip()]
+    except OSError:
+        return []
+
+
 def rekordbox(dir, src, songs, lists):
     """rekordbox on this Mac, through the private Python (rekordbox.py needs pyrekordbox). Quietly nothing when
     either isn't there. True when it did, or tried, anything."""
     if not os.path.exists(PY):
         return False
     here = os.path.dirname(os.path.abspath(__file__))
-    job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs,
+    asked = forgotten(dir)
+    job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked,
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists]}
     try:
         r = subprocess.run([PY, os.path.join(here, "rekordbox.py")], input=json.dumps(job), capture_output=True,
@@ -688,6 +707,12 @@ def rekordbox(dir, src, songs, lists):
         log(dir, "REKORDBOX PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
     elif r.stdout.strip():
         log(dir, "rekordbox: " + r.stdout.strip().splitlines()[-1])
+    if asked and not r.returncode and "rekordbox is open" not in r.stdout:
+        # done (or nothing left to take out): off the queue, keeping any queued while it ran
+        left = [l for l in forgotten(dir) if l not in set(asked)]
+        with open(os.path.join(dir, FORGET) + ".tmp", "w") as f:
+            f.write("".join(l + "\n" for l in left))
+        os.replace(os.path.join(dir, FORGET) + ".tmp", os.path.join(dir, FORGET))
     return bool(r.returncode or r.stdout.strip())
 
 
