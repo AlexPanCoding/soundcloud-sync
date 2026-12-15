@@ -663,7 +663,8 @@ def mend(job, run, own, is_open=running):
         whole = {}
     was, said = json.dumps(whole, sort_keys=True), []
     mine = sorted({o["anlz"] for o in own.values() if o["anlz"]})
-    n, failed = cues.anlz_mend(usb, mine, job["backups"], whole, SETTLE if is_open() else 0)
+    later = job.setdefault("later", [])  # (songs left for the next run: changed too lately to be sure of)
+    n, failed = cues.anlz_mend(usb, mine, job["backups"], whole, SETTLE if is_open() else 0, later)
     if n:
         said.append(f"{n} song{'s’' if n != 1 else '’s'} analysis mended (waveform and cues show again)")
     if failed:
@@ -1384,8 +1385,10 @@ def write(job, master=None, is_open=running):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["mend"]:
-        print(mend_now(json.load(sys.stdin)))
+    if sys.argv[1:] == ["mend"]:  # (app.usb_mend: what was said, and how many songs were left for the next run)
+        job = json.load(sys.stdin)
+        said = mend_now(job)
+        print(json.dumps({"said": said, "later": len(job.get("later") or [])}))
     elif sys.argv[1:] == ["--genres"]:
         json.dump(genres_there(json.load(sys.stdin)), sys.stdout, ensure_ascii=False)
     else:

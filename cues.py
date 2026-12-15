@@ -683,14 +683,16 @@ def mtime(f):
         return 0
 
 
-def anlz_broken(usb, firsts, whole=None, settled=0):
+def anlz_broken(usb, firsts, whole=None, settled=0, later=None):
     """{first file: {file: bytes}} for each song whose DAT or EXT on the USB isn't whole (anlz_ok). whole: {file:
     [size, mtime]} of files found whole before, skipped while unchanged and kept up to date here. settled: a song
-    with a file changed fewer seconds ago than this is left for later (still being written)."""
+    with a file changed fewer seconds ago than this is left for later (still being written), and added to later."""
     bad, whole = {}, {} if whole is None else whole
     now = time.time()
     for a in firsts:
         if settled and any(now - fresh < settled for fresh in (mtime(usb + a[:-3] + p) for p in ("DAT", "EXT"))):
+            if later is not None:
+                later.append(a)
             continue
         files, ok = {}, True
         for p in ("DAT", "EXT"):
@@ -723,13 +725,13 @@ def anlz_broken(usb, firsts, whole=None, settled=0):
     return bad
 
 
-def anlz_mend(usb, firsts, backups, whole=None, settled=0):
+def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None):
     """Each song's analysis files on the USB (firsts: their first file, as the library names it) that aren't whole
     (anlz_ok) made whole again: the cue lists made afresh from the cues the files hold (the .EXT's win, as in
     anlz_read), every other part kept byte for byte. Copied to dj-backups/mend-anlz-<USB>-<time>/ first; each file
     written beside its place, then put in place. whole: as anlz_broken. Returns (songs mended, [files that couldn't
     be])."""
-    bad = anlz_broken(usb, firsts, whole, settled)
+    bad = anlz_broken(usb, firsts, whole, settled, later)
     if not bad:
         return 0, []
     anlz_backup(usb, [f for files in bad.values() for f in files], backups, "mend")
@@ -752,6 +754,15 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0):
             if not anlz_ok(new):
                 failed.append(f)
                 done = False
+                continue
+            try:  # changed since it was read (a cue set in rekordbox just now): theirs stays, read again next run
+                with open(f, "rb") as fh:
+                    if fh.read() != d:
+                        raise OSError
+            except OSError:
+                done = False
+                if later is not None:
+                    later.append(a)
                 continue
             with open(f + ".crate-tmp", "wb") as fh:
                 fh.write(new)

@@ -113,6 +113,62 @@ class MacAndEngine(unittest.TestCase):
         self.assertEqual(naming.follows(song, "My Edit", "Maker"), {})  # typed by hand: stays
 
 
+    def test_a_usb_library_is_compared_only_with_what_that_stick_showed(self):
+        dj.remember(self.d, {"engine@LEXAR": {"a.mp3": "House"}, "rekordbox-usb@LEXAR": {"a.mp3": "House"}})
+        old = {"engine@OLDSTICK": {"a.mp3": "Trap"}, "rekordbox-usb@OLDSTICK": {"a.mp3": "Trap"}}
+        self.assertEqual(dj.adopt(self.d, [self.song], old), 0)  # a stick synced months ago: not his edit
+        dj.remember(self.d, old)
+        self.assertEqual(dj.adopt(self.d, [self.song], {"engine@OLDSTICK": {"a.mp3": "Techno"}}), 1)  # typed there
+        self.assertEqual(genres.load(self.d)["songs"]["k1"], ["Techno"])
+
+    def test_the_one_record_from_before_sticks_were_kept_apart_still_counts(self):
+        with open(os.path.join(self.d, dj.WRITTEN), "w") as f:
+            json.dump({"engine": {"a.mp3": "House"}}, f)
+        self.assertEqual(dj.adopt(self.d, [self.song], {"engine@LEXAR": {"a.mp3": "Techno"}}), 1)
+        dj.remember(self.d, {"engine@LEXAR": {"a.mp3": "Techno"}})
+        self.assertEqual(json.load(open(os.path.join(self.d, dj.WRITTEN))), {"engine@LEXAR": {"a.mp3": "Techno"}})
+
+
+class Run(unittest.TestCase):
+    """dj.once() on a stick with only the USB's rekordbox library (no Engine, no rekordbox on the Mac): a genre The
+    Crate wrote there is remembered as written, so it's never taken back as a hand edit over his next pick."""
+    def test_a_genre_the_crate_wrote_on_the_usb_is_not_taken_for_his(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        vols, src = os.path.join(d, "Volumes"), os.path.join(d, "music")
+        os.makedirs(os.path.join(vols, "LEXAR"))
+        with open(os.path.join(d, "usb.txt"), "w") as f:
+            f.write("LEXAR")
+        usb_lib, page = {"a.mp3": "House"}, ["House"]
+
+        def library(dir, src):
+            return [{"rel": "a.mp3", "key": "k1", "genres": list(genres.load(dir)["songs"].get("k1") or page),
+                     "title": "Song", "artist": "Maker", "tag_genre": ""}]
+
+        def write_usb(dir, src, songs, lists, stick, usb):
+            usb_lib["a.mp3"] = songs[0]["genres"][0]
+
+        quiet = dict(follow=None, better=None, convert=None, analyse=None, place=None, grids=None, settle=None,
+                     smart_due=False, cues=None, rekordbox=False, playlists=[])
+        with mock.patch.multiple(dj, library=library, rekordbox_usb=write_usb,
+                                 seen=lambda dir, src, songs, stick: {"rekordbox-usb@LEXAR": dict(usb_lib)},
+                                 **{k: (lambda *a, v=v, **k: v) for k, v in quiet.items()}), \
+                mock.patch.multiple(dj.usb_ask, ready=lambda *a: True), \
+                mock.patch.multiple(dj.fold, move=lambda *a: ""), \
+                mock.patch.multiple(dj.usb_tidy, tidy=lambda *a: (), say=lambda *a: ""), \
+                mock.patch.multiple(dj.friend, prune=lambda *a: None), \
+                mock.patch.multiple(dj.removed, follow=lambda *a: None, off_usb=lambda *a: set(), kept=lambda *a: []), \
+                mock.patch.multiple(dj.recognise, key=lambda *a: ""), \
+                mock.patch("engine.write", lambda *a: ""), mock.patch("serato.write", lambda *a: ""):
+            dj.once(d, src, vols)  # House everywhere
+            genres.save(d, {**genres.load(d), "songs": {"k1": ["Trap"]}})  # his pick on the page
+            dj.once(d, src, vols)  # Trap goes to the USB
+            self.assertEqual(usb_lib["a.mp3"], "Trap")
+            genres.save(d, {**genres.load(d), "songs": {"k1": ["Techno"]}})  # and then another
+            dj.once(d, src, vols)
+        self.assertEqual(genres.load(d)["songs"]["k1"], ["Techno"])
+        self.assertEqual(usb_lib["a.mp3"], "Techno")
+
 class Cues(unittest.TestCase):
     """cues.merge: a cue moved by hand in one place reaches the others; when two places were changed since the
     last run, the newest edit wins; a cue is never deleted."""

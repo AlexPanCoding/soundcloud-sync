@@ -591,6 +591,7 @@ def once(dir, src, volumes):
         if "waiting for your OK" not in (read(dir, "dj.log").splitlines() or [""])[-1]:
             log(dir, f'USB "{usb}" already has things on it: waiting for your OK on the page')
         stick = ""
+    waiting.begin(dir, usb if stick else "")  # (what waits for rekordbox to close is this stick's, from this run)
     if stick:  # The Crate's folder goes where you chose on the page (place.py); the decks' rows follow it below
         try:
             said = fold.move(stick)
@@ -659,7 +660,9 @@ def once(dir, src, volumes):
         cues(dir, src, stick, usb, [s["rel"] for s in songs], smart=o["smartCues"], keep=o["cues"],
              bars=o["smartBars"], look=o["smartLook"])  # last: every
         # library has its songs by now. Without the USB, only while smart cues have songs or edits to do
-    remember(dir, seen(dir, src, songs, stick) if wrote else there)
+    # read again after any write (the USB's rekordbox library is written whenever the stick is in), so a genre The
+    # Crate wrote is never taken for one you typed there
+    remember(dir, seen(dir, src, songs, stick) if wrote or stick else there)
     if recognise.key(dir) and os.path.exists(PY):  # on its own: it asks the internet, and comes back here when it learns something
         subprocess.Popen([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "recognise.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -859,8 +862,9 @@ def cues_back(dir, src, volumes):
 
 
 def seen(dir, src, songs, stick):
-    """The genre each deck library shows for each track right now: {"rekordbox": {rel: genre}, "rekordbox-usb":
-    {...}, "engine": {...}}.
+    """The genre each deck library shows for each track right now: {"rekordbox": {rel: genre}, "rekordbox-usb@<USB>":
+    {...}, "engine@<USB>": {...}}. A USB's libraries are kept by the stick's name, so a stick last synced months ago
+    is never compared with what another stick showed.
     A library that isn't there is left out. Reads only. A library that can't be read is left out too: the write
     that follows says what's wrong with it."""
     out = {}
@@ -883,7 +887,7 @@ def seen(dir, src, songs, stick):
         except (subprocess.TimeoutExpired, ValueError):
             got = None
         if isinstance(got, dict):
-            out["rekordbox-usb"] = got
+            out["rekordbox-usb@" + os.path.basename(stick)] = got
     if stick:
         import engine
         try:
@@ -891,7 +895,7 @@ def seen(dir, src, songs, stick):
         except Exception:
             got = None
         if got is not None:
-            out["engine"] = got
+            out["engine@" + os.path.basename(stick)] = got
     return out
 
 
@@ -903,6 +907,9 @@ def remember(dir, there):
     except (OSError, ValueError):
         was = {}
     now = {**(was if isinstance(was, dict) else {}), **there}
+    for k in there:  # (what one stick showed, from before each stick was kept apart, goes once it has its own)
+        if "@" in k:
+            now.pop(k.split("@")[0], None)
     if now != was:
         with open(os.path.join(dir, WRITTEN + ".tmp"), "w") as f:
             json.dump(now, f, ensure_ascii=False, indent=0, sort_keys=True)
@@ -921,8 +928,16 @@ def adopt(dir, songs, there):
         return 0
     table = genres.table_of(genres.load(dir))
     picks, said = {}, []
-    for where, name in (("rekordbox", "rekordbox"), ("rekordbox-usb", "rekordbox on the USB"), ("engine", "Engine DJ")):
-        old, now = (was.get(where) or {}) if isinstance(was, dict) else {}, there.get(where) or {}
+    names = {"rekordbox": "rekordbox", "rekordbox-usb": "rekordbox on the USB", "engine": "Engine DJ"}
+    was = was if isinstance(was, dict) else {}
+    for where in sorted(there, key=lambda k: list(names).index(k.split("@")[0]) if k.split("@")[0] in names else 9):
+        kind = where.split("@")[0]
+        if kind not in names:
+            continue
+        name, now = names[kind], there.get(where) or {}
+        # a USB library: what this stick showed last time; before sticks were kept apart, the one record there was
+        old = was.get(where) or (was.get(kind) if "@" in where and not any(k.startswith(kind + "@") for k in was)
+                                  else None) or {}
         for s in songs:
             new = str(now.get(s["rel"]) or "").strip()[:60]
             if s["rel"] not in old or not new or s["key"] in picks or genres.norm(new) == genres.norm(old[s["rel"]]):

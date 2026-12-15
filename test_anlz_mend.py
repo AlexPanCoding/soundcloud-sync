@@ -296,6 +296,27 @@ class Run(unittest.TestCase):
         self.assertEqual((os.stat(db).st_mtime_ns, os.path.getsize(db)), before)
         self.assertEqual(rekordbox_usb.mend_now(dict(self.job), is_open=lambda: True), "")
 
+    def test_a_file_rekordbox_changes_while_it_is_read_is_left_for_next_time(self):
+        self.run_once()
+        dat = self.usb_dat()
+        with open(dat, "rb") as f:
+            good = f.read()
+        with open(dat, "wb") as f:
+            f.write(broken(good))
+        self.settle(dat)
+        real, theirs = cues.anlz_apply, broken(good) + b"\0"
+
+        def apply(*a, **k):  # (rekordbox writes its own between our read and our write)
+            with open(dat, "wb") as f:
+                f.write(theirs)
+            return real(*a, **k)
+        job = dict(self.job)
+        with mock.patch.object(cues, "anlz_apply", apply):
+            self.assertEqual(rekordbox_usb.mend_now(job, is_open=lambda: True), "")
+        with open(dat, "rb") as f:
+            self.assertEqual(f.read(), theirs)  # theirs stays
+        self.assertEqual(len(job["later"]), 1)
+
     def test_rekordbox_open_says_how_many_songs_wait(self):
         import waiting
         self.assertEqual(self.run_once(is_open=lambda: True), rekordbox_usb.OPEN)  # (a USB with no library yet)

@@ -4,7 +4,7 @@
 Listens on 127.0.0.1 only. Every write checks the Host and Origin headers, so another website open
 in the browser cannot press the buttons.
 """
-import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
+import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
 import audio, freedl, ignore, links, playlists, safety, soulseek, tour
 import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1313,27 +1313,42 @@ def usb_mend(seen):
     (rekordbox_usb.py mend), so a song never shows blank on a deck. Only analysis files; the library waits."""
     usb = read("usb.txt")
     stick = f"/Volumes/{usb}" if usb else ""
-    if not (stick and os.path.isdir(stick) and os.path.exists(dj.PY) and usb_ask.ready(DIR, stick)) or dj.busy(DIR):
+    if not (stick and os.path.isdir(stick) and os.path.exists(dj.PY) and usb_ask.ready(DIR, stick)):
         return
     lib = os.path.join(stick, "PIONEER", "rekordbox", "exportLibrary.db")
     stamp = max([os.path.getmtime(f) for f in (lib, lib + "-wal") if os.path.isfile(f)] or [0])
     if not stamp or seen.get(stick) == stamp or time.time() - stamp < 60:
         return
-    seen[stick] = stamp
-    job = {"usb": stick, "dir": DIR, "backups": os.path.join(DIR, "dj-backups")}
-    r = subprocess.run([dj.PY, os.path.join(DIR, "rekordbox_usb.py"), "mend"], input=json.dumps(job),
-                       capture_output=True, text=True, timeout=600)
+    with open(os.path.join(DIR, ".dj.lock"), "a") as lock:
+        try:  # shared, as a backup holds it: a dj.py run starting now waits for this (dj.reading); one going: skip
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return
+        job = {"usb": stick, "dir": DIR, "backups": os.path.join(DIR, "dj-backups")}
+        try:
+            r = subprocess.run([dj.PY, os.path.join(DIR, "rekordbox_usb.py"), "mend"], input=json.dumps(job),
+                               capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            dj.log(DIR, f'ANALYSIS PROBLEM on "{usb}": the mend took over 10 minutes and was stopped')
+            return
     if r.returncode:
-        dj.log(DIR, f'REKORDBOX USB PROBLEM on "{usb}": ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
-    elif r.stdout.strip():
-        dj.log(DIR, f'rekordbox on "{usb}": ' + r.stdout.strip().splitlines()[-1])
+        dj.log(DIR, f'ANALYSIS PROBLEM on "{usb}": ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        return
+    try:
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        got = {}
+    if not got.get("later"):  # (a song changed too lately is looked at again next minute)
+        seen[stick] = stamp
+    if got.get("said"):  # (its own words: never taken for a full run's rekordbox line, dj_problem and rekordbox_closes)
+        dj.log(DIR, f'rekordbox analysis on "{usb}": ' + got["said"])
 
 
 def dj_problem(lines):
     """The newest PROBLEM line that still stands: one the same deck's later run didn't put right."""
     fine = {"ENGINE": "Engine DJ on", "REKORDBOX": "rekordbox: ", "REKORDBOX USB": 'rekordbox on "',
             "SERATO": "Serato on", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
-            "COPY": "USB copy from", "BACKUP": "backup: "}
+            "COPY": "USB copy from", "BACKUP": "backup: ", "ANALYSIS": 'rekordbox analysis on "'}
     for i in range(len(lines) - 1, -1, -1):
         if "PROBLEM" in lines[i]:
             m = re.search(r"((?:REKORDBOX )?[A-Z]+) PROBLEM", lines[i])
