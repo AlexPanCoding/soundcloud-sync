@@ -325,6 +325,11 @@
   .decksFold[open] > summary::after { transform: rotate(90deg); }
   .decksFold[open] .decksIn { margin-bottom: 8px; }
   .alert + .decksFold > summary.strip { margin-top: 14px; }
+  .smartBar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 0 0 14px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); font-size: 14px; }
+  .smartBar > b { font-size: 14.5px; }
+  .smartBar .smSay { color: var(--dim); flex: 1 1 auto; min-width: 0; }
+  .smartBar button.q { margin-left: 0; }
+  .smartBar + .help { margin-top: -4px; }
   details.fold { margin: 0 0 40px; }
   details.fold > summary { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; padding: 12px 18px; border: 1px solid var(--line); border-radius: 14px; cursor: pointer; list-style: none; color: var(--dim); font-size: 14.5px; }
   details.fold > summary::-webkit-details-marker { display: none; }
@@ -541,7 +546,7 @@
 
   <div class="alert" id="alert" hidden></div>
   <details class="decksFold" id="deckFold">
-  <summary class="strip" aria-label="Your decks: show each one">
+  <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
     <div class="stat"><b class="skel" id="sSorted">&nbsp;</b><small>in genres</small></div>
     <div class="stat"><b class="skel" id="sNone">&nbsp;</b><small>no genre</small></div>
@@ -553,7 +558,6 @@
   <div class="help" id="hDecks" hidden>
     <p><b>Update decks now</b> sends new songs, genres, tempo and key to your USB and rekordbox right away. rekordbox is written only while it's closed; it catches up when you close it.</p>
     <p><b>Cues</b> you set on the Prime 4, in rekordbox or on a club's decks reach the others. Newest wins, none is deleted, and <b>Undo</b> puts the last change back.</p>
-    <p><b>Smart cues</b> put Intro, Build-up, Drop, Breakdown and Outro on songs with no cues of their own. Fix any of them in the <b>Cue Editor</b> tab.</p>
     <p><b>Never:</b> moves or deletes your own playlists, folders or files.</p>
     <p><b>Undo:</b> every library is copied to <b>dj-backups</b> first.</p>
     <p id="cuesNote" hidden></p>
@@ -563,6 +567,16 @@
   <div class="decks" id="decks" aria-hidden="true"><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>
   </div>
   </details>
+  <div class="smartBar" id="smartBar">
+    <b>Smart cues</b><span id="smSeg"></span><span class="smSay" id="smSay"></span>
+    <button class="linkish" id="smLearn">Learn in Cue Editor</button><span id="smMore"></span>
+    <button class="q" data-help="hSmart" aria-expanded="false" aria-label="How smart cues work">?</button>
+  </div>
+  <div class="help" id="hSmart" hidden>
+    <p>Intro, Build-up, Drop, Breakdown and Outro go in empty hot cue pads, each on a bar's first beat and named with it, like Drop 1 (37.1). <b>New songs</b> or <b>All songs</b> picks which songs get them.</p>
+    <p><b>Never:</b> a song with cues of your own. Only <b>Replace all cues</b> in the Cue Editor changes one.</p>
+    <p><b>Undo:</b> Remove all, under ⋯, takes off only the ones The Crate put in and you haven't changed.</p>
+  </div>
   <section class="setup" id="setup" hidden aria-labelledby="setupHead">
     <span class="badge">Set-up &middot; one step left</span>
     <h2 id="setupHead">Turn on song recognition</h2>
@@ -850,6 +864,21 @@ function drawSmartAsk() {
     el('div', { className: 'ask' }, el('span', { textContent: 'Bar number in cue names' }), sw, eg),
     el('div', { className: 'ask' }, go, cust));
 }
+// Smart cues' own row under the decks line: which songs, how many are cued, its few options under ⋯
+function drawSmart() {
+  const o = S.options || {}, sm = (S.fix || {}).smart || [0, 0], how = o.smartCues || 'new', bars = o.smartBars !== false;
+  $('smSeg').replaceChildren(smartSeg(how, true));
+  $('smSay').textContent = how === 'off' ? (sm[0] ? 'Off · ' + num(sm[0]) + ' songs keep theirs' : 'Off')
+    : sm[0] ? num(sm[0]) + ' songs cued' + (sm[1] ? ' · ' + num(sm[1]) + ' had no room' : '') : 'Starting with the next update';
+  const more = songMenu('smart-cues', 'Smart cues', () => [
+    { label: 'Bar number in names: ' + (bars ? 'On' : 'Off'), hint: phrase('Drop').name + ' (17.1)',
+      run: () => setOpt({ smartBars: !bars }, bars ? 'Smart cues lose their bar number at the next update.' : 'Smart cues get their bar number at the next update.') },
+    { label: 'Rename and recolour…', run: customize },
+    { label: 'Remove all', yes: 'Remove all', ask: 'Take every smart cue off? Only the ones The Crate put in and you haven\'t changed on a deck. Yours stay.',
+      run: () => post('/api/dj/smart', { op: 'removeall' }).then(ok => ok && say('Smart cues come off at the next update.')) }]);
+  more.title = 'Smart cues options'; $('smMore').replaceChildren(more);
+}
+$('smLearn').onclick = () => { $('tabCues').click(); scrollTo(0, 0); };
 // Which songs get smart cues: none, songs that come from now on, or every song with no cues of its own.
 function smartSeg(how, short) {
   const opts = [['off', 'Off', 'No new smart cues. The ones placed stay.'], ['new', short ? 'New songs' : 'New songs only', 'Smart cues go on new songs.'],
@@ -1360,10 +1389,8 @@ function draw() {
   else if (S.waiting || saving) { d.append(el('span', { className: 'spin' }), 'Saved'); dn.textContent = 'your decks update in a few seconds'; }
   else {
     // the slim line: how the decks stand, then only what's worth knowing (rekordbox waiting, the USB away, smart cues)
-    const rbOpen = /rekordbox is open/.test((S.lastRekordbox || '') + (S.lastRekordboxUsb || '') + ((S.fix || {}).lastCues || '')) || /waiting until rekordbox/.test((S.fix || {}).lastCues || '');
-    const how = { off: 'Off', new: 'New songs', all: 'All songs' }[(S.options || {}).smartCues || 'new'] || 'New songs';
     d.append(el('span', { className: 'dot ' + (S.problem ? 'warn' : 'ok') }), S.problem ? 'Needs a look' : 'Decks up to date');
-    dn.textContent = [rbOpen ? 'rekordbox waits until it\'s closed' : '', S.usb && !S.usbIn ? 'USB not plugged in' : '', 'Smart cues: ' + how].filter(Boolean).join(' · ');
+    dn.textContent = [S.rbOpen ? 'rekordbox waits until it\'s closed' : '', S.usb && !S.usbIn ? 'USB not plugged in' : ''].filter(Boolean).join(' · ');
   }
   $('run').disabled = S.busy;
   // One short line: no time stamp, no PROBLEM word; what's in brackets is on hover.
@@ -1380,7 +1407,7 @@ function draw() {
     el('span', { className: 'say', title: l ? what(l) : '' }, l ? short(l) : idle, extra || ''), el('time', { textContent: l ? when(l) : '' })); dk.append(r); return r; };
   const stick = S.usb ? 'on "' + S.usb + '"' : 'on your USB';
   const away = !S.usb ? 'No USB chosen yet' : !S.usbIn ? 'Not plugged in' : '';
-  if (!S.analyser) deck('Tempo and key', 'on this Mac', '', 'Not set up yet: the next sync does it', ' warn');
+  if (!S.analyser) deck('Tempo and key', 'on this Mac', '', 'Not set up yet: the next sync does it', ' warn').dataset.setup = 1;
   deck('Engine DJ', stick, away ? '' : S.engine ? S.lastEngine : '', away || (S.engine ? 'Ready' : 'No library yet: plug it into the deck once'));
   deck('rekordbox', 'on this Mac', S.rekordbox ? S.lastRekordbox : '', S.rekordbox ? 'Ready' : 'Not installed');
   deck('rekordbox', stick, away ? '' : S.lastRekordboxUsb, away || 'Ready');
@@ -1394,12 +1421,7 @@ function draw() {
   else deck('Cues', 'every deck', away ? '' : cue, away || 'In step', away ? '' : ' ok',
     !away && / sent to /.test(cue) ? el('span', {}, '  ', back) : '');
   // smart cues (smartcues.py): Intro, Build-up, Drop, Breakdown, Outro in the empty hot cue pads
-  const sm = (S.fix || {}).smart || [0, 0], smHow = (S.options || {}).smartCues || 'new', smOn = smHow !== 'off';
-  const smAll = el('button', { className: 'ghost mini', textContent: 'Remove all' });
-  smAll.onclick = () => { if (confirm('Take every smart cue off? Only the ones The Crate put in and you haven\'t changed on a deck. Yours stay.')) post('/api/dj/smart', { op: 'removeall' }).then(ok => ok && say('Smart cues come off at the next update.')); };
-  deck('Smart cues', 'every deck', '', !smOn ? 'Switched off' : sm[0] ? sm[0].toLocaleString() + ' songs cued' +
-    (sm[1] ? ' · ' + sm[1].toLocaleString() + ' had no room' : '') : 'Starting with the next update', smOn ? ' ok' : '',
-    el('span', {}, '  ', smartSeg(smHow, true), sm[0] ? ' ' : '', sm[0] ? smAll : '')).id = 'smartRow';
+  drawSmart();
   // songs with cues of your own that got smart cues before they were kept off such songs: asked once
   drawSmartAsk();
   const both = (S.fix || {}).smartBoth || 0, sb = $('smBoth');
@@ -1419,9 +1441,9 @@ function draw() {
     const off = el('button', { textContent: 'Switch off' });
     off.onclick = () => { if (confirm('Stop recognising songs by their sound? What it already learned stays.')) post('/api/dj/recognise', { key: '' }); };
     deck('Song recognition', 'by sound', S.lastRecognise, 'On', ' ok', el('span', {}, '  ', off));
-  } else deck('Song recognition', 'by sound', '', S.analyser ? 'Not set up yet' : 'Comes with tempo and key', S.analyser ? ' warn' : '');
+  } else deck('Song recognition', 'by sound', '', S.analyser ? 'Not set up yet' : 'Comes with tempo and key', S.analyser ? ' warn' : '').dataset.setup = 1;
   const fold = $('deckFold');
-  if (!deckShut && !fold.open && (S.problem || !$('smBoth').hidden || dk.querySelector('.dot.warn'))) fold.open = true;
+  if (!deckShut && !fold.open && (S.problem || !$('smBoth').hidden || dk.querySelector('.row:not([data-setup]) .dot.warn'))) fold.open = true;
   // the club check (club.py): green is fine, amber would go wrong in a club, grey is worth knowing
   const cl = $('club'), checks = S.club || [], fix = checks.filter(r => r.ok === false).length;
   if (!opened && (fix || (S.oneCopy && S.layout.mode !== 'flat'))) { $('moreUsb').open = true; opened = true; }
