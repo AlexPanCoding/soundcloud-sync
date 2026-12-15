@@ -280,7 +280,7 @@
     const s = D.song;
     D.title.textContent = ''; D.meta.textContent = '';
     if (!s) { D.title.append(mk('span', { className: 'ceDim', textContent: 'Deck ' + (D.n + 1) + ' is empty' })); D.note.textContent = ''; return; }
-    D.title.append(mk('div', { className: 'ceName' }, mk('b', { textContent: s.title }), songBtn(D)), mk('span', { textContent: s.artist || '' }));
+    D.title.append(mk('div', { className: 'ceSong' }, mk('b', { textContent: s.title, title: s.title }), songBtn(D)), mk('span', { textContent: s.artist || '' }));
     const bpm = D.grid ? D.grid.bpm : s.bpm;
     D.meta.append(mk('span', {}, mk('b', { textContent: bpm ? (Math.round(bpm * 100) / 100).toFixed(bpm % 1 ? 2 : 1) : '—' }), ' BPM'),
       mk('span', {}, mk('b', { textContent: s.tone ? (WHEEL[s.tone] || '') + ' ' + s.tone : '—' })));
@@ -390,9 +390,10 @@
     const fits = () => n.scrollHeight <= n.clientHeight + 1;
     put(t + (t && b ? ' ' : ''));
     if (!n.clientHeight || fits()) return;  // (not on screen yet: fitted when it is)
-    let lo = 0, hi = t.length;
-    while (lo < hi) { const m = (lo + hi + 1) >> 1; put(t.slice(0, m).trimEnd() + '… '); if (fits()) lo = m; else hi = m - 1; }
-    put(lo ? t.slice(0, lo).trimEnd() + '… ' : '');
+    const ch = Array.from(t), cut = k => ch.slice(0, k).join('').trimEnd() + '… ';  // (by character: an emoji is never cut in half)
+    let lo = 0, hi = ch.length;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; put(cut(m)); if (fits()) lo = m; else hi = m - 1; }
+    put(lo ? cut(lo) : '');
   }
   function pad(D, i) {
     if (!D.song) return;

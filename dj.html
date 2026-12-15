@@ -353,7 +353,8 @@
   #cueEditor .ceZoom button { padding: 0 7px; background: #000b; border: 1px solid var(--line); color: var(--dim); line-height: 18px; }
   .ceDecks { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
   .ceDeck { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-  .ceHead { position: relative; }
+  .ceHead { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; align-items: start; }  /* the song's name on the left, the BPM and key keep their room on the right */
+  .ceLoad, .ceNote { grid-column: 1 / -1; }
   .ceLoad { display: flex; gap: 6px; position: relative; }
   .ceLoad input { flex: 1; min-width: 0; }
   .ceLoad select { max-width: 40%; }
@@ -363,12 +364,11 @@
   .ceHits li small { color: var(--dim); font-size: 12px; }
   .ceHits li.none { color: var(--dim); cursor: default; }
   .ceTitle { margin-top: 10px; display: flex; flex-direction: column; min-height: 44px; }
-  .ceName { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: calc(100% - 150px); }  /* (the BPM and key sit on its right) */
-  .ceName b { min-width: 0; }
-  .ceName .dots { padding: 0 6px; }
-  .ceTitle b { font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ceSong { display: flex; align-items: flex-start; gap: 2px; min-width: 0; }
+  .ceSong b { min-width: 0; font-size: 17px; line-height: 1.25; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }  /* two lines, then "…"; the whole name on hover */
+  .ceSong .dots { padding: 0 6px; flex: none; }
   .ceTitle span { color: var(--dim); font-size: 14px; }
-  .ceMeta { display: flex; gap: 16px; font-size: 13px; color: var(--dim); position: absolute; right: 0; top: 44px; }
+  .ceMeta { display: flex; gap: 16px; font-size: 13px; color: var(--dim); margin-top: 12px; white-space: nowrap; }
   .ceMeta b { color: var(--text); font-family: var(--mono); font-size: 15px; }
   .ceNote { color: var(--warn); font-size: 12px; }
   .ceNote:empty { display: none; }
@@ -416,7 +416,8 @@
   #cueEditor .ceColors button { width: 26px; height: 26px; padding: 0; border-radius: 4px; border: 2px solid transparent; }
   #cueEditor .ceColors button.on { border-color: #fff; }
   .ceTabs button:focus-visible, #cueEditor button:focus-visible, #cueEditor .cePad:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-  @media (max-width: 900px) { .ceDecks { grid-template-columns: 1fr; } .ceMeta { position: static; } .ceName { max-width: none; } }
+  @media (max-width: 900px) { .ceDecks { grid-template-columns: 1fr; } }
+  @media (max-width: 520px) { .ceMeta { grid-column: 1 / -1; margin-top: 4px; } }
 </style>
 </head>
 <body>
