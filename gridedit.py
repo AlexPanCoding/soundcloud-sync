@@ -165,27 +165,25 @@ def crate(e, own=None, eng=None):
 # ---- each library (the analyser's Python) ------------------------------------------------------------------------
 
 def pqtz_of(data):
-    """(bpm, a downbeat's ms) from an analysis file's PQTZ; None for none or a tempo that changes along the song."""
-    import struct
+    """(bpm, a downbeat's ms) from an analysis file's PQTZ; None for none or a tempo that changes along the song.
+    (The part is found by rekordbox_usb.part, the one walker over an analysis file's parts.)"""
+    import struct, rekordbox_usb
     if data[:4] != b"PMAI":
         return None
-    o = struct.unpack(">I", data[4:8])[0]
-    while 12 <= o and o + 12 <= len(data):
-        four, head, size = data[o:o + 4], *struct.unpack(">II", data[o + 4:o + 12])
-        if four == b"PQTZ" and head >= 24:
-            n = struct.unpack(">I", data[o + 20:o + 24])[0]
-            n = min(n, max(0, (len(data) - o - head) // 8))
-            q = [struct.unpack(">HHI", data[o + head + 8 * i:o + head + 8 * i + 8]) for i in range(n)]
-            if len(q) < 2 or len({b for _, b, _ in q}) != 1 or not q[0][1]:
-                return None
-            bpm = q[0][1] / 100
-            P = 60000.0 / bpm
-            t0 = sum(ms - i * P for i, (_, _, ms) in enumerate(q)) / len(q)  # (each beat is kept to the ms)
-            return norm(bpm, t0 - (q[0][0] - 1) * P)
-        if size < 12:
-            break
-        o += size
-    return None
+    q = rekordbox_usb.part(data, b"PQTZ")
+    if len(q) < 24:
+        return None
+    head = struct.unpack(">I", q[4:8])[0]
+    if head < 24:
+        return None
+    n = min(struct.unpack(">I", q[20:24])[0], max(0, (len(q) - head) // 8))
+    q = [struct.unpack(">HHI", q[head + 8 * i:head + 8 * i + 8]) for i in range(n)]
+    if len(q) < 2 or len({b for _, b, _ in q}) != 1 or not q[0][1]:
+        return None
+    bpm = q[0][1] / 100
+    P = 60000.0 / bpm
+    t0 = sum(ms - i * P for i, (_, _, ms) in enumerate(q)) / len(q)  # (each beat is kept to the ms)
+    return norm(bpm, t0 - (q[0][0] - 1) * P)
 
 
 def regrid_files(dat, g):
