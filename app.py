@@ -1821,10 +1821,11 @@ def song_path(rel):
     return p if ok else ""
 
 
-def better_back(file):
+def better_back(file, gone=False):
     """After "Wrong or bad file" on the page (soulseek.bad). A better copy that was itself thrown back goes on being
     looked for, for a month: its row moves from the to-get list back to better.tsv (the to-get list is SoundCloud's,
-    rewritten at each sync), with the day. And a song you threw away while a better copy was being looked for is looked for no more."""
+    rewritten at each sync), with the day. And a song you threw away (gone: Delete, Don't get this song) while a better
+    copy was being looked for is looked for no more."""
     with soulseek.locked(DIR):
         tsv = os.path.join(DIR, "to-buy.tsv")
         try:
@@ -1844,7 +1845,7 @@ def better_back(file):
                 rows = [r for r in rows if r[1] != p[1]] + [[p[0], p[1], "", p[3] if len(p) > 3 else "",
                                                              old[4] if old else "", old[5] if old else "",
                                                              old[6] if old else file, time.strftime("%F")]]
-        elif file:
+        if file and (gone or not back):  # gone: deleted or ignored, so no better copy of it is wanted at all
             rows = [r for r in rows if r[6] != file]
         if rows != was:
             friend.save_wanted(DIR, rows)
@@ -1893,11 +1894,12 @@ def song_do(body):
         with open(os.path.join(DIR, soulseek.USB_THROWN), "a") as f:
             f.write(f"{p}\t{size}\n")
         dj.forget(DIR, p)
-    if do == "ignore":
-        ignore.add(DIR, link, os.path.splitext(os.path.basename(file))[0], file)
-    better_back(file)  # a better copy being looked for: looked for no more
+    said = None
+    if do == "ignore" and not ignore.add(DIR, link, os.path.splitext(os.path.basename(file))[0], file):
+        said = "Moved to the Trash, but it couldn't go on the never-get list (no link and no name to know it by)."
+    better_back(file, gone=True)  # a better copy being looked for: looked for no more
     dj_run(0)  # the decks' playlists follow, and its copy on the USB goes (now, or when the USB is next in)
-    return None
+    return said
 
 
 def genre_name(raw):

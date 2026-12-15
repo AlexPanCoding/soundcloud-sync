@@ -1102,9 +1102,9 @@ function menu(song) {
     '-',
     { label: 'Wrong or bad file', yes: 'Throw back', ask: 'Throw it back? It goes to the Trash, this file is never taken again, and Soulseek is asked for another copy.' + usb,
       run: () => throwAway(song, 'In the Trash. Soulseek is being asked for another copy.') },
-    { label: 'Delete', yes: 'Move to Trash', ask: 'Move to Trash? It isn\'t looked for again.' + usb,
+    { label: 'Delete', yes: 'Move to Trash', ask: 'Move to Trash? It isn\'t looked for again, and it leaves rekordbox on this Mac with its cues.' + usb,
       run: () => { if (playing === song.file) stop(); return post('/api/dj/song', { file: song.file, do: 'delete' }).then(ok => ok && say('In the Trash.')); } },
-    { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Move to Trash and never get it again? No sync, Soulseek search or free link brings it back. Undo is in Options.' + usb,
+    { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Move to Trash and never get it again? No sync, Soulseek search or free link brings it back, and it leaves rekordbox on this Mac with its cues. Undo is in Options.' + usb,
       run: () => { if (playing === song.file) stop(); return post('/api/dj/song', { file: song.file, do: 'ignore' }).then(ok => ok && say('In the Trash, and it won\'t be got again. Undo is in Options.')); } },
   ];
 }
@@ -1624,7 +1624,8 @@ function drawOpts() {
   // "Don't get this song" (⋯ menu): never downloaded, searched or listed again. Undo lets it come back next sync.
   const ig = S.ignored || [];
   if (ig.length) {
-    const b = el('button', { className: 'ghost mini', textContent: ignoredOpen ? 'Hide' : 'Show', 'aria-expanded': ignoredOpen });
+    const b = el('button', { className: 'ghost mini', textContent: ignoredOpen ? 'Hide' : 'Show' });
+    b.setAttribute('aria-expanded', ignoredOpen);
     b.onclick = () => { ignoredOpen = !ignoredOpen; drawOpts(); };
     line('Songs you never want', ig.length + (ig.length === 1 ? ' song' : ' songs') + ' you chose "Don\'t get this song" for. No sync, Soulseek search or free link brings them back.', b);
     if (ignoredOpen) box.append(el('div', { className: 'ignored' }, ...ig.map(r => {

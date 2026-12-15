@@ -868,6 +868,29 @@ def bad(d, slsk, file="", ytdlp="yt-dlp", damaged_only=False):
     return len(back)
 
 
+def late_ignored(d, done, got):
+    """Files sockseek got for a song marked "Don't get this song" while its search was already on (the song is off
+    the to-get list by then, so nothing above took the file): on this run's search list, not kept, and its artist
+    and title both in an ignored song's name."""
+    names = [ignore.fold(r.get("name")) for r in ignore.load(d)]
+    names = [n for n in names if n]
+    if not names:
+        return []
+    try:
+        with open(os.path.join(d, "soulseek.csv"), newline="") as f:
+            asked = {(r.get("Artist", "").lower(), r.get("Title", "").lower()) for r in csv.DictReader(f)}
+    except OSError:
+        return []
+    kept = {os.path.realpath(g[2]) for g in got}
+    out = []
+    for (artist, title), p in done.items():
+        a, t = ignore.fold(artist), ignore.fold(title)
+        if (artist, title) in asked and t and os.path.realpath(p) not in kept and os.path.exists(p) \
+                and any(t in n and a in n for n in names):
+            out.append(p)
+    return out
+
+
 def record(d, slsk):
     """Adds what sockseek got to soulseek.tsv and takes those tracks off to-buy.tsv (got once, never again). First
     each new file is looked at (judge): one that isn't the playlist's song is thrown back and its track stays on
@@ -892,6 +915,9 @@ def record(d, slsk):
                 got.append([link, name, p])
                 have.add(link)
                 came[p] = at
+        for p in late_ignored(d, done, got):
+            if trash(d, p, "ignored"):
+                print(f"not kept, you said don't get it: {os.path.basename(p)}")
         save_got(d, got)
         save_from(d, came)
         path = os.path.join(d, "to-buy.tsv")

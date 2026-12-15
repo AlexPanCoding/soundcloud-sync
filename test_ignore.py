@@ -8,7 +8,7 @@ Trash is a temp one too). Nothing of yours is touched, and nothing goes online."
 import json, os, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
-import app, dj, ignore, soulseek
+import app, dj, friend, ignore, soulseek
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LINK = "https://soundcloud.com/user-414484235/discovered-lands"
@@ -128,6 +128,44 @@ class Filters(Base):
         with open(os.path.join(self.dir, ignore.FILE), "w") as f:  # added by hand, to-get list not pruned
             json.dump([{"link": LINK, "key": ignore.key(LINK), "name": ""}], f)
         self.assertEqual([r[0] for r in soulseek.to_get(self.dir)], ["https://soundcloud.com/o/s"])
+
+
+    def test_a_search_already_on_keeps_nothing(self):
+        slsk = os.path.join(self.tmp, "slsk")
+        os.makedirs(slsk)
+        p = self.put("Kaine - Discovered Lands.flac")
+        other = self.put("Other - Song.flac")
+        self.write("soulseek.csv", "Artist,Title,Length\nKaine,Discovered Lands,2054\nOther,Song,200\n")
+        ignore.add(self.dir, LINK, "Kaine - Discovered Lands")  # pressed while sockseek was searching
+        done = {("kaine", "discovered lands"): p, ("other", "song"): other}
+        self.assertEqual(soulseek.late_ignored(self.dir, done, []), [p])
+        self.assertEqual(soulseek.late_ignored(self.dir, done, [[LINK, "x", p]]), [])  # one already kept stays
+
+
+class Names(Base):
+    def test_any_script(self):
+        self.assertEqual(ignore.fold("Café – Ébène!"), "cafeebene")
+        self.assertTrue(ignore.fold("坂本龍一 - 戦場のメリークリスマス"))
+        self.put("坂本龍一 - 戦メリ.mp3")
+        self.assertIsNone(app.song_do({"file": "坂本龍一 - 戦メリ.mp3", "do": "ignore"}))
+        self.assertTrue(ignore.Ignored(self.dir).has("", "坂本龍一 - 戦メリ"))
+
+    def test_said_when_it_cant_go_on_the_list(self):
+        self.put("!!!.mp3")
+        self.assertIsNotNone(app.song_do({"file": "!!!.mp3", "do": "ignore"}))
+
+    def test_ampersand_never_breaks_the_filter(self):
+        ignore.add(self.dir, "https://soundcloud.com/a/b&c", "x")
+        ignore.add(self.dir, "https://soundcloud.com/a/d", "y")
+        self.assertNotIn("&", ignore.ytfilter(self.dir))
+        self.assertIn("/a/d", ignore.ytfilter(self.dir))
+
+    def test_no_better_copy_once_ignored(self):
+        p = self.put("A - B.mp3")
+        self.write("to-buy.tsv", "Q - R\tbetter:Q.mp3\t\t200\n")  # another song's better copy came back
+        self.write(friend.BETTER, "A - B\tbetter:A - B.mp3\t\t200\tA\tB\tA - B.mp3\t\n")
+        app.song_do({"file": "A - B.mp3", "do": "ignore"})
+        self.assertFalse([r for r in friend.wanted(self.dir) if r[6] == "A - B.mp3"])
 
 
 class Menu(Base):

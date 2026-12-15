@@ -42,9 +42,9 @@ def key(link):
 
 
 def fold(name):
-    """A song's name for matching: no accents, case, punctuation or spaces."""
-    s = unicodedata.normalize("NFKD", str(name or "")).lower()
-    return re.sub(r"[^a-z0-9]+", "", s)
+    """A song's name for matching: no accents, case, punctuation or spaces (letters of every script kept)."""
+    s = unicodedata.normalize("NFKD", str(name or "")).casefold()
+    return re.sub(r"[\W_]+", "", s)
 
 
 def load(d):
@@ -156,7 +156,7 @@ def prune(d, locked=False):
 def ytfilter(d):
     """yt-dlp's --match-filters value that skips every ignored SoundCloud track ("" when there's none)."""
     paths = sorted({k[len("soundcloud.com"):] for k in Ignored(d).keys if k.startswith("soundcloud.com/")})
-    paths = [p for p in paths if p and not re.search(r"['\"\\\s]", p)]
+    paths = [p for p in paths if p and not re.search(r"['\"\\\s&]", p)]
     if not paths:
         return ""
     alt = "|".join(re.escape(p) for p in paths)
