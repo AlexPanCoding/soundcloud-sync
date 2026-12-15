@@ -1,0 +1,132 @@
+"""What The Crate itself put in each playlist of its folder ("The Crate"), per deck library, so a change he made by
+hand there is told apart from The Crate's own and is never undone (dj-written.json, under "lists").
+
+On each run the writer reads what the library holds now and hands it here with what The Crate would like:
+- a song The Crate put in a list and he took out stays out (`dropped`), even when it still fits that list;
+- a song he put in a list stays, even in a list The Crate made;
+- a list he deleted is not made again; a list of his own (one The Crate never made) is never touched;
+- a list he reordered keeps his order; songs The Crate adds go at the end;
+- The Crate takes out only songs it put in itself, and deletes only a list it made that has nothing left of his.
+Where it can't tell whether a change was his (the first run with this record), it keeps the change.
+
+Standard library only: engine.py and serato.py run on the Mac's own Python, the others in the analyser's.
+"""
+import json
+import os
+import tempfile
+
+FILE, PART = "dj-written.json", "lists"  # the one record of what each deck library showed after The Crate's
+# last write (dj.py keeps each library's genres there, by the same keys: "rekordbox", "engine@<USB>"...); the
+# playlists' part sits under "lists", by library
+
+
+def whole(d):
+    try:
+        with open(os.path.join(d, FILE)) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def load(d):
+    got = whole(d).get(PART)
+    return got if isinstance(got, dict) else {}
+
+
+def save(d, data):
+    os.makedirs(d, exist_ok=True)
+    every = whole(d)  # (read again just before the write: the genres' part is dj.py's)
+    every[PART] = data
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".written-", suffix=".json")
+    with os.fdopen(fd, "w") as f:
+        json.dump(every, f, indent=0, sort_keys=True, ensure_ascii=False)
+    os.replace(tmp, os.path.join(d, FILE))
+
+
+def one(d, key):
+    """This library's record ({} the first time)."""
+    return load(d).get(key) or {}
+
+
+def keep(d, key, lib):
+    data = load(d)
+    if data.get(key) != lib:
+        data[key] = lib
+        save(d, data)
+
+
+def merge(entry, now, want, fresh=(), hold=()):
+    """One list: (its songs from now on, in order, and its new record). `now`: what the list holds now; `want`:
+    what The Crate would put in it; `fresh`: songs new to the library this run (surely not taken out by him);
+    `hold`: songs to leave in although not wanted (a row kept while its file is missing)."""
+    now, want = [str(k) for k in now], [str(k) for k in want]
+    fresh, hold = {str(k) for k in fresh}, {str(k) for k in hold}
+    have, wanted = set(now), set(want)
+    if entry is None:  # first time: what is there stays; only songs new to the library go in
+        ours = have & wanted
+        dropped = wanted - have - fresh
+        add = [k for k in want if k not in have and k in fresh]
+        out = now + add
+        return out, {"ours": sorted(ours | set(add)), "dropped": sorted(dropped), "last": out}
+    ours = set(entry.get("ours", []))
+    dropped = (set(entry.get("dropped", [])) | (ours - have)) - have  # he took it out (or put it back)
+    ours &= have
+    gone = {k for k in ours if k not in wanted and k not in hold}  # The Crate's own song, no longer for this list
+    add = [k for k in want if k not in have and k not in dropped]
+    if now == entry.get("last") and all(k in ours for k in now):  # untouched by him since: The Crate's order
+        out = [k for k in want if k not in dropped] + [k for k in now if k not in wanted and k not in gone]
+    else:  # his order: The Crate's new songs at the end
+        out = [k for k in now if k not in gone] + add
+    ours = (ours - gone) | set(add)
+    return out, {"ours": sorted(ours), "dropped": sorted(dropped & wanted), "last": out}
+
+
+def plan(lib, current, wanted, fresh=(), hold=(), forget=()):
+    """The whole folder: (the lists it should hold, in order: [(name, [keys])], the names to delete). `lib` is this
+    library's record (updated in place); `current` the lists in The Crate's folder now [(name, [keys])], in their
+    order; `wanted` what The Crate would make [(name, [keys])]. `forget`: songs whose rows left the library."""
+    forget = {str(k) for k in forget}
+    first = "lists" not in lib
+    if forget:
+        for e in lib.get("lists", {}).values():
+            for f in ("ours", "dropped", "last"):
+                e[f] = [k for k in e.get(f, []) if k not in forget]
+    now = {n: [str(k) for k in ks if str(k) not in forget] for n, ks in current}
+    made, rec = set(lib.get("made", [])), lib.setdefault("lists", {})
+    out, delete = {}, []
+    for name, want in wanted:
+        if name in now:
+            if first or name in made:
+                out[name], rec[name] = merge(rec.get(name) if not first else None, now[name], want, fresh, hold)
+                made.add(name)
+            else:  # a list of his own with this name: his
+                out[name] = now[name]
+        elif first or name not in made:  # new: The Crate makes it
+            out[name], rec[name] = merge({"ours": [], "dropped": [], "last": []}, [], want, fresh, hold)
+            made.add(name)
+        # else: The Crate made it and he deleted it: not made again
+    for name, ks in current:
+        if name in out:
+            continue
+        if not first and name in made:  # The Crate's list, nothing wanted in it any more
+            keys, rec[name] = merge(rec.get(name), now[name], [], fresh, hold)
+            if keys:
+                out[name] = keys
+            else:
+                delete.append(name)
+                made.discard(name)
+                rec.pop(name, None)
+        else:
+            out[name] = now[name]  # his
+    for name in list(rec):
+        if name not in out and name not in made:
+            rec.pop(name)
+    order = [n for n, _ in current if n in out]
+    names = [n for n, _ in wanted if n in out]
+    if not first and order == [n for n in lib.get("order", []) if n in out]:  # his order untouched: The Crate's
+        order = names + [n for n in order if n not in names]
+    else:
+        order += [n for n in names if n not in order]
+    lib["order"], lib["made"] = order, sorted(made)
+    return [(n, out[n]) for n in order], delete

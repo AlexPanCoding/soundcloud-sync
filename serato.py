@@ -10,11 +10,12 @@ specification, and this was not tried in Serato itself: the songs are in a plain
 which Serato reads through its Files panel.)
 
 Only The Crate's own crates are written ("The Crate" and the ones inside it); every other crate, and Serato's own
-database on the drive, is left alone. A crate that already lists the same songs in the same order is left as it
-is, so the columns and the sorting you set in Serato stay. The songs stay in their one folder on the USB
+database on the drive, is left alone. A crate he made inside "The Crate", a song he put in or took out of one of
+The Crate's crates, and a crate of The Crate's he deleted all stay as he left them (ledger.py); a crate is written
+only when its songs change, and then only its track lines, so the columns and the sorting set in Serato stay. The songs stay in their one folder on the USB
 ("SoundCloud Sync", or where place.py says); nothing is copied or moved. Standard library only.
 
-  write(usb, songs, lists)    usb: where the USB is mounted; songs and lists as dj.py makes them
+  write(usb, songs, lists, app)  usb: where the USB is mounted; songs and lists as dj.py makes them; app: The Crate's folder
 
 Serato keeps a song's cues in the song file, in its "Serato Markers2" tag (an ID3 GEOB frame in an MP3, AIFF or
 WAV): "\x01\x01", then base64 (a line break every 72 letters, no "=" at the end, zeros to 470 bytes at least) of
@@ -65,44 +66,72 @@ def safe(name):
     return out.strip(" .") or "Playlist"
 
 
-def write(usb, songs, lists):
-    """Returns what it did, or "" when the crates were already in step."""
+def write(usb, songs, lists, app=None):
+    """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
+    what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
+    crates, and a crate of The Crate's he deleted all stay as he left them."""
+    import ledger
     music = place.web(usb)  # The Crate's folder on this USB (place.py)
     path = lambda rel: music + "/" + unicodedata.normalize("NFC", rel).replace(os.sep, "/")
     at = {s["rel"]: s.get("at") or s["rel"] for s in songs}  # the folder each sits in on this USB (layout.py)
     there = {s["rel"] for s in songs if s["rel"].lower().endswith(KINDS)
              and os.path.isfile(os.path.join(place.folder(usb), at[s["rel"]]))}
     folder = os.path.join(usb, "_Serato_", "Subcrates")
-    want = {FOLDER + ".crate": [path(at[s["rel"]]) for s in songs if s["rel"] in there]} if there else {}
+    want = [(FOLDER + ".crate", [s["rel"] for s in songs if s["rel"] in there])] if there else []
     for name, items in lists if there else []:
         rels = [s["rel"] if isinstance(s, dict) else s for s in items]
-        want[f"{FOLDER}%%{safe(name)}.crate"] = [path(at[r]) for r in rels if r in there]
+        want.append((f"{FOLDER}%%{safe(name)}.crate", [r for r in rels if r in there]))
+    # a crate's songs by the song (rel), so a song moved between folders on the USB stays the same song;
+    # a path no song of the library sits at is kept as it is
+    rel_of = {path(at[r]): r for r in at}
+    key = lambda p: rel_of.get(unicodedata.normalize("NFC", p), "path:" + p)
+    out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:
-        mine = [f for f in os.listdir(folder) if f == FOLDER + ".crate" or f.startswith(FOLDER + "%%")]
+        mine = sorted(f for f in os.listdir(folder) if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%")))
     except OSError:
         mine = []
-    wrote = gone = 0
+    raw, current = {}, []
     for f in mine:
-        if f not in want and f.endswith(".crate"):  # a playlist that is no more
-            os.remove(os.path.join(folder, f))
-            gone += 1
-    for f, paths in want.items():
-        file = os.path.join(folder, f)
         try:
-            with open(file, "rb") as fh:
-                same = tracks(fh.read()) == paths
+            with open(os.path.join(folder, f), "rb") as fh:
+                raw[f] = fh.read()
         except OSError:
-            same = False
-        if not same:
-            os.makedirs(folder, exist_ok=True)
-            with open(file + ".tmp", "wb") as fh:
-                fh.write(crate(paths))
-            os.replace(file + ".tmp", file)
-            wrote += 1
+            continue
+        current.append((f, [key(p) for p in tracks(raw[f])]))
+    led = os.path.join(app or os.path.join(usb, "_Serato_"), "")
+    name = "serato@" + os.path.basename(os.path.normpath(usb))
+    lib = ledger.one(led, name) if app else {}
+    seen = set(lib.get("seen", [])) if "seen" in lib else {k for _, ks in current for k in ks}
+    fresh = {r for _, rs in want for r in rs if r not in seen}  # a song no crate of The Crate's had: new here
+    hold = {r for r in at if r not in there}  # its file isn't on the USB now: its line stays where it is
+    lists_now, delete = ledger.plan(lib, current, want, fresh, hold)
+    lib["seen"] = sorted(seen | {r for _, rs in want for r in rs})
+    wrote = gone = 0
+    for f in delete:  # a crate The Crate made that has nothing left in it, nothing of his
+        os.remove(os.path.join(folder, f))
+        gone += 1
+    for f, keys in lists_now:
+        paths = [out_path(k) for k in keys]
+        if f in raw and tracks(raw[f]) == paths:
+            continue
+        os.makedirs(folder, exist_ok=True)
+        if f in raw:  # his columns and sorting stay: only the track lines change
+            body = b"".join(field(n, v) for n, v in fields(raw[f]) if n != "otrk")
+            data = body + b"".join(field("otrk", field("ptrk", text(p))) for p in paths)
+        else:
+            data = crate(paths)
+        file = os.path.join(folder, f)
+        with open(file + ".tmp", "wb") as fh:
+            fh.write(data)
+        os.replace(file + ".tmp", file)
+        wrote += 1
+    if app:
+        ledger.keep(led, name, lib)
     if not wrote and not gone:
         return ""
+    n = len([f for f, _ in lists_now if f != FOLDER + ".crate"])
     s = lambda n: "" if n == 1 else "s"
-    return f'{len(there)} track{s(len(there))} in {len(want) - 1} crate{s(len(want) - 1)} in "{FOLDER}"' if want \
+    return f'{len(there)} track{s(len(there))} in {n} crate{s(n)} in "{FOLDER}"' if lists_now \
         else f'"{FOLDER}" taken out (no songs on the USB)'
 
 

@@ -25,7 +25,7 @@ record of where each song sits, so there is no list to fall out of step: where()
 every song back in the one folder. Standard library only."""
 import hashlib, json, os, shutil, sqlite3, subprocess, sys, tempfile, unicodedata
 
-import genres, usb_tidy
+import genres, usb_tidy, usbcopy
 
 FILE = "usb-layout.json"
 EDM, REST = "EDM", "Other"
@@ -628,18 +628,36 @@ def gone(path):
         pass
 
 
-def arrange(dest, songs, cfg, dry=False):
+def arrange(dest, songs, cfg, dry=False, d=None):
     """Files each library song on the USB into the folder it belongs in. Returns (songs moved, ones that couldn't
-    be, doubles taken off, {song: where it sits now}). dry: nothing is touched, the numbers say what would be."""
+    be, doubles taken off, {song: where it sits now}). dry: nothing is touched, the numbers say what would be.
+    d: the app folder: then only a file The Crate put there itself, and didn't see him move, is moved or taken off
+    (usbcopy.py); a song he filed in another folder by hand, or a second copy he made, stays as he left it."""
     spots, can = where(dest), plain([s["rel"] for s in songs])
     moved = stuck = twice = 0
     at = {}
+    rec = usbcopy.load(d) if d else None
+    lab = usbcopy.label(dest)
+
+    def ours(f, n):  # The Crate's own copy, where it put it
+        if not d:
+            return True
+        p = os.path.join(dest, f, n)
+        e = rec.get(lab, {}).get("files", {}).get(usbcopy.inside(dest, p))
+        return bool(e) and not e.get("his") and usbcopy.matches(e, p)
+
     for s in songs:
         rel = s["rel"]
         have = spots.get(cf(rel)) if rel in can else None
         if not have:  # not on the USB yet (usb.sh copies it in; the next look files it), or not one this files
             at[rel] = rel
             continue
+        mine = [h for h in have if ours(*h)]
+        if not mine:  # every copy there is one he put or moved there himself: it stays where he has it
+            at[rel] = os.path.join(have[0][0], rel)
+            continue
+        if d:  # his own copies are left out: only The Crate's are filed (and never taken off)
+            have = [h for h in have if h in mine]
         if s.get("apart"):  # a Liked Song you haven't given a genre yet: it stays where it is
             at[rel] = os.path.join(have[0][0], rel)
             continue
@@ -659,6 +677,7 @@ def arrange(dest, songs, cfg, dry=False):
                     usb_tidy.rename(a, b)
                     if os.path.isfile(usb_tidy.shadow(a)):
                         usb_tidy.rename(usb_tidy.shadow(a), usb_tidy.shadow(b))
+                    usbcopy.moved(d, dest, a, b)
                 moved += 1
                 got, have, real = (want, rel), have[1:], a if dry else b
             except OSError:
@@ -669,7 +688,7 @@ def arrange(dest, songs, cfg, dry=False):
         at[rel] = os.path.join(got[0], rel)
         for f, n in have:  # the same song a second time, in another of the folders: one is enough
             p = os.path.join(dest, f, n)
-            if usb_tidy.size(p) == usb_tidy.size(real) and (dry or usb_tidy.trash(dest, p)):
+            if usb_tidy.size(p) == usb_tidy.size(real) and (dry or usb_tidy.trash(dest, p, d)):
                 twice += 1
     if not dry:
         sweep(dest)

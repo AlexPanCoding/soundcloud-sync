@@ -20,6 +20,8 @@ Only files inside DEST are ever touched; anything else on the USB is left alone.
 by dj.py before it writes the decks' libraries. Standard library only."""
 import filecmp, os, shutil, sys, time, unicodedata
 
+import usbcopy  # which files on the USB The Crate put there itself: only those are ever swapped, moved or taken off
+
 OLD, MOVED, THROWN = "From Soulseek", "soulseek-moved.tsv", "usb-thrown.tsv"  # as soulseek.py names them
 FILLED = "details-changed.tsv"  # songs whose tags details.py changed: their copy on the USB is the older file
 MOVES = "dj-moved.tsv"  # a song's file that moved inside the music folder (dj.py notes each): where it was, where it is
@@ -76,9 +78,10 @@ def bins(dest):
     return os.path.join(root, ".Trashes", str(os.getuid())), os.path.join(root, "Thrown back by The Crate")
 
 
-def trash(dest, p):
+def trash(dest, p, d=None):
     """Into the USB's own Trash (what Finder shows as the Trash while the USB is in), or a folder of its own on the
-    USB when that can't be made. Returns where it went, or "" when it couldn't be moved."""
+    USB when that can't be made. Returns where it went, or "" when it couldn't be moved. d: the app folder, where
+    usbcopy.py notes that The Crate took it off (so a deck's row for it may go too)."""
     name, ext = os.path.splitext(os.path.basename(p))
     for folder in bins(dest):
         try:
@@ -89,6 +92,7 @@ def trash(dest, p):
             shutil.move(p, to)
             if os.path.isfile(shadow(p)):
                 shutil.move(shadow(p), shadow(to))
+            usbcopy.trashed(d, dest, p)
             return to
         except OSError:
             continue
@@ -116,7 +120,7 @@ def same(a, b):
         unicodedata.normalize("NFC", b).lower().translate(LOOK)
 
 
-def swap(dest, src_file, p):
+def swap(dest, src_file, p, d=None, rel=None):
     """The library's file in place of the one at p (which goes to the USB's Trash). Copied beside it first, so a
     copy that fails (a full USB) leaves what was there."""
     tmp = os.path.join(os.path.dirname(p), ".crate-" + os.path.basename(p))
@@ -125,6 +129,8 @@ def swap(dest, src_file, p):
         if size(tmp) != size(src_file) or not trash(dest, p):
             raise OSError("not swapped")
         os.rename(tmp, p)
+        if rel:
+            usbcopy.put(d, dest, p, rel)
         return True
     except OSError:
         try:
@@ -134,10 +140,11 @@ def swap(dest, src_file, p):
         return False
 
 
-def doubles(src, dest, rels, changed=()):
+def doubles(src, dest, rels, changed=(), d=None):
     """rels: the library's songs (checked()); changed: the ones whose tags changed since they were copied (their
     copy can be the same size and still the older file). Returns (files swapped for the library's own, doubles taken
-    off, ones that couldn't be)."""
+    off, ones that couldn't be). d: the app folder: then only a file The Crate put there itself (usbcopy.py) is
+    swapped or taken off; a file of his own under a song's name, or a song he keeps as another kind of file, stays."""
     import layout  # (it uses this module too)
     swapped = off = stuck = 0
     spots = layout.where(dest)  # where each song sits when the USB is laid out in folders (layout.py)
@@ -161,11 +168,13 @@ def doubles(src, dest, rels, changed=()):
                         pass
             folders[folder] = [f for f in found if not f.startswith(".")]
         return folders[folder]
+    data = usbcopy.load(d) if d else None
+    ours = lambda p: usbcopy.mine(d, dest, p, data)
     for rel in rels:
         mine, p = os.path.join(src, rel), os.path.join(dest, layout.spot(spots, rel))
         if size(p) >= 0 and size(mine) >= 0 and (size(p) != size(mine) or (
-                rel in changed and not filecmp.cmp(mine, p, shallow=False))):
-            if swap(dest, mine, p):
+                rel in changed and not filecmp.cmp(mine, p, shallow=False))) and ours(p):
+            if swap(dest, mine, p, d, rel):
                 swapped += 1
             else:
                 stuck += 1
@@ -175,15 +184,17 @@ def doubles(src, dest, rels, changed=()):
             for f in list(listed(at)):
                 other, ext = os.path.splitext(f)
                 if ext.lower() in AUDIO and same(other, stem) and not same(f, name) and \
-                        size(os.path.join(src, at, f)) < 0 and size(os.path.join(dest, at, f)) >= 0:
-                    if trash(dest, os.path.join(dest, at, f)):
+                        size(os.path.join(src, at, f)) < 0 and size(os.path.join(dest, at, f)) >= 0 and \
+                        ours(os.path.join(dest, at, f)):
+                    if trash(dest, os.path.join(dest, at, f), d):
                         off += 1
                     else:
                         stuck += 1
                     listed(at).remove(f)
         for at, f in list(stems.get(layout.cf(stem), [])):  # the same, in the layout's folders
-            if not same(f, name) and layout.cf(f) not in names and size(os.path.join(dest, at, f)) >= 0:
-                if trash(dest, os.path.join(dest, at, f)):
+            if not same(f, name) and layout.cf(f) not in names and size(os.path.join(dest, at, f)) >= 0 and \
+                    ours(os.path.join(dest, at, f)):
+                if trash(dest, os.path.join(dest, at, f), d):
                     off += 1
                 else:
                     stuck += 1
@@ -210,8 +221,9 @@ def tidy(d, src, dest):
                 rename(pa, pb)
                 if os.path.isfile(shadow(pa)):
                     rename(shadow(pa), shadow(pb))
+                usbcopy.moved(d, dest, pa, pb, b)
                 moved += 1
-            elif size(pb) == size(pa) and not trash(dest, pa):  # there twice: one is enough
+            elif size(pb) == size(pa) and not trash(dest, pa, d):  # there twice: one is enough
                 stuck += 1
         except OSError:
             stuck += 1
@@ -236,6 +248,7 @@ def tidy(d, src, dest):
             rename(pa, pb)
             if os.path.isfile(shadow(pa)):
                 rename(shadow(pa), shadow(pb))
+            usbcopy.moved(d, dest, pa, pb, b)
             moved += 1
         except OSError:
             stuck += 1
@@ -248,7 +261,7 @@ def tidy(d, src, dest):
         for at in dict.fromkeys((rel, base, os.path.join(OLD, base), *filed)):  # where it was, or where it moved to
             p = os.path.join(dest, at)
             if size(p) == int(n):
-                if trash(dest, p):
+                if trash(dest, p, d):
                     off += 1
                 else:
                     stuck += 1
@@ -264,12 +277,16 @@ def tidy(d, src, dest):
         for at in dict.fromkeys((rel, base, *filed)):
             p = os.path.join(dest, at)
             if size(p) == int(r["size"]):
-                if trash(dest, p):
+                if trash(dest, p, d):
                     off += 1
                 else:
                     stuck += 1
     changed = {rel for rel, _ in rows(d, FILLED)}
-    swapped, twice, more = doubles(src, dest, checked(d, src), changed)
+    rels = checked(d, src)
+    spots = layout.where(dest)
+    usbcopy.seed(d, dest, src, {r: layout.spot(spots, r) for r in rels if r not in changed})  # (copies from before
+    # the record was kept: only a file with the Mac file's very size and time, where The Crate put it)
+    swapped, twice, more = doubles(src, dest, rels, changed, d)
     if changed and not more:  # every copy on this USB is the library's file now: only newer notes stay
         keep = [r for r in rows(d, FILLED) if r[0] not in changed]
         try:

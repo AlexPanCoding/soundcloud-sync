@@ -26,6 +26,7 @@ import genres, ignore, playlists, soulseek
 FILE = "liked.json"  # {"ids": [...newest first], "at": when pasted}
 KINDS = ".liked-kinds.json"  # song id -> "EDM" | "Other" | "" (Deezer had no match)
 STATE = "liked-state.json"  # what the page shows
+FILED = "liked-filed.json"  # the Liked Songs already filed into their folder once: never moved again
 OPTS = "liked-settings.json"  # the user's choices (the page's Options): see DEFAULTS
 DEFAULTS = {"folder": "Spotify Liked Songs", "order": "edm", "floorGb": 10}
 ORDERS = ("edm", "newest")  # EDM first then the rest, or simply newest first
@@ -96,30 +97,50 @@ def paste(d, text):
 
 def file_away(d, out, say=print):
     """The sync's step right after Soulseek: each Liked Song it got moves into the Liked Songs folder (the user's
-    choice; none = stays with the playlist songs), with every record of where it is. Songs already in a folder stay."""
+    choice; none = stays with the playlist songs), with every record of where it is. Songs already in a folder stay.
+    Each song is filed once, when it first lands (FILED): one he moved out of the folder by hand stays where he put
+    it. The first time this record is kept, a song already at the top for over a day counts as his choice."""
     name = folder(d)
     if not name:
         return 0
     to_dir, moved = os.path.join(out, name), {}
     liked_links = {f"https://open.spotify.com/track/{i}" for i in ids(d)}
+    first = not os.path.exists(os.path.join(d, FILED))
+    filed = set(_load(d, FILED, []))
+    before = set(filed)
     with soulseek.locked(d):  # one writer of soulseek.tsv at a time (the page's "Wrong or bad file" too)
         got = soulseek.load_got(d)
         for row in got:
-            p = row[2]
-            if row[0] in liked_links and os.path.dirname(p) == os.path.normpath(out) and os.path.isfile(p):
-                to = os.path.join(to_dir, os.path.basename(p))
-                if os.path.lexists(to):
-                    continue
-                os.makedirs(to_dir, exist_ok=True)
-                os.rename(p, to)
-                moved[p] = row[2] = to
+            p = row[0] in liked_links and row[2]
+            if not p or row[0] in filed or not os.path.isfile(p):
+                continue
+            if os.path.dirname(p) != os.path.normpath(out):  # in a folder already (ours, or one he picked)
+                filed.add(row[0])
+                continue
+            if first and time.time() - _born(p) > 86400:  # (from before this record: where it is may be his doing)
+                filed.add(row[0])
+                continue
+            to = os.path.join(to_dir, os.path.basename(p))
+            if os.path.lexists(to):
+                continue
+            os.makedirs(to_dir, exist_ok=True)
+            os.rename(p, to)
+            moved[p] = row[2] = to
+            filed.add(row[0])
         if moved:
             soulseek.save_got(d, got)
             came = soulseek.load_from(d)
             soulseek.save_from(d, {moved.get(p, p): v for p, v in came.items()})
+    if first or filed != before:
+        _save(d, FILED, sorted(filed))
     if moved:
         say(f"Liked Songs: {len(moved)} moved into the folder {name}")
     return len(moved)
+
+
+def _born(p):
+    st = os.stat(p)
+    return getattr(st, "st_birthtime", st.st_mtime)
 
 
 def forget(d):

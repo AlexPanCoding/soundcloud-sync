@@ -1,0 +1,624 @@
+"""His hand edits are never undone (ledger.py, usbcopy.py): a song he adds to or takes out of a playlist, even one
+inside The Crate's own folder; a list he deletes; a file he moves, renames or deletes on the USB or in the music
+folder. Each deck library gets a full writer run after his edits, and what he changed must stay as he left it.
+Temp folders only; never the real rekordbox library (REKORDBOX_DB is a scratch path) or a real USB.
+
+    python3 -m unittest test_handmade                                    # Engine, Serato, the USB, the Mac folder
+    ~/.local/share/crate-dj/python/bin/python3 -m unittest test_handmade  # also both rekordbox libraries"""
+import json, os, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+os.environ.setdefault("REKORDBOX_DB", os.path.join(tempfile.gettempdir(), "crate-test-no-such", "master.db"))
+
+import engine, ledger, layout, usb_tidy, usbcopy  # noqa: E402
+
+ENGINE = """
+CREATE TABLE Information (id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT, schemaVersionMajor INTEGER,
+  schemaVersionMinor INTEGER, schemaVersionPatch INTEGER, currentPlayedIndiciator INTEGER,
+  lastRekordBoxLibraryImportReadCounter INTEGER);
+CREATE TABLE AlbumArt (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT, albumArt BLOB);
+CREATE TABLE Track (id INTEGER PRIMARY KEY AUTOINCREMENT, playOrder INTEGER, length INTEGER, bpm INTEGER,
+  year INTEGER, path TEXT, filename TEXT, bitrate INTEGER, bpmAnalyzed REAL, albumArtId INTEGER, fileBytes INTEGER,
+  title TEXT, artist TEXT, album TEXT, genre TEXT, comment TEXT, label TEXT, composer TEXT, remixer TEXT,
+  key INTEGER, rating INTEGER, albumArt TEXT, timeLastPlayed DATETIME, isPlayed BOOLEAN, fileType TEXT,
+  isAnalyzed BOOLEAN, dateCreated DATETIME, dateAdded DATETIME, isAvailable BOOLEAN,
+  isMetadataOfPackedTrackChanged BOOLEAN, isPerfomanceDataOfPackedTrackChanged BOOLEAN, playedIndicator INTEGER,
+  isMetadataImported BOOLEAN, pdbImportKey INTEGER, streamingSource TEXT, uri TEXT, isBeatGridLocked BOOLEAN,
+  originDatabaseUuid TEXT, originTrackId INTEGER, streamingFlags INTEGER, explicitLyrics BOOLEAN,
+  lastEditTime DATETIME, albumArtSourceHash CHAR(40), CONSTRAINT C_path UNIQUE (path),
+  FOREIGN KEY (albumArtId) REFERENCES AlbumArt (id) ON DELETE RESTRICT);
+CREATE TABLE PerformanceData (trackId INTEGER PRIMARY KEY, trackData BLOB, overviewWaveFormData BLOB,
+  beatData BLOB, quickCues BLOB, loops BLOB, thirdPartySourceId INTEGER, activeOnLoadLoops INTEGER,
+  FOREIGN KEY(trackId) REFERENCES Track(id) ON DELETE CASCADE ON UPDATE CASCADE);
+CREATE TABLE Playlist (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, parentListId INTEGER,
+  isPersisted BOOLEAN, nextListId INTEGER, lastEditTime DATETIME, isExplicitlyExported BOOLEAN,
+  CONSTRAINT C_NAME_UNIQUE_FOR_PARENT UNIQUE (title, parentListId),
+  CONSTRAINT C_NEXT_LIST_ID_UNIQUE_FOR_PARENT UNIQUE (parentListId, nextListId));
+CREATE TRIGGER trigger_before_insert_List BEFORE INSERT ON Playlist FOR EACH ROW BEGIN
+  UPDATE Playlist SET nextListId = -(1 + nextListId) WHERE nextListId = NEW.nextListId
+  AND parentListId = NEW.parentListId; END;
+CREATE TRIGGER trigger_after_insert_List AFTER INSERT ON Playlist FOR EACH ROW BEGIN
+  UPDATE Playlist SET nextListId = NEW.id WHERE nextListId = -(1 + NEW.nextListId)
+  AND parentListId = NEW.parentListId; END;
+CREATE TRIGGER trigger_after_delete_List AFTER DELETE ON Playlist FOR EACH ROW BEGIN
+  UPDATE Playlist SET nextListId = OLD.nextListId WHERE nextListId = OLD.id;
+  DELETE FROM Playlist WHERE parentListId = OLD.id; END;
+CREATE TABLE PlaylistEntity (id INTEGER PRIMARY KEY AUTOINCREMENT, listId INTEGER, trackId INTEGER,
+  databaseUuid TEXT, nextEntityId INTEGER, membershipReference INTEGER,
+  CONSTRAINT C_NAME_UNIQUE_FOR_LIST UNIQUE (listId, databaseUuid, trackId),
+  FOREIGN KEY (listId) REFERENCES Playlist (id) ON DELETE CASCADE);
+CREATE TRIGGER trigger_before_delete_PlaylistEntity BEFORE DELETE ON PlaylistEntity WHEN OLD.trackId > 0 BEGIN
+  UPDATE PlaylistEntity SET nextEntityId = OLD.nextEntityId WHERE nextEntityId = OLD.id AND listId = OLD.listId; END;
+INSERT INTO Information (uuid, schemaVersionMajor, schemaVersionMinor) VALUES ('u-1', 3, 0);
+"""
+
+
+def song(rel, *genres):
+    return {"rel": rel, "title": os.path.splitext(rel)[0], "artist": "X", "genres": list(genres)}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="crate-hand-")
+        self.dir = os.path.join(self.tmp, "app")
+        self.src = os.path.join(self.tmp, "music")
+        self.usb = os.path.join(self.tmp, "LEXAR")
+        self.crate = os.path.join(self.usb, "SoundCloud Sync")
+        for p in (self.dir, self.src, self.crate):
+            os.makedirs(p)
+
+    def tearDown(self):
+        to = os.path.expanduser("~/.Trash")  # (temp folders only: moved to the Trash, never deleted)
+        if os.path.isdir(self.tmp):
+            shutil.move(self.tmp, os.path.join(to, os.path.basename(self.tmp)))
+
+    def put(self, rel, n, where=None):
+        for base in ([where] if where else [self.src, self.crate]):
+            p = os.path.join(base, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(b"\xff\xfb" + bytes([n]) * (1000 * n))
+            os.utime(p, (1_700_000_000 + n, 1_700_000_000 + n))
+        return os.path.join(where or self.crate, rel)
+
+
+class EngineHand(Base):
+    def setUp(self):
+        super().setUp()
+        self.db = engine.db_path(self.usb)
+        os.makedirs(os.path.dirname(self.db))
+        con = sqlite3.connect(self.db)
+        con.executescript(ENGINE)
+        con.close()
+        self.backups = os.path.join(self.dir, "dj-backups")
+        self.s = {r: song(r, g) for r, g in (("a.mp3", "House"), ("b.mp3", "House"), ("c.mp3", "Techno"),
+                                             ("d.mp3", "House"))}
+        for n, r in enumerate(["a.mp3", "b.mp3", "c.mp3", "d.mp3"], 1):
+            self.put(r, n)
+
+    def write(self, rels):
+        songs = [self.s[r] for r in rels]
+        lists = [("All songs", songs), ("JL", [s for s in songs if s["rel"] in ("a.mp3", "b.mp3", "d.mp3")]),
+                 ("House", [s for s in songs if "House" in s["genres"]]),
+                 ("Techno", [s for s in songs if "Techno" in s["genres"]])]
+        return engine.write(self.usb, songs, lists, self.backups)
+
+    def q(self, sql, *a):
+        con = sqlite3.connect(self.db)
+        try:
+            return con.execute(sql, a).fetchall()
+        finally:
+            con.close()
+
+    def tid(self, name):
+        return self.q("SELECT id FROM Track WHERE filename=?", name)[0][0]
+
+    def members(self, title, parent=None):
+        con = sqlite3.connect(self.db)
+        try:
+            top = parent if parent is not None else con.execute(
+                "SELECT id FROM Playlist WHERE title=? AND parentListId=0", (engine.FOLDER,)).fetchone()[0]
+            lid = con.execute("SELECT id FROM Playlist WHERE title=? AND parentListId=?", (title, top)).fetchone()[0]
+            ents = con.execute("SELECT id, nextEntityId, trackId FROM PlaylistEntity WHERE listId=?", (lid,)).fetchall()
+            t = {e: x for e, _, x in ents}
+            names = dict(con.execute("SELECT id, filename FROM Track"))
+            return [names[t[e]] for e in engine.chain([(e, n) for e, n, _ in ents])]
+        finally:
+            con.close()
+
+    def titles(self):
+        top = self.q("SELECT id FROM Playlist WHERE title=? AND parentListId=0", engine.FOLDER)[0][0]
+        return [dict(self.q("SELECT id, title FROM Playlist"))[i]
+                for i in engine.chain(self.q("SELECT id, nextListId FROM Playlist WHERE parentListId=?", top))]
+
+    def his(self, sql, *a):
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("PRAGMA foreign_keys=ON")  # (as a deck keeps them)
+        con.execute(sql, a)
+        con.close()
+
+    def add(self, title, name, parent=None):
+        """He adds a song at the end of a list (as a deck does: the last one points to it)."""
+        top = parent if parent is not None else self.q(
+            "SELECT id FROM Playlist WHERE title=? AND parentListId=0", engine.FOLDER)[0][0]
+        lid = self.q("SELECT id FROM Playlist WHERE title=? AND parentListId=?", title, top)[0][0]
+        con = sqlite3.connect(self.db, isolation_level=None)
+        e = con.execute("INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId, membershipReference) "
+                        "VALUES (?, ?, 'u-1', 0, 0)", (lid, self.tid(name))).lastrowid
+        con.execute("UPDATE PlaylistEntity SET nextEntityId=? WHERE listId=? AND nextEntityId=0 AND id<>?", (e, lid, e))
+        con.close()
+
+    def drop(self, title, name):
+        top = self.q("SELECT id FROM Playlist WHERE title=? AND parentListId=0", engine.FOLDER)[0][0]
+        lid = self.q("SELECT id FROM Playlist WHERE title=? AND parentListId=?", title, top)[0][0]
+        self.his("DELETE FROM PlaylistEntity WHERE listId=? AND trackId=?", lid, self.tid(name))
+
+    def test_his_playlist_edits_stay(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.assertEqual(self.members("JL"), ["a.mp3", "b.mp3"])
+        # his own list outside The Crate's folder, and one inside it
+        self.his("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
+                 "isExplicitlyExported) VALUES ('Mine', 0, 1, 0, 0, 1)")
+        self.add("Mine", "a.mp3", parent=0)
+        top = self.q("SELECT id FROM Playlist WHERE title=? AND parentListId=0", engine.FOLDER)[0][0]
+        self.his("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
+                 "isExplicitlyExported) VALUES ('Warm up', ?, 1, 0, 0, 1)", top)
+        self.add("Warm up", "b.mp3")
+        self.add("JL", "c.mp3")      # he adds to The Crate's own list
+        self.drop("JL", "b.mp3")     # and takes one out
+        self.drop("House", "a.mp3")
+        self.his("DELETE FROM Playlist WHERE title='Techno' AND parentListId=?", top)  # deletes a list
+        before = self.titles()
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])  # a full run, with a new song
+        self.assertEqual(self.members("JL"), ["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("House"), ["b.mp3", "d.mp3"])
+        self.assertEqual(self.members("Warm up"), ["b.mp3"])
+        self.assertEqual(self.members("Mine", parent=0), ["a.mp3"])
+        self.assertEqual(self.members("All songs"), ["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.titles(), before)  # Techno not made again; his order kept
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])  # and again: nothing moves
+        self.assertEqual(self.members("JL"), ["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("House"), ["b.mp3", "d.mp3"])
+
+    def test_file_moved_renamed_or_deleted_on_the_usb(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        a, b = self.tid("a.mp3"), self.tid("b.mp3")
+        os.rename(os.path.join(self.crate, "a.mp3"), os.path.join(self.crate, "my a.mp3"))  # renamed in Finder
+        os.rename(os.path.join(self.crate, "b.mp3"), os.path.join(self.tmp, "b.mp3"))  # deleted in Finder
+        said = self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.assertIn("PROBLEM", said)
+        self.assertEqual(self.q("SELECT path FROM Track WHERE id=?", a)[0][0], "../SoundCloud Sync/my a.mp3")
+        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", b))  # kept, and in its lists
+        self.assertIn("my a.mp3", self.members("JL"))
+        self.assertIn("b.mp3", self.members("JL"))
+        self.assertNotIn("PROBLEM", self.write(["a.mp3", "b.mp3", "c.mp3"]) or "")  # said once
+        # a file The Crate itself took off (thrown back on the page): its row goes
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "c.mp3"), self.dir)
+        self.s["a.mp3"]["at"] = "my a.mp3"  # (where dj.place finds it by the USB record)
+        self.write(["a.mp3", "b.mp3"])
+        self.assertEqual(self.q("SELECT path FROM Track WHERE id=?", a)[0][0], "../SoundCloud Sync/my a.mp3")
+        self.assertFalse(self.q("SELECT 1 FROM Track WHERE filename='c.mp3'"))
+
+
+def analyser():
+    try:
+        import sqlalchemy, pyrekordbox  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+@unittest.skipUnless(analyser(), "needs the analyser's Python (pyrekordbox)")
+class RekordboxUsbHand(Base):
+    """The USB's own rekordbox library (exportLibrary.db)."""
+    def setUp(self):
+        super().setUp()
+        import rekordbox_usb
+        self.rb = rekordbox_usb
+        self.db = os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db")
+        self.g = {"a.mp3": "House", "b.mp3": "House", "c.mp3": "Techno", "d.mp3": "House"}
+        for n, r in enumerate(self.g, 1):
+            self.put(r, n)
+
+    def write(self, rels, at=None):
+        songs = [dict(song(r, self.g[r]), **({"at": at[r]} if at and r in at else {})) for r in rels]
+        lists = [["All songs", rels], ["JL", [r for r in rels if r in ("a.mp3", "b.mp3", "d.mp3")]],
+                 ["House", [r for r in rels if self.g[r] == "House"]], ["Techno", [r for r in rels if self.g[r] == "Techno"]]]
+        job = {"usb": self.usb, "src": self.src, "dir": self.dir, "backups": os.path.join(self.dir, "dj-backups"),
+               "songs": songs, "lists": lists}
+        with mock.patch.object(self.rb, "mac", lambda job, master=None: {}):
+            return self.rb.one(job, is_open=lambda: False)
+
+    def sql(self, q, **p):
+        from sqlalchemy import text
+        lib = self.rb.opened(self.db)
+        try:
+            r = lib.session.execute(text(q), p)
+            rows = r.fetchall() if r.returns_rows else None
+            lib.session.commit()
+            return rows
+        finally:
+            lib.close()
+
+    def top(self):
+        return self.sql("SELECT playlist_id FROM playlist WHERE name = :n AND playlist_id_parent = 0",
+                        n=self.rb.FOLDER)[0][0]
+
+    def pid(self, name, parent=None):
+        return self.sql("SELECT playlist_id FROM playlist WHERE name = :n AND playlist_id_parent = :t", n=name,
+                        t=self.top() if parent is None else parent)[0][0]
+
+    def members(self, name, parent=None):
+        return [r[0] for r in self.sql("SELECT c.fileName FROM playlist_content pc JOIN content c ON c.content_id = "
+                                       "pc.content_id WHERE pc.playlist_id = :p ORDER BY pc.sequenceNo",
+                                       p=self.pid(name, parent))]
+
+    def cid(self, name):
+        return self.sql("SELECT content_id FROM content WHERE fileName = :n", n=name)[0][0]
+
+    def add(self, name, file, parent=None):
+        p = self.pid(name, parent)
+        n = self.sql("SELECT coalesce(max(sequenceNo), 0) + 1 FROM playlist_content WHERE playlist_id = :p", p=p)[0][0]
+        self.sql("INSERT INTO playlist_content (playlist_id, content_id, sequenceNo) VALUES (:p, :c, :s)", p=p,
+                 c=self.cid(file), s=n)
+
+    def drop(self, name, file):
+        self.sql("DELETE FROM playlist_content WHERE playlist_id = :p AND content_id = :c", p=self.pid(name),
+                 c=self.cid(file))
+
+    def titles(self):
+        return [r[0] for r in self.sql("SELECT name FROM playlist WHERE playlist_id_parent = :t ORDER BY sequenceNo",
+                                       t=self.top())]
+
+    def test_his_playlist_edits_stay(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.assertEqual(self.members("JL"), ["a.mp3", "b.mp3"])
+        self.sql("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                 "VALUES (99, 'Mine', 0, 0, 0)")
+        self.add("Mine", "a.mp3", parent=0)
+        self.sql("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                 "VALUES (99, 'Warm up', 0, 0, :t)", t=self.top())
+        self.add("Warm up", "b.mp3")
+        self.add("JL", "c.mp3")
+        self.drop("JL", "b.mp3")
+        self.drop("House", "a.mp3")
+        tech = self.pid("Techno")
+        self.sql("DELETE FROM playlist_content WHERE playlist_id = :p", p=tech)
+        self.sql("DELETE FROM playlist WHERE playlist_id = :p", p=tech)
+        before = self.titles()
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("JL"), ["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("House"), ["b.mp3", "d.mp3"])
+        self.assertEqual(self.members("Warm up"), ["b.mp3"])
+        self.assertEqual(self.members("Mine", parent=0), ["a.mp3"])
+        self.assertEqual(self.members("All songs"), ["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.titles(), before)
+        self.assertEqual(self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"]), "")  # in step: nothing to do
+
+    def test_file_moved_renamed_or_deleted_on_the_usb(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        a, b = self.cid("a.mp3"), self.cid("b.mp3")
+        os.rename(os.path.join(self.crate, "a.mp3"), os.path.join(self.crate, "my a.mp3"))
+        os.rename(os.path.join(self.crate, "b.mp3"), os.path.join(self.tmp, "b.mp3"))
+        said = self.write(["a.mp3", "b.mp3", "c.mp3"], at={"a.mp3": "a.mp3"})
+        self.assertIn("PROBLEM", said)
+        self.assertEqual(self.sql("SELECT path FROM content WHERE content_id = :i", i=a)[0][0],
+                         "/SoundCloud Sync/my a.mp3")
+        self.assertTrue(self.sql("SELECT 1 FROM content WHERE content_id = :i", i=b))
+        self.assertEqual(self.members("JL"), ["my a.mp3", "b.mp3"])
+        self.assertNotIn("PROBLEM", self.write(["a.mp3", "b.mp3", "c.mp3"], at={"a.mp3": "my a.mp3"}))
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "c.mp3"), self.dir)  # The Crate took it off
+        self.write(["a.mp3", "b.mp3"], at={"a.mp3": "my a.mp3"})
+        self.assertFalse(self.sql("SELECT 1 FROM content WHERE fileName = 'c.mp3'"))
+
+
+class SeratoHand(Base):
+    """Serato's crates on the USB (serato.py)."""
+    def setUp(self):
+        super().setUp()
+        import serato
+        self.se = serato
+        self.g = {"a.mp3": "House", "b.mp3": "House", "c.mp3": "Techno", "d.mp3": "House"}
+        for n, r in enumerate(self.g, 1):
+            self.put(r, n)
+        self.sub = os.path.join(self.usb, "_Serato_", "Subcrates")
+
+    def write(self, rels):
+        lists = [["JL", [r for r in rels if r in ("a.mp3", "b.mp3", "d.mp3")]],
+                 ["House", [r for r in rels if self.g[r] == "House"]], ["Techno", [r for r in rels if self.g[r] == "Techno"]]]
+        return self.se.write(self.usb, [song(r, self.g[r]) for r in rels], lists, self.dir)
+
+    def listed(self, name):
+        f = os.path.join(self.sub, "The Crate.crate" if not name else f"The Crate%%{name}.crate")
+        with open(f, "rb") as fh:
+            return [os.path.basename(p) for p in self.se.tracks(fh.read())]
+
+    def set(self, name, rels, head=None):
+        f = os.path.join(self.sub, f"The Crate%%{name}.crate")
+        data = self.se.crate(["SoundCloud Sync/" + r for r in rels])
+        with open(f, "wb") as fh:
+            fh.write(data)
+
+    def test_his_crate_edits_stay(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.assertEqual(self.listed("JL"), ["a.mp3", "b.mp3"])
+        self.set("JL", ["a.mp3", "c.mp3"])          # he took b out and put c in
+        self.set("Warm up", ["b.mp3"])               # a crate of his own inside The Crate
+        self.set("House", ["b.mp3"])                 # he took a out of House
+        os.rename(os.path.join(self.sub, "The Crate%%Techno.crate"), os.path.join(self.tmp, "Techno.crate"))  # deleted
+        mine = os.path.join(self.sub, "Mine.crate")  # and one outside it
+        with open(mine, "wb") as fh:
+            fh.write(self.se.crate(["SoundCloud Sync/a.mp3"]))
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.listed("JL"), ["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.listed("House"), ["b.mp3", "d.mp3"])
+        self.assertEqual(self.listed("Warm up"), ["b.mp3"])
+        self.assertFalse(os.path.exists(os.path.join(self.sub, "The Crate%%Techno.crate")))
+        self.assertTrue(os.path.exists(mine))
+        self.assertEqual(self.listed(""), ["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"]), "")  # in step
+
+    def test_his_columns_stay(self):
+        self.write(["a.mp3", "b.mp3"])
+        f = os.path.join(self.sub, "The Crate%%JL.crate")
+        with open(f, "rb") as fh:
+            data = fh.read()
+        mark = self.se.field("tvcn", self.se.text("comment")) + self.se.field("tvcw", self.se.text("77"))
+        with open(f, "wb") as fh:  # a column width he set in Serato
+            fh.write(self.se.field("ovct", mark) + data)
+        self.write(["a.mp3", "b.mp3", "d.mp3"])
+        with open(f, "rb") as fh:
+            data = fh.read()
+        self.assertIn(mark, data)
+        self.assertEqual(self.listed("JL"), ["a.mp3", "b.mp3", "d.mp3"])
+
+
+@unittest.skipUnless(analyser(), "needs the analyser's Python (pyrekordbox)")
+class OlderLibraryHand(Base):
+    """The USB's older rekordbox library (export.pdb): a playlist change made there by hand (an older rekordbox, a
+    deck) that the newer library doesn't share is never written over. The file's own reading and writing is
+    rekordbox_pdb.py's; here it is stood in for, so only the rule is tried."""
+    def setUp(self):
+        super().setUp()
+        import rekordbox_usb, rekordbox_pdb
+        self.ru, self.pdb = rekordbox_usb, rekordbox_pdb
+        rb = os.path.join(self.usb, "PIONEER", "rekordbox")
+        os.makedirs(rb)
+        for n in ("exportLibrary.db", "export.pdb"):
+            with open(os.path.join(rb, n), "wb") as fh:
+                fh.write(b"old")
+        self.file = os.path.join(rb, "export.pdb")
+        self.newer = [("JL", ["/SoundCloud Sync/a.mp3", "/SoundCloud Sync/b.mp3", "/SoundCloud Sync/d.mp3"])]
+        self.job = {"usb": self.usb, "backups": os.path.join(self.dir, "dj-backups")}
+        want = {"roots": ["/SoundCloud Sync/"], "folder": "The Crate", "top": {"id": 1, "seq": 0},
+                "tracks": [{"id": i, "path": p} for i, p in enumerate(self.newer[0][1], 2)],
+                "lists": [(9, "JL", [2, 3, 4])]}
+        for p in (mock.patch.object(rekordbox_usb, "opened", lambda f: mock.Mock()),
+                  mock.patch.object(rekordbox_usb, "mirror", lambda run, roots: want),
+                  mock.patch.object(rekordbox_pdb, "fitted", lambda w: w)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.wrote = []
+        self.update = mock.patch.object(rekordbox_pdb, "update", lambda *a, **k: self.wrote.append(1) or {})
+        self.update.start()
+        self.addCleanup(self.update.stop)
+
+    def run_with(self, pdb_lists):
+        with mock.patch.object(self.pdb, "lists", lambda data, folder: pdb_lists), \
+             mock.patch.object(self.pdb, "sync", lambda data, want: (b"new", {"new": 1, "changed": 0, "gone": 0})):
+            return self.ru.older(self.job, is_open=lambda: False)
+
+    def test_his_edit_in_the_older_library_stays(self):
+        last = [("JL", ["/SoundCloud Sync/a.mp3", "/SoundCloud Sync/b.mp3"])]
+        ledger.keep(self.dir, "pdb@LEXAR", {"lists": [[n, ps] for n, ps in last]})
+        self.run_with(last)  # the usual run: the older library lags by The Crate's own new song; brought in step
+        self.assertEqual(len(self.wrote), 1)
+        his = [("JL", ["/SoundCloud Sync/b.mp3"])]  # then he took a song out there alone
+        with self.assertRaises(RuntimeError) as e:
+            self.run_with(his)
+        self.assertIn("kept", str(e.exception))
+        self.assertEqual(len(self.wrote), 1)  # left as it was
+        with open(self.file, "rb") as fh:
+            self.assertEqual(fh.read(), b"old")
+
+
+@unittest.skipUnless(analyser(), "needs the analyser's Python (pyrekordbox)")
+class RekordboxMacHand(Base):
+    """rekordbox on the Mac (master.db): a scratch library in a temp folder, never the real one."""
+    def setUp(self):
+        super().setUp()
+        import logging, sqlalchemy
+        import rekordbox
+        from pyrekordbox import MasterDatabase
+        from pyrekordbox.masterdb import models
+        logging.disable(logging.WARNING)
+        self.rb, self.models = rekordbox, models
+        p = mock.patch("pyrekordbox.masterdb.database.get_rekordbox_pid", lambda: 0)
+        p.start()
+        self.addCleanup(p.stop)
+        self.file = os.path.join(self.tmp, "rekordbox", "master.db")
+        os.makedirs(os.path.dirname(self.file))
+        # (a bare library: every column may be empty, as in rekordbox's own file, which pyrekordbox's models are
+        # stricter than; and the update count rekordbox keeps)
+        cols = [c for tb in models.Base.metadata.tables.values() for c in tb.columns if not c.primary_key and not c.nullable]
+        for c in cols:
+            c.nullable = True
+        try:
+            eng = sqlalchemy.create_engine("sqlite:///" + self.file)
+            models.Base.metadata.create_all(eng)
+        finally:
+            for c in cols:
+                c.nullable = False
+        with eng.begin() as con:
+            con.execute(sqlalchemy.text("INSERT INTO agentRegistry (registry_id, int_1) VALUES ('localUpdateCount', 0)"))
+            con.execute(sqlalchemy.text("INSERT INTO djmdMenuItems (ID, Class, Name) VALUES ('1', 0, 'TRACK')"))
+            con.execute(sqlalchemy.text("INSERT INTO djmdDevice (ID, MasterDBID, Name) VALUES ('1', '7', 'Mac')"))
+        eng.dispose()
+        self.db = MasterDatabase(path=self.file, unlock=False)
+        unused = self.db.generate_unused_id
+        self.db.generate_unused_id = lambda *a, **k: str(unused(*a, **k))
+        self.addCleanup(self.db.close)
+        self.g = {"a.mp3": "House", "b.mp3": "House", "c.mp3": "Techno", "d.mp3": "House"}
+        for n, r in enumerate(self.g, 1):
+            self.put(r, n, where=self.src)
+
+    def write(self, rels):
+        lists = [["All songs", rels], ["JL", [r for r in rels if r in ("a.mp3", "b.mp3", "d.mp3")]],
+                 ["House", [r for r in rels if self.g[r] == "House"]], ["Techno", [r for r in rels if self.g[r] == "Techno"]]]
+        job = {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"),
+               "songs": [song(r, self.g[r]) for r in rels], "lists": lists}
+        said = self.rb.sync(self.db, job, self.models, lambda: 0, self.file)
+        self.db.session.expire_all()
+        return said
+
+    def top(self):
+        return self.db.get_playlist(Name=self.rb.FOLDER, ParentID="root", Attribute=1).first()
+
+    def pl(self, name, parent=None):
+        return self.db.get_playlist(Name=name, ParentID=(parent or self.top()).ID if parent != "root" else "root").first()
+
+    def members(self, name, parent=None):
+        return [os.path.basename(sp.Content.FolderPath) for sp in sorted(self.pl(name, parent).Songs, key=lambda x: x.TrackNo)]
+
+    def cid(self, name):
+        return self.db.get_content(FolderPath=os.path.join(self.src, name)).one().ID
+
+    def titles(self):
+        return [p.Name for p in sorted(self.db.get_playlist(ParentID=self.top().ID).all(), key=lambda p: p.Seq)]
+
+    def test_his_playlist_edits_stay(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.assertEqual(self.members("JL"), ["a.mp3", "b.mp3"])
+        mine = self.db.create_playlist("Mine")  # his own list, outside The Crate's folder
+        self.db.add_to_playlist(mine, self.cid("a.mp3"))
+        warm = self.db.create_playlist("Warm up", parent=self.top())  # and one inside it
+        self.db.add_to_playlist(warm, self.cid("b.mp3"))
+        self.db.add_to_playlist(self.pl("JL"), self.cid("c.mp3"))
+        for n, r in (("JL", "b.mp3"), ("House", "a.mp3")):
+            self.rb.drop_song(self.db, self.models, next(sp for sp in self.pl(n).Songs if sp.ContentID == self.cid(r)))
+        self.db.delete_playlist(self.pl("Techno"))
+        self.db.commit()
+        self.db.session.expire_all()
+        before = self.titles()
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("JL"), ["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("House"), ["b.mp3", "d.mp3"])
+        self.assertEqual(self.members("Warm up"), ["b.mp3"])
+        self.assertEqual(self.members("Mine", "root"), ["a.mp3"])
+        self.assertEqual(self.members("All songs"), ["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.titles(), before)
+        self.assertEqual(self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"]), "")  # in step: nothing to do
+
+
+class FinderMoveHand(Base):
+    """A song he moved or renamed in Finder inside the music folder is followed (dj.moved/follow), not added again;
+    and a Liked Song he moved out of its folder is not filed back in (liked.file_away)."""
+    def test_moved_and_renamed_are_followed(self):
+        import dj
+        x = self.put("Spotify Liked Songs/x.mp3", 3, where=self.src)
+        y = self.put("y.mp3", 4, where=self.src)
+        cache = {}
+        for rel, p in (("Spotify Liked Songs/x.mp3", x), ("y.mp3", y)):
+            st = os.stat(p)
+            cache[rel] = {"size": st.st_size, "mtime": int(st.st_mtime), "length": 10.0, "bpm": 120.0}
+        with open(os.path.join(self.dir, dj.CACHE), "w") as fh:
+            json.dump(cache, fh)
+        os.rename(x, os.path.join(self.src, "x.mp3"))            # moved from Liked Songs to the top
+        os.rename(y, os.path.join(self.src, "y (my edit).mp3"))  # renamed
+        self.put("z.mp3", 5, where=self.src)                     # a new song of another size: not taken for either
+        went = dj.follow(self.dir, self.src)
+        self.assertEqual(went, {"x.mp3": "Spotify Liked Songs/x.mp3", "y (my edit).mp3": "y.mp3"})
+        with open(os.path.join(self.dir, dj.CACHE)) as fh:
+            now = json.load(fh)
+        self.assertEqual(sorted(now), ["x.mp3", "y (my edit).mp3"])  # the notes went along: nothing listened to again
+
+    def test_two_lookalikes_are_not_guessed(self):
+        import dj
+        y = self.put("y.mp3", 4, where=self.src)
+        st = os.stat(y)
+        with open(os.path.join(self.dir, dj.CACHE), "w") as fh:
+            json.dump({"y.mp3": {"size": st.st_size, "mtime": int(st.st_mtime)}}, fh)
+        os.rename(y, os.path.join(self.src, "y one.mp3"))
+        shutil.copy2(os.path.join(self.src, "y one.mp3"), os.path.join(self.src, "y two.mp3"))
+        self.assertEqual(dj.follow(self.dir, self.src), {})
+
+    def test_liked_song_he_moved_out_stays_out(self):
+        import liked
+        link = "https://open.spotify.com/track/abc"
+        with open(os.path.join(self.dir, liked.FILE), "w") as fh:
+            json.dump({"ids": ["abc"]}, fh)
+        with open(os.path.join(self.dir, liked.FILED), "w") as fh:
+            json.dump([], fh)  # (the record is kept already: not its first run)
+        p = self.put("x.mp3", 3, where=self.src)
+        with open(os.path.join(self.dir, "soulseek.tsv"), "w") as fh:
+            fh.write(f"{link}\tX - x\t{p}\n")
+        self.assertEqual(liked.file_away(self.dir, self.src, say=lambda *a: None), 1)  # filed once, as it landed
+        inside = os.path.join(self.src, "Spotify Liked Songs", "x.mp3")
+        self.assertTrue(os.path.isfile(inside))
+        os.rename(inside, p)  # he moved it back out to the top
+        with open(os.path.join(self.dir, "soulseek.tsv"), "w") as fh:
+            fh.write(f"{link}\tX - x\t{p}\n")  # (the records follow his move)
+        self.assertEqual(liked.file_away(self.dir, self.src, say=lambda *a: None), 0)
+        self.assertTrue(os.path.isfile(p))
+
+
+class UsbCopyHand(Base):
+    """The USB copy record (usbcopy.py): usb.sh, usb_tidy and layout.arrange change only The Crate's own copies."""
+    def setUp(self):
+        super().setUp()
+        self.rels = ["a.mp3", "b.mp3", "c.mp3"]
+        for n, r in enumerate(self.rels, 1):
+            self.put(r, n)
+        usbcopy.note(self.dir, self.src, self.crate, self.rels)  # usb.sh copied them
+
+    def test_a_song_he_deleted_is_not_copied_again(self):
+        os.rename(os.path.join(self.crate, "b.mp3"), os.path.join(self.tmp, "b.mp3"))  # he took it off the USB
+        os.makedirs(os.path.join(self.crate, "Mine"))
+        os.rename(os.path.join(self.crate, "c.mp3"), os.path.join(self.crate, "Mine", "c (gig).mp3"))  # moved, renamed
+        self.put("d.mp3", 4, where=self.src)  # a new song
+        missing = ["b.mp3", "c.mp3", "d.mp3"]  # (not on the USB by name: what usb.sh would copy)
+        out, off, followed = usbcopy.keep(self.dir, self.src, self.crate, missing)
+        self.assertEqual(out, ["d.mp3"])
+        self.assertEqual((off, followed), (["b.mp3"], 1))
+        self.assertEqual(usbcopy.keep(self.dir, self.src, self.crate, missing)[0], ["d.mp3"])  # and never after
+        self.assertTrue(usbcopy.took(self.dir, self.crate, "b.mp3") is False)  # (he took it off, not The Crate)
+
+    def test_a_file_he_replaced_is_not_swapped(self):
+        p = os.path.join(self.crate, "a.mp3")
+        with open(p, "wb") as fh:  # he put his own edit there under the song's name
+            fh.write(b"\xff\xfb" + b"his" * 900)
+        mac = self.put("b.mp3", 9, where=self.src)  # the library's b changed since it was copied: The Crate's to swap
+        b = os.path.join(self.crate, "b.mp3")
+        with open(os.path.join(self.crate, "c.flac"), "wb") as fh:  # and he keeps c as another kind of file too
+            fh.write(b"fLaC" + b"\x00" * 50)
+        swapped, off, stuck = usb_tidy.doubles(self.src, self.crate, self.rels, d=self.dir)
+        with open(p, "rb") as fh:
+            self.assertTrue(fh.read().startswith(b"\xff\xfbhis"))
+        self.assertTrue(os.path.isfile(os.path.join(self.crate, "c.flac")))
+        self.assertEqual(os.path.getsize(b), os.path.getsize(mac))
+        self.assertEqual((swapped, off, stuck), (1, 0, 0))
+
+    def test_arrange_leaves_his_move_and_his_copy(self):
+        os.makedirs(os.path.join(self.crate, "Mine"))
+        os.rename(os.path.join(self.crate, "a.mp3"), os.path.join(self.crate, "Mine", "a.mp3"))  # his filing
+        usbcopy.keep(self.dir, self.src, self.crate, ["a.mp3"])  # (usb.sh's look: the record follows his move)
+        os.makedirs(os.path.join(self.crate, "Other"))
+        shutil.copy2(os.path.join(self.crate, "b.mp3"), os.path.join(self.crate, "Other", "b.mp3"))  # his 2nd copy
+        cfg = dict(layout.load(self.dir), mode="group")
+        songs = [song(r, "House") for r in self.rels]
+        moved, stuck, twice, at = layout.arrange(self.crate, songs, cfg, d=self.dir)
+        self.assertTrue(os.path.isfile(os.path.join(self.crate, "Mine", "a.mp3")))
+        self.assertTrue(os.path.isfile(os.path.join(self.crate, "Other", "b.mp3")))
+        self.assertTrue(os.path.isfile(os.path.join(self.crate, "EDM", "b.mp3")))  # The Crate's own copies filed
+        self.assertTrue(os.path.isfile(os.path.join(self.crate, "EDM", "c.mp3")))
+        self.assertEqual((moved, twice), (2, 0))
+        # (a folder of his own isn't one arrange looks in: the record says where the song is, for the decks' rows,
+        # and usb.sh doesn't copy it again)
+        self.assertEqual(usbcopy.where(self.dir, self.crate, "a.mp3"), os.path.join("Mine", "a.mp3"))
+        self.assertEqual(usbcopy.keep(self.dir, self.src, self.crate, ["a.mp3"])[0], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
