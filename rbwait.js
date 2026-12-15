@@ -5,7 +5,7 @@
 // restarted: "Restart rekordbox" quits it the same way and The Crate opens it again once the USB is finished.
 (function () {
   const css = document.createElement('style');
-  css.textContent = '#rbWait{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px;padding:10px 14px;'
+  css.textContent = '#rbWait{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:var(--stack,24px) 0 0;padding:10px 14px;'
     + 'border:1px solid var(--line);border-left:3px solid #e0a43a;border-radius:10px;background:var(--panel);font-size:14px}'
     + '#rbWait b{font-weight:600}#rbWait span{color:var(--dim);flex:1 1 220px}#rbWait button{font:inherit;font-size:13px;'
     + 'padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer}'

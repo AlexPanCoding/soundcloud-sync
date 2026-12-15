@@ -2773,9 +2773,93 @@ def dj_post(path, body):
     return None
 
 
+# Start-up: the port opens first and answers at once; the pages show the loading screen (alive.js) until the
+# first round of their own answers has been worked out (get_ready), at most READY_MAX seconds.
+BOOT = "%d-%d" % (os.getpid(), time.time() * 1000)  # this run: an open page that sees another one reloads itself
+READY_MAX = 20
+_ready = threading.Event()
+LOADING = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Crate</title><link rel="icon" type="image/svg+xml" href="/icon.svg"><meta name="color-scheme" content="dark light">
+<style>html, body { margin: 0; background: #0c0c12; } @media (prefers-color-scheme: light) { html, body { background: #f6f5f9; } }</style>
+</head><body><script>%s</script><script>crateWait()</script></body></html>"""
+
+
+def loading_page():
+    """The loading screen, whole in one answer (its script inlined), so the service worker can keep it for when
+    The Crate isn't running at all."""
+    with open(os.path.join(DIR, "alive.js"), encoding="utf-8") as f:
+        return (LOADING % f.read().replace("</script", "<\\/script")).encode()
+
+
+def service_worker():
+    """crate-sw.js with the loading screen's fingerprint in it, so a changed screen replaces the one kept."""
+    import hashlib
+    with open(os.path.join(DIR, "crate-sw.js"), encoding="utf-8") as f:
+        return f.read().replace("__V__", hashlib.sha1(loading_page()).hexdigest()[:12]).encode()
+
+
+def booted(html):
+    """A page says which run of The Crate served it, so alive.js notices a restart even before its first request."""
+    return html.replace(b'<script src="/alive.js"></script>',
+                        b'<script>window.crateBoot = "%s";</script><script src="/alive.js"></script>' % BOOT.encode(), 1)
+
+
+def get_ready():
+    """What used to run before the port opened, then one round of both pages' answers (state, dj_state), so the
+    caches behind them (song lengths, the club check, the decks' rows) are warm before the loading screen goes.
+    A step that fails is logged and never keeps the pages waiting; nor does a slow one, past READY_MAX."""
+    timer = threading.Timer(READY_MAX, _ready.set)
+    timer.daemon = True
+    timer.start()
+    try:
+        steps = []  # the two quick starters first (each only sets off a timer or a process), then the slow reads
+        if os.path.exists(dj.PY) and not os.path.exists(os.path.join(DIR, tempo.NOTE)):
+            steps.append(lambda: dj_run(5))  # the tempos have never been settled here (tempo.py): done once now
+        if os.path.exists(AGAIN):  # a file thrown back just before the page restarted still gets its search
+            steps.append(lambda: search_again(new=False))
+        steps += [lambda: (_qfill(folder_songs(song_folders())), _qsave()), state, dj_state]
+        for step in steps:
+            try:
+                step()
+            except Exception as e:
+                print(f"start-up step failed: {e!r}", file=sys.stderr)
+    finally:
+        timer.cancel()
+        _ready.set()
+
+
+def main():
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # the port is open from here: pages get the loading screen
+    threading.Thread(target=watch_downloads, daemon=True).start()
+    threading.Thread(target=rekordbox_closes, daemon=True).start()
+    # Soulseek files kept before the right-song check existed are looked at once (the page marks the odd ones).
+    threading.Thread(target=soulseek.check_all, args=(DIR, SLSK), daemon=True).start()
+    threading.Thread(target=get_ready, daemon=True).start()
+    server.serve_forever()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def end_headers(self):
+        self.send_header("X-Crate-Boot", BOOT)  # (alive.js: a new run means The Crate restarted)
+        super().end_headers()
+
+    def starting(self):
+        """While The Crate gets ready, its pages are the loading screen, which reloads itself when it's done. The
+        screen itself, its service worker and whether it's ready are always answered."""
+        if self.path == "/api/ready":
+            return self.send(200, {"ready": _ready.is_set(), "boot": BOOT})
+        if self.path == "/loading" or (self.path in ("/", "/dj") and not _ready.is_set()):
+            return self.send(200, loading_page(), "text/html; charset=utf-8")
+        if self.path == "/alive.js":
+            with open(os.path.join(DIR, "alive.js"), "rb") as f:
+                return self.send(200, f.read(), "text/javascript; charset=utf-8")
+        if self.path == "/crate-sw.js":
+            return self.send(200, service_worker(), "text/javascript; charset=utf-8")
+        return False
 
     def send(self, code, body, kind="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -2802,9 +2886,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error": "wrong host"})
         if self.path == "/m" or self.path.startswith("/m/"):  # The Crate on the iPhone (phone.py)
             return self.phone_get()
+        if self.starting() is not False:
+            return
         if self.path == "/":
             with open(os.path.join(DIR, "index.html"), "rb") as f:
-                return self.send(200, f.read(), "text/html; charset=utf-8")
+                return self.send(200, booted(f.read()), "text/html; charset=utf-8")
         if self.path in ("/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico"):
             svg = self.path == "/icon.svg"
             with open(os.path.join(DIR, "icon.svg" if svg else "icon.png"), "rb") as f:
@@ -2824,7 +2910,7 @@ class Handler(BaseHTTPRequestHandler):
                                  else "text/html; charset=utf-8")
         if self.path == "/dj":  # the DJ library page: genres, tempo, key, and the decks' libraries
             with open(os.path.join(DIR, "dj.html"), "rb") as f:
-                return self.send(200, f.read(), "text/html; charset=utf-8")
+                return self.send(200, booted(f.read()), "text/html; charset=utf-8")
         if self.path == "/api/dj":
             return self.send(200, dj_state())
         if self.path == "/api/review":  # Check new downloads: maybe the wrong file, and names to tidy
@@ -3418,14 +3504,4 @@ def picked_up(got):
 
 
 if __name__ == "__main__":
-    threading.Thread(target=watch_downloads, daemon=True).start()
-    threading.Thread(target=rekordbox_closes, daemon=True).start()
-    # The songs' length and bitrate are read before the page first asks (only new or changed songs; see QFILE).
-    threading.Thread(target=lambda: (_qfill(folder_songs(song_folders())), _qsave()), daemon=True).start()
-    # Soulseek files kept before the right-song check existed are looked at once (the page marks the odd ones).
-    threading.Thread(target=soulseek.check_all, args=(DIR, SLSK), daemon=True).start()
-    if os.path.exists(dj.PY) and not os.path.exists(os.path.join(DIR, tempo.NOTE)):
-        dj_run(5)  # the tempos have never been settled here (tempo.py): done once now, with no button
-    if os.path.exists(AGAIN):  # a file thrown back just before the page restarted still gets its search
-        search_again(new=False)
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    main()
