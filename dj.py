@@ -180,8 +180,9 @@ def follow(dir, src):
         if old and new:
             was[os.path.relpath(new, src)] = os.path.relpath(old, src)
     import swap  # a song's file swapped for a good copy (swap.py): the same song, its records and deck rows follow
-    swapped = {new: old for old, new, *_ in swap.rows(dir)
-               if old and new and os.path.isfile(os.path.join(src, new)) and not os.path.lexists(os.path.join(src, old))}
+    swaps = [(old, new) for old, new, *_ in swap.rows(dir) if old and new]
+    swapped = {new: old for old, new in swaps
+               if os.path.isfile(os.path.join(src, new)) and not os.path.lexists(os.path.join(src, old))}
     was.update(swapped)
     moved(dir, src)
     went = {}
@@ -201,20 +202,36 @@ def follow(dir, src):
         return was
     # a song can be converted and renamed between two looks here (Song?.flac -> Song?.aiff -> Song？.aiff): followed
     # back along every step to the name its notes are kept under
-    try:
-        known = json.load(open(os.path.join(dir, CACHE)))
-    except (OSError, ValueError):
-        known = {}
-    if isinstance(known, dict):
+    # A copy swapped in and then converted (a damaged MP3 -> the good FLAC -> its AIFF, before any deck run saw the
+    # FLAC) goes back past the swap too: the playlists, deck rows and tempo are still under the MP3's name, and the
+    # cues and grid the swap moved over under the FLAC's (`also`, taken first: they are the newer).
+    known = set()
+    for name in (CACHE, WRITTEN):
+        try:
+            got = json.load(open(os.path.join(dir, name)))
+        except (OSError, ValueError):
+            continue
+        if isinstance(got, dict):
+            known |= set(got) if name == CACHE else {k for v in got.values() if isinstance(v, dict) for k in v}
+    also = []
+    if known:
         step = dict(turned)
         step.update({b: a for a, b in usb_tidy.rows(dir, usb_tidy.MOVES)})  # {a name: the one before it}
+        for old, new in swaps:
+            step.setdefault(new, old)
+        through = {new for _, new in swaps}
         for new, old in was.items():
-            seen, at = {new}, old
+            seen, at, path = {new}, old, []
             while at not in known and at in step and step[at] not in seen and not os.path.lexists(os.path.join(src, at)):
                 seen.add(at)
+                path.append(at)
                 at = step[at]
             if at in known:
                 was[new] = at
+                if at != old:
+                    also += [(new, p) for p in path]
+                    if through & set(path):
+                        swapped[new] = at
 
     def rename(name, inner=False):
         try:
@@ -225,7 +242,7 @@ def follow(dir, src):
             return
         changed = False
         for part in ([v for v in got.values() if isinstance(v, dict)] if inner else [got]):
-            for new, old in was.items():
+            for new, old in [(n, o) for n, o in also if n in was] + list(was.items()):
                 if old in part and new not in part:
                     part[new] = part.pop(old)
                     if isinstance(part[new], dict) and "path" in part[new]:  # (recognised.json keeps the full path too)
@@ -259,6 +276,8 @@ def follow(dir, src):
     rename("grid-edits.json")  # (a beat grid you set, gridedit.py)
     rename(recognise.FILE)
     rename(WRITTEN, inner=True)
+    import cueedit  # (a cue edit still waiting goes along: the one a swap moved over, above all)
+    cueedit.follow(dir, also + list(was.items()))
     every = was
     was = {n: o for n, o in every.items() if n not in swapped}  # (not to a copy that replaced it: a new file)
     with okmark.held(dir):

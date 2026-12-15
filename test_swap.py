@@ -162,6 +162,38 @@ class Damaged(unittest.TestCase):
         self.assertEqual(dj.follow(self.dir, self.src).get("A - Song (1).wav"), "A - Song.mp3")
         self.assertTrue(os.path.exists(new))
 
+    def test_a_good_flac_that_becomes_an_aiff_takes_every_record_from_the_mp3(self):
+        """mp3 (damaged) -> the good FLAC (dj.better) -> its AIFF (dj.convert, before any deck run saw the FLAC)."""
+        for name, data in (("dj-analysis.json", {"A - Song.mp3": {"bpm": 124}}),
+                           ("dj-tempo.json", {"A - Song.mp3": {"grid": {"bpm": 124.0, "first": 0.2, "bar": 0,
+                                                                        "lead": 0.0, "from": "rekordbox"}}}),
+                           ("dj-written.json", {"rekordbox": {"A - Song.mp3": "House"}}),
+                           ("cues-state.json", {"tracks": {"A - Song.mp3": {"truth": {"hot:A": {"ms": 1000}}}}})):
+            with open(os.path.join(self.dir, name), "w") as f:
+                json.dump(data, f)
+        friend.save_wanted(self.dir, [["A - Song", "better:A - Song.mp3", swap.DAMAGED, "8", "", "", "A - Song.mp3", ""]])
+        flac = os.path.join(self.src, "A - Song.flac")
+        noise(flac)
+        with open(os.path.join(self.dir, "soulseek.tsv"), "a") as f:
+            f.write(f"better:A - Song.mp3\tA - Song\t{flac}\n")
+        with mock.patch.object(swap, "offset", lambda a, b: 0.05), mock.patch.object(health, "decode", lambda p: ""):
+            dj.better(self.dir, self.src)
+        self.assertIn("A - Song.flac", cueedit.pending(self.dir))
+        aiff = os.path.join(self.src, "A - Song.aiff")  # (what aiff.py does: the FLAC to the Trash, noted)
+        shutil.move(flac, aiff)
+        with open(os.path.join(self.dir, "dj-converted.tsv"), "a") as f:
+            f.write("A - Song.flac\tA - Song.aiff\n")
+        was = dj.follow(self.dir, self.src)
+        self.assertEqual(was.get("A - Song.aiff"), "A - Song.mp3")  # (the decks' rows of the MP3 follow)
+        load = lambda n: json.load(open(os.path.join(self.dir, n)))
+        self.assertIn("A - Song.aiff", load("dj-analysis.json"))
+        self.assertIn("A - Song.aiff", load("dj-tempo.json"))
+        self.assertEqual(load("dj-written.json")["rekordbox"], {"A - Song.aiff": "House"})
+        shift = float(swap.rows(self.dir)[0][2])  # (the MP3's own start trim taken off the 50 ms)
+        self.assertEqual(cueedit.pending(self.dir)["A - Song.aiff"]["cues"]["hot:A"]["ms"], round(1000 + shift))
+        self.assertNotIn("A - Song.flac", cueedit.pending(self.dir))
+        self.assertIn("A - Song.aiff", gridedit.load(self.dir))
+
     def test_a_copy_that_does_not_play_through_either_is_thrown_back_and_looked_for_again(self):
         new = self.arrive(good=False)
         dj.better(self.dir, self.src)
