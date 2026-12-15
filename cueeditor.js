@@ -169,6 +169,7 @@
     D.hits.hidden = false;
   }
   async function load(D, s) {
+    D.gone = null;
     if (D.audio) { D.audio.pause(); D.audio.removeAttribute('src'); D.audio.load(); }
     clearTimeout(D.letGo);
     Object.assign(D, { song: s, wave: null, ovKey: '', scrub: null, glide: null, resume: false, vt: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [], saved: Array(8).fill(null), savedMem: [],
@@ -202,11 +203,35 @@
     const s = D.song;
     D.title.textContent = ''; D.meta.textContent = '';
     if (!s) { D.title.append(mk('span', { className: 'ceDim', textContent: 'Deck ' + (D.n + 1) + ' is empty' })); D.note.textContent = ''; return; }
-    D.title.append(mk('b', { textContent: s.title }), mk('span', { textContent: s.artist || '' }));
+    D.title.append(mk('div', { className: 'ceName' }, mk('b', { textContent: s.title }), songBtn(D)), mk('span', { textContent: s.artist || '' }));
     const bpm = D.grid ? D.grid.bpm : s.bpm;
     D.meta.append(mk('span', {}, mk('b', { textContent: bpm ? (Math.round(bpm * 100) / 100).toFixed(bpm % 1 ? 2 : 1) : '—' }), ' BPM'),
       mk('span', {}, mk('b', { textContent: s.tone ? (WHEEL[s.tone] || '') + ' ' + s.tone : '—' })));
     D.note.textContent = D.notes.join(' ');
+  }
+  // ---- the song's ⋯: the Library's own menu (songmenu.js) with its items and confirm lines (dj.html deckItems) --
+  const onMac = f => songs().find(x => x.file === f && x.only !== 'usb');
+  function songBtn(D) {
+    if (typeof songMenu !== 'function' || typeof deckItems !== 'function') return null;
+    const s = D.song, b = songMenu('deck' + D.n + ':' + s.file, s.title,
+      () => deckItems(onMac(s.file) || s).map(it => it && it.run ? { ...it, run: async () => { const r = await it.run(); said(); return r; } } : it));
+    b.classList.add('ceDots'); return b;
+  }
+  // what the Library said about it (done, and its Undo) is said here, where you are looking
+  function said() { const n = $('note'), e = $('ceSaid'); if (!n || !e || !n.textContent) return;
+    clearTimeout(say.t); e.classList.toggle('bad', n.classList.contains('bad')); e.replaceChildren(...n.childNodes); n.className = 'note'; }
+  // A song taken off the Mac (Remove from Mac, Delete everywhere, thrown back) leaves its deck; its Undo puts it back.
+  function gone(D) {
+    if (typeof S === 'undefined' || !S || !S.songs || !S.songs.length) return;
+    if (D.song && !onMac(D.song.file)) { const s = D.song; unload(D); D.gone = s; }
+    else if (!D.song && D.gone) { const s = onMac(D.gone.file); if (s) { D.gone = null; load(D, s); say(D, 'Back on deck ' + (D.n + 1) + '.'); } }
+  }
+  function unload(D) {
+    if (D.audio) { D.audio.pause(); D.audio.removeAttribute('src'); D.audio.load(); }
+    clearTimeout(D.letGo);
+    Object.assign(D, { song: null, audio: null, wave: null, ovKey: '', grid: null, scrub: null, glide: null, resume: false, vt: null, pads: Array(8).fill(null),
+      mem: [], sel: -1, undo: [], notes: [], naming: -1, fill: null, dirty: true, ready: false });
+    drawHead(D); drawPads(D); drawTools(D); drawTrans(D); busy();
   }
   function drawTrans(D) {
     const on = D.audio && !D.audio.paused;
@@ -753,7 +778,7 @@
   // ---- keys: Space plays the deck you last touched; ← → beat jump; Enter renames the picked pad; Delete; ⌘Z ------
   function keys(e) {
     if (tab !== 'cues' || e.altKey) return;
-    const D = decks[active], field = e.target.closest('input, select, textarea, dialog');
+    const D = decks[active], field = e.target.closest('input, select, textarea, dialog, .songmenu');
     // Space plays / pauses from a menu or the bar box too (it would only open the menu); a name being typed keeps it
     if (field && !(e.key === ' ' && !e.metaKey && (field.tagName === 'SELECT' || field.type === 'number'))) return;
     if (e.key === ' ' && !e.metaKey) { e.preventDefault(); toggle(D); }
@@ -783,11 +808,13 @@
     if (location.hash !== want && !(tab === 'lib' && location.hash && location.hash !== '#cues')) history.replaceState(null, '', location.pathname + location.search + want);
   }
   window.crateTab = name => { if (name) show(name); return tab; };
+  // the Library's ⋯ "Open in Cue Editor": on the free deck (deck 1 when both hold a song), ready to play
+  window.crateCueOpen = s => { show('cues'); const D = decks.find(d => !d.song) || decks[0]; active = D.n; D.gone = null; load(D, s); return D.n; };
   window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };  // the Library's player draws its moving waveform the same way
   build();
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
   document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };
   // the Library's state comes in later and changes: the smart cue choice and the playlists follow it
-  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(filled); busy(); return r; }; }
+  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(gone); decks.forEach(filled); busy(); return r; }; }
   if (location.hash === '#cues') show('cues');
 })();

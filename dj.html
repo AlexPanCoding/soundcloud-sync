@@ -363,6 +363,9 @@
   .ceHits li small { color: var(--dim); font-size: 12px; }
   .ceHits li.none { color: var(--dim); cursor: default; }
   .ceTitle { margin-top: 10px; display: flex; flex-direction: column; min-height: 44px; }
+  .ceName { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: calc(100% - 150px); }  /* (the BPM and key sit on its right) */
+  .ceName b { min-width: 0; }
+  .ceName .dots { padding: 0 6px; }
   .ceTitle b { font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ceTitle span { color: var(--dim); font-size: 14px; }
   .ceMeta { display: flex; gap: 16px; font-size: 13px; color: var(--dim); position: absolute; right: 0; top: 44px; }
@@ -1214,15 +1217,22 @@ function removeItems(song) {
   return [song.only === 'mac' ? back('Put back on USB', song.file) : one('usb'), one('mac'), one('all')];
 }
 
+const leaves = () => S.usb ? ' It leaves your decks and your USB too.' : ' It leaves your decks too.';
+const badItem = song => ({ label: 'Wrong or bad file', yes: 'Throw back', ask: 'Throw it back? It goes to the Trash, this file is never taken again, and Soulseek is asked for another copy.' + leaves(),
+  run: () => throwAway(song, 'In the Trash. Soulseek is being asked for another copy.') });
+// a Cue Editor deck's ⋯ (cueeditor.js): the same lines as here
+const deckItems = song => song.only === 'usb' ? removeItems(song) : [badItem(song), ...removeItems(song)];
+
 function menu(song) {
   if (song.only === 'usb') return removeItems(song);  // only on the USB now: nothing else to do with it here
   const own = song.key.startsWith('file:');  // a file with no SoundCloud note: kept until a better copy is in
-  const usb = S.usb ? ' It leaves your decks and your USB too.' : ' It leaves your decks too.';
+  const usb = leaves();
   const undo = (txt, tip, path, body) => ({ label: 'Undo: ' + txt, hint: tip, run: () => post(path, body) });
   return [
     S.rbApp && { label: 'Open in rekordbox', hint: 'rekordbox comes to the front with this song; its name is copied for rekordbox\'s search',
       run: async () => { if (playing === song.file) $('pAudio').pause(); try { await navigator.clipboard.writeText(song.title); } catch (e) { /* still handed over */ }
         if (await post('/api/dj/rekordbox', { file: song.file })) say('rekordbox is opening. If the song isn\'t loaded there, paste its name into rekordbox\'s search: it\'s copied.'); } },
+    window.crateCueOpen && { label: 'Open in Cue Editor', hint: 'On a free deck (deck 1 when both hold a song), ready to play', run: () => { crateCueOpen(song); } },
     song.ok ? { label: 'Marked OK · Undo', hint: 'Its warnings come back, as before you marked it', run: () => post('/api/dj/song', { file: song.file, do: 'unok' }) }
       : { label: 'Mark OK', hint: 'This song is fine as it is: no check flags it or throws it back again', run: () => post('/api/dj/song', { file: song.file, do: 'ok' }) },
     song.better ? { label: 'Stop looking for a better copy', run: () => post('/api/dj/better', { key: song.key, off: true }) }
@@ -1240,8 +1250,7 @@ function menu(song) {
       : { label: 'Add smart cues', hint: 'In its empty pads, even if it has cues of yours',
         run: () => post('/api/dj/smart', { op: 'add', files: [song.file] }).then(ok => ok && say('Smart cues go on at the next update.')) },
     '-',
-    { label: 'Wrong or bad file', yes: 'Throw back', ask: 'Throw it back? It goes to the Trash, this file is never taken again, and Soulseek is asked for another copy.' + usb,
-      run: () => throwAway(song, 'In the Trash. Soulseek is being asked for another copy.') },
+    badItem(song),
     ...removeItems(song),
   ];
 }
