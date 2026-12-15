@@ -35,7 +35,7 @@ MIDLOW = {1: "Intro", 10: "Outro"}
 STEP = {"bass": 4.0, "loud": 4.0, "high": 4.0, "on8": 0.7, "on4": 1.3, "drop_bass": 3.0, "drop_loud": 2.5,
         "on16": 0.7, "gap": 4, "kick_drop": 99.0, "names": "ends", "cuts": "rb", "intro": "first", "outro": 0,
         "snap": 0.0, "number": False}
-from smartedit import COLORS, edited, upgrade  # noqa: E402,F401 (each kind's colour; cued before the fix)
+from smartedit import COLORS, FIX, edited, upgrade  # noqa: E402,F401 (each kind's colour; cued before the fix)
 
 
 def bars(grid):
@@ -488,6 +488,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
         if same and have.get("size") == st.st_size and have.get("rb", rb) == rb:
             continue
         if cued(have) and not upgrade(have):  # its cues are in: a new version, settings, grid or analysis changes nothing
+            if int(have.get("v") or 0) < FIX:  # (kept as you edited them; a Replace works them out afresh, on the downbeat)
+                have.pop("pst", None), have.pop("pgs", None)
             have.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
             changed = True
             continue

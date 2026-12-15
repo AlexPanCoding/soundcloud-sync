@@ -780,6 +780,21 @@ class Upgrade(unittest.TestCase):
         _, wanted = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 60)
         self.assertNotIn("a.mp3", wanted)
 
+    def test_fill_after_giving_up_works_it_out_again(self):
+        self.placed(start=False)
+        data = smartcues.load(self.dir)
+        data["songs"]["a.mp3"].update(old=True)
+        smartedit.apply(data, [{"op": "add", "files": ["a.mp3"]}])
+        self.assertEqual(("old" in data["songs"]["a.mp3"], "v" in data["songs"]["a.mp3"]), (False, False))
+
+    def test_edited_before_the_fix_is_worked_out_afresh_on_replace(self):
+        self.placed(start=False)
+        data = smartcues.load(self.dir)
+        data["songs"]["a.mp3"].update(v=2, pst="", moved=True)
+        smartcues.save(self.dir, data)
+        smartcues.find(self.dir, self.src, ["a.mp3"], {})
+        self.assertNotIn("pst", smartcues.load(self.dir)["songs"]["a.mp3"])
+
     def test_none_matched_counts_as_none_placed(self):
         self.placed()
         real = smartcues.points

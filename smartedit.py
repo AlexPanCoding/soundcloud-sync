@@ -221,7 +221,7 @@ def apply(data, ops):
                 song.update(asked=True, done=[])
                 song.pop("off", None)
                 song.pop("own", None)
-                if not song.get("points"):  # worked out again at the next run
+                if not song.get("points") or song.pop("old", None):  # worked out again at the next run
                     song.pop("v", None)
                 n += 1
     return n
