@@ -73,12 +73,19 @@ get() { # seconds between requests, then the links
     --no-overwrites --extractor-args "soundcloud:formats=none" --sleep-requests "$1" \
     --print-to-file pre_process:"%()j" "$DIR/.listing" \
     --print-to-file after_move:"%(extractor_key)s %(id)s	%(filepath)s" "$DIR/.originals" \
-    --embed-metadata -o "$OUT/%(uploader)s - %(title)s.%(ext)s" "${@:2}"
+    --parse-metadata "%(uploader)s:%(meta_artist)s" --embed-metadata -o "$OUT/%(uploader)s - %(title)s.%(ext)s" "${@:2}"
 }
 : >"$DIR/.originals"; : >"$DIR/.listing"
 get 1 "$URL" >"$DIR/last-run.log" 2>&1
 # The playlist's own track list (one request): what the pass above should have seen.
 yt-dlp --flat-playlist --print "%(id)s %(url)s" "$URL" >"$DIR/.playlist" 2>>"$DIR/last-run.log"
+# Every track's own name (scnames.py): the ones this pass didn't list (an original already here, a track that left
+# the playlist but whose song is here) are asked once, then kept in sc-names.json.
+python3 "$DIR/scnames.py" "$DIR" >"$DIR/.sc-ask" 2>>"$DIR/last-run.log"
+: >"$DIR/.sc-more"
+[ -s "$DIR/.sc-ask" ] && yt-dlp "${AUTH[@]}" --skip-download --ignore-errors --ignore-no-formats-error \
+  --extractor-args "soundcloud:formats=none" --sleep-requests 1 --print-to-file pre_process:"%()j" "$DIR/.sc-more" \
+  -a "$DIR/.sc-ask" >>"$DIR/last-run.log" 2>&1 && python3 "$DIR/scnames.py" "$DIR" >/dev/null 2>>"$DIR/last-run.log"
 # The safety check right away: an original it blocks (moved to Quarantine) counts as not got, so the free
 # download, Downloads pickup and Soulseek still look for it (blocked-originals.txt; never downloaded again).
 python3 "$DIR/safety.py" check "$DIR" "$OUT" 2>>"$DIR/safety.log"
@@ -130,6 +137,9 @@ grep -q '"on": true' "$DIR/mp3.json" 2>/dev/null && python3 "$DIR/mp3tools.py" s
 # Songs tidied on Check new downloads take their playlist's file name now, while nothing else is at work (review.py).
 PYD="$HOME/.local/share/crate-dj/python/bin/python3"
 [ -x "$PYD" ] && "$PYD" "$DIR/review.py" renames "$DIR" "$OUT" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/dj.log"
+# Every song named as its source has it (review.py auto: the title and uploader on SoundCloud, Spotify's names),
+# before any deck library is written. A name that drifted (a converted WAV's own tags, a lookup) is put back.
+[ -x "$PYD" ] && "$PYD" "$DIR/review.py" auto "$DIR" "$OUT" >/dev/null 2>>"$DIR/dj.log"
 python3 "$DIR/dj.py" "$DIR" "$OUT" --wait 2>>"$DIR/dj.log"
 CRATE_FINAL=1 "$DIR/usb.sh"  # the sync's last copy: the one that may eject
 # The Crate keeps itself up to date: once a day it takes the newest version from GitHub (update.sh). The page

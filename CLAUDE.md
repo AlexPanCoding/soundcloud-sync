@@ -161,6 +161,13 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   after a dash) or iTunes/MusicBrainz confirms ONE reading, and never from the file's name alone; else the ways wait
   for a pick (`names.json`: fixed with its undo, ask, fine, and the names each song went by). A deck's row follows
   only where it still shows a name the song went by (`naming.follows`): a name typed on a deck stays.
+- **Source names win (`review.py auto`, `scnames.py`):** every song with a source carries its source's name inside
+  the file: SoundCloud's uploader as artist and the track title word for word (only promo words like
+  "[FREE DOWNLOAD]" go, `naming.clean`), a Spotify Liked Song Spotify's own title and artists. `scnames.py` keeps
+  every track's name ever seen (`sc-names.json`; the sync asks SoundCloud only for ones not on record). Run first in
+  every deck run (`dj.convert`, before AIFF/MP3: a WAV's own notes never reach its MP3) and in the sync; tags only,
+  file names stay; each change has its undo (`names.json`, `review.json`) and a song already right is marked fine
+  so `naming` never suggests another way. "Keep this name" on the page stays. yt-dlp writes the uploader as artist.
 - **Liked Songs on the decks (`dj.liked_songs`, the SoundCloud side files them: `liked.py`):** a Liked Song is
   `liked` in `dj.library()` and `apart` (no genre reaches a deck, its guess kept as `guess`) until his own pick;
   apart songs skip the genre lists, "No genre yet", "Newest 50" and `layout.arrange`, and all sit on one playlist

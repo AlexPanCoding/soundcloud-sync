@@ -14,11 +14,13 @@
     python3 review.py asis DIR SRC REL          "Keep this name": off Names to tidy
     python3 review.py undo DIR SRC REL          the name and file name it had before
     python3 review.py renames DIR SRC           the file names still waiting for a quiet moment (run by the sync)
+    python3 review.py auto DIR SRC              every right song gets its source's name inside the file (each deck
+                                                run, before any conversion; file names stay as they are)
 
-The playlist's name is the truth, exactly as the playlist shows it:
-    SoundCloud   the artist the upload credits (else whoever uploaded it) and the title, less promo words ("[FREE
-                 DL]", "Premiere:") and less the artist's own name in front ("Capochino - Tipsy" -> "Tipsy"). Any
-                 other dash stays: "Selena Gomez - Slow Down (COSTA FLIP)" by COSTA is how SoundCloud has it.
+The source's name is the truth, exactly as the source shows it:
+    SoundCloud   whoever uploaded it, and its title word for word, less only promo words ("[FREE DL]", "Premiere:").
+                 "Selena Gomez - Slow Down (COSTA FLIP)" uploaded by COSTA is COSTA's "Selena Gomez - Slow Down
+                 (COSTA FLIP)". Every track ever seen is kept (scnames.py), so one that left the playlist keeps it.
     Spotify      its artist and title.
     Apple Music  the name it was got as, "Artist - Title".
 
@@ -62,43 +64,18 @@ def tokens(s):
 
 
 def sc_name(r):
-    """(artist, title) as SoundCloud shows this upload. The artist is the one the upload credits, else whoever
-    uploaded it. A title that starts with the artist ("Capochino - Tipsy") is the song's own name after it; one that
-    starts with someone else is that one's song when the uploader's name is in its brackets, a remix ("Selena Gomez -
-    Slow Down (COSTA FLIP)" by COSTA is Selena Gomez's "Slow Down (COSTA FLIP)", as DJ stores name them, so no title
-    carries an artist), and is kept whole otherwise ("Texas Love - Young Thug" by FreeSlatt), unless a label uploaded it ("House Call Records" uploading "Dr. Fresch & Capochino -
-    Frostbite"), named nowhere in it: then the artist is the one the title names."""
-    up = text(r.get("uploader"))
-    credit = text(str(r.get("artist") or "").replace("，", ", "))
-    artist = credit or up
-    title = text(soulseek.PROMO.sub("", soulseek.PREFIX.sub("", str(r.get("title") or ""))))
-    lead, sep, rest = title.partition(" - ")
-    lead, rest = lead.strip(), rest.strip()
-    if sep and rest and tokens(lead):
-        if tokens(lead) <= tokens(artist) | tokens(up):
-            return (lead if tokens(lead) == tokens(artist) else artist), rest
-        mine, v = soulseek.words(artist) | soulseek.words(up), soulseek.version_words
-        if v(rest) & mine and not v(lead):  # a remix: its own artist first, the remixer's name in brackets after
-            return lead, rest
-        if v(lead) & mine and not v(rest) and not soulseek.VERSION.search(rest) and "(" not in rest:
-            return rest, lead  # the same, written "Song (X Remix) - Artist"
-        if tokens(up) & LABEL and (not credit or tokens(credit) == tokens(up)) and \
-                details.flat(up) not in details.flat(title):
-            return lead, rest
-    return artist, title
+    """(artist, title) exactly as SoundCloud shows this upload: whoever uploaded it, and its title word for word, less
+    only the promo words around it (naming.clean: "[FREE DOWNLOAD]", "(Out Now)", "Premiere:"). "Selena Gomez - Slow
+    Down (COSTA FLIP)" uploaded by COSTA is COSTA's "Selena Gomez - Slow Down (COSTA FLIP)": never split, never the
+    credited artist instead, never a catalogue's or a recognised name."""
+    return text(r.get("uploader")), text(naming.clean(str(r.get("title") or "")))
 
 
 def truth(d):
-    """{link: (artist, title)}: each song's name as its playlist shows it."""
-    out = {}
-    for line in read(d, ".listing").splitlines():
-        try:
-            r = json.loads(line)
-        except ValueError:
-            continue
-        url = r.get("webpage_url") or r.get("original_url")
-        if url:
-            out[url] = sc_name(r)
+    """{link: (artist, title)}: each song's name as its source shows it. SoundCloud: every track ever seen
+    (scnames.py keeps them, so an original that's here and a track that left the playlist keep theirs too)."""
+    import scnames
+    out = {link: sc_name(r) for link, r in scnames.update(d).items()}
     try:
         with open(os.path.join(d, ".spotify-cache.json")) as f:
             spot = json.load(f)
@@ -115,6 +92,13 @@ def truth(d):
             a, _, t = name.partition(" - ")
             out[link] = (text(a), text(t))
     return out
+
+
+def own(d):
+    """{the flat "uploader - title" an original's file is named: its link}: the artist's own files, which yt-dlp
+    names that way, for the ones the playlist's details no longer list."""
+    import dj, scnames
+    return {dj.flat(f"{v.get('uploader')} - {v.get('title')}"): k for k, v in scnames.load(d).items()}
 
 
 def sources(d, src):
@@ -208,6 +192,17 @@ ORIGINAL = re.compile(r"\boriginal (?:mix|version|edit)\b|[(\[]\s*original\s*[)\
 
 
 def doubt(artist, title, song, rel, cur, peer=""):
+    """doubt_one, read for the whole title and for each of its dashed parts: an upload's title often names the
+    song and its other artists around a dash ("Chunk Up The Deuce (Hairitage Remix) - Lil' Keke, UGK, Paul Wall"),
+    and a file that is the song named in one part is the right one."""
+    why = doubt_one(artist, title, song, rel, cur, peer)
+    parts = [p for p in title.split(" - ") if p.strip()] if why and " - " in title else []
+    if any(not doubt_one(artist, p, song, rel, cur, peer) for p in parts):
+        return ""
+    return why
+
+
+def doubt_one(artist, title, song, rel, cur, peer=""):
     """Why this file may be another song than the playlist's ("" when its name agrees). cur: (artist, title) inside
     the file. What's inside it and the name it came with are read together: either may be the one that says it. A
     Soulseek file's own name was made from the search, so for it the peer's name stands in (peer)."""
@@ -267,15 +262,21 @@ def has(src, rel, s):
     return text(now.get("artist")), text(now.get("title"))
 
 
-def lists(d, src, lib=None):
-    """{"wrong": [...], "tidy": [...], "done": [...]} for the page, the newest downloads first."""
+def lists(d, src, lib=None, same=None):
+    """{"wrong": [...], "tidy": [...], "done": [...]} for the page, the newest downloads first. same: a list that
+    gets (rel, artist, title) of every song already named as its source has it."""
     lib = lib if lib is not None else songs(d, src)
     rec, tr, where, now = load(d), truth(d), sources(d, src), time.time()
     them = peers(d, src)
     sus = {os.path.relpath(os.path.realpath(p), os.path.realpath(src)): why for p, why in soulseek.suspects(d).items()}
     wrong, tidy, done = [], [], []
+    mine = None
     for rel, s in lib.items():
         link, how = where.get(rel) or (s.get("url") or "", "own")
+        if not link:  # an original the playlist's details no longer list: by its file name
+            mine = own(d) if mine is None else mine
+            import dj
+            link = mine.get(dj.flat(os.path.splitext(os.path.basename(rel))[0]), "")
         if link not in tr:
             continue
         artist, title = tr[link]
@@ -294,7 +295,9 @@ def lists(d, src, lib=None):
             wrong.append({**item, "why": why})
             continue
         named = how != "soulseek" or os.path.basename(rel) == wanted(artist, title, ext)
-        if cur == (artist, title) and named:
+        if cur == (artist, title):  # the name inside the file is what every deck shows: its file name may differ
+            if same is not None:
+                same.append((rel, artist, title))
             continue
         if was and was.get("rename") and cur == (artist, title):
             continue  # tidied: its file name waits for a quiet moment
@@ -307,15 +310,27 @@ def lists(d, src, lib=None):
             "done": sorted(done, key=lambda x: -x["at"])[:50]}
 
 
-def tidy(d, src, rels=()):
-    """The playlist's name for these songs (none: every song on Names to tidy). Returns how many changed."""
-    lib = songs(d, src)
-    todo = {t["file"]: t for t in lists(d, src, lib)["tidy"]}
+def tidy(d, src, rels=(), auto=False):
+    """The playlist's name for these songs (none: every song on Names to tidy). Returns how many changed.
+    auto: the names inside the files only (each deck run): file names stay, and every song already named as its
+    source has it is marked fine, so the Library Manager never suggests another way round."""
+    lib, same = songs(d, src), []
+    todo = {t["file"]: t for t in lists(d, src, lib, same)["tidy"]}
     n = 0
+    if auto and same:
+        with naming.locked(d):
+            rec = naming.load(d)
+            if any(rec["fine"].get(rel) != naming.sig(a, t) for rel, a, t in same):
+                for rel, a, t in same:
+                    rec["fine"][rel] = naming.sig(a, t)
+                    rec["ask"].pop(rel, None)
+                naming.save(d, rec)
     for rel in (rels or list(todo)):
         t, s = todo.get(rel), lib.get(rel)
         if not t or not s:
             continue
+        if auto:
+            t = {**t, "rename": False}
         way = t["want"]
         snap = prior = None
         if (t["artist"], t["title"]) != (way["artist"], way["title"]):
@@ -342,7 +357,8 @@ def tidy(d, src, rels=()):
             _still_kept(rec, t["link"], os.path.join(src, rel))
             save(d, rec)
         n += 1
-    renames(d, src)
+    if not auto:
+        renames(d, src)
     return n
 
 
@@ -519,6 +535,12 @@ if __name__ == "__main__":
             print(r, file=sys.stderr)
         print(json.dumps({"ok": r is True}))
         sys.exit(0 if r is True else 1)
+    elif len(a) == 3 and a[0] == "auto":
+        n = tidy(a[1], a[2], auto=True)
+        if n:
+            details.tell(a[1], f"names: {n} song{'' if n == 1 else 's'} now named as their source has them")
+            details._safe(a[1], a[2])
+        print(json.dumps({"tidied": n}))
     elif len(a) == 3 and a[0] == "renames":
         for old, new in renames(a[1], a[2]):
             print(f'renamed "{old}" to "{new}"')

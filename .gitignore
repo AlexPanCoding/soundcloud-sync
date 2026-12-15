@@ -172,3 +172,6 @@ smart-cues.json.tmp
 marked-ok.json
 marked-ok.json.*.tmp
 marked-ok.lock
+sc-names.json
+.sc-more
+.sc-ask
