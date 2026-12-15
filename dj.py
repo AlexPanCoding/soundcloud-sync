@@ -13,7 +13,7 @@ Standard library only. Tempo and key need the private Python dj-setup.sh sets up
 still reach the decks, which then analyse them on load."""
 import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
-import cueedit, dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, removed, smartedit, tempo, usb_ask, usb_tidy, waiting
+import cueedit, dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, removed, rownames, smartedit, tempo, twins, usb_ask, usb_tidy, waiting
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -226,6 +226,7 @@ def follow(dir, src):
     rename(WRITTEN, inner=True)
     # a name that was fixed stays fixed, with its undo (naming.py)
     naming.moved(dir, {new: old for new, old in was.items() if not os.path.lexists(os.path.join(src, old))})
+    twins.moved(dir, {new: old for new, old in was.items() if not os.path.lexists(os.path.join(src, old))})
     return was
 
 
@@ -249,11 +250,17 @@ def liked_songs(dir, src):
     {rel: its place among your likes, the newest first}."""
     spot = {f"https://open.spotify.com/track/{i}": n for n, i in enumerate(liked.ids(dir))}
     out = {}
-    for line in read(dir, "soulseek.tsv").splitlines() if spot else ():
-        p = line.split("\t")
+    for p in got_rows(dir, src) if spot else ():
         if len(p) >= 3 and p[0] in spot:
             out[os.path.relpath(os.path.realpath(p[2]), os.path.realpath(src))] = spot[p[0]]
     return out
+
+
+def got_rows(dir, src):
+    """Soulseek's record of which link each file was got for, and each link whose copy was merged into another file
+    of the same song (twins.py): that file stands for both."""
+    rows = [l.split("\t") for l in read(dir, "soulseek.tsv").splitlines()]
+    return rows + [[link, "", os.path.join(src, keep)] for keep, links in twins.kept(dir).items() for link in links]
 
 
 def pair(dir, src, rels, rows):
@@ -261,8 +268,7 @@ def pair(dir, src, rels, rows):
     own files by their name ("uploader - title"); then a title that only one file carries."""
     by_url = {r["url"]: r for r in rows}
     out = {}
-    for line in read(dir, "soulseek.tsv").splitlines():
-        p = line.split("\t")
+    for p in got_rows(dir, src):
         if len(p) >= 3 and p[0] in by_url:
             out[os.path.relpath(os.path.realpath(p[2]), os.path.realpath(src))] = by_url[p[0]]
     names = {}
@@ -305,7 +311,8 @@ def library(dir, src):
         cache = {}
     rows = listing(dir)
     fav, home, apart = liked_songs(dir, src), liked.folder(dir), options(dir)["likedApart"]
-    pairs = pair(dir, src, [r for r in rels if r not in fav], rows)  # (a Liked Song is no playlist's track)
+    both = twins.kept(dir)  # (a file that is a Liked Song and a playlist track: the same song came in twice)
+    pairs = pair(dir, src, [r for r in rels if r not in fav or r in both], rows)  # (a Liked Song is no playlist's track)
     known = recognise.load(dir)  # what each track sounds like, when recognise.py has asked
     g = genres.load(dir)
     table = genres.table_of(g)
@@ -361,7 +368,7 @@ def library(dir, src):
         song["heard"] = genres.heard(song)
         if rel in fav or (home and rel.startswith(home + os.sep)):  # one of your Spotify Liked Songs
             song["liked"] = fav.get(rel, len(fav))
-            if apart and not (song["from"] == "your pick" and song["genres"]):  # not filed yet: on its own list
+            if apart and not row and not (song["from"] == "your pick" and song["genres"]):  # not filed yet: on its own list
                 song.update(apart=True, guess=song["genres"], genres=[], **{"from": ""})  # only, till you pick
         out.append(song)
     out.sort(key=lambda s: (s["artist"].lower(), s["title"].lower()))
@@ -614,7 +621,13 @@ def once(dir, src, volumes):
             log(dir, f"COPY PROBLEM: {e!r}"[:300])
     convert(dir, src)
     analyse(dir, src)
+    fetched_names(dir, src)  # a file fetched from elsewhere takes the playlist's name inside it, not its own tags
     songs = library(dir, src)
+    try:  # the same song come in twice (SoundCloud and Spotify, say): one file, on both lists (twins.py)
+        if twins.run(dir, src, songs, say=lambda m: log(dir, m)):
+            songs = library(dir, src)
+    except Exception as e:  # never silent: the page shows the last lines of dj.log
+        log(dir, f"TWINS PROBLEM: {e!r}"[:300])
     place(dir, songs, stick)  # where each sits on the USB now: its library there is read by that
     grids(dir, src, songs, stick, usb)  # a beat grid you set in the Cue Editor: into every library first
     settle(dir, src, songs, stick)  # whose tempo each song goes by: rekordbox's, a deck's, or an agreed count
@@ -632,11 +645,19 @@ def once(dir, src, volumes):
     deck = [s for s in songs if unicodedata.normalize("NFC", s["rel"]) not in off] + kept
     deck_lists = playlists(deck, genres.load(dir), friend.load(dir)["lists"], layout.load(dir)["other"],
                            liked.folder(dir)) if off or kept else lists
+    # Every library's rows follow each song's name, unless you typed the name there yourself (rownames.py)
+    shown, left = names_seen(dir, src, songs, deck, stick)
+    try:
+        todo = rownames.plan(dir, songs, shown)
+    except Exception as e:  # never silent; the rows then follow only names fixed on the page, as before
+        todo = {}
+        log(dir, f"NAMES PROBLEM: {e!r}"[:300])
+    lib = lambda kind: todo.get(f"{kind}:{os.path.basename(stick)}") if stick else None
     wrote = False
     if stick:
         import engine
         try:
-            said = engine.write(stick, deck, deck_lists, os.path.join(dir, "dj-backups"))
+            said = engine.write(stick, rownames.ahead(deck, lib("engine")), deck_lists, os.path.join(dir, "dj-backups"))
             if said:
                 wrote = True
                 log(dir, f'Engine DJ on "{usb}": {said}')
@@ -651,9 +672,9 @@ def once(dir, src, volumes):
                 log(dir, f'Serato on "{usb}": {said}')
         except Exception as e:
             log(dir, f'SERATO PROBLEM on "{usb}": {e}')
-    wrote = rekordbox(dir, src, songs, lists) or wrote
+    wrote = rekordbox(dir, src, rownames.ahead(songs, todo.get("rekordbox")), lists, left) or wrote
     if stick:  # after the Mac's library: a track rekordbox knows takes its beat grid and waveform along
-        rekordbox_usb(dir, src, deck, deck_lists, stick, usb)
+        rekordbox_usb(dir, src, rownames.ahead(deck, lib("usb")), deck_lists, stick, usb)
     o = options(dir)  # (each yours to switch off on the page)
     if (stick and (o["cues"] or o["smartCues"] != "off")) or smart_due(dir, src, songs, o["smartCues"], o["smartBars"],
                                                                                  o["smartLook"], bool(stick)):
@@ -663,6 +684,14 @@ def once(dir, src, volumes):
     # read again after any write (the USB's rekordbox library is written whenever the stick is in), so a genre The
     # Crate wrote is never taken for one you typed there
     remember(dir, seen(dir, src, songs, stick) if wrote or stick else there)
+    if shown:  # what each library shows now: a row showing something else next time was typed there
+        after = names_seen(dir, src, songs, deck, stick)[0]
+        rownames.remember(dir, after)
+        sent = sum(1 for v in todo.values() for t in v.values() if t["follow"])
+        still = {k: n for k, n in rownames.count(songs, after).items() if n}
+        if sent or still:
+            log(dir, f"Names: {sent} rows asked to show the song's own name; still another name (yours, or "
+                     f"waiting for rekordbox to close): {still or 'none'}")
     if recognise.key(dir) and os.path.exists(PY):  # on its own: it asks the internet, and comes back here when it learns something
         subprocess.Popen([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "recognise.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -744,14 +773,15 @@ def forgotten(dir):
         return []
 
 
-def rekordbox(dir, src, songs, lists):
+def rekordbox(dir, src, songs, lists, leftover=()):
     """rekordbox on this Mac, through the private Python (rekordbox.py needs pyrekordbox). Quietly nothing when
-    either isn't there. True when it did, or tried, anything."""
+    either isn't there. True when it did, or tried, anything. left: rows that are only leftovers of a file that
+    became another, the new one's row holding all they hold (shown.left): taken out too."""
     if not os.path.exists(PY):
         return False
     here = os.path.dirname(os.path.abspath(__file__))
     asked = forgotten(dir)
-    job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked,
+    job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked + list(leftover),
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists]}
     try:
         r = subprocess.run([PY, os.path.join(here, "rekordbox.py")], input=json.dumps(job), capture_output=True,
@@ -770,6 +800,37 @@ def rekordbox(dir, src, songs, lists):
             f.write("".join(l + "\n" for l in left))
         os.replace(os.path.join(dir, FORGET) + ".tmp", os.path.join(dir, FORGET))
     return bool(r.returncode or r.stdout.strip())
+
+
+def fetched_names(dir, src):
+    """A song fetched from elsewhere (Soulseek, a free download) takes the playlist's name inside its file (review.py
+    auto): the decks' rows then follow it (rownames.py)."""
+    if not os.path.exists(PY):
+        return
+    try:
+        r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "review.py"), "auto", dir,
+                            src], capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        log(dir, "NAMES PROBLEM: putting fetched songs' names right took over 15 minutes and was stopped")
+        return
+    if r.returncode:
+        log(dir, "NAMES PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        return
+    try:
+        n = json.loads(r.stdout.strip().splitlines()[-1])["tidied"]
+    except (ValueError, IndexError, KeyError):
+        return
+    if n:
+        log(dir, f"Names: {n} songs fetched from elsewhere now carry the playlist's name inside the file")
+
+
+def names_seen(dir, src, songs, deck, stick):
+    """({library: {rel: [artist, title]}}, leftover rekordbox rows): rownames.read, never raising."""
+    try:
+        return rownames.read(dir, src, songs, deck, stick, PY)
+    except Exception as e:
+        log(dir, f"NAMES PROBLEM: the libraries' names couldn't be read ({e!r})"[:300])
+        return {}, []
 
 
 def rekordbox_usb(dir, src, songs, lists, stick, usb):

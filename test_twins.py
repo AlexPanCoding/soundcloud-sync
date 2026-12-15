@@ -1,0 +1,140 @@
+"""The same song twice (twins.py): one file, on both lists; unsure ones asked; the artist's own file never thrown out.
+
+Every test runs on temp folders with HOME pointed at one, so nothing reaches the real Trash, music folder or decks."""
+import json, os, shutil, tempfile, unittest, wave
+from unittest import mock
+
+import dj, soulseek, twins
+
+SC = "https://soundcloud.com/sodown/gold"
+SPOT = "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"
+
+
+def wav(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2), w.setsampwidth(2), w.setframerate(44100)
+        w.writeframes(b"\0" * 44100 * 4)
+
+
+def song(rel, artist, title, length, url="", bitrate=0, mtime=0):
+    return {"rel": rel, "artist": artist, "title": title, "length": length, "url": url, "bitrate": bitrate,
+            "size": 1, "mtime": mtime, "friend": "", "key": url or "file:" + rel}
+
+
+class Find(unittest.TestCase):
+    """Which two files are the same song, and which one stays."""
+
+    def pairs(self, songs, fetched=None):
+        return [(k["rel"], g["rel"], why) for k, g, why in twins.find("", "", songs, fetched or {})]
+
+    def test_guests_and_spotify_dash_remix_are_the_same_song(self):
+        got = self.pairs([song("John Summit - LIGHTS GO OUT (DENNETT REMIX).mp3", "John Summit", "LIGHTS GO OUT (DENNETT REMIX)", 200.0, bitrate=320, mtime=1),
+                          song("Spotify Liked Songs/John Summit - LIGHTS GO OUT - Dennett Remix.mp3", "John Summit, Dennett", "LIGHTS GO OUT - Dennett Remix", 200.4, bitrate=320, mtime=2)],
+                         {"John Summit - LIGHTS GO OUT (DENNETT REMIX).mp3": 1, "Spotify Liked Songs/John Summit - LIGHTS GO OUT - Dennett Remix.mp3": 1})
+        self.assertEqual(got, [("John Summit - LIGHTS GO OUT (DENNETT REMIX).mp3",
+                                "Spotify Liked Songs/John Summit - LIGHTS GO OUT - Dennett Remix.mp3", "sure")])
+
+    def test_a_remix_and_the_original_are_two_songs(self):
+        self.assertEqual(self.pairs([song("a/X - Song.mp3", "X", "Song", 200.0), song("b/X - Song (Y Remix).mp3", "X", "Song (Y Remix)", 200.0)]), [])
+
+    def test_lossless_is_kept_over_mp3(self):
+        got = self.pairs([song("X - Song.mp3", "X", "Song", 200.0, bitrate=320), song("X - Song.flac", "X", "Song", 200.2)], {"X - Song.mp3": 1, "X - Song.flac": 1})
+        self.assertEqual(got[0][:2], ("X - Song.flac", "X - Song.mp3"))
+
+    def test_two_seconds_apart_is_a_question(self):
+        got = self.pairs([song("a/X - Song.mp3", "X", "Song", 200.0), song("b/X - Song.mp3", "X", "Song", 202.0)], {"a/X - Song.mp3": 1, "b/X - Song.mp3": 1})
+        self.assertEqual(got[0][2], "2.0 seconds apart")
+
+    def test_other_artist_same_title_is_another_song(self):
+        self.assertEqual(self.pairs([song("a/X - Song.mp3", "X", "Song", 200.0), song("b/Z - Song.mp3", "Z", "Song", 200.0)]), [])
+
+    def test_the_artists_own_lossy_upload_is_asked_before_it_goes(self):
+        own = song("X - Song.mp3", "X", "Song", 200.0, url="https://soundcloud.com/x/song", bitrate=320)
+        got = self.pairs([own, song("Spotify Liked Songs/X - Song.flac", "X", "Song", 200.1)], {"Spotify Liked Songs/X - Song.flac": 1})
+        self.assertEqual(got[0][1], "X - Song.mp3")
+        self.assertNotEqual(got[0][2], "sure")
+
+    def test_the_artists_own_upload_stays_over_a_fetched_mp3(self):
+        own = song("X - Song.wav", "X", "Song", 200.0, url="https://soundcloud.com/x/song")
+        got = self.pairs([song("Spotify Liked Songs/X - Song.wav", "X", "Song", 200.1, mtime=-5), own], {"Spotify Liked Songs/X - Song.wav": 1})
+        self.assertEqual(got, [("X - Song.wav", "Spotify Liked Songs/X - Song.wav", "sure")])
+
+
+class Merge(unittest.TestCase):
+    """A SoundCloud song and a Spotify Liked Song that are the same: one file, on both lists, the other in the Trash."""
+
+    def setUp(self):
+        self.home, self.d, self.src = tempfile.mkdtemp(), tempfile.mkdtemp(), tempfile.mkdtemp()
+        for p in (self.home, self.d, self.src):
+            self.addCleanup(shutil.rmtree, p, True)
+        env = mock.patch.dict(os.environ, {"HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
+        self.sc, self.sp = "SoDown - Gold.wav", "Spotify Liked Songs/SoDown - Gold.wav"
+        for rel in (self.sc, self.sp):
+            wav(os.path.join(self.src, rel))
+        os.utime(os.path.join(self.src, self.sc), (1, 1))  # (the SoundCloud one came first: likely cued already)
+        self.put("safety-ok.tsv", f"{self.sc}\n{self.sp}\n")
+        self.put("soulseek.tsv", f"{SC}\tSoDown - Gold\t{os.path.join(self.src, self.sc)}\n"
+                                 f"{SPOT}\tSoDown - Gold\t{os.path.join(self.src, self.sp)}\n")
+        self.put("liked.json", json.dumps({"ids": [SPOT.rsplit("/", 1)[1]], "at": 0}))
+        self.put(".listing", json.dumps({"webpage_url": SC, "uploader": "SoDown", "title": "Gold"}) + "\n")
+        self.put(dj.CACHE, json.dumps({r: {"length": 200.0, "title": "Gold", "artist": "SoDown"} for r in (self.sc, self.sp)}))
+
+    def put(self, name, text):
+        with open(os.path.join(self.d, name), "w") as f:
+            f.write(text)
+
+    def test_one_file_on_both_lists_and_the_other_in_the_trash(self):
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.src, self.sc)))
+        self.assertFalse(os.path.exists(os.path.join(self.src, self.sp)))
+        gone = twins.load(self.d)["merged"][0]
+        self.assertTrue(gone["trash"].startswith(os.path.join(self.home, ".Trash")))  # Trash, never deleted
+        with open(os.path.join(self.d, soulseek.USB_THROWN)) as f:
+            self.assertIn(os.path.join(self.src, self.sp), f.read())  # its USB copy goes too
+        self.assertIn(os.path.join(self.src, self.sp), dj.forgotten(self.d))  # and its rekordbox row on this Mac
+        songs = dj.library(self.d, self.src)
+        self.assertEqual([s["rel"] for s in songs], [self.sc])
+        one = songs[0]
+        self.assertEqual(one["url"], SC)  # the SoundCloud playlist's song
+        self.assertIn("liked", one)  # and a Liked Song
+        self.assertFalse(one.get("apart"))
+        # the Spotify link is still on record: never fetched again
+        self.assertIn(SPOT, {g[0] for g in soulseek.load_got(self.d)})
+
+    def test_undo_brings_the_copy_back_and_never_asks_again(self):
+        twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None)
+        self.assertEqual(twins.undo(self.d, self.src, self.sp), "")
+        self.assertTrue(os.path.isfile(os.path.join(self.src, self.sp)))
+        self.assertNotIn(os.path.join(self.src, self.sp), dj.forgotten(self.d))
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 0)
+        self.assertEqual(len(dj.library(self.d, self.src)), 2)
+
+    def test_a_question_waits_for_an_answer(self):
+        self.put(dj.CACHE, json.dumps({self.sc: {"length": 200.0, "title": "Gold", "artist": "SoDown"},
+                                       self.sp: {"length": 202.0, "title": "Gold", "artist": "SoDown"}}))
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 0)
+        self.assertEqual(set(twins.asks(self.d)), {self.sc, self.sp})
+        twins.answer(self.d, self.sc, self.sp, True)  # "Make one"
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 1)
+        self.assertEqual(twins.asks(self.d), {})
+
+    def test_keep_both_is_never_asked_again(self):
+        self.put(dj.CACHE, json.dumps({self.sc: {"length": 200.0, "title": "Gold", "artist": "SoDown"},
+                                       self.sp: {"length": 202.0, "title": "Gold", "artist": "SoDown"}}))
+        twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None)
+        twins.answer(self.d, self.sc, self.sp, False)
+        twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None)
+        self.assertEqual(twins.asks(self.d), {})
+        self.assertEqual(len(dj.library(self.d, self.src)), 2)
+
+    def test_a_renamed_kept_file_is_followed(self):
+        twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None)
+        twins.moved(self.d, {"SoDown - Gold.aiff": self.sc})
+        self.assertEqual(twins.kept(self.d), {"SoDown - Gold.aiff": [SPOT]})
+
+
+if __name__ == "__main__":
+    unittest.main()

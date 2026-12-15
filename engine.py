@@ -195,6 +195,26 @@ def genres_there(usb, songs):
     return out
 
 
+def names_there(usb, songs):
+    """The artist and title the USB's Engine library shows for each Crate track now: {rel: [artist, title]}. None
+    when the USB has no Engine library. Reads only (rownames.py)."""
+    db = db_path(usb)
+    if not os.path.isfile(db):
+        return None
+    con = sqlite3.connect(db, timeout=20)
+    try:
+        have = {nfc(p): [a or "", t or ""] for p, a, t in con.execute("SELECT path, artist, title FROM Track") if p}
+    finally:
+        con.close()
+    out, roots = {}, [place.web(usb)] + place.others(usb)
+    for s in songs:
+        n = s.get("at") or s["rel"]
+        p = next((p for p in (nfc(f"../{m}/{n}") for m in roots) if p in have), "")
+        if p:
+            out[s["rel"]] = have[p]
+    return out
+
+
 FILL = ("length", "bpm", "bpmAnalyzed", "year", "bitrate", "title", "artist", "album", "comment", "label", "remixer",
         "key")  # kept up to date only until the deck has analysed the track
 EMPTY = ("title", "artist", "album", "year")  # after that, only where the library holds nothing
@@ -288,7 +308,8 @@ def write(usb, songs, lists, backups):
                 diff = {c: r[c] for c, o in zip(cols, old) if r[c] != o and not (r[c] in (None, "") and o in (None, ""))
                         and not (c not in ("genre", "bpm", "bpmAnalyzed") and r[c] in (None, ""))  # (a tempo
                         # The Crate isn't sure of any more is taken back: the deck finds its own on load)
-                        and not (done and c in EMPTY and o not in (None, "", 0) and c not in fixed)}
+                        and not (done and c in EMPTY and o not in (None, "", 0) and c not in fixed)
+                        and c not in (s.get("hand") or ())}  # a name you typed in Engine DJ stays (rownames.py)
                 if diff:
                     con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in diff)} WHERE id=?", (*diff.values(), tid))
                 continue

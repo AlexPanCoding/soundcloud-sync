@@ -8,7 +8,7 @@ import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, s
 import audio, freedl, ignore, links, playlists, safety, soulseek, tour
 import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, waiting
+import backup, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, waiting
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1531,6 +1531,12 @@ def dj_state():
             s["mp3back"] = True
         if club.deep(os.path.join(OUT, s["file"])):
             s["deep"] = True  # 32-bit: no club deck plays it; its row offers a 24-bit copy
+    pairs, back = twins.asks(DIR), {m["keep"]: m["gone"] for m in twins.load(DIR)["merged"]}
+    for s in songs:  # the same song twice: a question on both rows, or the Undo of one made earlier (twins.py)
+        if s["file"] in pairs:
+            s["twin"] = pairs[s["file"]]
+        if s["file"] in back:
+            s["merged"] = back[s["file"]]
     off = naming.status(DIR, OUT, lib)  # a title and artist that look mixed up, or that The Crate put right
     for s in songs:
         if s["file"] in off:
@@ -2406,6 +2412,18 @@ def dj_post(path, body):
         return None
     if path in ("/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/dj/put", "/api/dj/usb-ok", "/api/dj/cues"):
         return fix_post(path, body)
+    if path == "/api/dj/twins":  # the same song twice (twins.py): make one, keep both, or Undo one made
+        a, b = str(body.get("a", "")), str(body.get("b", ""))
+        if body.get("undo"):
+            said = twins.undo(DIR, OUT, str(body["undo"]))
+        elif a and b and any(q["a"] in (a, b) and q["b"] in (a, b) for q in twins.load(DIR)["ask"]):
+            twins.answer(DIR, a, b, bool(body.get("one")))
+            said = None
+        else:
+            return "That question has already been answered."
+        if not said:
+            dj_run()  # merged (or brought back) now, and the decks follow
+        return said
     if path == "/api/dj/backup":  # the USB's backups, on this Mac or in iCloud Drive (backup.py), each on its own
         usb, kept = read("usb.txt").strip(), backup.status(DIR)["sticks"]
         at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)

@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""The same song twice (twins.json): one file, every playlist it was on pointing at it, the other copy in the Trash.
+
+The same song can come in twice: a SoundCloud playlist track and a Spotify Liked Song, or a FLAC and an MP3 of one
+release. Two files are the same song when their titles agree once the guests ("feat. X", "with Y") are left out,
+they name the same version ("X Remix" in either way of writing it), they share an artist, and their lengths are
+within a second. Within 3 seconds, or when the one that would go is the artist's own upload, it is a question on the
+song's row ("Same song as ...? Make one / Keep both"), asked once.
+
+The file kept is the best one: lossless first, then the higher bitrate, then the artist's own upload, then the one
+here longest (likely already cued on the decks). The other goes to the Trash (never deleted), off the USB
+(usb-thrown.tsv), and out of rekordbox on this Mac (dj.forget). Its record of where it came from stays, so it is
+never fetched again; dj.library() reads twins.json so the kept file sits on both playlists (the SoundCloud one and
+Liked Songs). Undo brings the other copy back from the Trash and the pair is never merged again.
+
+Usage: twins.py run DIR SRC          find and merge (dj.py runs it each time)
+       twins.py look DIR SRC         what would happen, nothing touched
+       twins.py undo DIR SRC REL     the merged-away copy REL comes back
+"""
+import json, os, re, sys, time, unicodedata
+
+import soulseek
+
+FILE = "twins.json"  # {"merged": [{keep, gone, link, trash, size, at}], "ask": [{a, b, why}], "no": [[a, b]], "yes": [[a, b]]}
+SURE, NEAR = 1.0, 3.0  # seconds apart: the same song for sure, or a question
+LOSSLESS = (".flac", ".aiff", ".aif", ".wav")
+GUESTS = re.compile(r"\s*[\(\[](?:feat\.?|ft\.?|featuring|with)\s[^\)\]]*[\)\]]", re.I)
+TAIL = re.compile(r"\s+-\s+(.+)$")  # Spotify's "Song - X Remix"
+BRACKETS = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
+
+
+def load(d):
+    try:
+        with open(os.path.join(d, FILE)) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        rec = {}
+    rec = rec if isinstance(rec, dict) else {}
+    return {k: rec.get(k) if isinstance(rec.get(k), list) else [] for k in ("merged", "ask", "no", "yes")}
+
+
+def save(d, rec):
+    tmp = os.path.join(d, FILE + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(rec, f, ensure_ascii=False, indent=0)
+    os.replace(tmp, os.path.join(d, FILE))
+
+
+def pair_of(a, b):
+    return sorted([a, b])
+
+
+def kept(d):
+    """{kept rel: [the links of the copies merged into it]}: what dj.library() adds to the kept song."""
+    out = {}
+    for m in load(d)["merged"]:
+        if m.get("link"):
+            out.setdefault(m["keep"], []).append(m["link"])
+    return out
+
+
+def _title(s):
+    t = GUESTS.sub("", s.get("title") or "")
+    return TAIL.sub(r" (\1)", t).strip()
+
+
+def _base(s):
+    return soulseek.norm(BRACKETS.sub(" ", _title(s)))
+
+
+KINDS = set("remix flip edit bootleg vip rework mashup refix radio extended original mix club dub version the".split())
+
+
+def _who(text):
+    """Who made the version a name speaks of: the words inside "(X Remix)", "[Y Flip]", short names too."""
+    text = TAIL.sub(r" (\1)", GUESTS.sub("", str(text or "").replace("{", "(").replace("}", ")")))
+    out = set()
+    for m in soulseek.VERSION.finditer(text):
+        out |= set(re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", m.group(0)).lower())) - KINDS
+    return out
+
+
+def _versions(s):
+    stem = os.path.splitext(os.path.basename(s["rel"]))[0]
+    return _who(s.get("title")) | _who(stem.partition(" - ")[2] or stem)
+
+
+def _artists(s):
+    """The artists' words; a short name ("MK", "Ö") as a whole, each one apart."""
+    a = s.get("artist") or os.path.basename(s["rel"]).partition(" - ")[0]
+    parts = re.split(r"\s*[,;/&]\s*|\s+(?:x|feat\.?|ft\.?|with|and)\s+", a, flags=re.I)
+    return soulseek.words(a) | {soulseek.norm(p) for p in parts if soulseek.norm(p)}
+
+
+def _named(s):
+    """The file's name says the same version its tags do (a remix named as the original is the worse of two)."""
+    stem = os.path.splitext(os.path.basename(s["rel"]))[0]
+    return _who(stem.partition(" - ")[2] or stem) == _who(s.get("title"))
+
+
+def grade(s):
+    """How good a copy is: lossless first, then bitrate."""
+    ext = os.path.splitext(s["rel"])[1].lower()
+    return (2, 0) if ext in LOSSLESS else (1 if (s.get("bitrate") or 0) >= 320 else 0, s.get("bitrate") or 0)
+
+
+def _own(s, fetched):
+    """The artist's own upload: a SoundCloud playlist file that no other source fetched."""
+    return s["rel"] not in fetched and (s.get("url") or "").startswith("https://soundcloud.com/")
+
+
+def _same(a, b):
+    """"" when not the same song; else "sure" or the reason to ask."""
+    if not a.get("length") or not b.get("length") or _base(a) != _base(b) or not _base(a):
+        return ""
+    if _versions(a) != _versions(b) or not (_artists(a) & _artists(b)):
+        return ""
+    gap = abs(a["length"] - b["length"])
+    if not (_named(a) and _named(b)):  # its name says another version than its tags: maybe a wrong file, not a twin
+        return "one file's name says another version than the song in it" if gap <= NEAR else ""
+    if gap <= SURE:
+        return "sure"
+    return f"{gap:.1f} seconds apart" if gap <= NEAR else ""
+
+
+def find(d, src, songs, fetched):
+    """[(keep, gone, why)]: why is "sure" or a question's reason. Every song in at most one pair at a time."""
+    groups = {}
+    for s in songs:
+        if s.get("friend") or not s.get("size"):
+            continue
+        groups.setdefault(_base(s), []).append(s)
+    out = []
+    for k, group in groups.items():
+        if not k or len(group) < 2:
+            continue
+        own = lambda s: _own(s, fetched)
+        group.sort(key=lambda s: (grade(s), own(s), _named(s), -(s.get("mtime") or 0), s.get("size") or 0), reverse=True)
+        used = set()
+        for i, keep in enumerate(group):
+            if keep["rel"] in used:
+                continue
+            for gone in group[i + 1:]:
+                if gone["rel"] in used:
+                    continue
+                why = _same(keep, gone)
+                if not why:
+                    continue
+                if own(gone):
+                    if own(keep):
+                        continue  # two uploads on SoundCloud: both stay
+                    if grade(gone) >= grade(keep):  # (the artist's own file stays first)
+                        keep, gone = gone, keep
+                    else:
+                        why = "the one that would go is the artist's own upload"
+                used |= {keep["rel"], gone["rel"]}
+                out.append((keep, gone, why))
+                break
+    return out
+
+
+def link_of(d, src, rel):
+    """The link a file was got for (soulseek.tsv, free.tsv), "" for the artist's own upload."""
+    root = os.path.realpath(src)
+    for row in soulseek.load_got(d) + soulseek.rows_of(d, "free.tsv", 3):
+        if os.path.relpath(os.path.realpath(row[2]), root) == rel:
+            return row[0]
+    return ""
+
+
+def merge(d, src, keep, gone, say=print):
+    """The other copy to the Trash and off the USB, its rekordbox row on this Mac queued to go. True when done."""
+    import dj, friend, genres
+    path = os.path.join(src, gone["rel"])
+    if not os.path.isfile(path) or not os.path.isfile(os.path.join(src, keep["rel"])):
+        return False
+    link = link_of(d, src, gone["rel"]) or gone.get("url") or ""
+    size = os.path.getsize(path)
+    to = soulseek.trash(d, path, "same song as another file")
+    if not to:
+        return False
+    with open(os.path.join(d, soulseek.USB_THROWN), "a") as f:
+        f.write(f"{path}\t{size}\n")
+    dj.forget(d, path)
+    friend.moved(d, gone["rel"], keep["rel"])  # (a list copied from a friend's USB keeps the song)
+    g = genres.load(d)
+    a, b = gone.get("key") or "", keep.get("key") or ""
+    if a in g["songs"] and b and b not in g["songs"]:  # your genre pick goes with it (kept under both keys: the file
+        g["songs"][b] = list(g["songs"][a])          # may now be known by the other copy's link)
+        genres.save(d, g)
+    rec = load(d)
+    rec["merged"].append({"keep": keep["rel"], "gone": gone["rel"], "link": link, "trash": to, "size": size,
+                          "at": int(time.time())})
+    rec["ask"] = [q for q in rec["ask"] if gone["rel"] not in (q["a"], q["b"])]
+    save(d, rec)
+    say(f"same song twice: kept {keep['rel']}, the other copy ({gone['rel']}) is in the Trash")
+    return True
+
+
+def run(d, src, songs, say=print, dry=False):
+    """Merges the sure pairs and the ones you said yes to; the rest wait as one question each. Returns merged count."""
+    import review
+    fetched = review.sources(d, src)
+    rec, n = load(d), 0
+    no = [pair_of(*p) for p in rec["no"] if len(p) == 2]
+    yes = [pair_of(*p) for p in rec["yes"] if len(p) == 2]
+    ask = []
+    for keep, gone, why in find(d, src, songs, fetched):
+        p = pair_of(keep["rel"], gone["rel"])
+        if p in no:
+            continue
+        if why == "sure" or p in yes:
+            if dry:
+                say(f"would keep {keep['rel']}, Trash {gone['rel']}")
+                n += 1
+            elif merge(d, src, keep, gone, say):
+                n += 1
+            continue
+        ask.append({"a": keep["rel"], "b": gone["rel"], "why": why})
+        if dry:
+            say(f"would ask: {keep['rel']} / {gone['rel']} ({why})")
+    if not dry:
+        rec = load(d)
+        rec["ask"] = ask
+        rec["yes"] = [p for p in rec["yes"] if p not in [pair_of(m["keep"], m["gone"]) for m in rec["merged"]]]
+        save(d, rec)
+    return n
+
+
+def moved(d, was):
+    """{where it is: where it was}: a kept or asked-about file that was renamed or converted (dj.follow) is followed."""
+    if not was:
+        return
+    rec = load(d)
+    back = {old: new for new, old in was.items()}
+    out = json.loads(json.dumps(rec))
+    for m in out["merged"]:
+        m["keep"] = back.get(m["keep"], m["keep"])
+    for q in out["ask"]:
+        q["a"], q["b"] = back.get(q["a"], q["a"]), back.get(q["b"], q["b"])
+    for k in ("no", "yes"):
+        out[k] = [[back.get(x, x) for x in p] for p in out[k]]
+    if out != rec:
+        save(d, out)
+
+
+def answer(d, a, b, merge_them):
+    """The page's answer to one question: kept apart for good, or merged at the next run."""
+    rec, p = load(d), pair_of(a, b)
+    rec["ask"] = [q for q in rec["ask"] if pair_of(q["a"], q["b"]) != p]
+    rec["yes" if merge_them else "no"].append(p)
+    save(d, rec)
+
+
+def asks(d):
+    """{rel: (the other file, why)} for the page: both songs of a question show it."""
+    out = {}
+    for q in load(d)["ask"]:
+        out[q["a"]] = {"other": q["b"], "why": q["why"], "keep": True}
+        out[q["b"]] = {"other": q["a"], "why": q["why"], "keep": False}
+    return out
+
+
+def undo(d, src, rel):
+    """The merged-away copy comes back from the Trash (never over another file); the pair is never merged again."""
+    rec = load(d)
+    m = next((m for m in reversed(rec["merged"]) if m["gone"] == rel), None)
+    if not m:
+        return "That copy wasn't merged."
+    to = os.path.join(src, rel)
+    if os.path.exists(to):
+        return "A file is already there."
+    if not os.path.isfile(m["trash"]):
+        return "It's no longer in the Trash."
+    os.makedirs(os.path.dirname(to), exist_ok=True)
+    os.rename(m["trash"], to)
+    import dj
+    dj.unforget(d, to)
+    try:  # its USB copy stays (or comes back at the next copy)
+        with open(os.path.join(d, soulseek.USB_THROWN)) as f:
+            rows = [l for l in f if l.split("\t")[0] != to]
+        with open(os.path.join(d, soulseek.USB_THROWN), "w") as f:
+            f.writelines(rows)
+    except OSError:
+        pass
+    rec["merged"].remove(m)
+    rec["no"].append(pair_of(m["keep"], rel))
+    save(d, rec)
+    return ""
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] in ("run", "look"):
+        import dj
+        print(run(sys.argv[2], sys.argv[3], dj.library(sys.argv[2], sys.argv[3]), dry=sys.argv[1] == "look"))
+    elif len(sys.argv) == 5 and sys.argv[1] == "undo":
+        print(undo(*sys.argv[2:]) or "back")
+    else:
+        sys.exit(__doc__)
