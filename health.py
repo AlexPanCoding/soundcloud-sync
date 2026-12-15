@@ -105,7 +105,8 @@ def sha(path):
 class Cache:
     """{path: {"k": [size, mtime_ns, inode], "t": when, what: result}}: a good result stands while the file's size,
     time and inode do (a USB file is played through again after RECHECK: flash goes bad without its time changing).
-    Only a good result is kept: a file that failed is looked at again next run (the USB pulled mid-check, a slow
+    Only a good result is kept (and only a good one is believed: an older check kept its failures): a file that
+    failed is looked at again next run (the USB pulled mid-check, a slow
     moment), and one that changed or went while it was read counts as not looked at."""
 
     def __init__(self, dir):
@@ -125,7 +126,7 @@ class Cache:
         k, now = [st.st_size, st.st_mtime_ns, st.st_ino], int(time.time())
         with self.lock:
             e = self.d.get(path)
-            if e and same(e.get("k"), k) and what in e and not (path.startswith("/Volumes/") and
+            if e and same(e.get("k"), k) and what in e and keep(e[what]) and not (path.startswith("/Volumes/") and
                                                                now - e.setdefault("t", now) > RECHECK):
                 return e[what]
         try:

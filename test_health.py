@@ -262,6 +262,14 @@ class Health(unittest.TestCase):
         out = self.go()
         self.assertEqual(out["parts"]["Analysis files"], [2, 0])
 
+    def test_a_failure_an_older_check_kept_is_looked_at_again(self):
+        song(os.path.join(self.src, "a.wav"))
+        p = os.path.join(self.src, "a.wav")
+        st = os.stat(p)
+        with open(os.path.join(self.dir, "health-cache.json"), "w") as f:
+            json.dump({p: {"k": [st.st_size, st.st_mtime_ns, st.st_ino], "t": 0, "play": "Header missing"}}, f)
+        self.assertEqual(self.go()["counts"]["broken"], 0)
+
     def test_a_song_is_played_through_once_until_it_changes(self):
         song(os.path.join(self.src, "a.wav"))
         calls = []
