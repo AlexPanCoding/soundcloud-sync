@@ -103,6 +103,7 @@ class Scripts(unittest.TestCase):
         self.assertFalse([c for c in calls if "soundcloud" in c.lower() or "soulseek" in c.lower()], calls)
         # no Free Download buttons read off SoundCloud, none fetched; the Downloads pickup still runs
         self.assertFalse([c for c in calls if "tobuy.py" in c or ("freedl.py" in c and " inbox " not in c)], calls)
+        self.assertFalse([c for c in calls if "liked.py add" in c], calls)  # Liked Songs only feed Soulseek
         self.assertTrue([c for c in calls if "freedl.py inbox" in c], calls)
         # the rest of the sync still runs: the safety check and the decks
         self.assertTrue([c for c in calls if c.startswith("python3") and "safety.py" in c], calls)
