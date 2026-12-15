@@ -45,7 +45,7 @@
     const at = barBeat(c.s, g); return at && at !== m[2] ? { ...c, name: withBar(m[1], c.s, g) } : c; };
   const clock = (s, tenths) => { s = Math.max(0, s); const m = Math.floor(s / 60), r = s - m * 60;
     return m + ':' + (tenths ? r.toFixed(1).padStart(4, '0') : String(Math.floor(r)).padStart(2, '0')); };
-  const now = D => D.audio ? D.audio.currentTime || 0 : 0;
+  const now = D => D.scrub != null ? D.scrub : D.audio ? D.audio.currentTime || 0 : 0;  // (scrub: moving by hand)
   const length = D => (D.audio && isFinite(D.audio.duration) && D.audio.duration) || (D.wave && D.wave.secs) || 0;
   const tint = c => c.color || '#28e214';  // a cue saved with no colour shows rekordbox's default green
   const light = hex => { const v = parseInt((hex || '#28e214').slice(1), 16); return (0.299 * (v >> 16) + 0.587 * ((v >> 8) & 255) + 0.114 * (v & 255)) > 150; };
@@ -156,7 +156,8 @@
   }
   async function load(D, s) {
     if (D.audio) { D.audio.pause(); D.audio.removeAttribute('src'); D.audio.load(); }
-    Object.assign(D, { song: s, wave: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [], saved: Array(8).fill(null), savedMem: [],
+    clearTimeout(D.letGo);
+    Object.assign(D, { song: s, wave: null, ovKey: '', scrub: null, glide: null, resume: false, vt: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [], saved: Array(8).fill(null), savedMem: [],
       sel: -1, undo: [], notes: [], naming: -1, dirty: true, ready: false });  // ready: its cues have come (no edits before)
     const a = D.audio = new Audio('/play?f=' + encodeURIComponent(s.file)); a.preload = 'auto';
     a.onplay = a.onpause = a.onended = () => { drawTrans(D); loop(); };
@@ -164,7 +165,7 @@
     a.onerror = () => { D.note.textContent = 'This kind of file doesn\'t play here.'; };
     drawHead(D); drawPads(D); drawTools(D); drawTrans(D); busy();  // (a Fill on the song before isn't going now)
     const f = encodeURIComponent(s.file);
-    fetch('/wave?fine=1&f=' + f).then(r => r.ok ? r.json() : null).then(w => { if (D.song === s && w) { D.wave = w; D.dirty = true; } }).catch(() => {});
+    fetch('/wave?fine=1&f=' + f).then(r => r.ok ? r.json() : null).then(w => { if (D.song === s && w) { D.wave = bandWave(w); D.dirty = true; } }).catch(() => {});
     await refresh(D);
   }
   async function refresh(D, still) {  // still(): checked when the answer comes; false leaves the deck as it is
@@ -202,9 +203,12 @@
   }
 
   // ---- playing ---------------------------------------------------------------------------------------------------
-  function toggle(D) { if (!D.audio) return; D.audio.paused ? D.audio.play().catch(() => {}) : D.audio.pause(); }
-  function stop(D) { if (!D.audio) return; D.audio.pause(); seek(D, 0); }
-  function seek(D, s) { if (!D.audio) return; D.audio.currentTime = Math.max(0, Math.min(length(D) || s, s)); D.dirty = true; drawTrans(D); }
+  function toggle(D) { if (!D.audio) return;
+    if (D.scrub != null) { clearTimeout(D.letGo); D.resume = !D.resume; return release(D); }  // mid-swipe: plays from there, or stays
+    D.audio.paused ? D.audio.play().catch(() => {}) : D.audio.pause(); }
+  function stop(D) { if (!D.audio) return; D.resume = false; D.audio.pause(); seek(D, 0); }
+  function seek(D, s) { if (!D.audio) return; if (D.scrub != null) { clearTimeout(D.letGo); release(D); }
+    D.audio.currentTime = Math.max(0, Math.min(length(D) || s, s)); D.dirty = true; drawTrans(D); }
   function jump(D, dir) { if (!D.audio) return; const p = D.grid ? per(D.grid) : 0.5; seek(D, now(D) + dir * D.jump * p); }
   function goBar(D) {
     const n = parseInt(D.bar.value, 10); if (!D.song || !(n >= 1)) return;
@@ -472,40 +476,85 @@
   }
 
   // ---- the waveforms ---------------------------------------------------------------------------------------------
+  // Drawn as rekordbox's "3Band": the lows blue, the mids amber, the highs white, each a smooth filled shape laid over
+  // the one before, the part already played dimmed. /wave?fine=1 gives each band's level 150 times a second
+  // (waveform.bands); halving it again and again (each slice the louder of two) gives the zoomed-out views, so every
+  // slice stays put in the song's time and only slides as the song moves (no shimmer, no stepping).
+  const BANDS = [['low', '#2b6cff'], ['mid', '#f2a23a'], ['high', '#f7f3ea']];
+  function bandWave(w) {
+    if (!w || !w.bands) return null;
+    const raw = Uint8Array.from(atob(w.bands), c => c.charCodeAt(0)), n = Math.floor(raw.length / 4);
+    const lv0 = {}; BANDS.forEach(([b], j) => { const a = lv0[b] = new Float32Array(n);
+      for (let i = 0; i < n; i++) { const v = raw[i * 4 + j] / 255; a[i] = v * v; } });  // back from the square-root scale
+    const top = new Float32Array(n); for (let i = 0; i < n; i++) top[i] = Math.max(lv0.low[i], lv0.mid[i], lv0.high[i]);
+    // a gain per band, as rekordbox's 3Band: the bass's loud parts (its 99th loudest slice in 100) reach 0.95 of the
+    // height, the mids 0.5, the highs 0.3, so the three sit inside each other; a band far quieter than the song's
+    // loudest stays small (a song with no bass shows none)
+    const p99 = a => { const some = []; for (let i = 0; i < a.length; i += 4) some.push(a[i]); some.sort((x, y) => x - y);
+      return some[Math.floor(some.length * 0.99)] || 0; };
+    const all = p99(top) || 1, gain = {};
+    for (const [b, to] of [['low', 0.95], ['mid', 0.5], ['high', 0.3]]) gain[b] = to / Math.max(p99(lv0[b]), all / 4);
+    const lv = [lv0];
+    while (lv[lv.length - 1].low.length > 64) {
+      const p = lv[lv.length - 1], m = Math.ceil(p.low.length / 2), q = {};
+      for (const [b] of BANDS) { const a = q[b] = new Float32Array(m), f = p[b];
+        for (let i = 0; i < m; i++) a[i] = Math.max(f[2 * i], f[2 * i + 1] || 0); }
+      lv.push(q);
+    }
+    return { secs: w.secs, rate: w.rate, n, lv, gain };
+  }
+  // The bands between song times a and b, at x = X0 + (time) * pps, centred on cy, at most half-height hh each way
+  function drawBands(x, W, a, b, X0, pps, cy, hh) {
+    let L = 0; while (L < W.lv.length - 1 && (1 << L) / W.rate * pps < 1) L++;  // the closest view with a slice ≥ 1 px
+    const per = (1 << L) / W.rate, lv = W.lv[L], n = lv.low.length;
+    const i0 = Math.max(0, Math.floor(a / per) - 1), i1 = Math.min(n - 1, Math.ceil(b / per) + 1);
+    if (i1 < i0) return;
+    for (const [band, color] of BANDS) {
+      const f = lv[band], g = W.gain[band]; x.fillStyle = color; x.beginPath();
+      x.moveTo(X0 + i0 * per * pps, cy);
+      for (let i = i0; i <= i1; i++) x.lineTo(X0 + (i + 0.5) * per * pps, cy - Math.min(1, f[i] * g) * hh);
+      x.lineTo(X0 + (i1 + 1) * per * pps, cy);
+      for (let i = i1; i >= i0; i--) x.lineTo(X0 + (i + 0.5) * per * pps, cy + Math.min(1, f[i] * g) * hh);
+      x.closePath(); x.fill();
+    }
+  }
   function size(cv) {
     const k = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
     if (cv.width !== Math.round(w * k) || cv.height !== Math.round(h * k)) { cv.width = Math.round(w * k); cv.height = Math.round(h * k); }
-    const x = cv.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, w, h); return [x, w, h];
+    const x = cv.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, w, h); return [x, w, h, k];
   }
   const span = D => D.grid ? ZOOM[D.zoom] * per(D.grid) : [6, 12, 24][D.zoom];
+  // The time drawn. Playing, the player's clock runs on smoothly between its own updates (it moves in steps), and is
+  // eased back to it; moving through the song by hand, it is where your drag or swipe has got to.
+  function at(D) { return D.scrub != null ? D.scrub : D.audio && !D.audio.paused && D.vt != null ? D.vt : now(D); }
+  function advance(D, ms) {
+    const on = D.audio && !D.audio.paused && D.scrub == null, a = now(D);
+    if (!on) { D.vt = null; return; }
+    const est = D.vt == null ? a : D.vt + (ms - D.vms) / 1000 * (D.audio.playbackRate || 1), err = a - est;
+    D.vt = Math.abs(err) > 0.12 ? a : est + err * 0.08; D.vms = ms;
+  }
   function drawClose(D) {
-    const [x, w, h] = size(D.cv); if (!w) return;
+    const [x, w, h, k] = size(D.cv); if (!w) return;
     x.fillStyle = '#07070b'; x.fillRect(0, 0, w, h);
     if (!D.song) return;
-    const t = now(D), pps = w / span(D), mid = w / 2, W = D.wave, top = 16, wh = h - top - 6, cy = top + wh / 2;
+    const t = at(D), pps = w / span(D), mid = w / 2, W = D.wave, top = 16, wh = h - top - 6, cy = top + wh / 2;
+    const px = v => Math.round(v * k) / k;  // a line on a whole screen pixel: crisp, and it still moves smoothly
     if (W) {
-      const pr = W.secs / W.top.length;
-      for (let px = 0; px < w; px++) {
-        const a = t + (px - mid) / pps, b = a + 1 / pps; if (b < 0 || a > W.secs) continue;
-        let i0 = Math.max(0, Math.floor(a / pr)), i1 = Math.min(W.top.length - 1, Math.max(i0, Math.floor(b / pr) - 1)), hi = 0, av = 0;
-        for (let i = i0; i <= i1; i++) { hi = Math.max(hi, W.top[i]); av = Math.max(av, W.avg[i]); }
-        const H = hi / 255 * wh, A = Math.min(H, av / 255 * wh * 1.5), done = px < mid;
-        x.fillStyle = done ? '#1b3e72' : '#1f6fd6'; x.fillRect(px, cy - H / 2, 1, Math.max(1, H));
-        x.fillStyle = done ? '#5b86b8' : '#9fd6ff'; x.fillRect(px, cy - A / 2, 1, Math.max(1, A));
-      }
+      drawBands(x, W, t - mid / pps, t + mid / pps, mid - t * pps, pps, cy, wh / 2);
+      x.fillStyle = 'rgba(7,7,11,.5)'; x.fillRect(0, top, mid, wh);  // what has played, dimmed
     }
     if (D.grid) {  // the beat grid: bars brighter, with their number
       const g = D.grid, p = per(g), f = firstDown(g), a = t - mid / pps, b = t + mid / pps;
       // as many numbers as fit: every bar close up, every 4, 8 or 16 further out; every 16th (17, 33...) brighter
       const k0 = Math.ceil((Math.max(a, g.t0) - g.t0) / p - 1e-6), every = [1, 4, 8, 16].find(n => n * 4 * p * pps > 34) || 32;
       x.font = '10px ui-monospace, Menlo, monospace'; x.textBaseline = 'top';
-      for (let k = k0; ; k++) {
-        const s = g.t0 + k * p; if (s > b) break;
-        const X = Math.round(mid + (s - t) * pps) + 0.5, rel = Math.round((s - f) / p), down = ((rel % 4) + 4) % 4 === 0;
+      for (let i = k0; ; i++) {
+        const s = g.t0 + i * p; if (s > b) break;
+        const rel = Math.round((s - f) / p), down = ((rel % 4) + 4) % 4 === 0, lw = down ? 1.5 : 1, X = px(mid + (s - t) * pps - lw / 2);
         const bar = Math.floor(rel / 4) + 1, phrase = down && (bar - 1) % 16 === 0;
         if (!down && p * pps < 4) continue;  // beat ticks only where they don't blur together
         x.fillStyle = phrase ? 'rgba(255,255,255,.7)' : down ? 'rgba(255,255,255,.42)' : 'rgba(255,255,255,.14)';
-        x.fillRect(X, top, down ? 1.5 : 1, wh);
+        x.fillRect(X, top, lw, wh);
         if (down && bar >= 1 && (bar - 1) % every === 0) {
           x.fillStyle = phrase ? 'rgba(255,255,255,.95)' : 'rgba(255,255,255,.55)'; x.fillText(bar, X + 3, 2); }
       }
@@ -513,7 +562,7 @@
     for (const m of D.mem) { const X = mid + (m.s - t) * pps; if (X < -8 || X > w + 8) continue;
       x.fillStyle = '#e62828'; x.beginPath(); x.moveTo(X - 5, h); x.lineTo(X + 5, h); x.lineTo(X, h - 7); x.fill(); }
     D.pads.forEach((c, i) => {  // the hot cues: a line, and a flag with the letter
-      if (!c) return; const X = Math.round(mid + (c.s - t) * pps); if (X < -20 || X > w + 20) return;
+      if (!c) return; const X = px(mid + (c.s - t) * pps); if (X < -20 || X > w + 20) return;
       x.fillStyle = tint(c); x.fillRect(X, top, 2, wh);
       x.fillRect(X, 0, 15, 14); x.fillStyle = light(tint(c)) ? '#000' : '#fff'; x.font = 'bold 10px -apple-system, sans-serif';
       x.fillText(LET[i], X + 4, 2);
@@ -523,16 +572,19 @@
     x.fillStyle = '#ffffff'; x.fillRect(Math.round(mid) - 1, 0, 2, h);  // the playhead
   }
   function drawOver(D) {
-    const [x, w, h] = size(D.ov); if (!w) return;
+    const [x, w, h, k] = size(D.ov); if (!w) return;
     x.fillStyle = '#0b0b11'; x.fillRect(0, 0, w, h);
     const W = D.wave, L = length(D); if (!D.song || !L) return;
-    const at = now(D) / L;
-    if (W) {
-      const n = W.top.length, step = n / w;
-      for (let px = 0; px < w; px++) {
-        let hi = 0; for (let i = Math.floor(px * step), e = Math.min(n, Math.floor((px + 1) * step) || 1); i < e; i++) hi = Math.max(hi, W.top[i]);
-        const H = Math.max(1, hi / 255 * (h - 8)); x.fillStyle = px / w < at ? '#55556a' : '#2f7de0'; x.fillRect(px, (h + 6 - H) / 2, 1, H);
+    const pos = at(D) / L;
+    if (W) {  // the whole song's shape only changes with the song or the size: drawn once, then copied
+      const key = [W.n, w, h, k].join();
+      if (D.ovKey !== key) {
+        const c = D.ovImg = D.ovImg || document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+        const y = c.getContext('2d'); y.setTransform(k, 0, 0, k, 0, 0); drawBands(y, W, 0, W.secs, 0, w / L, (h + 6) / 2, (h - 8) / 2);
+        D.ovKey = key;
       }
+      x.drawImage(D.ovImg, 0, 0, w, h);
+      x.fillStyle = 'rgba(11,11,17,.6)'; x.fillRect(0, 0, pos * w, h);  // what has played, dimmed
     }
     if (D.grid) {  // a faint line every 16 bars (where phrases usually turn)
       const g = D.grid, step = 64 * per(g); x.fillStyle = 'rgba(255,255,255,.14)';
@@ -540,29 +592,52 @@
     }
     D.pads.forEach(c => { if (!c) return; const X = c.s / L * w; x.fillStyle = tint(c);
       x.beginPath(); x.moveTo(X - 4, 0); x.lineTo(X + 4, 0); x.lineTo(X, 6); x.fill(); });
-    x.fillStyle = '#fff'; x.fillRect(Math.round(at * w) - 1, 0, 2, h);
+    x.fillStyle = '#fff'; x.fillRect(Math.round(pos * w * k) / k - 1, 0, 2, h);
+  }
+  // Moving through the song by hand (drag or swipe), as with a jog wheel: the waveform follows at once, the player
+  // catches up when you let go. Let go while it is still moving and it glides on, slowing as a jog wheel does; touch
+  // it again to stop it. A song that was playing plays on from where it stops.
+  const FRICTION = 0.32;  // seconds for a glide to lose about two thirds of its speed
+  function hold(D) {  // start moving by hand: where it is now, the player paused for now
+    if (D.scrub == null) { D.scrub = at(D); D.resume = D.audio && !D.audio.paused; if (D.resume) D.audio.pause(); }
+    D.glide = null; clearTimeout(D.letGo);
+  }
+  function scrubTo(D, s) { D.scrub = Math.max(0, Math.min(length(D) || s, s)); D.dirty = true; drawTrans(D); loop(); }
+  function release(D) {  // the player takes the place the hand left it at
+    if (D.scrub == null) return;
+    const s = D.scrub, go = D.resume; D.scrub = null; D.glide = null; D.resume = false;
+    if (D.audio) { D.audio.currentTime = s; if (go) D.audio.play().catch(() => {}); }
+    D.dirty = true; drawTrans(D);
+  }
+  function glide(D, ms) {  // one frame of a glide; true while it still moves
+    const G = D.glide; if (!G) return false;
+    const dt = Math.min(0.05, (ms - G.ms) / 1000); G.ms = ms;
+    G.v *= Math.exp(-dt / FRICTION);
+    const was = D.scrub; scrubTo(D, D.scrub + G.v * dt);
+    if (Math.abs(G.v) * G.pps < 12 || D.scrub === was) { release(D); return false; }
+    return true;
   }
   // On the close-up: drag a cue's flag to move it (on the beat with Quantize); drag anywhere else to move through
-  // the song, as with a jog wheel.
+  // the song.
   function wavePointer(D) {
     const cv = D.cv;
     cv.onpointerdown = e => {
       if (!D.song) return; active = D.n;
-      const r = cv.getBoundingClientRect(), pps = r.width / span(D), mid = r.width / 2, t = now(D), x0 = e.clientX;
+      const r = cv.getBoundingClientRect(), pps = r.width / span(D), mid = r.width / 2, t = at(D), x0 = e.clientX;
       const ex = e.clientX - r.left, ey = e.clientY - r.top;
       let hit = -1;
       if (ey < 18) D.pads.forEach((c, i) => { if (c && Math.abs(mid + (c.s - t) * pps + 7 - ex) < 10) hit = i; });
       cv.setPointerCapture(e.pointerId);
       let moved = false, s = hit >= 0 ? D.pads[hit].s : t;
-      const was = hit >= 0 ? D.pads[hit].s : 0, playing = D.audio && !D.audio.paused;
-      if (hit < 0 && playing) D.audio.pause();
+      const was = hit >= 0 ? D.pads[hit].s : 0, trail = [[e.timeStamp, t]];
+      if (hit < 0) hold(D); else if (D.scrub != null) { clearTimeout(D.letGo); release(D); }
       cv.onpointermove = e2 => {
         const dx = e2.clientX - x0; if (Math.abs(dx) > 2) moved = true; if (!moved) return;
         if (hit >= 0) { s = Math.max(0, Math.min(length(D), was + dx / pps)); D.pads[hit].s = quant ? snap(s, D.grid) : Math.round(s * 1000) / 1000; delete D.pads[hit].ms; }
-        else seek(D, t - dx / pps);
+        else { scrubTo(D, t - dx / pps); trail.push([e2.timeStamp, D.scrub]); if (trail.length > 8) trail.shift(); }
         D.dirty = true;
       };
-      cv.onpointerup = cv.onpointercancel = () => {
+      cv.onpointerup = cv.onpointercancel = e2 => {
         cv.onpointermove = cv.onpointerup = cv.onpointercancel = null;
         if (hit >= 0) {
           if (!moved) { D.sel = hit; drawPads(D); drawTools(D); return; }
@@ -570,11 +645,17 @@
           if (Math.abs(to - was) < 0.0005) { D.dirty = true; return; }
           change(D, () => { const n = renumber({ ...c, s: to }, D.grid); delete n.ms; delete n.smart;  // a loop's end moves with it
             if (c.end != null) n.end = c.end + Math.round((to - was) * 1000); D.pads[hit] = n; D.sel = hit; });
-        } else if (playing) D.audio.play().catch(() => {});
+          return;
+        }
+        // still moving as it was let go (the last ~80 ms of the drag): it glides on
+        const recent = trail.filter(p => e2.timeStamp - p[0] < 80), f = recent[0], l = trail[trail.length - 1];
+        const v = e2.type === 'pointerup' && moved && f && l[0] > f[0] ? (l[1] - f[1]) / ((l[0] - f[0]) / 1000) : 0;
+        if (Math.abs(v) * pps > 120) { D.glide = { v, ms: performance.now(), pps }; loop(); } else release(D);
       };
     };
+    // a two-finger swipe (the Mac's own swipe glides on by itself): the same, the player catching up once it stops
     cv.onwheel = e => { if (!D.song || Math.abs(e.deltaX) < Math.abs(e.deltaY)) return; e.preventDefault();
-      seek(D, now(D) + e.deltaX / (cv.clientWidth / span(D))); };
+      hold(D); scrubTo(D, D.scrub + e.deltaX / (cv.clientWidth / span(D))); D.letGo = setTimeout(() => release(D), 140); };
   }
   function overPointer(D) {
     const cv = D.ov;
@@ -586,13 +667,15 @@
   }
   function loop() {
     if (raf) return;
-    const tick = () => {
+    const tick = ms => {
       raf = 0; if (tab !== 'cues') return;
       let more = false;
       for (const D of decks) {
+        const moving = glide(D, ms);
+        advance(D, ms);
         const on = D.audio && !D.audio.paused;
-        if (on || D.dirty) { drawClose(D); drawOver(D); drawTrans(D); D.dirty = false; }
-        more = more || on;
+        if (on || moving || D.dirty) { drawClose(D); drawOver(D); drawTrans(D); D.dirty = false; }
+        more = more || on || moving;
       }
       raf = requestAnimationFrame(tick);
       if (!more && !decks.some(D => D.dirty)) { cancelAnimationFrame(raf); raf = 0; setTimeout(loop, 250); }
