@@ -316,8 +316,8 @@ FIX = 3  # smartcues.VERSION that put smart cues on bar 1's downbeats and counte
 
 
 def edited(song):
-    """True when one of the song's smart cues was changed on the page (renamed or moved) or worked out again."""
-    return bool(song.get("moved")) or any(p.get("name") or p.get("was") for p in song.get("points") or [])
+    """True when one of the song's smart cues was changed on the page (renamed, moved or taken off) or worked out again."""
+    return bool(song.get("moved") or song.get("gone")) or any(p.get("name") or p.get("was") for p in song.get("points") or [])
 
 
 def upgrade(song):

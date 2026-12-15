@@ -294,21 +294,29 @@ def points(path, pssi=None, step=None, grid=None):
     return out
 
 
-def on(grid):
-    """points()'s grid= when the song has a settled grid."""
-    return {"grid": grid} if grid else {}
+def on(e, path=None):
+    """points()'s grid= when the song has a settled grid (dj-tempo.json's entry, for this very file: same size)."""
+    if not isinstance(e, dict) or not isinstance(e.get("grid"), dict):
+        return {}
+    try:
+        if path and e.get("size") is not None and e["size"] != os.path.getsize(path):
+            return {}
+    except OSError:
+        return {}
+    return {"grid": e["grid"]}
 
 
 def grids(dir):
-    """Each song's settled grid (dj-tempo.json, tempo.py): {rel: grid}."""
+    """Each song's settled grid (dj-tempo.json, tempo.py): {rel: its entry} (on() takes the grid out)."""
     try:
         import tempo
-        return {k: v["grid"] for k, v in tempo.load(dir).items() if isinstance(v, dict) and isinstance(v.get("grid"), dict)}
+        return {k: v for k, v in tempo.load(dir).items() if isinstance(v, dict) and isinstance(v.get("grid"), dict)}
     except Exception:
         return {}
 
 
 FILE = "smart-cues.json"
+TRIES = 3  # runs a song cued before smartedit.FIX waits for its file or rekordbox's phrases before it stays as it is
 
 
 def load(dir):
@@ -428,7 +436,7 @@ def redo(dir, src, rel, pssi=None, data=None):
             step = learnt(dir)
         except Exception:
             step = {}
-        got = points(path, pssi, step, **on(grids(dir).get(rel)))
+        got = points(path, pssi, step, **on(grids(dir).get(rel), path))
     except Exception:
         return None
     if cued(have) and not got["points"]:  # (nothing found: its cues stay as they are, still known as ours)
@@ -460,7 +468,7 @@ def fresh(dir, src, rel):
             have.get("pst") == (json.dumps(step, sort_keys=True) if step else ""):
         return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
     import cuelearn
-    return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step, **on(grids(dir).get(rel)))
+    return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step, **on(grids(dir).get(rel), os.path.join(src, rel)))
 
 
 def find(dir, src, rels, pssi, budget=240.0, data=None):
@@ -498,20 +506,27 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
         if time.time() - t0 > budget:
             break
         if cued(have):  # (worked out before FIX: once more, its cues The Crate put follow)
-            try:
-                got = points(path, pssi.get(rel), step, **on(grid.get(rel)))
-            except Exception:
-                got = {"points": []}
-            if got["points"]:
+            got = None
+            if rb or not have.get("rb"):  # (cued from rekordbox's phrases: only with them again, not by ear)
+                try:
+                    got = points(path, pssi.get(rel), step, **on(grid.get(rel), path))
+                except Exception:  # (a file that couldn't be read just now)
+                    got = None
+            if got is None and have.get("tries", 0) + 1 < TRIES:  # tried again next run
+                have["tries"] = have.get("tries", 0) + 1
+                changed = True
+                continue
+            if got and got["points"]:
                 song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **remap(have, got)}
-            else:  # (nothing found now: its cues stay as they were)
+            else:  # (nothing found, or not now after TRIES runs: its cues stay as they were)
                 song = have
+            song.pop("tries", None)
             song.update(v=VERSION, size=st.st_size, rb=rb, pst=tag, **({"st": tag} if tag else {}))
             songs[rel] = song
             changed = True
             continue
         try:
-            got = points(path, pssi.get(rel), step, **on(grid.get(rel)))
+            got = points(path, pssi.get(rel), step, **on(grid.get(rel), path))
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         keep = {k: v for k, v in have.items() if k in KEEP}

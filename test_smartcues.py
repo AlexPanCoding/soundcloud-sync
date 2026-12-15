@@ -614,7 +614,7 @@ class Upgrade(unittest.TestCase):
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=False,
                          is_open=lambda: False, bars=True)
 
-    def placed(self, **extra):
+    def placed(self, start=True, **extra):
         """Smart cues as an earlier version put them: the Intro on the grid's first beat, two beats before bar 1."""
         old = [{"s": 0.025, "label": "Intro"}, {"s": round(self.DOWN + 16 * self.BAR, 3), "label": "Drop"}]
         smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in old], "bar": round(self.BAR, 4),
@@ -625,7 +625,7 @@ class Upgrade(unittest.TestCase):
         self.run_sync([mac])
         self.assertEqual(sorted((v["ms"], v["name"]) for v in mac.cues("a.mp3").values()),
                          [(25, "Intro (1.1)"), (28720, "Drop (17.3)")])
-        for r in ("a.mp3", "b.mp3"):  # your start cue on bar 1, as rekordbox or you put it
+        for r in ("a.mp3", "b.mp3") if start else ():  # your start cue on bar 1, as rekordbox or you put it
             mac.have[r]["cues"]["hot:H"] = {"ms": 894, "name": "1.1Bars", "color": "#00ff00"}
         mac.have["b.mp3"]["cues"]["hot:G"] = {"ms": 60000, "name": "my drop"}  # and a real cue of yours on b
         data = smartcues.load(self.dir)
@@ -652,7 +652,8 @@ class Upgrade(unittest.TestCase):
         self.run_sync([mac])
         for r in ("a.mp3", "b.mp3"):
             got = sorted((v["ms"], v["name"]) for v in mac.cues(r).values())
-            self.assertIn((894, "Intro (1.1)"), got, r)
+            # (The Crate's Intro would land on your start cue: it comes off instead, never two cues at one time)
+            self.assertEqual([n for ms, n in got if ms < 2000], ["1.1Bars"], r)
             self.assertIn((28720, "Drop (17.1)"), got, r)
             self.assertNotIn(25, [ms for ms, _ in got])
             self.assertFalse(any("17.3" in n for _, n in got), got)
@@ -665,6 +666,45 @@ class Upgrade(unittest.TestCase):
         self.new = [{"s": 5.0, "label": "Drop"}]  # (worked out differently later: a cued song isn't touched again)
         self.run_sync([mac])
         self.assertEqual({r: dict(mac.cues(r)) for r in ("a.mp3", "b.mp3")}, before)
+
+    def test_without_a_start_cue_the_intro_moves_onto_bar_one(self):
+        mac = self.placed(start=False)
+        self.run_sync([mac])
+        self.assertEqual(sorted((v["ms"], v["name"]) for v in mac.cues("a.mp3").values()),
+                         [(894, "Intro (1.1)"), (28720, "Drop (17.1)")])
+
+    def test_your_start_cue_is_never_taken_for_ours(self):
+        """A deck's file with no names (the USB's analysis files) knows a cue by its time alone: nothing of ours may
+        be at, or have been at, the time of your start cue, or a later "Take smart cues off" would take it."""
+        mac = self.placed()
+        self.run_sync([mac])
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertEqual(set(cues.smart_ours(song, "usbanlz", "a.mp3", {"hot:A": {"ms": 894}})), set())
+        self.assertEqual(set(cues.smart_ours(song, "usbanlz", "a.mp3", {"hot:B": {"ms": 28720}})), {"hot:B"})
+        data = smartcues.load(self.dir)
+        smartedit.apply(data, [{"op": "takeoff", "files": ["a.mp3"]}])
+        smartcues.save(self.dir, data)
+        self.run_sync([mac])
+        self.assertEqual(mac.cues("a.mp3"), {"hot:H": {"ms": 894, "name": "1.1Bars", "color": "#00ff00"}})
+
+    def test_not_used_up_when_it_cannot_be_worked_out(self):
+        """rekordbox's phrases not readable (or the file not) this run: the song waits, its cues as they are."""
+        self.placed()
+        data = smartcues.load(self.dir)
+        data["songs"]["a.mp3"]["rb"] = True  # (cued from rekordbox's phrases; none to read here)
+        smartcues.save(self.dir, data)
+        for n in range(1, smartcues.TRIES):
+            smartcues.find(self.dir, self.src, ["a.mp3"], {})
+            song = smartcues.load(self.dir)["songs"]["a.mp3"]
+            self.assertTrue(smartedit.upgrade(song))
+            self.assertEqual((song["tries"], [p["s"] for p in song["points"]]), (n, [0.025, 28.72]))
+        smartcues.find(self.dir, self.src, ["a.mp3"], {})  # (after TRIES runs: it stays as it is, asked no more)
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertFalse(smartedit.upgrade(song))
+        self.assertEqual(([p["s"] for p in song["points"]], "tries" in song), ([0.025, 28.72], False))
+        smartcues.points = lambda *a, **k: 1 / 0  # (a file that can't be read: the same)
+        smartcues.find(self.dir, self.src, ["b.mp3"], {})
+        self.assertEqual(smartcues.load(self.dir)["songs"]["b.mp3"]["tries"], 1)
 
     def test_smart_cues_changed_on_the_page_stay(self):
         mac = self.placed()

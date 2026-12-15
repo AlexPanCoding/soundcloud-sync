@@ -1421,9 +1421,35 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None):
     want = [r for r in rels if smartedit.wanted(data, r, how, os.path.join(src, r))]
     # (songs cued before smartedit.FIX, whatever the choice now: the cues The Crate put go onto bar 1's downbeats)
     fix = [r for r in rels if r not in set(want) and smartedit.upgrade(data["songs"].get(r) or {})]
+    up = [r for r in rels if smartedit.upgrade(data["songs"].get(r) or {})]
+    own = {r: smart_own(r, data["songs"][r], places, {}) for r in up}  # (yours, told apart before anything moves)
     if want or fix:
         data = stamp(smart_find(dir, src, want + fix, places, budget, data))  # (a song worked out just now too)
+    if own and smart_clear(data, own):
+        smartcues.save(dir, data)
     return data, set(want)
+
+
+def smart_clear(data, own):
+    """After the one-time move onto the downbeats (smartedit.upgrade): a smart cue The Crate moved to within a bar of
+    a cue of yours comes off instead, as a new one would never be put there (smart_fill). Only where it was is taken
+    off (gone), never where it would have gone: a deck's file with no names (the USB's) knows a cue by its time
+    alone, and yours is there. own: {rel: your cues' seconds, from before the move}. True when something changed."""
+    import smartedit
+    changed = False
+    for rel, mine in own.items():
+        song = data["songs"].get(rel) or {}
+        if not mine or smartedit.upgrade(song) or not song.get("moved"):  # (not moved just now)
+            continue
+        bar = float(song.get("bar") or 0) or 2.0
+        drop = [p for p in song.get("points") or [] if p.get("was") and any(abs(p["s"] - t) < bar for t in mine)]
+        if not drop:
+            continue
+        song["gone"] = song.get("gone", []) + [list(w) for p in drop for w in p["was"]]
+        song["points"] = [p for p in song["points"] if p not in drop]
+        song["rev"] = song.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
+        changed = True
+    return changed
 
 
 def smart_both(data, rel, song, places, truth):
