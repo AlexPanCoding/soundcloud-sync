@@ -1659,7 +1659,10 @@ def pad_save(body):
     if body.get("quantize"):
         g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
         if g:
-            want = cueedit.quantize(base, want, cueedit.grid(g, shift), shift)
+            sent = [c for c in (body.get("pads") or []) + (body.get("mem") if isinstance(body.get("mem"), list) else [])
+                    if isinstance(c, dict)]
+            kept = {c["ms"] for c in sent if isinstance(c.get("ms"), int) and not isinstance(c.get("ms"), bool)}
+            want = cueedit.quantize(base, want, cueedit.grid(g, shift), shift, kept)
     cueedit.queue(DIR, rel, base, want)
     dj_run(8)  # (each save waits again: a few edits in a row go out in one run)
     return None
