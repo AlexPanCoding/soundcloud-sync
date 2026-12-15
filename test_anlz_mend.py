@@ -110,6 +110,26 @@ class Mend(unittest.TestCase):
         self.put("DAT", broken(self.dat))  # (changed again: its size differs, so it's read)
         self.assertEqual(list(cues.anlz_broken(self.usb, [self.first], whole)), [self.first])
 
+    def test_a_broken_ext_beside_a_whole_dat_keeps_its_own_cues(self):
+        named = {"hot:A": {"ms": 1000, "name": "Intro", "color": 0}, "hot:B": {"ms": 2500, "name": "Drop", "color": 0}}
+        dat, ext = made()
+        dat, ext = cues.anlz_apply(dat, CUES, False), cues.anlz_apply(ext, named, True)  # (the DAT's cues older)
+        self.put("DAT", dat)
+        self.put("EXT", ext)
+        whole = {}
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups, whole), (0, []))
+        self.put("EXT", ext[:8] + struct.pack(">I", len(ext) + 56) + ext[12:])  # (its length in its header wrong)
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups, whole), (1, []))
+        got = cues.anlz_cues(self.got("EXT"))
+        self.assertEqual({k: got[k]["name"] for k in named}, {"hot:A": "Intro", "hot:B": "Drop"})
+        self.assertEqual(got["hot:B"]["ms"], 2500)
+        self.assertEqual(self.got("DAT"), dat)
+
+    def test_a_cut_off_file_counts_as_broken(self):
+        for n in (13, 40, len(self.ext) - 3):
+            cut = self.ext[:n]
+            self.assertFalse(cues.anlz_ok(cut[:8] + struct.pack(">I", len(cut)) + cut[12:]))
+
     def test_a_file_it_cannot_mend_is_said_and_left(self):
         self.put("DAT", b"PMAI" + b"\0" * 8)
         n, failed = cues.anlz_mend(self.usb, [self.first], self.backups)

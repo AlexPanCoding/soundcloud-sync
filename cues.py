@@ -653,6 +653,13 @@ def anlz_ok(data):
     cue list's count the cues in it, and no cue outside a list. rekordbox 7.3 leaves a .DAT file broken like that
     when a cue is deleted on a song on the USB (a hot cue left after its list, the counts and length not updated),
     and then shows that song with no waveform and no cues."""
+    try:
+        return _anlz_ok(data)
+    except (struct.error, IndexError):  # (a part cut off at the file's end)
+        return False
+
+
+def _anlz_ok(data):
     if data[:4] != b"PMAI" or len(data) < 12 or struct.unpack(">I", data[8:12])[0] != len(data):
         return False
     end = struct.unpack(">I", data[4:8])[0]
@@ -679,12 +686,12 @@ def anlz_broken(usb, firsts, whole=None):
             f = usb + a[:-3] + p
             try:
                 st = os.stat(f)
-            except OSError:
+                if whole.get(f) == [st.st_size, st.st_mtime_ns]:
+                    continue
+                with open(f, "rb") as fh:
+                    files[f] = fh.read()
+            except OSError:  # (a file that can't be read now: left as it is, read again next run)
                 continue
-            if whole.get(f) == [st.st_size, st.st_mtime_ns]:
-                continue
-            with open(f, "rb") as fh:
-                files[f] = fh.read()
             if anlz_ok(files[f]):
                 whole[f] = [st.st_size, st.st_mtime_ns]
             else:
@@ -693,10 +700,15 @@ def anlz_broken(usb, firsts, whole=None):
         if not ok:
             for p in ("DAT", "EXT"):  # (both read: the cues come from either)
                 f = usb + a[:-3] + p
-                if f not in files and os.path.isfile(f):
-                    with open(f, "rb") as fh:
-                        files[f] = fh.read()
-            bad[a] = files
+                try:
+                    if f not in files and os.path.isfile(f):
+                        with open(f, "rb") as fh:
+                            files[f] = fh.read()
+                except OSError:
+                    files = None
+                    break
+            if files:
+                bad[a] = files
     return bad
 
 
@@ -714,8 +726,8 @@ def anlz_mend(usb, firsts, backups, whole=None):
     for a, files in bad.items():
         have, done = {}, True
         try:
-            for d in files.values():
-                have.update(anlz_cues(d))
+            for f in sorted(files, key=lambda f: f.endswith(".EXT")):  # (the .EXT last: its cues win)
+                have.update(anlz_cues(files[f]))
         except Exception:
             failed += [f for f, d in files.items() if not anlz_ok(d)]
             continue
