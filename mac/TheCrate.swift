@@ -1,0 +1,241 @@
+// The Crate.app's own program (mac/build-app.sh compiles it). Two jobs:
+//
+//   The Crate              the menu-bar app: puts this version's code in ~/Library/Application Support/The Crate,
+//                          keeps the three background jobs pointed at this app, opens the page, and checks for
+//                          updates (Sparkle, signed with the key in Info.plist).
+//   The Crate app|sync|usb the background jobs themselves (launchd starts them, as Crate Helper does for a git
+//                          install): the page (app.py on the app's own Python), the sync, the copy to the USB.
+//
+// Code and the app's state share one folder, as in a git install (every script keeps its state beside itself).
+// Only the app's own files are ever written there (the list in Resources/crate), never anything else.
+import AppKit
+import Darwin
+#if canImport(Sparkle)
+import Sparkle
+#endif
+
+let fm = FileManager.default
+let home = fm.homeDirectoryForCurrentUser.path
+// CRATE_HOME: another folder, only for trying a build side by side (the tests); never registers jobs then.
+let trial = ProcessInfo.processInfo.environment["CRATE_HOME"]
+let support = trial ?? home + "/Library/Application Support/The Crate"
+let payload = Bundle.main.resourcePath! + "/crate"
+let labels = ["app": "com.thecrate.app", "sync": "com.thecrate.sync", "usb": "com.thecrate.usb"]
+let agents = home + "/Library/LaunchAgents"
+
+func log(_ s: String) {
+    FileHandle.standardError.write(("The Crate: " + s + "\n").data(using: .utf8)!)
+}
+
+/// This Mac's chip's copy of the app's own Python.
+func python() -> String {
+    var u = utsname(); uname(&u)
+    let m = withUnsafeBytes(of: &u.machine) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+    let arch = m == "x86_64" ? "x86_64" : "arm64"
+    return Bundle.main.resourcePath! + "/python-\(arch)/bin/python3"
+}
+
+/// Copies this version's code into the support folder when it changed (build-id), one file at a time, each
+/// written beside and swapped in. Never touches a file that isn't the app's own. Returns true when it copied.
+@discardableResult
+func install() -> Bool {
+    let want = (try? String(contentsOfFile: payload + "/.build-id", encoding: .utf8)) ?? ""
+    let have = (try? String(contentsOfFile: support + "/.build-id", encoding: .utf8)) ?? ""
+    if !want.isEmpty && want == have { return false }
+    try? fm.createDirectory(atPath: support, withIntermediateDirectories: true)
+    // One copy at a time (the menu app and a job starting at login can both get here).
+    let lock = support + "/.installing"
+    var waited = 0
+    while mkdir(lock, 0o700) != 0 {
+        if errno != EEXIST { log("couldn't lock \(lock)"); return false }
+        if waited > 300 { rmdir(lock); waited = 0; continue }  // left by a copy that was stopped (30 s)
+        usleep(100_000); waited += 1
+    }
+    defer { rmdir(lock) }
+    guard let walk = fm.enumerator(atPath: payload) else { return false }
+    while let rel = walk.nextObject() as? String {
+        let src = payload + "/" + rel, dst = support + "/" + rel
+        var dir: ObjCBool = false
+        guard fm.fileExists(atPath: src, isDirectory: &dir) else { continue }
+        if dir.boolValue { try? fm.createDirectory(atPath: dst, withIntermediateDirectories: true); continue }
+        if rel == ".build-id" { continue }  // written last, once everything else is in
+        guard let data = fm.contents(atPath: src) else { continue }
+        let mode = ((try? fm.attributesOfItem(atPath: src))?[.posixPermissions] as? NSNumber) ?? 0o644
+        if fm.contents(atPath: dst) == data { continue }
+        let tmp = dst + ".crate-new"
+        guard fm.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: mode]),
+              rename(tmp, dst) == 0 else { log("couldn't put \(rel) in place"); unlink(tmp); return false }
+    }
+    try? want.write(toFile: support + "/.build-id", atomically: true, encoding: .utf8)
+    return true
+}
+
+/// The background job: its program as this process's child, so macOS counts it as The Crate's own (its
+/// permissions, for the USB and Downloads, are the app's). Signals go on to it; its exit is ours.
+var child: pid_t = 0
+func runJob(_ job: String) -> Int32 {
+    install()
+    var args: [String]
+    switch job {
+    case "app": args = [python(), support + "/app.py"]
+    case "sync", "usb": args = ["/bin/zsh", support + "/\(job).sh"]
+    default: log("unknown job '\(job)' (app, sync or usb)"); return 64
+    }
+    // The app's Python first, so every script's python3 is the one that shipped with it.
+    var env = ProcessInfo.processInfo.environment
+    let pybin = (python() as NSString).deletingLastPathComponent
+    env["PATH"] = pybin + ":" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+    env["CRATE_PY"] = python()  // aiff.py's helpers run on it too (a Mac without Apple's developer tools has none)
+    let cenv = env.map { strdup("\($0)=\($1)") } + [nil]
+    let cargs = args.map { strdup($0) } + [nil]
+    for s in [SIGTERM, SIGINT, SIGHUP] { signal(s) { sig in if child > 0 { kill(child, sig) } } }
+    let r = posix_spawn(&child, args[0], nil, nil, cargs, cenv)
+    if r != 0 { log("couldn't start \(job): \(String(cString: strerror(r)))"); return 70 }
+    var status: Int32 = 0
+    while waitpid(child, &status, 0) < 0 && errno == EINTR {}
+    return (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+}
+
+/// launchd jobs, as install.sh writes them, pointed at this app. The page changes the sync's time in its own
+/// plist (app.py apply_sync_time), so an existing time is kept. A git install's jobs are never taken over.
+func plist(_ job: String, _ old: [String: Any]?) -> [String: Any] {
+    var p: [String: Any] = [
+        "Label": labels[job]!,
+        // the folder is for app.py's check that the job is this copy's own (apply_sync_time)
+        "ProgramArguments": [Bundle.main.executablePath!, job, support + "/"],
+        "StandardOutPath": support + "/launchd.log", "StandardErrorPath": support + "/launchd.log",
+    ]
+    switch job {
+    case "app": p["RunAtLoad"] = true; p["KeepAlive"] = true
+    case "sync": p["StartCalendarInterval"] = old?["StartCalendarInterval"] ?? ["Hour": 3, "Minute": 10]
+    default: p["StartOnMount"] = true
+    }
+    return p
+}
+
+func ours(_ p: [String: Any]?) -> Bool {
+    guard let a = p?["ProgramArguments"] as? [String] else { return true }  // none yet
+    return a.contains(support + "/")
+}
+
+/// Writes and loads the three jobs. Returns a problem to show, or nil.
+func registerJobs(restartPage: Bool) -> String? {
+    let uid = getuid()
+    try? fm.createDirectory(atPath: agents, withIntermediateDirectories: true)
+    for job in ["app", "sync", "usb"] {
+        let path = "\(agents)/\(labels[job]!).plist"
+        let old = (try? Data(contentsOf: URL(fileURLWithPath: path))).flatMap {
+            try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+        if !ours(old) {
+            return "The Crate is already installed on this Mac from the command line. Run its uninstall.sh first, "
+                + "then open this app again. Your music stays where it is."
+        }
+        let new = plist(job, old)
+        let same = old.map { NSDictionary(dictionary: $0).isEqual(to: new) } ?? false
+        if !same {
+            guard let data = try? PropertyListSerialization.data(fromPropertyList: new, format: .xml, options: 0),
+                  (try? data.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil
+            else { return "Couldn't write the background job \(labels[job]!)." }
+            launchctl(["bootout", "gui/\(uid)/\(labels[job]!)"])
+        }
+        launchctl(["bootstrap", "gui/\(uid)", path])  // (already loaded: launchctl says so, nothing changes)
+    }
+    if restartPage { launchctl(["kickstart", "-k", "gui/\(uid)/com.thecrate.app"]) }
+    return nil
+}
+
+@discardableResult
+func launchctl(_ a: [String]) -> Int32 {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    p.arguments = a
+    p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+    try? p.run(); p.waitUntilExit()
+    return p.terminationStatus
+}
+
+final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+    var item: NSStatusItem!
+    #if canImport(Sparkle)
+    var updater: SPUStandardUpdaterController?
+    #endif
+
+    func applicationWillFinishLaunching(_ n: Notification) {
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(url(_:_:)),
+            forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+    }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        // Run from the download or the disk image, macOS hands the app a throwaway path: the jobs would lose it.
+        let path = Bundle.main.bundlePath
+        if path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/") {
+            stop("Move The Crate into your Applications folder, then open it from there.")
+        }
+        let first = !fm.fileExists(atPath: support + "/.build-id")
+        let copied = install()
+        if trial == nil, let problem = registerJobs(restartPage: copied) { stop(problem) }
+        // The first time, one sync at once: it brings the virus check's list and the analyser (as install.sh does).
+        if trial == nil && first { launchctl(["kickstart", "gui/\(getuid())/com.thecrate.sync"]) }
+        #if canImport(Sparkle)
+        let info = Bundle.main.infoDictionary ?? [:]
+        if !((info["SUFeedURL"] as? String) ?? "").isEmpty && !((info["SUPublicEDKey"] as? String) ?? "").isEmpty {
+            updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        }
+        #endif
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "square.stack.3d.down.right", accessibilityDescription: "The Crate")
+        let m = NSMenu()
+        m.addItem(NSMenuItem(title: "Open The Crate", action: #selector(openPage), keyEquivalent: "o"))
+        let up = NSMenuItem(title: "Check for Updates…", action: #selector(checkUpdates), keyEquivalent: "")
+        m.addItem(up)
+        m.addItem(.separator())
+        m.addItem(NSMenuItem(title: "Quit The Crate (the page keeps running)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        for i in m.items { i.target = i.action == #selector(NSApplication.terminate(_:)) ? NSApp : self }
+        item.menu = m
+        if copied { openPage() }  // first open, or a new version: the page
+    }
+
+    func stop(_ why: String) -> Never {
+        let a = NSAlert()
+        a.messageText = "The Crate"
+        a.informativeText = why
+        a.runModal()
+        exit(1)
+    }
+
+    @objc func openPage() {
+        let port = ProcessInfo.processInfo.environment["CRATE_PORT"] ?? "4780"
+        NSWorkspace.shared.open(URL(string: "http://localhost:\(port)/")!)
+    }
+
+    @objc func checkUpdates() {
+        #if canImport(Sparkle)
+        if let u = updater { u.checkForUpdates(nil); return }
+        #endif
+        let a = NSAlert()
+        a.messageText = "Updates aren't set up in this copy of The Crate."
+        a.runModal()
+    }
+
+    // thecrate://update: the page's Update button (app.py)
+    @objc func url(_ e: NSAppleEventDescriptor, _ r: NSAppleEventDescriptor) {
+        if e.paramDescriptor(forKeyword: keyDirectObject)?.stringValue == "thecrate://update" { checkUpdates() }
+    }
+
+    func validateMenuItem(_ i: NSMenuItem) -> Bool {
+        #if canImport(Sparkle)
+        if i.action == #selector(checkUpdates), let u = updater { return u.updater.canCheckForUpdates }
+        #endif
+        return true
+    }
+}
+
+let argv = CommandLine.arguments
+if argv.count >= 2 && !argv[1].hasPrefix("-") {
+    exit(runJob(argv[1]))
+}
+let app = NSApplication.shared
+let delegate = Menu()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

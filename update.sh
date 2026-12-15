@@ -7,6 +7,8 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 DIR="${0:A:h}"
 LOG="$DIR/update.log"
 say() { echo "$(date '+%F %R')  $1" >>"$LOG"; }
+# The Mac app updates itself through the app (Check for Updates), never through git.
+[ -e "$DIR/edition.json" ] && { touch "$DIR/.app-updated"; say "Updates come through The Crate app: Check for Updates in its menu."; exit 0; }
 # install.sh makes the scripts runnable: that isn't a change of ours, so git doesn't count it as one
 git -C "$DIR" config core.fileMode false
 if [ "$(git -C "$DIR" symbolic-ref -q --short HEAD 2>/dev/null)" != main ]; then

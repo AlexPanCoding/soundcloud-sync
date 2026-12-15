@@ -243,6 +243,15 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   skip it), songs no club deck plays (32-bit, or above 96 kHz) or only the newer ones do (above 48 kHz), whether the songs are in the USB's own rekordbox library (`dj-rekordbox-usb.json`, the newest decks),
   and whether each song's file name is in the USB's older rekordbox library (`PIONEER/rekordbox/export.pdb`: the
   CDJ-3000, CDJ-2000NXS2 and earlier; rekordbox's own export makes it, `rekordbox_pdb.py` keeps it up). It only looks: it never changes the USB or rekordbox, and never formats anything.
+- **The Mac app (`mac/`, `edition.py`):** `mac/build-app.sh` makes "The Crate.app": a Swift launcher
+  (`TheCrate.swift`: menu-bar item, and the `app|sync|usb` jobs launchd runs, as Crate Helper does), its own Python
+  (dj-setup.sh's pinned release), Sparkle 2 for updates (sha256 pinned; on only with a feed URL and public key), and
+  the code copied into `~/Library/Application Support/The Crate/` (records there are never touched). Same launchd
+  labels; it refuses to take over a git install's jobs. Its `edition.json` (`{"app": true, "downloads": false}`)
+  switches off every SoundCloud and Soulseek download (sync.sh, soulseek*.sh, sockseek.sh; app.py refuses the
+  Soulseek sign-in) and git updates (update.sh; the page's Update opens `thecrate://update`). `mac/sign.sh`: Developer
+  ID, notarize (keychain profile, never a password), DMG, appcast. Tests: `test_edition.py`, `test_macapp.py`
+  (`CRATE_BUILD_TEST=1` builds; port 4794, temp `CRATE_HOME`, no jobs registered).
 - **`dj-setup.sh`:** the analyser's own Python (python-build-standalone, pinned by version and sha256) with the
   packages in `dj-requirements.txt` (every file pinned by hash), in `~/.local/share/crate-dj`; from `install.sh`
   and each sync, a no-op once done. `app.py`, `dj.py`, `genres.py` and `engine.py` stay standard library only and

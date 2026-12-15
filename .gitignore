@@ -196,3 +196,5 @@ cloud.json
 cloud.json.tmp
 cloud-token
 cloud-token.tmp
+mac/build/
+edition.json

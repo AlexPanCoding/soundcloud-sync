@@ -479,7 +479,7 @@ def follow(dir, src, old, new):
 def safe(dir, src):
     """The safety check, once, for the files just put in the folder; the names that passed."""
     with open(os.path.join(dir, "safety.log"), "a") as err:
-        subprocess.run(["/usr/bin/python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "safety.py"),
+        subprocess.run([os.environ.get("CRATE_PY", "/usr/bin/python3"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "safety.py"),
                         "check", dir, src], stderr=err)
     return set(usb_tidy.checked(dir, src))
 
@@ -654,7 +654,7 @@ def decks(dir, src):
         subprocess.run([os.path.join(here, "usb.sh")], env=env, stdin=subprocess.DEVNULL)
     else:
         with open(os.path.join(dir, "dj.log"), "a") as err:
-            subprocess.run(["/usr/bin/python3", os.path.join(here, "dj.py"), dir, src, "--wait"], env=env, stderr=err)
+            subprocess.run([os.environ.get("CRATE_PY", "/usr/bin/python3"), os.path.join(here, "dj.py"), dir, src, "--wait"], env=env, stderr=err)
 
 
 def log(dir, text):
