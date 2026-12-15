@@ -167,6 +167,26 @@ setTimeout(() => console.log(JSON.stringify(sent)), 300);
         self.assertEqual(json.loads(r.stdout), [["a.mp3", None, "A1"], ["a.mp3", "A1", "A2"]])
 
 
+class DragUndo(unittest.TestCase):
+    def test_undo_after_a_drag_brings_the_cue_back_with_its_own_time(self):
+        """A dragged cue let go, then Undo: it goes back with its rekordbox ms, so the save never snaps it (review)."""
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  const snapshot = D =>"):js.index("  // One save at a time per deck")]
+        code = """
+const renumber = c => c; const sent = []; function drawPads() {} function drawTools() {}
+function save(D) { sent.push(D.pads.map(c => c && { ...c })); }
+%s
+const D = { ready: true, pads: [{ s: 10.003, ms: 10051, name: 'Mine' }], mem: [], undo: [], sel: 0 };
+D.pads[0].s = 12.0; delete D.pads[0].ms;  // the drag, as pointermove does it
+dropped(D, 0, 10.003, 10051); undo(D);
+console.log(JSON.stringify(sent));
+""" % part
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        moved, back = json.loads(r.stdout)
+        self.assertEqual(moved[0], {"s": 12.0, "name": "Mine"})  # moved: no ms, so the save puts it on the beat
+        self.assertEqual(back[0], {"s": 10.003, "ms": 10051, "name": "Mine"})  # Undo: exactly where it was
+
 class Fill(unittest.TestCase):
     def test_after_fill_the_loaded_song_shows_its_smart_cues_once_the_update_is_done(self):
         """Fill empty pads, song left loaded: when the update that did it finishes, the deck shows them (Codex)."""

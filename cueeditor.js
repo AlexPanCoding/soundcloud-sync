@@ -490,6 +490,14 @@
     D.undo.push(snapshot(D)); if (D.undo.length > 50) D.undo.shift(); D.rev = (D.rev || 0) + 1;
     f(); D.dirty = true; drawPads(D); drawTools(D); save(D);
   }
+  // A cue let go after a drag: put back as it was (its own time, rekordbox's ms too) for the undo copy, then moved
+  // as a change; so Undo brings it back exactly, never snapped to a beat on the save
+  function dropped(D, hit, was, wasMs) {
+    const c = D.pads[hit], to = c.s; c.s = was; if (wasMs != null) c.ms = wasMs;
+    if (Math.abs(to - was) < 0.0005) { D.dirty = true; return; }
+    change(D, () => { const n = renumber({ ...c, s: to }, D.grid); delete n.ms; delete n.smart;  // a loop's end moves with it
+      if (c.end != null) n.end = c.end + Math.round((to - was) * 1000); D.pads[hit] = n; D.sel = hit; });
+  }
   function undo(D) {
     const u = D.undo.pop(); if (!u) return; D.rev = (D.rev || 0) + 1;
     Object.assign(D, { pads: u.pads, mem: u.mem, sel: u.sel, naming: -1 }); D.dirty = true;
@@ -689,7 +697,7 @@
       if (ey < 18) D.pads.forEach((c, i) => { if (c && Math.abs(mid + (c.s - t) * pps + 7 - ex) < 10) hit = i; });
       cv.setPointerCapture(e.pointerId);
       let moved = false, s = hit >= 0 ? D.pads[hit].s : t;
-      const was = hit >= 0 ? D.pads[hit].s : 0, trail = [[e.timeStamp, t]];
+      const was = hit >= 0 ? D.pads[hit].s : 0, wasMs = hit >= 0 ? D.pads[hit].ms : undefined, trail = [[e.timeStamp, t]];
       if (hit < 0) hold(D); else if (D.scrub != null) { clearTimeout(D.letGo); release(D); }
       cv.onpointermove = e2 => {
         const dx = e2.clientX - x0; if (Math.abs(dx) > 2) moved = true; if (!moved) return;
@@ -701,10 +709,7 @@
         cv.onpointermove = cv.onpointerup = cv.onpointercancel = null;
         if (hit >= 0) {
           if (!moved) { D.sel = hit; drawPads(D); drawTools(D); return; }
-          const c = D.pads[hit], to = c.s; c.s = was;  // back for the undo copy, then forward as a change
-          if (Math.abs(to - was) < 0.0005) { D.dirty = true; return; }
-          change(D, () => { const n = renumber({ ...c, s: to }, D.grid); delete n.ms; delete n.smart;  // a loop's end moves with it
-            if (c.end != null) n.end = c.end + Math.round((to - was) * 1000); D.pads[hit] = n; D.sel = hit; });
+          dropped(D, hit, was, wasMs);
           return;
         }
         // still moving as it was let go (the last ~80 ms of the drag): it glides on
