@@ -12,8 +12,7 @@
 # ever typed here. `sign.sh --adhoc <app>` only signs ad hoc (what build-app.sh does for this Mac).
 set -euo pipefail
 MAC="${0:A:h}"
-SPARKLE=2.11.0
-SP="${CRATE_BUILD_CACHE:-$HOME/Library/Caches/thecrate-build}/Sparkle-$SPARKLE"
+SP="$MAC/build/Sparkle"  # build-app.sh unpacks it fresh from the checked download
 
 sign_all() {  # identity app
   local id="$1" app="$2" C="$2/Contents" opts=(--force --sign "$1")

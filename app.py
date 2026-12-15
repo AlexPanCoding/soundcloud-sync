@@ -586,7 +586,19 @@ def reload_jobs():
 
 
 _upd = {"at": 0.0, "behind": 0, "busy": False}
-VERSION = subprocess.run(["git", "-C", DIR, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+def version():
+    """This copy's version, so the page reloads itself after an update: the app's build id (an app copy has no git,
+    and on a Mac without Apple's developer tools running git would only ask to install them), else the commit."""
+    if EDITION["app"]:
+        try:
+            with open(os.path.join(DIR, ".build-id")) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+    return subprocess.run(["git", "-C", DIR, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+VERSION = version()
 
 
 def update_check():
@@ -681,6 +693,8 @@ def search_again(new=True):
     """A file was just thrown back: Soulseek is asked for another copy right away (soulseek-now.sh), not at the next
     sync. The note (.soulseek-again) is the queue: while a sync or an earlier search is still going, it waits, and
     the search starts the moment that one is done, so files can be thrown back one after another."""
+    if not EDITION["downloads"]:
+        return  # the app for sale has no Soulseek (its scripts aren't in it)
     if new:
         if not soulseek_ready():
             return  # no Soulseek sign-in yet: the first sync after it looks
@@ -715,7 +729,10 @@ def search_again(new=True):
 
 
 def soulseek_ready():
-    """True once a Soulseek sign-in is saved (reads only the item's name, never the password)."""
+    """True once a Soulseek sign-in is saved (reads only the item's name, never the password). Never in the app for
+    sale, even with a sign-in left from a git install: it has no Soulseek."""
+    if not EDITION["downloads"]:
+        return False
     if time.time() - _slsk["at"] > 60:
         try:
             r = subprocess.run(["security", "find-generic-password", "-s", "soundcloud-sync-soulseek"],
