@@ -26,7 +26,7 @@ CHOICES = {
     "names": ["all", "ends", "none"], "cuts": ["rb", "both"], "snap": [0.0, 1.0],
     "on8": [0.7, 0.5, 1.0], "on4": [1.3, 99.0], "on16": [0.7, 0.4], "gap": [4, 8],
     "kick_drop": [99.0, 3.0, 4.0], "drop_bass": [3.0, 4.5], "drop_loud": [2.5, 4.0],
-    "intro": ["first", "entry"], "outro": [0, 8],
+    "intro": ["first", "entry"], "outro": [0, 8], "grid": ["phrase", "free"], "full": [3.0, 2.0, 4.5],
 }
 
 

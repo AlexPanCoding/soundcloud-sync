@@ -227,5 +227,27 @@ class ReviewFixes(Base):
         self.assertEqual(rec["lists"]["Set (Pal)"]["rels"], ["A.mp3"])
 
 
+class UndoCopiesBack(Base):
+    def test_undo_puts_it_back_on_a_plugged_in_usb_now(self):
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Stick")
+        self.put("A.mp3")
+        app.remove_songs({"files": ["A.mp3"], "where": "usb"})
+        self.runs.clear()
+        with mock.patch.object(app.subprocess, "Popen") as run:
+            self.assertIsNone(app.unremove("rel:A.mp3"))
+        self.assertEqual(run.call_args[0][0], [os.path.join(self.dir, "usb.sh")])
+        self.assertEqual(self.runs, [])  # usb.sh updates the decks itself
+
+    def test_undo_without_the_usb_updates_the_decks(self):
+        self.put("A.mp3")
+        app.remove_songs({"files": ["A.mp3"], "where": "usb"})
+        self.runs.clear()
+        with mock.patch.object(app.subprocess, "Popen") as run:
+            self.assertIsNone(app.unremove("rel:A.mp3"))
+        run.assert_not_called()
+        self.assertEqual(self.runs, [0])
+
+
 if __name__ == "__main__":
     unittest.main()

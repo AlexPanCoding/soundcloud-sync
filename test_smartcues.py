@@ -69,7 +69,8 @@ class Smart(unittest.TestCase):
     def test_finds_the_drops(self):
         r = smartcues.points(self.wav)
         got = [(p["s"], p["label"]) for p in r["points"]]
-        self.assertTrue(all(l.split(" ")[0] in smartcues.COLORS for _, l in got), got)
+        self.assertTrue(all(l.split(" ")[0] in smartcues.COLORS for _, l in got[1:]), got)
+        self.assertEqual(got[0][1], "Start")  # (1.1 Bars, always)
         self.assertFalse(any(l in ("Chorus", "Verse") for _, l in got))
         for s, name in starts():
             if name == "Drop":
@@ -109,7 +110,7 @@ class Smart(unittest.TestCase):
         self.assertEqual(add["hot:B"]["ms"], 30000)  # the first empty pad, in time order
 
     def test_free_pads_go_to_what_matters_most(self):
-        """With some pads his, the free ones go by importance (cues.RANK), not by time."""
+        """With some pads his, the free ones go by importance (cues.IMPORTANCE), not by time."""
         pts = [{"s": 0.0, "label": "Start"}, {"s": 20.0, "label": "Intro"}, {"s": 40.0, "label": "Build-up 1"},
                {"s": 60.0, "label": "Drop 1"}, {"s": 90.0, "label": "Breakdown"}, {"s": 120.0, "label": "Build-up 2"},
                {"s": 140.0, "label": "Drop 2"}, {"s": 150.0, "label": "Drop 2 Hit"}, {"s": 200.0, "label": "Outro"}]

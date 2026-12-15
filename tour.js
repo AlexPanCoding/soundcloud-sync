@@ -54,7 +54,7 @@
       { target: () => q('#smartBar'), title: 'Smart cues',
         text: 'Intro, Build-up, Drop, Breakdown and Outro set for you, each on a bar\'s first beat and named with it, like Drop 1 (37.1). Off, New songs or All songs picks which songs get them. A song with cues of your own is never touched.' },
       { target: () => q('#smartBar'), title: 'Make them yours',
-        text: 'In the Cue Editor, on a deck: press Learn on a song you cued your way, and songs with no cues get cued like it. Smart cues, Replace all cues puts them on that one song in place of yours, only when you pick it; Undo brings yours back.' },
+        text: 'In the Cue Editor: Learn from my cues, by the song\'s name, on a song you cued your way, and songs with no cues get cued like it. Under its cues, Smart cues: Fill empty pads, or Replace all cues after asking. Undo brings yours back.' },
       { target: section('#folders'), open: () => q('#moreUsb'), title: 'USB folders', text: 'Folded under "USB folders, checks & backup". One folder, or EDM and Other, or by genre. It asks before moving anything, and One folder puts it all back.' },
       { target: () => q('#club'), open: () => q('#moreUsb'), title: 'Club check', text: 'Tells you what a club\'s decks need from your USB before a gig.' },
       { target: () => q('#backup'), open: () => q('#moreUsb'), title: 'Backup & repair', text: 'Your USB\'s libraries and any song only it has are backed up each time you plug it in, to iCloud. Lost or broken USB? Repair a new one and it all comes back.' },

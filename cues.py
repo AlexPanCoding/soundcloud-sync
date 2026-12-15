@@ -659,19 +659,19 @@ def anlz_write(usb, have, full, backups):
 SMART_PLACES = ("mac", "usbdb", "usbanlz")  # rekordbox's: they also take the points with no free pad, as memory cues
 
 
-RANK = ("1.1 Bars", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Outro", "Breakdown", "Hit")  # (his order)
+IMPORTANCE = ("1.1 Bars", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Outro", "Breakdown", "Hit")  # (his order)
 
 
 def importance(p):
-    """Where a smart point comes when free pads are short (RANK; a first one counts with or without its number, as
+    """Where a smart point comes when free pads are short (IMPORTANCE; a first one counts with or without its number, as
     "Drop" for "Drop 1" or "Breakdown 1" for "Breakdown"; any "... Hit" is Hit; the rest after, in time order)."""
     label = " ".join(str(p.get("label") or "").split())
     if label.endswith("Hit"):
-        return RANK.index("Hit")
-    one = {"Start": "1.1 Bars", **{x[:-2]: x for x in RANK if x.endswith(" 1")}}
+        return IMPORTANCE.index("Hit")
+    one = {"Start": "1.1 Bars", **{x[:-2]: x for x in IMPORTANCE if x.endswith(" 1")}}
     label = label[:-2] if label.endswith(" 1") and label[:-2] not in one else label
     label = one.get(label, label)
-    return RANK.index(label) if label in RANK else len(RANK)
+    return IMPORTANCE.index(label) if label in IMPORTANCE else len(IMPORTANCE)
 
 
 def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.get("name") or p["label"],
@@ -679,7 +679,7 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.
     """The smart points a place (or every place, as one) can take: ({key: cue} to add, how many found no free pad).
     have: the cues it holds, as [(key, cue)]. A point within a bar of a hot cue already there is left out (that part
     has its cue); the others go to the empty pads in time order, or, when some pads already hold cues, in order of
-    importance (RANK). With no pad left: a memory cue where memory is
+    importance (IMPORTANCE). With no pad left: a memory cue where memory is
     True and no cue is within a bar, else nothing. Nothing that's there is moved, renamed or replaced. put: gets the
     ids of the points that went in. named: a point's cue name (smartedit.shown)."""
     import smartcues

@@ -18,7 +18,7 @@ import numpy as np
 
 import beats
 
-VERSION = 3   # raise it to work the songs not cued yet out again after a change here (cued ones: only redo(),
+VERSION = 4   # raise it to work the songs not cued yet out again after a change here (cued ones: only redo(),
 # and once smartedit.upgrade(): songs cued before smartedit.FIX)
 NAMES = ("Intro", "Build-up", "Drop", "Breakdown", "Outro")
 # rekordbox's phrase kinds in its "high" mood (the one it picks for EDM): 1 Intro, 2 Up, 3 Down, 5 Chorus, 6 Outro.
@@ -31,10 +31,19 @@ MIDLOW = {1: "Intro", 10: "Outro"}
 # calls a pulsing build-up a Chorus; "none"); cuts: where parts may start ("rb": rekordbox's phrases, "both": the
 # sound's too); intro "entry": the Intro where the beat comes in after a beatless start; outro: bars before the end of
 # the full sound (0: where the last 8 bars fade); snap: bars within which a phrase goes onto the 4-bar grid;
-# number: "Drop 1", "Drop 2" (else "Drop", "Drop 2"). cuelearn.py learns them from songs you cued.
+# number: "Drop 1", "Drop 2" (else "Drop", "Drop 2"). grid: "phrase" puts every cue on the 8-bar lines counted
+# from 1.1 (phrased(), as Michael cues: 1.1 Bars, Build-up 8 bars before its Drop, a late hit kept as "Drop 1 Hit",
+# the eight that matter most when there are more), "free" where each part starts (the setter before Dec 15); full:
+# dB under the song's full bass an 8-bar block still counts as a drop. cuelearn.py learns them from songs you cued.
 STEP = {"bass": 4.0, "loud": 4.0, "high": 4.0, "on8": 0.7, "on4": 1.3, "drop_bass": 3.0, "drop_loud": 2.5,
         "on16": 0.7, "gap": 4, "kick_drop": 99.0, "names": "ends", "cuts": "rb", "intro": "first", "outro": 0,
-        "snap": 0.0, "number": False}
+        "snap": 0.0, "number": False, "grid": "phrase", "full": 3.0}
+# which cues get the 8 hot cue pads when a song has more (the rest are left off): Michael's order; a cue with no
+# number counts as the first ("Drop" as "Drop 1"). 1.1 Bars is always there (his ask, Dec 14), whatever the Learn
+# style "start" says: that style is for the free grid
+FIRST = ("Start", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Outro", "Breakdown 1", "Drop 1 Hit", "Drop 2 Hit",
+         "Drop 3", "Build-up 3", "Breakdown 2", "Drop 3 Hit", "Breakdown 3")
+PADS = 8
 from smartedit import COLORS, FIX, edited, upgrade  # noqa: E402,F401 (each kind's colour; cued before the fix)
 
 
@@ -89,6 +98,141 @@ def boundaries(F, step=None):
             elif out[-1] and nov[b] > nov[out[-1]]:
                 out[-1] = b
     return out, best
+
+
+def anchor(parts):
+    """The bar 1.1 counts from: where rekordbox's first phrase starts when it starts half a bar before the first
+    downbeat (rekordbox put its grid half a bar off the music and you count from the music: your cues sit there,
+    though its later phrases follow its own grid), else bar 1."""
+    if parts and -0.7 < parts[0][0] < -0.3:
+        return float(parts[0][0])
+    return 0.0
+
+
+def _change(F, x):
+    """How much the bass and the loudness change at bar x (4 bars each side, by their median)."""
+    n, i = len(F), int(np.ceil(x - 1e-6))
+    if i < 2 or i + 2 > n:
+        return 0.0
+    w = min(4, i, n - i)
+    a, b = F[i - w:i], F[i:i + w]
+    return abs(float(np.median(b[:, 1]) - np.median(a[:, 1]))) + abs(float(np.median(b[:, 0]) - np.median(a[:, 0])))
+
+
+def phase(F, parts, a0=0.0):
+    """Bars after 1.1 that the 8-bar lines start at (0-7): rekordbox's first phrase after the intro where it starts on
+    a downbeat (a 4-bar pickup puts the lines on 5, 13, 21...), else the lines where the sound changes most (bar 1's
+    unless another is clearly more)."""
+    for x, _ in parts[1:]:
+        d = x - a0
+        if d >= 2:
+            if abs(d - round(d)) <= 0.15:
+                return int(round(d)) % 8
+            break
+    sc = [sum(_change(F, a0 + r + 8 * k) for k in range(len(F) // 8 + 1)) for r in range(8)]
+    r = int(np.argmax(sc))
+    return r if sc[r] > 1.25 * sc[0] else 0
+
+
+def blocks(F, a0, r, full=3.0):
+    """The song in 8-bar blocks from the line a0 + r: [{"L": bar it starts (0 = 1.1), "full": the bass is in (within
+    full dB of the song's own), "hit": the bar a late drop really hits (the first bars of the block hold back), "dead":
+    the fade at the end}]. After a late hit the lines go on from it when the sound changes there more."""
+    n, bass, loud = len(F), F[:, 1], F[:, 0]
+    if not np.isfinite(loud.max()) or loud.max() < -60:  # (silent: nothing to call a drop)
+        return [{"L": a0 + r + 8 * k, "full": False, "hit": None, "dead": False} for k in range(max(0, int((n - 2 - a0 - r) // 8) + 1))]
+    alive = bass[loud > loud.max() - 30]
+    top = float(np.percentile(alive, 85)) if len(alive) else float(bass.max())
+    out, L = [], a0 + r
+    while L < n - 2:
+        i = int(np.ceil(L - 1e-6))
+        hit = None
+        if bass[i] < top - 10:
+            for k in (1, 2, 3):
+                if i + k < n and bass[i + k] >= top - full and all(bass[i + j] < top - 10 for j in range(k)):
+                    hit = k
+                    break
+        j = i + (hit or 0)
+        lv = float(np.median(bass[j:min(j + 8, n)]))
+        out.append({"L": L, "full": lv >= top - full, "hit": L + hit if hit else None, "dead": lv < top - 35})
+        nxt = L + 8
+        if hit and sum(_change(F, L + hit + 8 * k) for k in (1, 2, 3)) > 1.25 * sum(_change(F, L + 8 * k) for k in (1, 2, 3)):
+            nxt = L + hit + 8
+        L = nxt
+    return out
+
+
+def phrased(song, step=None):
+    """The cues on the 8-bar lines counted from 1.1, as Michael cues his songs: 1.1 Bars; each Drop where the bass
+    comes in on a line, a late hit kept exactly as "Drop 1 Hit"; the Build-up the 8 bars before it (none before the
+    first drop when the intro is only 8 bars); between drops a Breakdown, and its Build-up when it's 16 bars or more;
+    the Outro where the full sound ends for the mix out. Numbered (Drop 1, Build-up 1) when you number yours; the
+    eight that matter most (FIRST) when there are more, in time order. [{"s", "label"}]."""
+    st = {**STEP, **(step or {})}
+    F, at, parts = song["F"], [float(a) for a in song["at"]], song.get("parts") or []
+    n = len(F)
+    if n < 2 or len(at) < 2:
+        return []
+    a0 = anchor(parts)
+    bl = [b for b in blocks(F, a0, phase(F, parts, a0), st["full"])]
+    while bl and bl[-1]["dead"]:
+        bl.pop()
+    runs = []
+    for b in bl:
+        if runs and runs[-1][0] == b["full"]:
+            runs[-1][1].append(b)
+        else:
+            runs.append((b["full"], [b]))
+    count = {}
+
+    def nm(kind):
+        count[kind] = count.get(kind, 0) + 1
+        return f"{kind} {count[kind]}" if st["number"] else kind if count[kind] == 1 else f"{kind} {count[kind]}"
+
+    pts = [(a0, "Start")]
+    drops = 0
+    for k, (full, run) in enumerate(runs):
+        last = k == len(runs) - 1
+        if full:
+            if run[0]["L"] - a0 < 8 and k == 0:  # (the beat from the start: an intro, not a drop)
+                if last and len(run) >= 2:  # (full all the way: the last 8 bars for the mix out)
+                    pts.append((run[-1]["L"], "Outro"))
+                continue
+            d = nm("Drop")
+            pts.append((run[0]["L"], d))
+            if run[0]["hit"] is not None:
+                pts.append((run[0]["hit"], d.split(" ")[0] + f" {count['Drop']} Hit"))
+            drops += 1
+            if last and len(run) >= 2:
+                pts.append((run[-1]["L"], "Outro"))
+        elif last:
+            if drops:
+                pts.append((run[0]["L"], "Outro"))
+        elif not drops:
+            if len(run) >= 2 or run[0]["L"] - a0 >= 8:
+                pts.append((run[-1]["L"], "Build-up"))
+        elif len(run) >= 2:
+            pts.append((run[0]["L"], nm("Breakdown")))
+            pts.append((run[-1]["L"], "Build-up"))
+        else:
+            pts.append((run[0]["L"], nm("Breakdown")))
+    pts.sort(key=lambda p: p[0])
+    out, ups = [], 0
+    for x, label in pts:  # (each Build-up takes the number of the Drop after it)
+        if label == "Build-up":
+            nxt = next((l for y, l in pts if y > x and l.startswith("Drop") and not l.endswith("Hit")), None)
+            ups += 1
+            label = ("Build-up " + nxt.split(" ")[1]) if nxt and " " in nxt else ("Build-up" if not st["number"] and ups == 1 else f"Build-up {ups}")
+        out.append((x, label))
+    if len(out) > PADS:  # (the pads are 8: the ones that matter most, in time order)
+        one = lambda lab: lab if lab in ("Start", "Outro") or any(c.isdigit() for c in lab) else lab + " 1"
+        rank = lambda lab: FIRST.index(one(lab)) if one(lab) in FIRST else len(FIRST)
+        out = [out[i] for i in sorted(sorted(range(len(out)), key=lambda i: (rank(out[i][1]), i))[:PADS])]
+
+    def t(x):
+        i = max(0, min(int(np.floor(x)), len(at) - 2))
+        return at[i] + (x - i) * (at[i + 1] - at[i])
+    return [{"s": round(max(t(x), 0.0), 3), "label": label} for x, label in out]
 
 
 def label(F, cuts, sure=None, step=None):
@@ -247,6 +391,8 @@ def analyse(path, pssi=None, grid=None):
 def place(song, step=None):
     """The parts of an analysed song (analyse()), with these settings (STEP's where not given): [{"s", "label"}]."""
     st = {**STEP, **(step or {})}
+    if st["grid"] == "phrase":
+        return phrased(song, st)
     F, at, parts = song["F"], song["at"], song["parts"]
     if not len(F):
         return []
@@ -286,11 +432,17 @@ def points(path, pssi=None, step=None, grid=None):
     downbeats."""
     song = analyse(path, pssi, grid)
     pts = place(song, step)
-    if (step or {}).get("start") and len(song["at"]) and not any(abs(p["s"] - song["at"][0]) < song["bar"] / 2 for p in pts):
+    if (step or {}).get("start") and len(song["at"]) and not any(abs(p["s"] - song["at"][0]) < song["bar"] / 2
+                                                                  or p["label"] == "Start" for p in pts):
         pts.insert(0, {"s": round(float(song["at"][0]), 3), "label": "Start"})  # "1.1 Bars" (smartedit.name)
     out = {"points": pts, "bar": song["bar"], "lead": song["lead"], "from": "rekordbox" if song["parts"] else "sound"}
     if len(song["at"]):
-        out["down"] = round(float(song["at"][0]), 3)  # (bar numbers count from it: smartedit.bar)
+        d = float(song["at"][0])
+        if {**STEP, **(step or {})}["grid"] == "phrase" and len(song["at"]) > 1:  # (1.1 half a bar early: count from it)
+            d += anchor(song.get("parts") or []) * (float(song["at"][1]) - d)
+            if d < 0:
+                d += float(song["at"][1]) - float(song["at"][0])
+        out["down"] = round(d, 3)  # (bar numbers count from it: smartedit.bar)
     return out
 
 
