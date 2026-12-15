@@ -201,7 +201,8 @@ def learn(dir, examples, names):
     elif not kept:
         line = f"Already as good as it gets on these songs: {before['hit']} of {n} of your cues right"
     else:
-        line = f"Learnt from {len(examples)} songs: {before['hit']} → {after['hit']} of your {n} cues right"
+        line = (f"Learnt from {len(examples)} songs: {before['hit']} → {after['hit']} of your {n} cues right. "
+                "Songs not cued yet get your style")
     data = load(dir)  # (read again: songs marked or unmarked while it learnt stay so)
     if kept:
         data["step"] = {k: v for k, v in new.items() if v != smartcues.STEP[k]}
@@ -341,7 +342,7 @@ def run(dir, src):
     """Learn: the marked songs, read and analysed, teach the setter (learn). Returns the line for the page."""
     rels = [r for r in marked(dir) if os.path.isfile(os.path.join(src, r))]
     if not rels:
-        line = "Mark songs you cued the way you want first (Cue Editor: Smart cues › Learn from this song)"
+        line = "Mark songs you cued the way you want first (Cue Editor: Learn on a song)"
     else:
         progress(dir, "Reading your songs", 0, len(rels))
         got, names = examples(src, rels, pssi_of(src, rels), lambda rel: yours(dir, rel),

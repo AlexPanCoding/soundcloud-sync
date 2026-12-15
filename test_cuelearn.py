@@ -320,6 +320,53 @@ class Learning(unittest.TestCase):
                 finally:
                     app._learning.release()
 
+    def test_quick_learn_presses_make_one_learn_and_one_update(self):
+        """The Cue Editor's Learn (Michael, Dec 14: "a button ... and then it learns and gets updated"): presses close
+        together make one Learn; presses while it learns make one more after it; the update runs once, at the end."""
+        import threading, time, types
+        from unittest import mock
+        import app
+        calls, started, gate, updated = [], threading.Event(), threading.Event(), []
+
+        def run(*a, **k):
+            calls.append(time.time())
+            if len(calls) == 1:
+                started.set()
+                gate.wait(5)
+            return types.SimpleNamespace(stdout='{"line": "ok"}', stderr="")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(app, "DIR", d), \
+                mock.patch.object(app.subprocess, "run", side_effect=run), \
+                mock.patch.object(app, "dj_run", side_effect=lambda *a: updated.append(1)):
+            self.assertTrue(app.learn_go(True, quiet=0.3))
+            self.assertTrue(app.learn_go(True, quiet=0.3))  # (a second song, straight after)
+            self.assertTrue(app.learn_state()["busy"])
+            self.assertTrue(started.wait(5))
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(app.learn_go())  # (Options' Learn while it learns: "It's learning already.")
+            app.learn_go(True, quiet=0.3)
+            app.learn_go(True, quiet=0.3)  # (two more while it learns: one more Learn)
+            gate.set()
+            for _ in range(100):
+                if updated:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.3)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(updated, [1])
+            self.assertFalse(app.learn_state()["busy"])
+
+    def test_the_cue_editors_learn_marks_the_song_and_learns(self):
+        from unittest import mock
+        import app
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "a.mp3"), "w").close()
+            with mock.patch.object(app, "DIR", d), mock.patch.object(app, "OUT", out), \
+                    mock.patch.object(app, "learn_go") as go:
+                self.assertIsNone(app.dj_post("/api/dj/learn", {"op": "teach", "f": "a.mp3"}))
+                self.assertEqual(cuelearn.marked(d), ["a.mp3"])
+                go.assert_called_once_with(True, quiet=3)
+                self.assertEqual(app.dj_post("/api/dj/learn", {"op": "teach", "f": "../x.mp3"}), "not found")
+
     def test_fit_ticks_up_to_the_most_it_could_try(self):
         sg = Score().song(16)
         ex = [(sg, cuelearn.truth([(0.0, "Intro", 9), (32.0, "Drop 1", 42)], sg["at"]))]

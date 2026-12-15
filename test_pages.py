@@ -206,7 +206,7 @@ const els = {}; const $ = id => els[id] || (els[id] = { kids: [], dataset: {}, c
 const mk = (tag, o) => ({ tag, ...(o || {}) }); let S = null; const decks = [{}, {}];
 %s
 %s
-console.log(JSON.stringify(%s));""" % (part, setup, expr)
+console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
         r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         return json.loads(r.stdout)
@@ -222,6 +222,21 @@ console.log(JSON.stringify(%s));""" % (part, setup, expr)
         got = self.run_js("const s = { file: 'a.mp3' }; decks[1].song = s; decks[1].fill = { s }; busy(); const was = $('ceBusy').kids.slice();"
                           " decks[1].fill = null; busy();", "[was, $('ceBusy').kids]")
         self.assertEqual(got, [[{"tag": "span", "className": "spin"}, "Filling empty pads…"], []])
+
+    def test_learn_says_what_changed_once_it_is_done(self):
+        got = self.run_js("S = { learn: { busy: true, songs: ['a.mp3'] } }; decks[0].taught = 1; busy();"
+                          " S = { learn: { busy: false, songs: ['a.mp3'], line: 'Learnt from 1 songs: 2 → 5 of your 6 cues right.' } }; busy();",
+                          "[$('ceSaid').kids, decks[0].taught, $('ceBusy').kids]")
+        self.assertEqual(got, [["Learnt from 1 songs: 2 → 5 of your 6 cues right."], 0, []])
+
+    def test_learn_is_a_button_on_each_deck(self):
+        """Michael, Dec 14: "if there learn right there it should be like a button": one press marks the song and
+        learns (op teach, app.learn_go); no trip to Options, no Learn hidden in the Smart cues list."""
+        self.assertIn("smartSel(D), learnBtn(D));", self.js)
+        self.assertIn("op: on ? 'teach' : 'unmark'", self.js)
+        self.assertIn("b.append(mk('span', { className: 'spin' }), 'Learning…')", self.js)
+        self.assertNotIn("Learn from this song", self.js)
+        self.assertNotIn("Learn in Options", self.js)
 
     def test_saving_spins_and_saved_doesnt(self):
         got = self.run_js("say(null, 'Saving…', false, true); const a = $('ceSaid').kids.slice(); say(null, 'Saved.');",

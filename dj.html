@@ -1535,11 +1535,11 @@ function drawOpts() {
   line('Smart cues', 'Only songs with no cues of their own. Fix any in the Cue Editor.', smartSeg(o.smartCues || 'new'));
   sw('Bar number in cue names', phrase('Drop').name + ' (17.1): the bar each smart cue starts on. Cues you named stay as they are.', o.smartBars !== false,
     () => setOpt({ smartBars: o.smartBars === false }, o.smartBars === false ? 'Smart cues get their bar number at the next update.' : 'Smart cues lose their bar number at the next update.'));
-  // smart cues learnt from songs you cued your way (cuelearn.py): marked in the Cue Editor, Learn here
+  // smart cues learnt from songs you cued your way (cuelearn.py): Learn in the Cue Editor, or here for them all
   const l = S.learn || { songs: [] }, asSong = f => { const x = (S.songs || []).find(s => s.file === f); return x ? asName(x) : f.split('/').pop(); };
   const learnB = el('button', { className: 'ghost mini', textContent: l.busy ? 'Learning…' : 'Learn', disabled: l.busy || !l.songs.length });
   learnB.onclick = () => setOpt({ op: 'learn' }, 'Learning from your ' + l.songs.length + ' songs.', '/api/dj/learn');
-  line('Learn from your cues', l.busy ? '' : l.line || 'Mark songs you cued your way: Cue Editor, Smart cues › Learn from this song.', learnB);
+  line('Learn from your cues', l.busy ? '' : l.line || 'In the Cue Editor, press Learn on songs you cued your way.', learnB);
   if (l.busy) {  // a spinner, how far it has got (cuelearn.how_far) and a thin bar
     const p = l.progress || {}, at = box.lastChild.querySelector('small');
     at.append(el('span', { className: 'spin' }), p.total ? p.step + ': ' + num(p.done) + ' of ' + num(p.total) : 'Learning from your ' + l.songs.length + ' songs…');
