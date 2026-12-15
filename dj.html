@@ -753,7 +753,8 @@ const TODO = [[' low', 'Below gig quality', s => s.low, 'Every song is gig quali
   [' usb', 'Not on USB', s => s.usb === false, 'Every song is on your USB.'],
   [' tempo', 'Check tempo', s => !!s.check, 'Every tempo looks right.']];
 
-function say(text, bad) { const n = $('note'); n.textContent = text || ''; n.className = 'note' + (bad ? ' bad' : ''); }
+let saidAt = 0;
+function say(text, bad) { saidAt = Date.now(); const n = $('note'); n.textContent = text || ''; n.className = 'note' + (bad ? ' bad' : ''); }
 // Every press that starts something gets a spinner on its own button while it runs (the label stays), then a ✓ with
 // the line that says what happened, or the reason in red; never nothing. (pressed: what was just pressed)
 let pressed = null;
@@ -778,13 +779,17 @@ function askFirst({ title, text, list, note, yes = 'OK', working, go }) {
     dlg.append(el('h3', { id: 'askFirstH', textContent: title }), ...(text ? [el('p', { textContent: text })] : []), ...(list ? [list] : []),
       ...(note ? [el('p', { className: 'ceAskNote', textContent: note })] : []), el('div', { className: 'ceAskBtns' }, no, ok));
     const close = r => { if (dlg.open) dlg.close(); dlg.remove(); if (back && back.isConnected && back.focus) back.focus(); done(r); };
-    no.onclick = () => close(false); dlg.oncancel = e => { e.preventDefault(); close(false); };
+    // (shown = when it opened: the Enter or click that opened it never lands on Cancel too)
+    const shown = Date.now(); let busy = false;
+    no.onclick = () => { if (Date.now() - shown > 200) close(false); };
+    dlg.oncancel = e => { e.preventDefault(); if (!busy) close(false); };
     dlg.onkeydown = e => { if (e.key === 'Enter' && document.activeElement !== no && document.activeElement !== ok) e.preventDefault(); e.stopPropagation(); };
     ok.onclick = async () => {
       pressed = { b: from && from.isConnected ? from : null, t: Date.now() };  // (the spinner goes on the button that asked)
       if (!go) return close(true);
-      ok.disabled = no.disabled = true; ok.replaceChildren(el('span', { className: 'spin' }), working || yes);
-      try { await go(); } finally { close(true); }
+      busy = true; ok.disabled = no.disabled = true; ok.replaceChildren(el('span', { className: 'spin' }), working || yes);
+      try { await go(); close(true); }
+      catch (e) { close(false); const why = /fetch|network|load failed/i.test(e.message) ? 'The app didn\'t answer. Try again in a moment.' : e.message || 'That didn\'t work.'; say(why, true); toast(why, true); }
     };
     document.body.append(dlg); dlg.showModal(); no.focus();
   });
@@ -823,19 +828,20 @@ async function load() {
 }
 async function post(path, body) {
   const by = pressed && Date.now() - pressed.t < 1500 ? pressed : null, b = by && by.b && by.b.isConnected ? by.b : null, was = b && b.disabled;
-  const before = $('note').textContent; pressed = null;
+  // the line its caller said as it pressed (just now, not an old one, never an error) is the ✓'s fallback
+  const n0 = $('note'), before = Date.now() - saidAt < 1000 && !n0.classList.contains('bad') ? n0.textContent : ''; pressed = null;
   if (b) { b.disabled = true; b.classList.add('working'); b.prepend(el('span', { className: 'spin' })); }
   const end = () => { if (!b) return; b.classList.remove('working'); const sp = b.querySelector(':scope > .spin'); if (sp) sp.remove(); b.disabled = was; };
   saving++;
   try {
     const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const j = await r.json().catch(() => ({ error: 'The app didn\'t answer. Try again in a moment.' }));
-    if (!r.ok) throw new Error(j.error || 'Something went wrong.');
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j) throw new Error((j && j.error) || (r.ok ? 'The app didn\'t answer. Try again in a moment.' : 'Something went wrong.'));
     S = j; raw = ''; say(''); end(); saving--; draw();
     // the ✓: what the page says once it's done (the caller's line), else what it said as it started
     if (by) setTimeout(() => { const n = $('note'); toast(n.textContent || before || 'Done.', n.classList.contains('bad'), n.querySelector('button')); });
     return true;
-  } catch (e) { const why = /fetch|network/i.test(e.message) ? 'The app didn\'t answer. Try again in a moment.' : e.message; say(why, true); toast(why, true); }
+  } catch (e) { const why = /fetch|network|load failed/i.test(e.message) ? 'The app didn\'t answer. Try again in a moment.' : e.message; say(why, true); toast(why, true); }
   end(); saving--; draw(); return false;
 }
 
@@ -1995,7 +2001,7 @@ async function deleteGenre() {
 }
 $('editGo').onclick = renameGenre;
 $('editDel').onclick = deleteGenre;
-$('editName').onkeydown = e => { if (e.key === 'Enter') renameGenre(); };
+$('editName').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); renameGenre(); } };
 function saveKey() {
   const key = $('recKey').value.trim(); if (!key) { $('recKey').focus(); return; }
   $('recKey').value = '';

@@ -118,6 +118,19 @@ class AskFirst(unittest.TestCase):
         self.assertIn('id="toast" role="status"', self.html)
         self.assertIn(".ceSaid.bad", self.html)
 
+    def test_the_tick_never_repeats_an_old_line_and_enter_never_cancels(self):
+        post = self.html[self.html.index("async function post("):]
+        post = post[:post.index("\n}\n")]
+        self.assertIn("Date.now() - saidAt < 1000 && !n0.classList.contains('bad')", post)  # not an old line or an error
+        self.assertIn("if (!r.ok || !j) throw", post)  # a reply that isn't JSON is said, never drawn
+        self.assertIn("load failed", post)  # Safari's word for no answer
+        self.assertIn("if (e.key === 'Enter') { e.preventDefault(); renameGenre(); }", self.html)
+        ask = self.html[self.html.index("function askFirst("):]
+        ask = ask[:ask.index("\n}\n")]
+        self.assertIn("Date.now() - shown > 200", ask)  # the key that opened it can't press Cancel
+        self.assertIn("catch (e) { close(false);", ask)  # a failed go() says why, never "yes"
+        self.assertIn("if (!busy) close(false)", ask)  # Esc while it works leaves it working
+
 
 @unittest.skipUnless(NODE, "needs node")
 class QuickBars(unittest.TestCase):
