@@ -907,6 +907,40 @@ class Upgrade(unittest.TestCase):
         _, wanted = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 0)  # (no time left)
         self.assertNotIn("a.mp3", wanted)
 
+    def test_kept_in_step_a_new_deck_gets_no_old_smart_cues(self):
+        """Cues kept in step: a song still to be worked out again keeps its old smart cues where they are, but a deck
+        plugged in meanwhile gets none of them, and gets the new ones once the song is worked out."""
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        mac.file = os.path.join(self.dir, "master.db")
+        self.placed(start=False)  # (the old points, now before the fix)
+        data = smartcues.load(self.dir)
+        for song in data["songs"].values():
+            for k in ("put", "placed", "done", "marks"):
+                song.pop(k, None)
+            song["v"] = smartcues.VERSION
+        smartcues.save(self.dir, data)
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems: (places, [], [])
+        go = lambda budget: cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=True,
+                                      is_open=lambda: False, bars=True, budget=budget)
+        places = [mac]
+        go(60)  # (kept in step: the shared cues hold them too)
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()), ["Drop (17.3)", "Intro (1.1)"])
+        data = smartcues.load(self.dir)
+        for song in data["songs"].values():
+            song["v"] = 2
+        smartcues.save(self.dir, data)
+        self.assertTrue(smartedit.upgrade(smartcues.load(self.dir)["songs"]["a.mp3"]))
+        new = Fake("usbdb", "usbdb", {"a.mp3": {}, "b.mp3": {}})  # a USB plugged in since
+        places = [mac, new]
+        go(0)  # (no time left: not worked out this run)
+        self.assertEqual(new.cues("a.mp3"), {})
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()), ["Drop (17.3)", "Intro (1.1)"])
+        self.assertTrue(smartedit.upgrade(smartcues.load(self.dir)["songs"]["a.mp3"]))
+        go(60)
+        got = sorted(v["name"] for v in new.cues("a.mp3").values())
+        self.assertTrue(got and all(n.endswith(".1)") for n in got), got)
+        self.assertEqual(got, sorted(v["name"] for v in mac.cues("a.mp3").values()))
+
     def test_your_serato_start_cue_counts_too(self):
         """A start cue only in the USB copy's Serato tag: The Crate's Intro doesn't move onto it either."""
         mac = self.placed(start=False)

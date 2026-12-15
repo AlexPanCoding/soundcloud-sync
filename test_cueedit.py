@@ -376,6 +376,32 @@ class Through(unittest.TestCase):
         self.assertEqual([f[0]["name"] for f in got], [A["name"]])
         self.assertEqual(later, {})
 
+    def test_old_smart_cues_waiting_to_be_redone_go_on_no_new_serato_copy(self):
+        """Cues kept in step: a Serato USB's copy that hasn't got a song's old smart cue (the song still to be worked
+        out again, cues.smart_pending) isn't given it; a pad you set in the Cue Editor still goes."""
+        import layout, place, serato
+        usb = os.path.join(self.dir, "usb")
+        os.makedirs(os.path.join(usb, "_Serato_"))
+        open(os.path.join(usb, "_Serato_", "database V2"), "w").close()
+        open(os.path.join(self.dir, "a.mp3"), "w").close()
+        tracks, got = {"a.mp3": {"truth": {"hot:A": A, "hot:B": B}}}, []
+        saved = place.folder, layout.places, serato.cues, serato.add_cues
+        try:
+            place.folder = lambda u, d: self.dir
+            layout.places = lambda f, rels: {}
+            serato.cues = lambda path: {}
+            serato.add_cues = lambda path, fix, same_size=False, replace=False: got.append(fix)
+            truth = lambda rel: tracks[rel]["truth"]
+            hold = {"a.mp3": {"hot:A": A}}
+            cues.pad_serato(self.dir, usb, ["a.mp3"], tracks, truth, {}, {}, [], set(), None, hold)
+            self.assertEqual([sorted(f) for f in got], [[1]])
+            self.assertEqual(sorted(tracks["a.mp3"]["serato@usb"]), ["1"])
+            got.clear()
+            cues.pad_serato(self.dir, usb, ["a.mp3"], tracks, truth, {"a.mp3": {"hot:A"}}, {}, [], set(), None, hold)
+        finally:
+            place.folder, layout.places, serato.cues, serato.add_cues = saved
+        self.assertEqual([sorted(f) for f in got], [[0, 1]])
+
     def test_a_song_with_many_long_cue_names_can_be_saved(self):
         """The page sends the cues as they were and as you left them: more than the 4 KB most requests get."""
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"), encoding="utf-8").read()
