@@ -842,7 +842,7 @@ function drawSmartAsk() {
   box.hidden = o.smartAsked !== false;
   if (box.hidden) return;
   box.textContent = '';
-  pick = pick || { how: 'new', bars: o.smartBars !== false };
+  pick = pick || { how: o.smartCues || 'new', bars: o.smartBars !== false };
   const seg = el('span', { className: 'seg' }); seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Smart cues on');
   const segs = [['off', 'Off'], ['new', 'New songs'], ['all', 'All songs with no cues']].map(([v, t]) => {
     const b = el('button', { textContent: t }); b.onclick = () => { pick.how = v; paint(); }; seg.append(b); return [v, b]; });
@@ -886,7 +886,7 @@ function smartSeg(how, short) {
   const box = el('span', { className: 'seg' }); box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Smart cues on');
   for (const [v, label, done] of opts) {
     const b = el('button', { textContent: label }); b.setAttribute('aria-pressed', how === v);
-    b.onclick = () => { if (how !== v) setOpt({ smartCues: v }, done); };
+    b.onclick = () => { if (how !== v) setOpt({ smartCues: v, smartAsked: true }, done); };  // a pick here answers the set-up card too
     box.append(b);
   }
   return box;
@@ -1388,7 +1388,7 @@ function draw() {
   if (S.busy) { d.append(el('span', { className: 'spin' }), 'Updating your decks'); dn.textContent = 'a minute or two when there are new songs'; }
   else if (S.waiting || saving) { d.append(el('span', { className: 'spin' }), 'Saved'); dn.textContent = 'your decks update in a few seconds'; }
   else {
-    // the slim line: how the decks stand, then only what's worth knowing (rekordbox waiting, the USB away, smart cues)
+    // the slim line: how the decks stand, then only what's worth knowing (rekordbox waiting, the USB away)
     d.append(el('span', { className: 'dot ' + (S.problem ? 'warn' : 'ok') }), S.problem ? 'Needs a look' : 'Decks up to date');
     dn.textContent = [S.rbOpen ? 'rekordbox waits until it\'s closed' : '', S.usb && !S.usbIn ? 'USB not plugged in' : ''].filter(Boolean).join(' · ');
   }
