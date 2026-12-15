@@ -211,7 +211,7 @@
       mk('span', { className: 'ceGroup' }, back, D.jumpSel, fwd), mk('span', { className: 'ceGroup' }, mk('span', { className: 'ceDim', textContent: 'Bars' }), hops),
       mk('span', { className: 'ceGroup' }, mk('label', { textContent: 'Bar', htmlFor: '' }), D.bar, mk('span', { className: 'ceDim', textContent: '.1' }), goB));
     // the pads, and what can be done to the one picked
-    D.padBox = mk('div', { className: 'cePads' }); D.padBox.setAttribute('role', 'group'); D.padBox.setAttribute('aria-label', 'Hot cues');
+    D.padBox = mk('div', { className: 'cePads' }); new ResizeObserver(() => D.padBox.querySelectorAll('.ceN').forEach(fitName)).observe(D.padBox); D.padBox.setAttribute('role', 'group'); D.padBox.setAttribute('aria-label', 'Hot cues');
     D.tools = mk('div', { className: 'ceTools' }); if (D.n === 0) D.tools.id = 'ceTools';
     p.append(head, trans, D.padBox, D.tools);
     drawPads(D); drawTools(D);
@@ -280,7 +280,7 @@
     const s = D.song;
     D.title.textContent = ''; D.meta.textContent = '';
     if (!s) { D.title.append(mk('span', { className: 'ceDim', textContent: 'Deck ' + (D.n + 1) + ' is empty' })); D.note.textContent = ''; return; }
-    D.title.append(mk('div', { className: 'ceName' }, mk('b', { textContent: s.title }), songBtn(D)), mk('span', { textContent: s.artist || '' }));
+    D.title.append(mk('div', { className: 'ceSong' }, mk('b', { textContent: s.title, title: s.title }), songBtn(D)), mk('span', { textContent: s.artist || '' }));
     const bpm = D.grid ? D.grid.bpm : s.bpm;
     D.meta.append(mk('span', {}, mk('b', { textContent: bpm ? (Math.round(bpm * 100) / 100).toFixed(bpm % 1 ? 2 : 1) : '—' }), ' BPM'),
       mk('span', {}, mk('b', { textContent: s.tone ? (WHEEL[s.tone] || '') + ' ' + s.tone : '—' })));
@@ -370,7 +370,8 @@
         inp.onclick = e => e.stopPropagation();
         b.append(inp);
         setTimeout(() => { inp.focus(); inp.select(); }, 0);
-      } else b.append(mk('span', { className: 'ceN', textContent: c ? c.name || '' : '' }));
+      } else { const n = mk('span', { className: 'ceN' }), m = /^(.*?)\s*(\(\d+\.\d+\))$/.exec(c ? c.name || '' : '');
+        n.dataset.t = m ? m[1] : c ? c.name || '' : ''; n.dataset.b = m ? m[2] : ''; b.append(n); }
       b.setAttribute('aria-label', 'Cue ' + LET[i] + (c ? ' ' + (c.name || '') + ' at ' + clock(c.s) : ', empty: set a cue here'));
       b.onclick = () => pad(D, i);
       if (c) { b.draggable = true; b.ondragstart = e => { e.dataTransfer.setData('text/plain', 'pad' + i); e.dataTransfer.effectAllowed = 'move'; D.dragging = i; }; }
@@ -381,6 +382,18 @@
       b.ondblclick = () => { if (D.pads[i]) { D.sel = i; D.naming = i; drawPads(D); drawTools(D); } };
       D.padBox.append(b);
     });
+    D.padBox.querySelectorAll('.ceN').forEach(fitName);
+  }
+  // a cue's name in two lines at most, as rekordbox shows it: a longer one is cut with "…", never its bar ("(53.1)")
+  function fitName(n) {
+    const t = n.dataset.t, b = n.dataset.b, put = s => { n.textContent = s; if (b) n.append(mk('span', { className: 'ceAt', textContent: b })); };
+    const fits = () => n.scrollHeight <= n.clientHeight + 1;
+    put(t + (t && b ? ' ' : ''));
+    if (!n.clientHeight || fits()) return;  // (not on screen yet: fitted when it is)
+    const ch = Array.from(t), cut = k => ch.slice(0, k).join('').trimEnd() + '… ';  // (by code point, so a plain emoji is never cut in half)
+    let lo = 0, hi = ch.length;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; put(cut(m)); if (fits()) lo = m; else hi = m - 1; }
+    put(lo ? cut(lo) : '');
   }
   function pad(D, i) {
     if (!D.song) return;
