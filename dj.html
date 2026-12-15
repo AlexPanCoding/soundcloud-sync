@@ -105,6 +105,7 @@
   #opts .lead { color: var(--dim); margin: 6px 0 14px; font-size: 14.5px; }
   .opt { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 0; border-top: 1px solid var(--line); }
   .opt b { display: block; font-size: 15.5px; }
+  .ignored { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 10px 12px; font-size: 13.5px; }
   .opt small { display: block; color: var(--dim); font-size: 13.5px; line-height: 1.45; margin-top: 2px; }
   .opt button, .opt a { flex: none; min-width: 64px; text-align: center; }
   .opt a.mini { padding: 3px 12px; font-size: 13.5px; }
@@ -1103,6 +1104,8 @@ function menu(song) {
       run: () => throwAway(song, 'In the Trash. Soulseek is being asked for another copy.') },
     { label: 'Delete', yes: 'Move to Trash', ask: 'Move to Trash? It isn\'t looked for again.' + usb,
       run: () => { if (playing === song.file) stop(); return post('/api/dj/song', { file: song.file, do: 'delete' }).then(ok => ok && say('In the Trash.')); } },
+    { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Move to Trash and never get it again? No sync, Soulseek search or free link brings it back. Undo is in Options.' + usb,
+      run: () => { if (playing === song.file) stop(); return post('/api/dj/song', { file: song.file, do: 'ignore' }).then(ok => ok && say('In the Trash, and it won\'t be got again. Undo is in Options.')); } },
   ];
 }
 
@@ -1489,6 +1492,7 @@ function drawDoit(rows, songs) {
   fill.append(f.autoDetails ? 'New songs are filled in by themselves. ' : 'New songs are left as they are. ',
     link(f.autoDetails ? 'Switch off' : 'Switch on', () => post('/api/dj/details', { auto: !f.autoDetails })));
 }
+let ignoredOpen = false;  // Options: the list of songs you never want, shown
 let wantOwn = false;  // "My own cloud" picked before signing in: it switches to it once you have
 // Options: every switch in one sheet. Your way is how it starts; anyone can change it here.
 // Customize: rename and recolour the five parts (smartedit.look); The Crate's untouched smart cues follow
@@ -1616,6 +1620,19 @@ function drawOpts() {
       }
     }
     line('My own cloud', what, acts);
+  }
+  // "Don't get this song" (⋯ menu): never downloaded, searched or listed again. Undo lets it come back next sync.
+  const ig = S.ignored || [];
+  if (ig.length) {
+    const b = el('button', { className: 'ghost mini', textContent: ignoredOpen ? 'Hide' : 'Show', 'aria-expanded': ignoredOpen });
+    b.onclick = () => { ignoredOpen = !ignoredOpen; drawOpts(); };
+    line('Songs you never want', ig.length + (ig.length === 1 ? ' song' : ' songs') + ' you chose "Don\'t get this song" for. No sync, Soulseek search or free link brings them back.', b);
+    if (ignoredOpen) box.append(el('div', { className: 'ignored' }, ...ig.map(r => {
+      const u = el('button', { className: 'linkish', textContent: 'Undo' });
+      u.setAttribute('aria-label', 'Undo: get ' + r.name + ' again');
+      u.onclick = () => setOpt({ id: r.id }, r.name + ' can come back from the next sync.', '/api/dj/unignore');
+      return el('div', {}, el('span', { textContent: r.name, title: r.link || '' }), ' ', u);
+    })));
   }
   go('USB folders', 'Where The Crate\'s folder sits on the USB, how songs are filed in it, and which genres count as EDM.', 'folders');
   go('Genres', 'Add, rename or delete the genres your songs are sorted into.', 'pills');

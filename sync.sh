@@ -68,8 +68,10 @@ elif [ -n "$STORE" ] && [ -d "$STORE" ]; then echo "sign-in blocked: operation n
 # SoundCloud refuses (HTTP 403) a Mac that asks too fast, so this asks for as little as it can: one request per
 # track (formats=none skips SoundCloud's stream links, which we never use; the original is asked for separately),
 # one at a time, about a second apart.
+# Songs he said "Don't get this song" to (ignore.py) are skipped: never downloaded, and tobuy.py leaves them off.
+SKIP=(); F="$(python3 "$DIR/ignore.py" ytfilter "$DIR" 2>/dev/null)"; [ -n "$F" ] && SKIP=(--match-filters "$F")
 get() { # seconds between requests, then the links
-  yt-dlp "${AUTH[@]}" -f download --download-archive "$DIR/archive.txt" --ignore-errors --ignore-no-formats-error \
+  yt-dlp "${AUTH[@]}" "${SKIP[@]}" -f download --download-archive "$DIR/archive.txt" --ignore-errors --ignore-no-formats-error \
     --no-overwrites --extractor-args "soundcloud:formats=none" --sleep-requests "$1" \
     --print-to-file pre_process:"%()j" "$DIR/.listing" \
     --print-to-file after_move:"%(extractor_key)s %(id)s	%(filepath)s" "$DIR/.originals" \
@@ -105,6 +107,8 @@ unread; wc -l < "$DIR/.unread" | tr -d ' ' >"$DIR/unread.txt"
 python3 "$DIR/tobuy.py" "$DIR/.archive-have" "$DIR/to-buy.tsv" <"$DIR/.listing"
 HAVE=$(wc -l < "$DIR/.archive-have" | tr -d ' ')
 fi
+# Songs he never wants (ignore.py) come off the to-get list, whichever list wrote them.
+python3 "$DIR/ignore.py" prune "$DIR" >>"$DIR/last-run.log" 2>&1
 # The Free Download button under each track still to get (yt-dlp doesn't report it): its link joins the list.
 python3 "$DIR/tobuy.py" --buttons "$DIR" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/free.log"
 # The artist's own free download, when the description links straight to a file (Dropbox, Drive...): top quality only.

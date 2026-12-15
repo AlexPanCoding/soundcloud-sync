@@ -14,6 +14,8 @@ Usage: playlists.py tobuy URL DIR    writes DIR/to-buy.tsv (tracks not on the Ma
 import html, json, os, re, sys, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import ignore
+
 SPOTIFY = re.compile(r"^https://open\.spotify\.com/(?:intl-[a-z-]+/)?(?:embed/)?playlist/([A-Za-z0-9]{10,40})(?:[/?#]\S*)?$")
 APPLE = re.compile(r"^https://(?:embed\.)?music\.apple\.com/[a-z]{2}/playlist/(?:[^/?#\s]+/)?(pl\.[A-Za-z0-9.-]+)(?:[/?#]\S*)?$")
 SPOTIFY_CAP = 100  # what Spotify's public player page shows
@@ -224,8 +226,10 @@ def tobuy(url, d):
     # The name reads "Artist - Song (Remastered 2011)": the other readers (Downloads pickup, To Buy.txt) take the
     # part after the last " - " as the song, so Spotify's "Song - Remastered 2011" / "- Radio Edit" go in brackets.
     name = lambda t: clean(f"{t['artist']} - " + re.sub(r"^(.+?)\s+-\s+(.+)$", r"\1 (\2)", t["title"]))
+    skip = ignore.Ignored(d)  # "Don't get this song" (ignore.py)
     rows = ["\t".join([name(t), t["link"], "", str(t["secs"] or ""),
-                       clean(t["artist"]), clean(t["title"])]) for t in p["tracks"] if t["link"] not in have]
+                       clean(t["artist"]), clean(t["title"])]) for t in p["tracks"]
+            if t["link"] not in have and not skip.has(t["link"], name(t))]
     with open(os.path.join(d, "to-buy.tsv"), "w") as f:
         f.write("\n".join(rows) + ("\n" if rows else ""))
     with open(os.path.join(d, ".service"), "w") as f:  # what the page shows: which service, and Spotify's cap

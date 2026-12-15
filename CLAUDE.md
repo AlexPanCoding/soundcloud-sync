@@ -161,6 +161,11 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   after a dash) or iTunes/MusicBrainz confirms ONE reading, and never from the file's name alone; else the ways wait
   for a pick (`names.json`: fixed with its undo, ask, fine, and the names each song went by). A deck's row follows
   only where it still shows a name the song went by (`naming.follows`): a name typed on a deck stays.
+- **Don't get this song (`ignore.py`, `ignored.json`; ⋯ menu on both pages, Undo in Options on `/dj`):** a song he never
+  wants, keyed by its SoundCloud or Spotify link (or its name when no link is known). The file goes to the Trash and
+  leaves the USB (`usb-thrown.tsv`) and rekordbox on the Mac (`rekordbox-forget.txt`, taken out by `rekordbox.py`
+  `forget()` only once rekordbox is closed; Delete queues it too); the sync never downloads it (`ytfilter`), and the
+  to-get list, Soulseek, free downloads and Spotify Liked Songs skip it (`ignore.prune`, `Ignored.has`).
 - **Liked Songs on the decks (`dj.liked_songs`, the SoundCloud side files them: `liked.py`):** a Liked Song is
   `liked` in `dj.library()` and `apart` (no genre reaches a deck, its guess kept as `guess`) until his own pick;
   apart songs skip the genre lists, "No genre yet", "Newest 50" and `layout.arrange`, and all sit on one playlist
