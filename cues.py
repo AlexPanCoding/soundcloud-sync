@@ -690,11 +690,27 @@ def anlz_write(usb, have, full, backups):
 SMART_PLACES = ("mac", "usbdb", "usbanlz")  # rekordbox's: they also take the points with no free pad, as memory cues
 
 
+IMPORTANCE = ("1.1 Bars", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Outro", "Breakdown", "Hit")  # (his order)
+
+
+def importance(p):
+    """Where a smart point comes when free pads are short (IMPORTANCE; a first one counts with or without its number, as
+    "Drop" for "Drop 1" or "Breakdown 1" for "Breakdown"; any "... Hit" is Hit; the rest after, in time order)."""
+    label = " ".join(str(p.get("label") or "").split())
+    if label.endswith("Hit"):
+        return IMPORTANCE.index("Hit")
+    one = {"Start": "1.1 Bars", **{x[:-2]: x for x in IMPORTANCE if x.endswith(" 1")}}
+    label = label[:-2] if label.endswith(" 1") and label[:-2] not in one else label
+    label = one.get(label, label)
+    return IMPORTANCE.index(label) if label in IMPORTANCE else len(IMPORTANCE)
+
+
 def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.get("name") or p["label"],
                colored=None):
     """The smart points a place (or every place, as one) can take: ({key: cue} to add, how many found no free pad).
     have: the cues it holds, as [(key, cue)]. A point within a bar of a hot cue already there is left out (that part
-    has its cue); the others go to the empty pads in time order. With no pad left: a memory cue where memory is
+    has its cue); the others go to the empty pads in time order, or, when some pads already hold cues, in order of
+    importance (IMPORTANCE). With no pad left: a memory cue where memory is
     True and no cue is within a bar, else nothing. Nothing that's there is moved, renamed or replaced. put: gets the
     ids of the points that went in. named: a point's cue name (smartedit.shown)."""
     import smartcues
@@ -703,6 +719,10 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.
     every = [v["ms"] for _, v in have]
     free = [f"hot:{x}" for x in LETTERS if f"hot:{x}" not in taken]
     add, left = {}, 0
+    ranked = len(free) < len(LETTERS)  # (some pads hold cues: the free ones go to the parts that matter most)
+    if ranked:
+        points = sorted(points, key=lambda p: (importance(p), p["s"]))
+    ids = []
     for p in points:
         ms = to_ms(p["s"])
         if ms < 0 or any(abs(ms - h) < bar_ms for h in hot):
@@ -719,8 +739,15 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.
                 continue
             add[f"mem:{ms}"] = cue
             every.append(ms)
-        if put is not None and "id" in p:
-            put.append(p["id"])
+        ids.append(p.get("id"))
+    if ranked:  # (the chosen ones still sit on the pads in time order)
+        got = list(zip(add.items(), ids))
+        hot = sorted((g for g in got if g[0][0].startswith("hot:")), key=lambda g: g[0][1]["ms"])
+        keys = iter(k for (k, _), _ in got if k.startswith("hot:"))
+        got = [((next(keys), c), i) for (_, c), i in hot] + [g for g in got if not g[0][0].startswith("hot:")]
+        add, ids = {k: c for (k, c), _ in got}, [i for _, i in got]
+    if put is not None:
+        put.extend(i for i in ids if i is not None)
     return add, left
 
 
