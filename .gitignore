@@ -189,3 +189,5 @@ removed.json
 removed.json.tmp
 rekordbox-forget.txt
 rekordbox-forget.txt.tmp
+.quality-cache.json
+.quality-cache.json.*.tmp
