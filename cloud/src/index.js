@@ -7,7 +7,7 @@ import {allows} from './plans.js';
 import {json, fail, cookie} from './util.js';
 
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
-  "media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+  "media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://checkout.stripe.com https://billing.stripe.com; object-src 'none'";
 
 function secure(res) {
   const r = new Response(res.body, res);
@@ -52,13 +52,14 @@ async function route(req, env) {
   // the phone (and any browser) signed in with its cookie
   const web = ['/link', '/account', '/billing/checkout', '/billing/portal', '/crew/add', '/crew/remove', '/m/aac', '/play', '/art', '/m/art'].includes(path) || path.startsWith('/m/api/') || path.startsWith('/api/');
   if (!web) return env.ASSETS ? env.ASSETS.fetch(req) : fail(404, 'not found');
-  if (m === 'GET' && path !== '/link' && foreign(req)) return fail(403, 'wrong origin');
+  // (/link and /account are pages people arrive at from elsewhere: back from Stripe, from a sign-in; both only show)
+  if (m === 'GET' && path !== '/link' && path !== '/account' && foreign(req)) return fail(403, 'wrong origin');
   const user = await auth.who(req, env);
   if (path === '/link') return m === 'POST' ? auth.linkAllow(req, env, user) : auth.linkPage(req, env, user);
   if (path === '/account' && m === 'GET') return user && user.kind === 'web' ? billing.account(req, env, user) :
     new Response(null, {status: 303, headers: {Location: '/signin?next=/account'}});
   if (!user || user.kind !== 'web') return fail(401, 'Sign in again.');
-  if (path.startsWith('/m/api/') && !allows(env, user.plan, 'phone'))
+  if ((path.startsWith('/m/api/') || ['/m/aac', '/play', '/art', '/m/art'].includes(path)) && !allows(env, user.plan, 'phone'))
     return fail(402, 'The Crate on your phone is part of Pro. Upgrade on your account page.');
   if (m === 'GET') {
     if (path === '/m/api/songs') return lib.songs(env, user);

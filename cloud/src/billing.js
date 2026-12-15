@@ -3,7 +3,7 @@
 // Sold: plans by subscription, a plan for life (founders: the first `cap` only) and one-off runs (plans.js OFFERS).
 // users.plan is worked out by `recompute` from Stripe's subscriptions, paid one-time purchases and a Crew seat.
 // Only test keys work unless STRIPE_LIVE is "1" (that switch, and the live keys, are the owner's step).
-import {json, fail, now, esc, equal} from './util.js';
+import {json, fail, now, esc, equal, raw} from './util.js';
 import {plans, plan, offers, better, FEATURES, FREE_LINE} from './plans.js';
 import {page} from './auth.js';
 
@@ -14,8 +14,8 @@ const PAID = new Set(['active', 'trialing', 'past_due']);  // past_due: Stripe i
 const SYNC = new Set(['checkout.session.completed', 'checkout.session.async_payment_succeeded',
   'checkout.session.async_payment_failed', 'customer.subscription.created', 'customer.subscription.updated',
   'customer.subscription.deleted', 'customer.subscription.paused', 'customer.subscription.resumed',
-  'invoice.paid', 'invoice.payment_failed', 'checkout.session.expired', 'charge.refunded']);
-const ALERT = new Set(['charge.dispute.created', 'charge.refunded', 'radar.early_fraud_warning.created']);
+  'invoice.paid', 'invoice.payment_failed', 'checkout.session.expired', 'charge.refunded', 'charge.dispute.closed']);
+const ALERT = new Set(['charge.dispute.created', 'charge.dispute.closed', 'charge.refunded', 'radar.early_fraud_warning.created']);
 
 /** The API key, only a test one unless live is switched on. */
 export function key(env) {
@@ -73,7 +73,7 @@ async function customer(env, user) {
 
 const go = url => new Response(null, {status: 303, headers: {Location: url, 'Cache-Control': 'no-store'}});
 const stripeUrl = (u, host) => typeof u === 'string' && u.startsWith(`https://${host}/`);
-const HOLD = 31 * 60;  // a founders' place is held while its Checkout is open (Stripe's shortest expiry is 30 minutes)
+const HOLD = 33 * 60;  // a founders' place is held while its Checkout is open (expires at 31 minutes; Stripe needs 30+)
 
 /** The plan bought for life, from the paid one-time purchases (a refunded one no longer counts). */
 async function lifetime(env, userId) {
@@ -106,7 +106,7 @@ export async function recompute(env, userId, members = true) {
 /** POST /billing/checkout (offer=pro_month): Stripe Checkout for that offer; a plan already paying: the portal. */
 export async function checkout(req, env, user) {
   if (!on(env)) return fail(404, 'not found');
-  const name = new URLSearchParams(await req.text()).get('offer') || '', price = prices(env)[name], o = offers(env)[name];
+  const name = new URLSearchParams(await raw(req, 4096) || '').get('offer') || '', price = prices(env)[name], o = offers(env)[name];
   if (!price) return fail(400, 'No such plan.');
   const me = await env.DB.prepare('SELECT sub_plan FROM users WHERE id = ?').bind(user.id).first();
   const life = await lifetime(env, user.id);
@@ -118,9 +118,16 @@ export async function checkout(req, env, user) {
   // a one-time purchase is noted before Checkout opens; for a capped offer that note holds the place
   const held = `hold_${crypto.randomUUID().replace(/-/g, '')}`;
   if (o.mode === 'payment') {
+    // one open Checkout per person and offer: an earlier one is closed, so nobody holds many places
+    const {results: old} = await env.DB.prepare("SELECT session FROM purchases WHERE user_id = ? AND offer = ? AND state = 'open'")
+      .bind(user.id, name).all();
+    for (const {session} of old) {
+      if (!session.startsWith('hold_')) await stripe(env, 'POST', `checkout/sessions/${session}/expire`).catch(() => {});
+      await env.DB.prepare("UPDATE purchases SET state = 'expired' WHERE session = ? AND state = 'open'").bind(session).run();
+    }
     const r = await env.DB.prepare(`INSERT INTO purchases (session, user_id, offer, state, created)
       SELECT ?, ?, ?, 'open', ? WHERE ? IS NULL OR (SELECT count(*) FROM purchases WHERE offer = ? AND
-      (state = 'paid' OR (state = 'open' AND created > ?))) < ?`)
+      (state IN ('paid', 'pending') OR (state = 'open' AND created > ?))) < ?`)
       .bind(held, user.id, name, t, o.cap ?? null, name, t - HOLD, o.cap ?? 0).run();
     if (r.meta.changes !== 1) return fail(410, 'That offer is sold out.');
   }
@@ -130,7 +137,7 @@ export async function checkout(req, env, user) {
       mode: o.mode === 'payment' ? 'payment' : 'subscription', customer: cust, client_reference_id: user.id,
       line_items: [{price, quantity: 1}], success_url: `${origin}/account?paid=1`, cancel_url: `${origin}/account`,
       metadata: {crate_offer: name, crate_user: user.id}, integration_identifier: 'crate-plans-qmzvtrkw',
-      ...(o.mode === 'payment' ? {expires_at: t + 30 * 60, invoice_creation: {enabled: true}} : {}),
+      ...(o.mode === 'payment' ? {expires_at: t + 31 * 60, invoice_creation: {enabled: true}} : {}),
     });
   } catch (err) {
     if (o.mode === 'payment') await env.DB.prepare('DELETE FROM purchases WHERE session = ?').bind(held).run();
@@ -188,14 +195,18 @@ async function fulfil(env, o, userId) {
   const name = o.metadata && o.metadata.crate_offer, of = offers(env)[name];
   if (!of || of.mode !== 'payment' || o.payment_status !== 'paid') return;
   const pi = typeof o.payment_intent === 'string' ? o.payment_intent : o.payment_intent && o.payment_intent.id;
-  let r = await env.DB.prepare(`UPDATE purchases SET state = 'paid', payment_intent = ? WHERE session = ? AND user_id = ?
-    AND state IN ('open', 'expired')`).bind(pi || null, o.id, userId).run();
-  if (r.meta.changes !== 1) {  // (no note of it here: noted now, once)
-    r = await env.DB.prepare(`INSERT OR IGNORE INTO purchases (session, user_id, offer, state, payment_intent, created)
-      VALUES (?, ?, ?, 'paid', ?, ?)`).bind(o.id, userId, name, pi || null, now()).run();
-    if (r.meta.changes !== 1) return;
-  }
-  if (of.fix) await env.DB.prepare('UPDATE users SET fixes = fixes + ? WHERE id = ?').bind(of.fix, userId).run();
+  // in one go: the credit (only the first time), the note marked paid, or noted now when there was none
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE users SET fixes = fixes + ? WHERE id = ? AND ? > 0 AND NOT EXISTS
+      (SELECT 1 FROM purchases WHERE session = ? AND state IN ('paid', 'refunded'))`).bind(of.fix || 0, userId, of.fix || 0, o.id),
+    env.DB.prepare(`UPDATE purchases SET state = 'paid', payment_intent = ? WHERE session = ? AND user_id = ?
+      AND state IN ('open', 'pending', 'expired')`).bind(pi || null, o.id, userId),
+    env.DB.prepare(`INSERT OR IGNORE INTO purchases (session, user_id, offer, state, payment_intent, created)
+      VALUES (?, ?, ?, 'paid', ?, ?)`).bind(o.id, userId, name, pi || null, now()),
+  ]);
+  const row = await env.DB.prepare('SELECT state FROM purchases WHERE session = ? AND user_id = ?').bind(o.id, userId).first();
+  if (!row || row.state !== 'paid') return;
+  // (also on a retry: both steps are safe twice, so a failure here is put right when Stripe sends it again)
   await recompute(env, userId);
   if (of.life) await endCovered(env, userId, of.plan);
 }
@@ -206,8 +217,8 @@ async function endCovered(env, userId, life) {
   if (!c) return;
   const byPrice = {}, os = offers(env);
   for (const [k, v] of Object.entries(prices(env))) if (os[k].mode === 'subscription') byPrice[v] = os[k].plan;
-  const subs = await stripe(env, 'GET', 'subscriptions', {customer: c, status: 'active', limit: 100});
-  for (const s of subs.data || []) {
+  const subs = await stripe(env, 'GET', 'subscriptions', {customer: c, status: 'all', limit: 100});
+  for (const s of (subs.data || []).filter(s => PAID.has(s.status))) {
     const ps = ((s.items && s.items.data) || []).map(it => byPrice[it.price && it.price.id]).filter(Boolean);
     if (!s.cancel_at_period_end && ps.length && ps.every(p => better(env, life, p) === life))
       await stripe(env, 'POST', `subscriptions/${s.id}`, {cancel_at_period_end: true}, `crate-life-end-${s.id}`);
@@ -216,24 +227,28 @@ async function endCovered(env, userId, life) {
 
 /** A payment refunded in full: what it bought is taken back (the owner refunds in Stripe). */
 async function refunded(env, pi) {
-  const row = await env.DB.prepare("SELECT session, user_id, offer FROM purchases WHERE payment_intent = ? AND state = 'paid'").bind(pi).first();
+  const row = await env.DB.prepare("SELECT session, user_id, offer FROM purchases WHERE payment_intent = ? AND state IN ('paid', 'refunded')")
+    .bind(pi).first();
   if (!row) return null;
-  const r = await env.DB.prepare("UPDATE purchases SET state = 'refunded' WHERE session = ? AND state = 'paid'").bind(row.session).run();
-  if (r.meta.changes !== 1) return row.user_id;
-  const of = offers(env)[row.offer] || {};
-  if (of.fix) await env.DB.prepare('UPDATE users SET fixes = max(0, fixes - ?) WHERE id = ?').bind(of.fix, row.user_id).run();
-  await recompute(env, row.user_id);
+  const fix = (offers(env)[row.offer] || {}).fix || 0;
+  await env.DB.batch([  // the credit back and the note, together and once
+    env.DB.prepare(`UPDATE users SET fixes = max(0, fixes - ?) WHERE id = ? AND ? > 0 AND EXISTS
+      (SELECT 1 FROM purchases WHERE session = ? AND state = 'paid')`).bind(fix, row.user_id, fix, row.session),
+    env.DB.prepare("UPDATE purchases SET state = 'refunded' WHERE session = ? AND state = 'paid'").bind(row.session),
+  ]);
+  await recompute(env, row.user_id);  // (also on a retry)
   return row.user_id;
 }
 
 /** POST /stripe/webhook: checked, handled once, answered 200 only when done (Stripe retries otherwise). */
 export async function webhook(req, env) {
   if (!on(env)) return fail(404, 'not found');
-  const text = await req.text();
-  if (text.length > 1 << 20 || !(await signed(env, req.headers.get('Stripe-Signature'), text))) return fail(400, 'bad signature');
+  const text = await raw(req, 1 << 20);
+  if (text === null || !(await signed(env, req.headers.get('Stripe-Signature'), text))) return fail(400, 'bad signature');
   let ev;
   try { ev = JSON.parse(text); } catch { return fail(400, 'bad request'); }
   if (!ev || typeof ev.id !== 'string' || typeof ev.type !== 'string') return fail(400, 'bad request');
+  if (typeof ev.livemode === 'boolean' && ev.livemode === test(env)) return fail(400, 'wrong mode');  // a test key takes test events only
   if (await env.DB.prepare('SELECT 1 FROM stripe_events WHERE id = ?').bind(ev.id).first()) return json({ok: true, had: true});
   const o = (ev.data && ev.data.object) || {};
   let cust = typeof o.customer === 'string' ? o.customer : o.customer && o.customer.id, user = null;
@@ -242,12 +257,16 @@ export async function webhook(req, env) {
   const owner = cust && (await env.DB.prepare('SELECT id FROM users WHERE stripe_customer = ?').bind(cust).first() || {}).id || null;
   if (ev.type.startsWith('checkout.session.') && o.mode === 'payment') {
     user = owner;
-    if (owner && (ev.type === 'checkout.session.completed' || ev.type === 'checkout.session.async_payment_succeeded'))
-      await fulfil(env, o, owner);
-    else if (owner) await env.DB.prepare("UPDATE purchases SET state = 'expired' WHERE session = ? AND state = 'open'").bind(o.id).run();
-  } else if (ev.type === 'charge.refunded') {
+    const done = ev.type === 'checkout.session.completed' || ev.type === 'checkout.session.async_payment_succeeded';
+    if (owner && done && o.payment_status === 'paid') await fulfil(env, o, owner);
+    else if (owner && done)  // a slow payment (a bank debit): its place stays held until it clears or fails
+      await env.DB.prepare("UPDATE purchases SET state = 'pending' WHERE session = ? AND state = 'open'").bind(o.id).run();
+    else if (owner) await env.DB.prepare("UPDATE purchases SET state = 'expired' WHERE session = ? AND state IN ('open', 'pending')").bind(o.id).run();
+  } else if (ev.type === 'charge.refunded' || ev.type === 'charge.dispute.closed') {
+    // refunded in full, or a chargeback lost: what it bought is taken back
     const pi = typeof o.payment_intent === 'string' ? o.payment_intent : o.payment_intent && o.payment_intent.id;
-    user = (o.refunded && pi && await refunded(env, pi)) || owner;
+    const back = ev.type === 'charge.refunded' ? o.refunded : o.status === 'lost';
+    user = (back && pi && await refunded(env, pi)) || owner;
   } else if (SYNC.has(ev.type) && cust) user = await settle(env, cust);
   else user = owner;
   if (alert) console.error('PROBLEM billing:', ev.type, ev.id, 'customer', cust);  // the owner looks in Stripe
@@ -280,7 +299,7 @@ async function crewOf(env, user) {
 
 /** POST /crew/add (email) and /crew/remove (email): only on a paid Crew plan, up to its seats. */
 export async function crew(req, env, user, add) {
-  const p = await crewOf(env, user), email = (new URLSearchParams(await req.text()).get('email') || '').trim().toLowerCase();
+  const p = await crewOf(env, user), email = (new URLSearchParams(await raw(req, 4096) || '').get('email') || '').trim().toLowerCase();
   if (add && !p) return fail(403, 'Adding DJs is part of the Crew plan.');
   if (!EMAIL.test(email) || email === user.email) return fail(400, 'Type the email that DJ signs in with.');
   if (add) {

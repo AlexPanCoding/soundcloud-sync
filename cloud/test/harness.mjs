@@ -73,6 +73,8 @@ async function fakeStripe(st, req, u) {
     return Response.json({data: (st.subs[u.searchParams.get('customer')] || [])
       .filter(s => want === 'all' || s.status === want)});
   }
+  const ex = path.match(/^checkout\/sessions\/(\w+)\/expire$/);
+  if (ex && req.method === 'POST') return Response.json({id: ex[1], status: 'expired'});
   const sub = path.match(/^subscriptions\/(\w+)$/);
   if (sub) {
     for (const list of Object.values(st.subs)) for (const s of list) if (s.id === sub[1]) {
@@ -86,8 +88,8 @@ async function fakeStripe(st, req, u) {
 }
 
 /** A Stripe-signed webhook body, as Stripe sends it. */
-export async function stripeEvent(env, secret, type, object, {id = 'evt_' + Math.random().toString(36).slice(2), t} = {}) {
-  const body = JSON.stringify({id, type, data: {object}});
+export async function stripeEvent(env, secret, type, object, {id = 'evt_' + Math.random().toString(36).slice(2), t, livemode = false} = {}) {
+  const body = JSON.stringify({id, type, livemode, data: {object}});
   const time = t ?? Math.floor(Date.now() / 1000);
   const k = await crypto.subtle.importKey('raw', Buffer.from(secret), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
   const sig = Buffer.from(await crypto.subtle.sign('HMAC', k, Buffer.from(`${time}.${body}`))).toString('hex');

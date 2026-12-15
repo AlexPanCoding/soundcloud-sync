@@ -54,6 +54,16 @@ test('webhooks: signed, fresh and handled once', async () => {
   assert.equal((await event('invoice.paid', body, {t: Math.floor(Date.now() / 1000) - 400})).status, 400);
   assert.equal((await event('invoice.paid', body, {id: 'evt_once'})).status, 200);
   assert.equal((await (await event('invoice.paid', body, {id: 'evt_once'})).json()).had, true);
+  assert.equal((await event('invoice.paid', body, {livemode: true})).status, 400);  // a live event never reaches a test key
+});
+
+test('back from Stripe or a sign-in elsewhere: the account page opens', async () => {
+  const web = await signIn(env, 'back@example.com');
+  const r = await web('/account?paid=1', {headers: {'Sec-Fetch-Site': 'cross-site'}});
+  assert.equal(r.status, 200);
+  assert.equal((await web('/api/me', {headers: {'Sec-Fetch-Site': 'cross-site'}})).status, 403);
+  const csp = r.headers.get('Content-Security-Policy') || '';
+  assert.match(csp, /form-action 'self' https:\/\/checkout\.stripe\.com https:\/\/billing\.stripe\.com/);
 });
 
 test('subscription: Checkout, then the plan follows Stripe both ways', async () => {
@@ -80,18 +90,23 @@ test('subscription: Checkout, then the plan follows Stripe both ways', async () 
 test('for life: paid once, a covered subscription ends at its period end, refund takes it back', async () => {
   const web = await signIn(env, 'life@example.com');
   await buy(web, 'pro_month');
-  await subscribe('life@example.com', 'price_pm');
+  await subscribe('life@example.com', 'price_pm', 'past_due');  // (its card failing: it still ends)
   const {session} = await buy(web, 'pro_life');
   const c = lastCall('checkout/sessions');
   assert.equal(c.form.mode, 'payment');
   assert.equal(c.form['invoice_creation[enabled]'], 'true');
   assert.ok(Number(c.form.expires_at) > Date.now() / 1000 + 25 * 60);
   assert.equal((await env.db.prepare('SELECT state FROM purchases WHERE session = ?').bind(session).first()).state, 'open');
-  // not paid yet (a bank debit still processing): nothing changes
+  // not paid yet (a bank debit still processing): held, no plan yet
   const u = await planOf('life@example.com');
   await event('checkout.session.completed', {id: session, mode: 'payment', payment_status: 'unpaid', customer: u.c,
     metadata: {crate_offer: 'pro_life'}});
-  assert.equal((await env.db.prepare('SELECT state FROM purchases WHERE session = ?').bind(session).first()).state, 'open');
+  assert.equal((await env.db.prepare('SELECT state FROM purchases WHERE session = ?').bind(session).first()).state, 'pending');
+  assert.notEqual((await planOf('life@example.com')).lifetime, 'pro');
+  // Stripe answers badly while the old subscription is ended: the retry still ends it
+  env.stripe.fail = 'subscriptions';
+  try { assert.equal((await paid('life@example.com', session, 'pro_life', 'pi_life')).status, 500); } finally { env.stripe.fail = false; }
+  assert.notEqual(env.stripe.subs[u.c][0].cancel_at_period_end, true);
   await paid('life@example.com', session, 'pro_life', 'pi_life');
   await paid('life@example.com', session, 'pro_life', 'pi_life');  // (a second delivery under another event id)
   assert.equal((await env.db.prepare("SELECT count(*) n FROM purchases WHERE user_id = (SELECT id FROM users WHERE email = ?) AND state = 'paid'")
@@ -109,6 +124,11 @@ test('for life: paid once, a covered subscription ends at its period end, refund
   await paid('life@example.com', again.session, 'pro_life', 'pi_life2');
   await event('charge.refunded', {id: 'ch_2', payment_intent: 'pi_life2', refunded: false, customer: u.c});
   assert.equal((await planOf('life@example.com')).plan, 'pro');
+  // a chargeback: won by us keeps it, lost takes it back
+  await event('charge.dispute.closed', {id: 'dp_1', charge: 'ch_2', payment_intent: 'pi_life2', status: 'won'});
+  assert.equal((await planOf('life@example.com')).plan, 'pro');
+  await event('charge.dispute.closed', {id: 'dp_1', charge: 'ch_2', payment_intent: 'pi_life2', status: 'lost'});
+  assert.equal((await planOf('life@example.com')).plan, 'free');
 });
 
 test('founders: only the first places; an expired Checkout gives its place back', async () => {
@@ -123,7 +143,13 @@ test('founders: only the first places; an expired Checkout gives its place back'
     env.stripe.calls.slice(0, n).filter(x => x.path === 'checkout/sessions').length);
   const u = await planOf('f2@example.com');
   await event('checkout.session.expired', {id: two.session, mode: 'payment', customer: u.c, metadata: {crate_offer: 'founder'}});
-  assert.equal((await buy(c, 'founder')).r.status, 303);
+  const three = await buy(c, 'founder');
+  assert.equal(three.r.status, 303);
+  // buying again closes the first Checkout: one person holds one place
+  const again = await buy(c, 'founder');
+  assert.equal(again.r.status, 303);
+  assert.equal(lastCall(`checkout/sessions/${three.session}/expire`).method, 'POST');
+  assert.equal((await env.db.prepare("SELECT count(*) n FROM purchases WHERE offer = 'founder' AND state = 'open'").first()).n, 1);
   // Stripe down: no purchase is left open
   env.stripe.fail = 'checkout/sessions';
   try { assert.equal((await buy(b, 'pro_life')).r.status, 500); } finally { env.stripe.fail = false; }
