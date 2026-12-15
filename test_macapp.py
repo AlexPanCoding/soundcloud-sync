@@ -68,7 +68,8 @@ class Build(unittest.TestCase):
         names = os.listdir(code)
         with open(os.path.join(code, "edition.json")) as f:
             self.assertEqual(json.load(f), {"app": True, "downloads": False})
-        for gone in ("install.sh", "uninstall.sh", "get.sh", "crate-helper.c"):
+        for gone in ("install.sh", "uninstall.sh", "get.sh", "crate-helper.c",  # the app installs itself
+                     "sockseek.sh", "soulseek.sh", "soulseek-now.sh", "soulseek-login.sh"):  # no Soulseek in it
             self.assertNotIn(gone, names)
         self.assertFalse([n for n in names if n.startswith("test_")])
         for kept in ("app.py", "sync.sh", "usb.sh", "dj.py", "index.html", "edition.py", ".build-id"):
@@ -97,11 +98,35 @@ class Build(unittest.TestCase):
         p, state = self.start()
         try:
             self.assertEqual(state["edition"], {"app": True, "downloads": False})
+            with open(os.path.join(self.home, ".build-id")) as f:  # the version, from the app, never git
+                self.assertEqual(state["version"], f.read().strip())
+            self.assertFalse(state["soulseekReady"])  # no Soulseek in it, whatever the Keychain holds
             child = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()[0]
             cmd = subprocess.run(["ps", "-o", "command=", "-p", child], capture_output=True, text=True).stdout
             self.assertIn("/Contents/Resources/python-", cmd)
         finally:
             self.stop(p)
+
+    def test_code_changed_in_the_folder_is_put_back_and_stray_code_moved_aside(self):
+        p, _ = self.start()
+        self.stop(p)
+        with open(os.path.join(self.home, "app.py"), "a") as f:  # same version, its code changed there
+            f.write("# changed\n")
+        with open(os.path.join(self.home, "json.py"), "w") as f:  # a module that would shadow the real one
+            f.write("raise SystemExit('ran')\n")
+        os.makedirs(os.path.join(self.home, "__pycache__"))
+        with open(os.path.join(self.home, "my-notes.txt"), "w") as f:  # not code: stays
+            f.write("mine\n")
+        p, state = self.start()
+        self.stop(p)
+        with open(os.path.join(self.home, "app.py")) as f:
+            self.assertNotIn("# changed", f.read())
+        names = os.listdir(self.home)
+        self.assertNotIn("json.py", names)
+        self.assertNotIn("__pycache__", names)  # and none written (PYTHONDONTWRITEBYTECODE)
+        self.assertIn("my-notes.txt", names)
+        old = os.path.join(self.home, "Old code")
+        self.assertTrue([d for d in os.listdir(old) if os.path.exists(os.path.join(old, d, "json.py"))])
 
     def test_a_new_version_replaces_code_never_records(self):
         p, _ = self.start()

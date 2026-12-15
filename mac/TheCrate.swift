@@ -35,13 +35,23 @@ func python() -> String {
     return Bundle.main.resourcePath! + "/python-\(arch)/bin/python3"
 }
 
-/// Copies this version's code into the support folder when it changed (build-id), one file at a time, each
-/// written beside and swapped in. Never touches a file that isn't the app's own. Returns true when it copied.
-@discardableResult
+/// Code a Python or shell job could pick up from the support folder that isn't this version's: a stray module,
+/// package, compiled file, .pth or script (an older version's, or one put there by another program).
+func stray(_ name: String, _ shipped: Set<String>) -> Bool {
+    if shipped.contains(name) || name.hasPrefix(".") { return false }
+    if name == "__pycache__" { return true }
+    if ["py", "pyc", "pyo", "so", "dylib", "pth", "sh", "zsh"].contains((name as NSString).pathExtension) { return true }
+    return fm.fileExists(atPath: support + "/" + name + "/__init__.py")
+}
+
+/// Puts this version's code in the support folder, checked byte for byte at every start (not only when the
+/// version changed), so a code file changed there since is put back before it runs; stray code moves to
+/// "Old code" (kept, never deleted). Each file is written beside and swapped in; edition.json goes first and
+/// .build-id last, the mark that the copy is whole. Never touches a file that isn't code. False when the code
+/// there isn't this version's, whole: the job then doesn't run.
 func install() -> Bool {
     let want = (try? String(contentsOfFile: payload + "/.build-id", encoding: .utf8)) ?? ""
-    let have = (try? String(contentsOfFile: support + "/.build-id", encoding: .utf8)) ?? ""
-    if !want.isEmpty && want == have { return false }
+    if want.isEmpty { log("this copy of the app has no .build-id"); return false }
     try? fm.createDirectory(atPath: support, withIntermediateDirectories: true)
     // One copy at a time (the menu app and a job starting at login can both get here).
     let lock = support + "/.installing"
@@ -53,7 +63,9 @@ func install() -> Bool {
     }
     defer { rmdir(lock) }
     guard let walk = fm.enumerator(atPath: payload) else { return false }
-    while let rel = walk.nextObject() as? String {
+    let names = (walk.allObjects as? [String] ?? []).filter { $0 != ".build-id" }
+    let order = names.filter { $0 == "edition.json" } + names.filter { $0 != "edition.json" }
+    for rel in order {
         let src = payload + "/" + rel, dst = support + "/" + rel
         var dir: ObjCBool = false
         guard fm.fileExists(atPath: src, isDirectory: &dir) else { continue }
@@ -66,7 +78,19 @@ func install() -> Bool {
         guard fm.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: mode]),
               rename(tmp, dst) == 0 else { log("couldn't put \(rel) in place"); unlink(tmp); return false }
     }
-    try? want.write(toFile: support + "/.build-id", atomically: true, encoding: .utf8)
+    let shipped = Set(names.map { String($0.split(separator: "/")[0]) })
+    let old = support + "/Old code/" + String(Int(Date().timeIntervalSince1970))
+    for name in ((try? fm.contentsOfDirectory(atPath: support)) ?? []) where stray(name, shipped) {
+        try? fm.createDirectory(atPath: old, withIntermediateDirectories: true)
+        if rename(support + "/" + name, old + "/" + name) != 0 { log("couldn't move \(name) aside"); return false }
+        log("moved \(name), not this version's code, to Old code")
+    }
+    let have = (try? String(contentsOfFile: support + "/.build-id", encoding: .utf8)) ?? ""
+    if have != want {
+        do { try want.write(toFile: support + "/.build-id", atomically: true, encoding: .utf8) } catch {
+            log("couldn't mark the copy whole"); return false
+        }
+    }
     return true
 }
 
@@ -74,7 +98,7 @@ func install() -> Bool {
 /// permissions, for the USB and Downloads, are the app's). Signals go on to it; its exit is ours.
 var child: pid_t = 0
 func runJob(_ job: String) -> Int32 {
-    install()
+    if !install() { log("the code in \(support) isn't this version's, whole: \(job) not started"); return 75 }
     var args: [String]
     switch job {
     case "app": args = [python(), support + "/app.py"]
@@ -82,7 +106,11 @@ func runJob(_ job: String) -> Int32 {
     default: log("unknown job '\(job)' (app, sync or usb)"); return 64
     }
     // The app's Python first, so every script's python3 is the one that shipped with it.
-    var env = ProcessInfo.processInfo.environment
+    // Python reads nothing from outside the app: no PYTHON* settings, no user site-packages, no compiled
+    // files (a .pyc beside the code would run instead of the file checked above).
+    var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("PYTHON") }
+    env["PYTHONNOUSERSITE"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     let pybin = (python() as NSString).deletingLastPathComponent
     env["PATH"] = pybin + ":" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
     env["CRATE_PY"] = python()  // aiff.py's helpers run on it too (a Mac without Apple's developer tools has none)
@@ -171,8 +199,11 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/") {
             stop("Move The Crate into your Applications folder, then open it from there.")
         }
-        let first = !fm.fileExists(atPath: support + "/.build-id")
-        let copied = install()
+        let before = (try? String(contentsOfFile: support + "/.build-id", encoding: .utf8)) ?? ""
+        let first = before.isEmpty
+        if !install() { stop("The Crate couldn't put its files in \(support). Check there's room on this Mac, then open it again.") }
+        let want = (try? String(contentsOfFile: payload + "/.build-id", encoding: .utf8)) ?? ""
+        let copied = before != want  // first open, or a new version
         if trial == nil, let problem = registerJobs(restartPage: copied) { stop(problem) }
         // The first time, one sync at once: it brings the virus check's list and the analyser (as install.sh does).
         if trial == nil && first { launchctl(["kickstart", "gui/\(getuid())/com.thecrate.sync"]) }

@@ -16,6 +16,8 @@ VERSION="${CRATE_VERSION:-1.0}"
 BUILD="$(git -C "$ROOT" rev-list --count HEAD)"
 CACHE="${CRATE_BUILD_CACHE:-$HOME/Library/Caches/thecrate-build}"
 OUT="$MAC/build"; APP="$OUT/The Crate.app"
+FEED="${CRATE_FEED_URL:-}"
+[ -z "$FEED" ] || [[ "$FEED" == https://* ]] || { echo "CRATE_FEED_URL must be https://" >&2; exit 1; }
 
 PYVER=3.12.16 PYTAG=20261110  # as dj-setup.sh
 typeset -A PYSHA=(
@@ -32,11 +34,12 @@ fetch() {  # url sha file
   fi
 }
 
-# Sparkle: the framework (and its tools, for sign.sh) unpacked once into the cache.
+# Sparkle: the framework (and its tools, for sign.sh) unpacked fresh from the checked download every build.
 fetch "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE/Sparkle-$SPARKLE.tar.xz" \
   "$SPARKLE_SHA" "$CACHE/Sparkle-$SPARKLE.tar.xz"
-SP="$CACHE/Sparkle-$SPARKLE"
-[ -d "$SP/Sparkle.framework" ] || { mkdir -p "$SP"; tar -xJf "$CACHE/Sparkle-$SPARKLE.tar.xz" -C "$SP"; }
+SP="$OUT/Sparkle"
+[ -e "$SP" ] && /usr/bin/trash "$SP"
+mkdir -p "$SP"; tar -xJf "$CACHE/Sparkle-$SPARKLE.tar.xz" -C "$SP"
 
 # Start clean (the last build goes to the Trash, never deleted).
 [ -e "$APP" ] && /usr/bin/trash "$APP"
@@ -75,11 +78,13 @@ for a in $ARCHS; do
   done
 done
 
-# The Crate's code: the files git knows at the top level, without the tests and the command-line installers
-# (the app installs itself). New files not yet committed come too, so a build from a working copy is what it holds.
+# The Crate's code: the files git tracks at the top level (never an untracked file: in a working copy those are
+# its owner's records), without the tests and the command-line installers (the app installs itself). The app for
+# sale leaves out the Soulseek scripts too: what isn't in it can't be switched on.
 cd "$ROOT"
-git ls-files --cached --others --exclude-standard | grep -v / | grep -Ev \
-  '^(test_.*|get\.sh|install\.sh|uninstall\.sh|crate-helper\.c|CLAUDE\.md|README\.md|\.gitignore)$' | sort -u |
+LEAVE='test_.*|get\.sh|install\.sh|uninstall\.sh|crate-helper\.c|CLAUDE\.md|README\.md|\.gitignore'
+[ "${CRATE_DOWNLOADS:-}" = 1 ] || LEAVE="$LEAVE|sockseek\.sh|soulseek\.sh|soulseek-now\.sh|soulseek-login\.sh"
+git ls-files --cached | grep -v / | grep -Ev "^($LEAVE)\$" | sort -u |
   while IFS= read -r f; do [ -f "$f" ] && cp -p "$f" "$C/Resources/crate/$f"; done
 chmod +x "$C/Resources/crate"/*.sh
 if [ "${CRATE_DOWNLOADS:-}" = 1 ]; then

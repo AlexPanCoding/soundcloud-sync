@@ -371,7 +371,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
 - **The Mac app (`mac/`, `edition.py`):** `mac/build-app.sh` makes "The Crate.app": a Swift launcher
   (`TheCrate.swift`: menu-bar item, and the `app|sync|usb` jobs launchd runs, as Crate Helper does), its own Python
   (dj-setup.sh's pinned release), Sparkle 2 for updates (sha256 pinned; on only with a feed URL and public key), and
-  the code copied into `~/Library/Application Support/The Crate/` (records there are never touched). Same launchd
+  the code copied into `~/Library/Application Support/The Crate/` (records there are never touched; the code is checked byte for byte at every start, stray code moved to `Old code/`, and a job won't run on a copy that isn't whole; Python runs with no user site or `.pyc`). Only tracked files go in; the build for sale leaves out the Soulseek scripts. Same launchd
   labels; it refuses to take over a git install's jobs. Its `edition.json` (`{"app": true, "downloads": false}`)
   switches off every SoundCloud and Soulseek download (sync.sh, soulseek*.sh, sockseek.sh; app.py refuses the
   Soulseek sign-in) and git updates (update.sh; the page's Update opens `thecrate://update`). `mac/sign.sh`: Developer
