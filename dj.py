@@ -179,6 +179,10 @@ def follow(dir, src):
         old, _, new = line.partition("\t")
         if old and new:
             was[os.path.relpath(new, src)] = os.path.relpath(old, src)
+    import swap  # a song's file swapped for a good copy (swap.py): the same song, its records and deck rows follow
+    swapped = {new: old for old, new, *_ in swap.rows(dir)
+               if old and new and os.path.isfile(os.path.join(src, new)) and not os.path.lexists(os.path.join(src, old))}
+    was.update(swapped)
     moved(dir, src)
     went = {}
     for old, new in usb_tidy.rows(dir, usb_tidy.MOVES):
@@ -254,9 +258,12 @@ def follow(dir, src):
     rename(tempo.NOTE)
     rename("grid-edits.json")  # (a beat grid you set, gridedit.py)
     rename(recognise.FILE)
+    rename(WRITTEN, inner=True)
+    every = was
+    was = {n: o for n, o in every.items() if n not in swapped}  # (not to a copy that replaced it: a new file)
     with okmark.held(dir):
         rename(okmark.FILE)  # a song you marked OK stays OK where it moved (its "path" follows too)
-    rename(WRITTEN, inner=True)
+    was = every
     # a name that was fixed stays fixed, with its undo (naming.py)
     naming.moved(dir, {new: old for new, old in was.items() if not os.path.lexists(os.path.join(src, old))})
     return was
@@ -730,7 +737,7 @@ def better(dir, src):
     to the new one. Until then you keep the old file to play."""
     if not friend.wanted(dir):
         return
-    import soulseek
+    import soulseek, swap
     with soulseek.locked(dir):  # with the page's "Find a better copy" and the Soulseek search: one writer at a time
         got = {g[0]: g[2] for g in soulseek.load_got(dir)}
         left, g, changed = [], genres.load(dir), False
@@ -743,8 +750,23 @@ def better(dir, src):
                 if os.path.isfile(was) or fresh(row[7]):
                     left.append(row)
                 continue
+            kept = ""
+            if row[2] == swap.DAMAGED and os.path.isfile(was) and not os.path.samefile(was, new):
+                import health  # a good copy for one that doesn't play through must play through itself
+                why = health.decode(new)
+                if why:
+                    soulseek.throw_back(dir, new, link, "The Crate", f"{soulseek.DAMAGED} ({why})"[:200])
+                    soulseek.save_got(dir, [g for g in soulseek.load_got(dir) if g[0] != link])
+                    log(dir, f"the copy of {name} that came in doesn't play through either: thrown back, "
+                             "another is looked for")
+                    left.append(row)
+                    continue
             if os.path.isfile(was) and not os.path.samefile(was, new):
                 size = os.path.getsize(was)
+                try:  # (first, while the old file is here to line the two up: his cues and grid go along)
+                    kept = swap.replace(dir, src, was, new)
+                except Exception as e:  # never silent; the swap goes on, its records and deck rows following
+                    log(dir, f"COPY PROBLEM: {name}'s cues couldn't be carried over ({e!r})"[:300])
                 if not soulseek.trash(dir, was):
                     left.append(row)  # (couldn't be moved: tried again next time)
                     continue
@@ -756,8 +778,9 @@ def better(dir, src):
             if a in g["songs"] and b not in g["songs"]:
                 g["songs"][b] = g["songs"].pop(a)
                 changed = True
-            log(dir, f"a better copy of {name} came in from Soulseek ({os.path.splitext(now)[1][1:].upper()}); "
-                     "the one it replaces is in the Trash")
+            log(dir, f"a {'good' if row[2] == swap.DAMAGED else 'better'} copy of {name} came in from Soulseek "
+                     f"({os.path.splitext(now)[1][1:].upper()}); the one it replaces is in the Trash" +
+                     (f"; its {kept}" if kept else ""))
         if changed:
             genres.save(dir, g)
         friend.save_wanted(dir, left)

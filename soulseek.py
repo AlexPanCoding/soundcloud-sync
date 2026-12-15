@@ -355,16 +355,23 @@ def prepare(d, slsk):
     rows = to_get(d)
     wanted = {link for link, *_ in rows}
     mine = ours(d, slsk)  # Soulseek's own files sit in the same folder: none of them is "the original"
-    originals = {norm(os.path.splitext(f)[0]) for f in os.listdir(slsk)
+    originals = {norm(os.path.splitext(f)[0]): os.path.join(slsk, f) for f in sorted(os.listdir(slsk))
                  if f.lower().endswith(AUDIO) and os.path.join(slsk, f) not in mine}
     kept = []
     with locked(d):  # the page can throw a file back while a sync runs: one writer of soulseek.tsv at a time
         for link, name, path in load_got(d):
             # Got once, never fetched again: a copy moved or deleted by hand (it's on the USB) stays remembered.
             if os.path.exists(path) and link not in wanted and norm(name) in originals:
-                # the artist's own file is here now; it replaces the Soulseek copy, which goes to the Trash
+                # the artist's own file is here now; it replaces the Soulseek copy, which goes to the Trash. First
+                # (while both are here) the records and deck rows are told to follow, his cues and grid lined up
+                said = ""
+                try:
+                    import swap
+                    said = swap.replace(d, slsk, path, originals[norm(name)])
+                except Exception as e:  # never silent: the copy is still replaced, the log says what wasn't carried
+                    said = f"its cues weren't carried over ({e!r})"[:200]
                 if trash(d, path, "replaced by the original"):
-                    print(f"replaced by the original: {os.path.basename(path)}")
+                    print(f"replaced by the original: {os.path.basename(path)}" + (f"; its {said}" if said else ""))
                     continue
             kept.append([link, name, path])
         save_got(d, kept)

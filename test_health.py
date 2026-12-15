@@ -95,13 +95,13 @@ class Health(unittest.TestCase):
         self.assertEqual(out["readOnly"], "rekordbox is open")
         self.assertTrue(health.decode(os.path.join(self.crate, "a.wav")))
 
-    def test_a_song_with_no_good_copy_is_listed_for_you(self):
+    def test_a_song_with_no_good_copy_here_gets_one_looked_for(self):
         junk(os.path.join(self.src, "b.mp3"))
         out = self.go()
         self.assertEqual(out["counts"]["broken"], 1)
-        self.assertEqual(out["items"][0]["fix"], "yours")
-        self.assertIn("Wrong or bad file", out["items"][0]["do"])
-        self.assertTrue(os.path.exists(os.path.join(self.src, "b.mp3")))
+        self.assertEqual(out["items"][0]["fix"], "fixable")  # (swap.py: Soulseek, the same length; test_swap.py)
+        self.assertIn("good copy", out["items"][0]["what"])
+        self.assertTrue(os.path.exists(os.path.join(self.src, "b.mp3")))  # kept to play until it's in
 
     def test_a_second_copy_no_deck_lists_goes_to_the_usbs_trash_one_listed_stays(self):
         song(os.path.join(self.src, "a.wav"))
