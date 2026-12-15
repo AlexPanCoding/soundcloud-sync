@@ -262,6 +262,7 @@ class Page(unittest.TestCase):
         box = text("cueplaylist.js")
         self.assertIn("s.only !== 'usb'", box)  # (All songs as on the decks: not the songs kept only on the USB)
         self.assertIn("className: 'q'", box)  # (its "?" help, as every card)
+        self.assertIn("pick.value = !lists && failed ? ALL : name", box)  # (a failed load says All songs, as shown)
 
 
 if __name__ == "__main__":

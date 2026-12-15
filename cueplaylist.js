@@ -99,13 +99,13 @@
 
   function names() {
     if (document.activeElement === pick) return;  // (its menu may be open: done when it closes)
-    const want = lists ? lists.map(l => l.name) : [...new Set([ALL, name])];
+    const want = lists ? lists.map(l => l.name) : failed ? [ALL] : [...new Set([ALL, name])];  // (didn't load: says All songs, as shown; the pick stays for later)
     if ([...pick.options].map(o => o.value).join('\n') !== want.join('\n')) {
       pick.textContent = '';
       want.forEach(n => pick.append(mk('option', { value: n, textContent: n })));
     }
     if (lists && !want.includes(name)) name = ALL;
-    pick.value = name;
+    pick.value = !lists && failed ? ALL : name;
   }
   pick.onchange = () => { name = pick.value; save(); fill(true); pick.blur(); };
   top.addEventListener('pointerenter', () => ask());  // (a playlist made meanwhile shows, before the menu opens)
