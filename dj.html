@@ -382,13 +382,14 @@
   #cueEditor .ceBar { width: 54px; }
   .cePads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
   .cePads[inert], .ceTools[inert] { opacity: .5; }
-  #cueEditor .cePad { --c: #3a3a48; position: relative; min-width: 0; overflow: hidden; height: 60px; padding: 5px 8px 6px; border-radius: 6px; background: color-mix(in srgb, var(--c) 82%, #000); color: #fff; text-align: left; display: flex; flex-direction: column; justify-content: space-between; border: 2px solid transparent; box-shadow: inset 0 -3px 0 #0004; }
+  #cueEditor .cePad { --c: #3a3a48; position: relative; min-width: 0; overflow: hidden; height: 60px; padding: 5px 8px; border-radius: 6px; background: color-mix(in srgb, var(--c) 82%, #000); color: #fff; text-align: left; display: flex; flex-direction: column; justify-content: space-between; border: 2px solid transparent; box-shadow: inset 0 -3px 0 #0004; }
   #cueEditor .cePad.dark { color: #111; }
   #cueEditor .cePad.empty { background: #1c1c26; color: var(--dim); border: 1px dashed #343442; box-shadow: none; }
   #cueEditor .cePad.sel { border-color: #fff; }
   #cueEditor .cePad.over { outline: 2px dashed #fff; outline-offset: 2px; }
-  .ceL { font-weight: 800; font-size: 13px; }
-  .ceN { font-size: 12px; line-height: 1.2; font-weight: 600; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+  .ceL { font-weight: 800; font-size: 13px; line-height: 1; flex: none; }
+  .ceN { font-size: 12px; line-height: 1.2; max-height: 2.4em; flex: none; font-weight: 600; overflow: hidden; overflow-wrap: anywhere; }  /* two lines; cueeditor.js fitName() cuts a longer name with "…" */
+  .ceAt { white-space: nowrap; }
   .ceStar { position: absolute; right: 6px; top: 4px; font-size: 10px; opacity: .8; }
   #cueEditor .ceName { width: 100%; padding: 1px 4px; font-size: 12px; background: #000c; color: #fff; border: 1px solid #fff8; }
   .ceTools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 32px; }
