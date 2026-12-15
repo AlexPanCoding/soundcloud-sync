@@ -38,6 +38,8 @@
   .row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); min-height: 56px; }
   .row:active { background: var(--panel); }
   .row .tags { display: flex; gap: 4px; font-size: 12px; }
+  .cov { width: 40px; height: 40px; flex: none; border-radius: 6px; background: var(--panel); overflow: hidden; }
+  .cov img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .tag { border-radius: 6px; padding: 1px 6px; background: var(--panel); color: var(--dim); }
   .tag.ok { color: var(--ok); }
   .tag.auto { color: var(--warn); }
@@ -164,6 +166,7 @@ async function refreshNet() {
 
 // ---- the list ----------------------------------------------------------------------------------------------------
 let songs = [], view = [], likedName = 'Liked Songs', taken = {}, idx = -1, cur = null;
+let lists = null;  // the decks' playlists in their order, songs in each list's order (as the Cue Editor's box; kept for offline)
 const needs = s => s.smart && !s.ok;
 async function loadSongs() {
   let d = null;
@@ -173,13 +176,32 @@ async function loadSongs() {
   const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
   for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
   taken = await kv('taken', {});
+  if (!lists) lists = (await kv('lists', null) || {}).lists || null;  // the kept ones first: no flash between two menus
   fillFilter(); render();
+  loadLists();
+}
+async function loadLists() {
+  let d = null;
+  // (offline, or a Mac without it: the last ones kept, else the songs' own. Like /art, it answers only the page's own
+  // server: a crate.api pointing elsewhere gets the kept lists and no covers.)
+  try { d = await api('/api/dj/playlists'); await put('kv', d, 'lists'); }
+  catch (e) { d = await kv('lists', null); }
+  if (!d || !Array.isArray(d.lists)) return;
+  lists = d.lists; fillFilter(); if (!document.body.classList.contains('song')) render();
 }
 function fillFilter() {
-  const sel = $('#filter'), was = sel.value || localStorage.getItem('crate-filter') || 'review';
+  const sel = $('#filter'), was = localStorage.getItem('crate-filter') || sel.value || 'review';
+  const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
+  if (lists) {  // the decks' own playlists, in their order: All songs, Newest 50, SoundCloud, Liked, genres
+    sel.innerHTML = opt('review', 'Needs review') + opt('phone', 'On this phone') +
+      '<optgroup label="Playlists">' + lists.map(l => opt('l:' + l.name, l.name)).join('') + '</optgroup>';
+    const old = {all: 'All songs', liked: likedName}[was] || (/^(pl|g):/.test(was) ? was.slice(was.indexOf(':') + 1) : null);
+    const want = old ? 'l:' + old : was;  // (a pick from before the decks' lists came)
+    sel.value = [...sel.options].some(o => o.value === want) ? want : 'review';
+    return;
+  }
   const pls = new Set(), gs = new Set();
   for (const s of songs) { if (s.pl) pls.add('pl:' + s.pl); for (const l of s.lists || []) pls.add('pl:' + l); for (const g of s.g || []) gs.add(g); }
-  const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
   sel.innerHTML = opt('review', 'Needs review') + opt('all', 'All songs') + opt('phone', 'On this phone') + opt('liked', likedName) +
     (pls.size ? '<optgroup label="Playlists">' + [...pls].sort().map(p => opt(p, p.slice(3))).join('') + '</optgroup>' : '') +
     (gs.size ? '<optgroup label="Genres">' + [...gs].sort().map(g => opt('g:' + g, g)).join('') + '</optgroup>' : '');
@@ -193,10 +215,16 @@ function pick(f) {
   if (f.startsWith('g:')) { const g = f.slice(2); return s => (s.g || []).includes(g); }
   return () => true;
 }
+function inOrder(f) {  // a deck playlist: its songs in its own order (one not on this list any more is left out)
+  const l = lists && f.startsWith('l:') && lists.find(x => x.name === f.slice(2));
+  if (!l) return songs.filter(pick(f));
+  const by = new Map(songs.map(s => [s.f, s]));
+  return l.files.map(x => by.get(x)).filter(Boolean);
+}
 function render() {
-  const f = $('#filter').value, q = $('#q').value.trim().toLowerCase(), keep = pick(f);
-  view = songs.filter(s => keep(s) && (!q || (s.t + ' ' + s.a).toLowerCase().includes(q)));
-  $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><div class="grow">
+  const f = $('#filter').value, q = $('#q').value.trim().toLowerCase();
+  view = inOrder(f).filter(s => !q || (s.t + ' ' + s.a).toLowerCase().includes(q));
+  $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
       <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
       <div class="tags">${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
     : `<p class="dim" style="padding:16px">${f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
@@ -513,7 +541,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
   await loadSongs(); refreshNet(); notes(); flush();
   const f = decodeURIComponent(location.hash.slice(1));
   if (f) { let i = view.findIndex(s => s.f === f);
-    if (i < 0) { $('#filter').value = 'all'; render(); i = view.findIndex(s => s.f === f); }
+    if (i < 0) { $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }
     if (i >= 0) openSong(i); }
 })();
 </script>

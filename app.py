@@ -2628,7 +2628,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    PHONE_PATHS = ("/play", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico")
+    # (the decks' playlists and the songs' covers are read only: the phone's list shows them as the Cue Editor's box)
+    PHONE_PATHS = ("/play", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico", "/api/dj/playlists", "/art")
 
     def host_ok(self):
         """This Mac (localhost), every page; your iPhone through Tailscale's own proxy (phone.py: the one tailnet name
@@ -2696,7 +2697,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "private, max-age=600")
             self.end_headers()
             return self.wfile.write(b)
-        if self.path == "/api/dj/playlists":  # the Cue Editor's playlist box: the decks' playlists, in their order
+        if self.path == "/api/dj/playlists":  # the Cue Editor's playlist box (and the phone's): the decks' playlists, in order
+            if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
+                return self.send(403, {"error": "wrong origin"})
             g, lib = genres.load(DIR), dj.library(DIR, OUT)
             lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
             return self.send(200, {"lists": [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]})

@@ -51,6 +51,12 @@
   .a p { margin: 0 0 8px; } .a ol, .a ul { margin: 0 0 8px; padding-left: 22px; } .a li { margin: 2px 0; }
   .a b { color: var(--text); } .a code { font: 14px var(--mono); background: #09090e; border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
   .a a { color: var(--lib); }
+  /* A button or tab named in an answer looks like it, as in the tour (tour.js): pill, red, Cue Editor/switch, tab. */
+  .a b.ui { display: inline-block; font-size: .86em; font-weight: 600; line-height: 1.4; padding: 0 .6em; margin: 1px 0; border: 1px solid #3a3a48;
+    border-radius: 999px; background: #1d1d27; color: var(--text); white-space: nowrap; vertical-align: 1px; }
+  .a b.ui.go { background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 700; }
+  .a b.ui.tool { border-radius: 6px; background: #23232e; }
+  .a b.ui.tab { border: 0; border-bottom: 2px solid var(--hot); border-radius: 0; background: none; padding: 0 .15em; font-weight: 700; }
   .a .link { font-size: 13.5px; color: var(--dim); }
   .a .link a { color: var(--dim); }
   mark { background: rgba(255, 194, 74, .28); color: inherit; border-radius: 3px; padding: 0 1px; }
@@ -224,6 +230,17 @@ const FAQ = [
 const $ = id => document.getElementById(id);
 const norm = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const text = html => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent; };
+// The buttons and tabs an answer names, by their label on the page, so each is drawn like it (bold words stay bold).
+const UI = {
+  '': ['Undo', 'Options', 'Add', '✨ Have Claude download them', 'Take the tour', 'Update', 'Wrong or bad file', 'Use this file', 'Mark OK',
+    'Find a better copy', 'Delete', 'Remove smart cues', 'Add smart cues', 'Remove all', 'Repair this USB', 'Customize', 'Reset to default',
+    'Copy Now', 'Make playlists', 'One folder', 'EDM and Other', 'By genre', 'Best', 'Fast', '⋯', '×'],
+  go: ['Sync Now', 'Go ahead', 'Copy to my library', 'Update decks now'],
+  tool: ['Add before', 'Add after', 'Quantize', 'Rename', 'Fill empty pads', 'Replace all cues…', 'Learn from my cues', 'Off', 'New songs', 'All songs'],
+  tab: ['Cue Editor'],
+};
+const UI_KIND = new Map(Object.entries(UI).flatMap(([k, names]) => names.map(n => [n, k])));
+const ui = el => el.querySelectorAll('b').forEach(b => { const k = UI_KIND.get(b.textContent.trim()); if (k !== undefined) b.className = ('ui ' + k).trim(); });
 const hay = FAQ.map(f => norm(f.q + ' ' + text(f.a) + ' ' + (f.k || '')));
 let topic = '', query = '';
 
@@ -262,7 +279,7 @@ function render() {
       const d = document.createElement('details'); d.id = 'q-' + f.id;
       d.open = ws.length > 0;  // a search shows the answers
       const s = document.createElement('summary'); s.textContent = f.q;
-      const a = document.createElement('div'); a.className = 'a'; a.innerHTML = f.a;
+      const a = document.createElement('div'); a.className = 'a'; a.innerHTML = f.a; ui(a);
       const l = document.createElement('p'); l.className = 'link';
       l.innerHTML = '<a href="#q-' + f.id + '">Link to this answer</a>';
       a.appendChild(l);
