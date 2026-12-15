@@ -163,6 +163,22 @@ def save(dir, data):
     os.replace(tmp, os.path.join(dir, FILE))
 
 
+NOT_YET = "not analysed in rekordbox on this Mac yet"
+
+
+def audio(path):
+    """The sound's own fingerprint: the first 256 KB after the ID3 tag (where the start is decided), so a tag edit
+    (names, genre, cover, smart cues in Serato's tag) never sends a song back to be timed."""
+    import hashlib
+    with open(path, "rb") as f:
+        d = f.read(10)
+        i = 0
+        if d[:3] == b"ID3" and len(d) == 10:
+            i = 10 + ((d[6] & 127) << 21 | (d[7] & 127) << 14 | (d[8] & 127) << 7 | (d[9] & 127)) + (10 if d[5] & 16 else 0)
+        f.seek(i)
+        return hashlib.sha256(f.read(1 << 18)).hexdigest()[:24]
+
+
 def stamp(path, ext):
     st = os.stat(path)
     return {"size": st.st_size, "mtime": int(st.st_mtime),
@@ -171,8 +187,10 @@ def stamp(path, ext):
 
 def clocks(dir, src, songs, budget=120.0):
     """({rel: seconds to add to Engine's time to get rekordbox's}, {rel: why it couldn't be}) for songs: {rel:
-    rekordbox's .EXT for it on this Mac, or ""}. Kept in mp3-clock.json until the file or its analysis changes;
-    songs not reached within budget are measured next run (in neither result)."""
+    rekordbox's .EXT for it on this Mac, or ""}. Kept in mp3-clock.json, by the sound itself (audio()): measured again
+    when rekordbox analyses it again, while the last one still counts until then (also when rekordbox's library
+    can't be read this run, or the time runs out); a song never measured and not reached within budget is in
+    neither result, measured next run."""
     data, out, why, end, changed = load(dir), {}, {}, time.time() + budget, False
     for rel in sorted(songs):
         path = os.path.join(src, rel)
@@ -182,26 +200,41 @@ def clocks(dir, src, songs, budget=120.0):
         ext = songs[rel]
         try:
             now = stamp(path, ext)
+            old = data.get(rel)
+            same = bool(old) and old.get("size") == now["size"] and old.get("mtime") == now["mtime"]
+            if old and (not same or "audio" not in old):
+                now["audio"] = audio(path)
+                same = old.get("audio", now["audio"] if same else None) == now["audio"]
+                if same and any(old.get(k) != now[k] for k in ("size", "mtime", "audio")):
+                    old = data[rel] = dict(old, size=now["size"], mtime=now["mtime"], audio=now["audio"])
+                    changed = True
         except OSError:
             continue
-        old = data.get(rel)
-        if not old or any(old.get(k) != now[k] for k in now):
+        kept = old if same and "off" in old and not old.get("why") else None  # (still this sound's start)
+        if not same or (ext and (old.get("ext") != now["ext"] or old.get("why") == NOT_YET)):
             if not ext:
-                old = dict(now, why="not analysed in rekordbox on this Mac yet")
+                if not kept:
+                    old = dict(now, why=NOT_YET)
+                    data[rel], changed = old, True
             elif time.time() > end:
-                continue
+                if not kept:
+                    continue
             else:
                 try:
+                    now.setdefault("audio", audio(path))
                     head = header(path)
                     d, res, r = measure(path, ext, head)
                     old = dict(now, d=d, rate=head["rate"], off=d / head["rate"], res=res, r=round(r, 4))
                     if abs(res) > TOL or r < MIN_R:
                         old["why"] = "its start couldn't be matched exactly with rekordbox's"
-                except (Missing, ImportError):  # (not this run: nothing kept, so it's measured once the tool is here)
-                    continue
+                except (Missing, ImportError, OSError, subprocess.SubprocessError):  # (not this run: kept as it was)
+                    if not kept:
+                        continue
+                    old = kept
                 except Exception as e:  # (an odd file: it stays apart, said by name)
                     old = dict(now, why=str(e) or type(e).__name__)
-            data[rel], changed = old, True
+                if old is not kept:
+                    data[rel], changed = old, True
         if old.get("why"):
             why[rel] = old["why"]
         else:

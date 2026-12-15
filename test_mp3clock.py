@@ -138,6 +138,35 @@ class Clocks(unittest.TestCase):
         got, _ = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
         self.assertIn("a.mp3", got)
 
+    def test_a_kept_start_survives_tag_edits_slow_runs_and_an_unread_library(self):
+        self.fake()
+        a = os.path.join(self.src, "a.mp3")
+        mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        with open(a, "wb") as f:  # (a tag put in front: the sound itself is the same)
+            f.write(b"ID3\x04\x00\x00\x00\x00\x00\x05" + b"TTTTT" + b"x" * 10)
+        os.utime(a, (5, 5))
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertIn("a.mp3", got)
+        self.assertEqual(self.calls, ["a.mp3"])  # not measured again
+        got, _ = mp3clock.clocks(self.dir, self.src, {"a.mp3": ""})  # (rekordbox's library not read this run)
+        self.assertIn("a.mp3", got)
+        os.utime(self.ext, (7, 7))  # analysed again, but no time left this run: the kept start still counts
+        got, _ = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext}, budget=-1)
+        self.assertIn("a.mp3", got)
+        def slow(path, ext, head=None):
+            raise subprocess.TimeoutExpired("ffmpeg", 120)
+        mp3clock.measure = slow
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertIn("a.mp3", got)
+        self.assertEqual(why, {})
+        self.assertNotIn("why", mp3clock.load(self.dir)["a.mp3"])  # (a slow run is never kept as a reason)
+        with open(a, "wb") as f:  # other sound: the kept start no longer counts
+            f.write(b"y" * 10)
+        os.utime(a, (9, 9))
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": ""})
+        self.assertEqual(got, {})
+        self.assertIn("not analysed", why["a.mp3"])
+
     def test_over_budget_waits_for_the_next_run(self):
         self.fake()
         self.assertEqual(mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext}, budget=-1), ({}, {}))
@@ -227,7 +256,7 @@ class Join(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_sync(self, places):
-        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None: (places, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="off", keep=True,
                          is_open=lambda: False)
 

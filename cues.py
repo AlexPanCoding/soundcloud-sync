@@ -143,6 +143,8 @@ def why_not(place, key, v, rel):
     """Plain words for a cue a place can't hold."""
     if place == "engine" and apart(rel):
         return ""  # said once per song, not per cue
+    if place == "engine" and "end" in v:
+        return f"{rel}: the loop at {when(v['ms'])} starts before the Prime 4's start of this file, so it isn't sent there"
     return f"{rel}: the memory cue at {when(v['ms'])} has no place on the Prime 4 (Engine keeps hot cues and loops)"
 
 
@@ -1343,9 +1345,10 @@ class Place:
         return h.get("times", {}).get(key) or h.get("time") or 0.0
 
 
-def gather(src, usb, rels, mac_db, is_open, problems, dir=None):
+def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0):
     """Reads every place that's there; returns ([Place], closers, songs waiting for the Prime 4). dir: where each
-    MP3's measured start is kept (CLOCK); without it every MP3 stays apart from Engine."""
+    MP3's measured start is kept (CLOCK); without it every MP3 stays apart from Engine. budget: seconds for timing
+    MP3s not timed yet (Undo: none, only what's kept)."""
     places, closers, waiting = [], [], []
     shut = not is_open()
     label = os.path.basename((usb or "").rstrip("/"))
@@ -1361,7 +1364,7 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None):
     WHY.clear()
     if usb and os.path.isdir(usb):
         if os.path.isfile(engine_db(usb)):
-            clock(dir, src, rels, next((p for p in places if p.kind == "mac"), None), problems)
+            clock(dir, src, rels, next((p for p in places if p.kind == "mac"), None), problems, budget)
             try:
                 mp3 = {}
                 have, waiting = engine_read(usb, rels, mp3)
@@ -1807,7 +1810,7 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
     backups = backups or os.path.join(dir, "dj-backups")
     rels = sorted({c["rel"] for c in last["changes"]} | set(last.get("truth", {})))
     problems = []
-    places, closers, _ = gather(src, usb, rels, mac_db, is_open, problems, dir=dir)
+    places, closers, _ = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, budget=0)
     try:
         writes, left = {}, []
         for c in last["changes"]:

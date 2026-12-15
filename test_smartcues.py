@@ -213,7 +213,7 @@ class Aim(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_sync(self, places, smart="all", keep=False, bars=False, look=None):
-        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None: (places, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart=smart, keep=keep,
                          is_open=lambda: False, bars=bars, look=look)
 
@@ -610,7 +610,7 @@ class Upgrade(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_sync(self, places):
-        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None: (places, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=False,
                          is_open=lambda: False, bars=True)
 
@@ -919,7 +919,7 @@ class Upgrade(unittest.TestCase):
                 song.pop(k, None)
             song["v"] = smartcues.VERSION
         smartcues.save(self.dir, data)
-        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None: (places, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
         go = lambda budget: cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=True,
                                       is_open=lambda: False, bars=True, budget=budget)
         places = [mac]

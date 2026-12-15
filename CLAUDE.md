@@ -199,12 +199,11 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
 - **Cues in step (`cues.py`, last step of `dj.once()`, only with the chosen USB plugged in and allowed):** hot
   cues, memory cues and loops across Engine DJ on the USB, rekordbox on the Mac and the USB's rekordbox library
   (its `cue` table and analysis files). `cues-state.json` keeps what each place held after the last run, so a
-  difference is an edit there; the newest edit wins per slot; a missing cue is sent, never deleted; replaced
+  difference is an edit there; the newest edit wins per slot (an MP3's first run in step with Engine: rekordbox's cue wins a pad both hold, Engine's goes to Undo); a missing cue is sent, never deleted; replaced
   values go to `cues-history.json` and the page's Undo (`dj.py --cues-back`) puts the last run's back. rekordbox's
   files are written only while it is closed (`app.py` runs `dj.py` when it closes). An MP3 starts at a different
   sample in Engine (ffmpeg's gapless trim) and rekordbox, so `mp3clock.py` times each file once (rekordbox's PWV3
-  waveform against ffmpeg's, snapped to a start the decoders can have, within 1 ms; `mp3-clock.json`, by file and
-  analysis stamp) and `cues.CLOCK` shifts Engine's side by it; an MP3 it can't time, and M4A, stays apart from
+  waveform against ffmpeg's, snapped to a start the decoders can have, within 1 ms; `mp3-clock.json`, by its sound, so a tag edit keeps it; timed again when rekordbox re-analyses it) and `cues.CLOCK` shifts Engine's side by it; an MP3 it can't time, and M4A, stays apart from
   Engine, named on the page. Not carried, and said on the page (`cues-unmapped.txt`): memory cues to Engine, beat
   grids. Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
 - **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** Intro, Build-up, Drop, Breakdown,
