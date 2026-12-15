@@ -416,7 +416,9 @@
   #cueEditor .ceTool { padding: 6px 11px; font-size: 13px; font-weight: 600; background: #23232e; color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
   #cueEditor .ceTool:hover:not(:disabled), #cueEditor .ceMini:hover:not(:disabled), #cueEditor .ceBig:hover:not(:disabled) { background: #2e2e3c; border-color: var(--dim); }
   #cueEditor .ceTool:active:not(:disabled) { background: #383848; }
-  #cueEditor .ceTools .ceBtn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  .ceSmartRow { flex: 1 1 100%; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 8px; margin-top: 2px; border-top: 1px solid var(--line); }
+  #cueEditor .ceLearn { background: transparent; }
+  #cueEditor .ceLearn.done { color: var(--dim); }
   .ceSwBox { position: relative; }
   dialog.ceAsk { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; width: min(420px, calc(100vw - 32px)); }
   dialog.ceAsk::backdrop { background: rgba(0, 0, 0, .65); }
@@ -1751,7 +1753,7 @@ function drawOpts() {
   const l = S.learn || { songs: [] }, asSong = f => { const x = (S.songs || []).find(s => s.file === f); return x ? asName(x) : f.split('/').pop(); };
   const learnB = el('button', { className: 'ghost mini', textContent: l.busy ? 'Learning…' : 'Learn', disabled: l.busy || !l.songs.length });
   learnB.onclick = () => setOpt({ op: 'learn' }, 'Learning from your ' + l.songs.length + ' songs.', '/api/dj/learn');
-  line('Learn from your cues', l.busy ? '' : l.line || 'In the Cue Editor, press Learn on songs you cued your way.', learnB);
+  line('Learn from your cues', l.busy ? '' : l.line || 'In the Cue Editor, press Learn from my cues on songs you cued your way.', learnB);
   if (l.busy) {  // a spinner, how far it has got (cuelearn.how_far) and a thin bar
     const p = l.progress || {}, at = box.lastChild.querySelector('small');
     at.append(el('span', { className: 'spin' }), p.total ? p.step + ': ' + num(p.done) + ' of ' + num(p.total) : 'Learning from your ' + l.songs.length + ' songs…');

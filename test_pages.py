@@ -81,7 +81,7 @@ class Replace(unittest.TestCase):
         import re
         self.assertEqual(len(re.findall(r"(?<!function )\breplace\(D\)", self.js)), 1)
         self.assertIn("yes.onclick = async () => { yes.disabled = true; yes.replaceChildren(mk('span', { className: 'spin' }), 'Working out its parts…'); await replace(D)", self.js)
-        self.assertIn("if (v === 'replace') askReplace(D)", self.js)
+        self.assertIn("{ label: 'Replace all cues…', hint: 'Asks first; Undo brings yours back', run: () => { askReplace(D); } }", self.js)
 
     def test_cancel_is_the_default_and_enter_does_not_replace(self):
         self.assertIn("textContent: 'Cancel', autofocus: true", self.js)
@@ -293,16 +293,18 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
     def test_learn_is_a_button_on_each_deck(self):
         """Michael, Dec 14: "if there learn right there it should be like a button": one press marks the song and
         learns (op teach, app.learn_go); no trip to Options, no Learn hidden in the Smart cues list."""
-        self.assertIn("smartSel(D), learnBtn(D));", self.js)
+        self.assertIn("g.append(smartMenu(D), learnBtn(D));", self.js)
         self.assertIn("op: 'teach'", self.js)
         self.assertIn("on && l.learnt && (l.from || []).includes(D.song.file)", self.js)  # (learnt from THIS song)
-        self.assertIn("done ? 'Learnt ✓' : 'Learn'", self.js)
+        self.assertIn("done ? 'Learnt ✓' : 'Learn from my cues'", self.js)
         self.assertIn("k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => D.taught || 0)]", self.js)  # (Reset redraws it too)
         self.assertIn("const wait = D.taught === 1 || (on && l.busy);", self.js)  # (spinner the moment it's pressed, not 3 s later)
         self.assertNotIn("'unmark'", self.js)  # (taking a song off: the × in Options)
         self.assertIn("b.append(mk('span', { className: 'spin' }), 'Learning…')", self.js)
         self.assertNotIn("Learn from this song", self.js)
         self.assertNotIn("Learn in Options", self.js)
+        self.assertNotIn("function smartSel", self.js)  # (Michael, Dec 14: a select that acted on pick read like a filter)
+        self.assertNotIn("ceBtn ceLearn", self.js)  # (Learn is not the red button beside it, which read as its Go)
 
     def test_saving_spins_and_saved_doesnt(self):
         got = self.run_js("say(null, 'Saving…', false, true); const a = $('ceSaid').kids.slice(); say(null, 'Saved.');",

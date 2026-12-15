@@ -484,15 +484,24 @@
       moveSel(D, c),
       btn('Delete', () => del(D), !c),
       btn('↶', () => undo(D), !D.undo.length, 'Undo'),
-      smartSel(D), learnBtn(D));
+      smartRow(D));
+  }
+  // The song's smart cues, apart from the cue edits on their own row: a button that opens its menu (nothing happens
+  // from just picking), and Learn beside it, plain, since it's another thing: learning from your own cues on this song.
+  function smartRow(D) {
+    const g = mk('div', { className: 'ceSmartRow' }); g.setAttribute('role', 'group'); g.setAttribute('aria-label', 'Smart cues on this song');
+    g.append(smartMenu(D), learnBtn(D));
+    return g;
   }
   // Smart cues for this song, on purpose: in its empty pads (yours stay), or in place of every cue it has (asked first)
-  function smartSel(D) {
-    const m = mk('select', { className: 'ceSmall', disabled: !D.song }); m.setAttribute('aria-label', 'Smart cues');
-    m.append(mk('option', { value: '', textContent: 'Smart cues' }), mk('option', { value: 'fill', textContent: 'Fill empty pads' }),
-      mk('option', { value: 'replace', textContent: 'Replace all cues…' }));
-    m.onchange = () => { const v = m.value; m.value = ''; if (v === 'fill') fill(D); if (v === 'replace') askReplace(D); };
-    return m;
+  function smartMenu(D) {
+    const list = () => [{ label: 'Fill empty pads (yours stay)', run: () => { fill(D); } },
+      { label: 'Replace all cues…', hint: 'Asks first; Undo brings yours back', run: () => { askReplace(D); } }];
+    const b = typeof songMenu === 'function' ? songMenu('ce-smart-' + D.n, 'Smart cues', list) : mk('button');
+    b.className = 'ceTool ceSmartBtn'; b.textContent = 'Add smart cues ▾'; b.disabled = !D.song;
+    b.title = 'Smart cues on this song: in its empty pads, or in place of its cues';
+    b.setAttribute('aria-label', 'Add smart cues to this song');
+    return b;
   }
   // Learn: this song is cued your way, so the smart cues learn from it, straight away (a few quick presses on several
   // songs make one Learn), and the update after puts it on songs not cued yet. Pressed again: learns again (taking a
@@ -501,10 +510,10 @@
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, on = learning(D);
     const done = on && l.learnt && (l.from || []).includes(D.song.file);  // (learnt from THIS song)
     const wait = D.taught === 1 || (on && l.busy);  // (pressed: spins before the page has even answered)
-    const b = mk('button', { className: 'ceBtn ceLearn' + (done && !wait ? ' ghost' : ''), disabled: !D.song || wait });
+    const b = mk('button', { className: 'ceTool ceLearn' + (done && !wait ? ' done' : ''), disabled: !D.song || wait });
     if (wait) b.append(mk('span', { className: 'spin' }), 'Learning…');
-    else b.textContent = done ? 'Learnt ✓' : 'Learn';
-    b.title = done ? 'Smart cues learnt from this song. Press to learn again.' : 'Cued your way? Smart cues learn from it.';
+    else b.textContent = done ? 'Learnt ✓' : 'Learn from my cues';
+    b.title = done ? 'Smart cues learnt from this song. Press to learn again.' : 'Cued this song your way? Smart cues learn from it, for songs with no cues.';
     b.onclick = () => learnMark(D);
     return b;
   }
