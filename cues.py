@@ -11,7 +11,7 @@ How it decides, per song and per cue slot (hot cue A..H, or a memory cue/loop at
 What can't be carried is listed in plain words: memory cues (not loops) have no place in Engine; Engine has 8 loops;
 MP3 and M4A cues are kept between rekordbox and the USB only, never sent to or from Engine, because Engine and
 rekordbox start MP3/AAC time at different points (an offset of 0-52 ms that depends on the file's encoder, with no
-published rule); beat grids are not carried (each app keeps its own).
+published rule); beat grids you set go across in gridedit.py.
 
 Only Crate songs (in The Crate's own folder on the USB, place.py, matched by their place inside it) are read or touched;
 every other row and file stays exactly as it is. A place that isn't there (no USB, no Engine library, no rekordbox)

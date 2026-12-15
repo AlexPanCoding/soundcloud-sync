@@ -392,7 +392,8 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
     def test_learn_is_a_button_on_each_deck(self):
         """Michael, Dec 14: "if there learn right there it should be like a button": one press marks the song and
         learns (op teach, app.learn_go); no trip to Options, no Learn hidden in the Smart cues list."""
-        self.assertIn("r.append(learnBtn(D), mk('span'", self.js)  # (Michael, Dec 14: Learn sits with the song, apart from Smart cues)
+        self.assertIn("r.append(learnBtn(D));", self.js)  # (Michael, Dec 14: Learn sits with the song, apart from Smart cues)
+        self.assertNotIn("Cued your way?", self.js)  # (Michael, Dec 15: no explainer line beside it)
         self.assertIn("D.title, D.meta, D.learnRow, D.note", self.js)
         self.assertIn("op: 'teach'", self.js)
         self.assertIn("on && l.learnt && (l.from || []).includes(D.song.file)", self.js)  # (learnt from THIS song)

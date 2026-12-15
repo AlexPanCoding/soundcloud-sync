@@ -192,6 +192,54 @@ def saved(path):
             for f in tags.getall("GEOB") if f.desc.startswith("Serato")}
 
 
+GRID = "Serato BeatGrid"
+
+
+def grid(path):
+    """The song's Serato beat grid: (tempo, a downbeat's time in seconds on Serato's clock); None for none, a file it
+    can't be in, or one whose tempo changes along the song (more than one marker)."""
+    tags = _id3(path)
+    frames = [f for f in tags.getall("GEOB") if f.desc == GRID] if tags is not None else []
+    d = frames[0].data if frames else b""
+    try:
+        if d[:2] != b"\x01\x00" or struct.unpack(">I", d[2:6])[0] != 1:
+            return None
+        pos, bpm = struct.unpack(">ff", d[6:14])
+        return (float(bpm), float(pos)) if bpm > 0 else None
+    except struct.error:
+        return None
+
+
+def set_grid(path, bpm, pos, same_size=False):
+    """Puts one steady beat grid in the song's tag (Serato's layout: one end marker, a downbeat and the tempo); the
+    rest of the tag as it was. same_size as for add_cues (NoRoom, nothing written)."""
+    from mutagen.id3 import GEOB
+    tags = _id3(path)
+    if tags is None:
+        raise ValueError("Serato keeps no beat grid in this kind of file")
+    if same_size and getattr(tags, "crate_new", False):
+        raise NoRoom(path)
+    tags.delall("GEOB:" + GRID)
+    tags.add(GEOB(encoding=0, mime="application/octet-stream", desc=GRID,
+                  data=b"\x01\x00" + struct.pack(">Iff", 1, pos, bpm) + b"\x00"))
+    def room(info):
+        if info.padding < 0:
+            raise NoRoom(path)
+        return info.padding
+    tags.save(path, v2_version=3 if getattr(tags, "version", (2, 4, 0))[1] == 3 else 4,
+              **({"padding": room} if same_size else {}))
+
+
+def tagged(path):
+    """True when the file's tag already holds something of Serato's (Serato has read the song)."""
+    try:
+        tags = _id3(path)
+    except Exception:
+        return False
+    return tags is not None and not getattr(tags, "crate_new", False) and any(
+        f.desc.startswith("Serato") for f in tags.getall("GEOB"))
+
+
 class NoRoom(Exception):
     """The tag has no spare room for the cues: the file would grow."""
 

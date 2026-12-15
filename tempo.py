@@ -23,9 +23,9 @@ NOTE = "dj-tempo.json"
 TAPS = "dj-tempo-taps.json"  # your x2, /2 and Keep on the page: {song key: 0.5, 1 or 2 times The Crate's own count}
 # Genres DJs count outside [90, 180), where The Crate's own count lands: its grid is doubled or halved to fit.
 OCTAVE = {"Drum & Bass": (150, 200), "Hip Hop": (60, 160), "R&B": (55, 160)}
-RANK = {"rekordbox": 5, "usb": 4, "engine": 3, "grid": 2, "crate": 1}  # whose word counts most
+RANK = {"you": 6, "rekordbox": 5, "usb": 4, "engine": 3, "grid": 2, "crate": 1}  # whose word counts most
 CLOSE = 0.02  # two counts this near each other are the same tempo
-SOURCES = {"rekordbox": "rekordbox's analysis", "usb": "the analysis it came with", "engine": "the deck's analysis",
+SOURCES = {"you": "your beat grid", "rekordbox": "rekordbox's analysis", "usb": "the analysis it came with", "engine": "the deck's analysis",
            "grid": "The Crate's analysis", "crate": "counted twice on this Mac"}  # how the page says where a tempo is from
 
 
@@ -205,7 +205,8 @@ def settle(job, master=None):
     mac = rekordbox_usb.mac(job, master)
     moved = rekordbox_usb.edited(job, mac)  # (a beat grid you moved in rekordbox on the USB itself)
     deck = decks(job.get("usb") or "", songs, dir)
-    import anlz
+    import anlz, gridedit
+    mine = gridedit.load(dir)  # (a beat grid you set in the Cue Editor: it's the one every library plays)
     out = {}
     for s in songs:
         rel, now, rb = s["rel"], (0, ""), ""
@@ -225,13 +226,19 @@ def settle(job, master=None):
             now = (float(g["bpm"]), "grid")
         if not now[0] and agreed(s.get("own_bpm"), s.get("bpm2")):
             now = (float(s["own_bpm"]), "crate")
+        you = mine.get(rel) if isinstance(mine.get(rel), dict) and mine[rel].get("bpm") else None
+        if you:
+            now = (float(you["bpm"]), "you")
         had = said(old, s)
+        had = (0, "") if had[1] == "you" and not you else had  # (your grid was taken off)
         if had[0] and RANK.get(had[1], 0) > RANK.get(now[1], 0):  # (its source is out of reach just now)
             now = had
         if now[0]:
             out[rel] = {"bpm": round(now[0], 2), "from": now[1], "size": s.get("size"), "mtime": s.get("mtime")}
             theirs = anlz.rekordbox_grid(rb, g) if rb and g and now[1] in ("rekordbox", "usb") else None
-            if theirs:  # Engine DJ gets the beats rekordbox plays
+            if you:
+                out[rel]["grid"] = gridedit.crate(you, g, you.get("eng"))
+            elif theirs:  # Engine DJ gets the beats rekordbox plays
                 out[rel]["grid"] = theirs
             elif now == had and isinstance((old.get(rel) or {}).get("grid"), dict):
                 out[rel]["grid"] = old[rel]["grid"]  # (rekordbox's library is out of reach just now)
@@ -239,7 +246,7 @@ def settle(job, master=None):
     if out != old or not os.path.exists(os.path.join(dir, NOTE)):
         save(dir, out)
         n = Counter(e["from"] for e in out.values())
-        parts = [f"{n[k]} from {w}" for k, w in (("rekordbox", "rekordbox"), ("usb", "another USB"), ("engine", "the decks"),
+        parts = [f"{n[k]} from {w}" for k, w in (("you", "your beat grid"), ("rekordbox", "rekordbox"), ("usb", "another USB"), ("engine", "the decks"),
                                                  ("grid", "The Crate's analysis")) if n[k]]
         parts += [f"{n['crate']} counted here"] if n["crate"] else []
         left = len(songs) - len(out)

@@ -219,6 +219,7 @@ def follow(dir, src):
     relist("details.json", ("seen",), lambda r: os.path.splitext(r)[0])
     rename(CACHE)
     rename(tempo.NOTE)
+    rename("grid-edits.json")  # (a beat grid you set, gridedit.py)
     rename(recognise.FILE)
     with okmark.held(dir):
         rename(okmark.FILE)  # a song you marked OK stays OK where it moved (its "path" follows too)
@@ -439,6 +440,26 @@ def analyse(dir, src):
         log(dir, "ANALYSER PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
 
 
+def grids(dir, src, songs, stick, usb):
+    """The beat grids you set in the Cue Editor (gridedit.py, through the private Python), written into rekordbox on
+    this Mac, the USB's rekordbox library, Engine DJ and Serato; a grid moved since in one of them is the newest
+    edit and goes everywhere. Quietly nothing when you set none, or the private Python isn't there."""
+    if not os.path.exists(PY) or not os.path.exists(os.path.join(dir, "grid-edits.json")):
+        return
+    job = {"dir": dir, "src": src, "usb": stick, "songs": songs}
+    where = f'on "{usb}"' if stick else "on this Mac"
+    try:
+        r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gridedit.py")],
+                           input=json.dumps(job), capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        log(dir, f"GRID PROBLEM {where}: took over 15 minutes and was stopped")
+        return
+    if r.returncode:
+        log(dir, f"GRID PROBLEM {where}: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+    for line in r.stdout.strip().splitlines():
+        log(dir, line.replace("PROBLEM:", f"GRID PROBLEM {where}:")[:300])
+
+
 def settle(dir, src, songs, stick):
     """Each song's tempo, from the best source there is (tempo.py, through the private Python: rekordbox's library
     needs pyrekordbox), put onto the songs here. Without the private Python nothing has counted a tempo at all."""
@@ -594,6 +615,7 @@ def once(dir, src, volumes):
     analyse(dir, src)
     songs = library(dir, src)
     place(dir, songs, stick)  # where each sits on the USB now: its library there is read by that
+    grids(dir, src, songs, stick, usb)  # a beat grid you set in the Cue Editor: into every library first
     settle(dir, src, songs, stick)  # whose tempo each song goes by: rekordbox's, a deck's, or an agreed count
     there = seen(dir, src, songs, stick)
     if adopt(dir, songs, there):  # a genre you changed on the decks' side is now your pick
