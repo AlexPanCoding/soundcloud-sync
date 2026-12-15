@@ -1,0 +1,40 @@
+// The song's own files (small AAC, cover) only through short-lived signed addresses: /media/<sha>.<ext>?u&e&s.
+import {now, sign, verify, fail} from './util.js';
+
+const TTL = 300, TYPES = {m4a: 'audio/mp4', jpg: 'image/jpeg'};
+
+export async function signedUrl(env, user, sha, ext) {
+  const e = now() + TTL;
+  return `/media/${sha}.${ext}?u=${user}&e=${e}&s=${await sign(env.MEDIA_KEY, `media|${user}|${sha}|${ext}|${e}`)}`;
+}
+
+export async function serve(req, env) {
+  const url = new URL(req.url), m = url.pathname.match(/^\/media\/([0-9a-f]{64})\.(m4a|jpg)$/);
+  const u = url.searchParams.get('u') || '', e = Number(url.searchParams.get('e')), s = url.searchParams.get('s') || '';
+  if (!m || !/^[0-9a-f]{32}$/.test(u) || !Number.isInteger(e) || e < now() || e > now() + TTL + 60 ||
+      !(await verify(env.MEDIA_KEY, `media|${u}|${m[1]}|${m[2]}|${e}`, s))) return fail(403, 'This link has run out.');
+  const key = `u/${u}/${m[1]}`, range = parseRange(req.headers.get('Range'));
+  let obj;
+  try {
+    obj = await env.BUCKET.get(key, range ? {range} : {});
+  } catch {
+    return new Response(null, {status: 416});
+  }
+  if (!obj) return fail(404, 'not found');
+  const h = {'Content-Type': TYPES[m[2]], 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=300', ETag: obj.httpEtag};
+  if (range && obj.range) {
+    const off = obj.range.offset ?? 0, len = obj.range.length ?? obj.size - off;
+    return new Response(obj.body, {status: 206, headers: {...h, 'Content-Range': `bytes ${off}-${off + len - 1}/${obj.size}`,
+      'Content-Length': String(len)}});
+  }
+  return new Response(obj.body, {headers: {...h, 'Content-Length': String(obj.size)}});
+}
+
+/** bytes=a-b, bytes=a- or bytes=-n as R2's range; anything else (several ranges) is the whole file. */
+function parseRange(h) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(h || '');
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  if (m[1] === '') return {suffix: Number(m[2])};
+  const offset = Number(m[1]);
+  return m[2] === '' ? {offset} : Number(m[2]) >= offset ? {offset, length: Number(m[2]) - offset + 1} : null;
+}

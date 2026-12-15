@@ -1,0 +1,25 @@
+# The Crate cloud. Local only until Michael's own Cloudflare account exists: `npm run dev` (wrangler dev --local).
+# Secrets (wrangler secret put, never in this file): SESSION_KEY, MEDIA_KEY (32+ random characters each),
+# GOOGLE_CLIENT_SECRET, APPLE_KEY (.p8 text), RESEND_KEY.
+name = "crate-cloud"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "crate"
+database_id = "local-only"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "crate-media"
+
+[vars]
+# GOOGLE_CLIENT_ID, APPLE_CLIENT_ID, APPLE_TEAM_ID, APPLE_KEY_ID, MAIL_MODE ("resend"), MAIL_FROM, PLANS go here at deploy

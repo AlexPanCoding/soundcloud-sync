@@ -151,6 +151,7 @@ const editsFor = async f => (await all('edits')).filter(e => e.f === f);
 
 async function api(path, body) {
   const r = await fetch(API + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+  if (r.status === 401) location.href = API + '/signin?next=/m/';  // the cloud: signed out (the Mac never says 401)
   if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status); e.status = r.status; throw e; }
   return r.json();
 }

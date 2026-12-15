@@ -8,7 +8,7 @@ import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, thr
 import audio, freedl, ignore, links, playlists, safety, soulseek, tour
 import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cuelearn, cueedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo
+import backup, cloud, cuelearn, cueedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1450,7 +1450,7 @@ def dj_state():
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_running(),
-            "options": dj.options(DIR), "learn": learn_state(),
+            "options": dj.options(DIR), "learn": learn_state(), "cloud": cloud.status(DIR),
             "removed": sorted(gone.values(), key=lambda b: b["id"], reverse=True)[:30],
             "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
                          "when": r.get("when", "")} for r in reversed(ignore.load(DIR))], "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
@@ -2356,6 +2356,8 @@ def dj_post(path, body):
             dj_run(0)
             return None
         return "bad request"
+    if path == "/api/dj/cloud":  # The Crate cloud (cloud.py): connect this Mac with a code, on/off, send now, leave
+        return cloud_post(body)
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
         if not err and set(body) - {"gates", "comment", "commentText", "commentAsked"}:  # those are the free run's
@@ -3091,6 +3093,60 @@ def watch_downloads():
             picked_up(got)
 
 
+def cloud_extra(rel):
+    """What cloud.run sends of a song beside its cues: its file, clock shift, grid, smart cues and waveform."""
+    p = song_path(rel)
+    if not p:
+        return None
+    sc, shift = song_cues(rel), pad_shift(rel)
+    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    return {"path": p, "shift": shift, "grid": cueedit.grid(g, shift) if g else None, "smart": sc["smart"],
+            "wave": lambda: waveform.get(DIR, p, True)}
+
+
+_cloud_now = threading.Event()
+
+
+def cloud_once():
+    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra):
+        dj_run(8)  # the phone's edits, on to every library as a save in the Cue Editor
+
+
+def cloud_loop():
+    """The Crate cloud, when on: the phone's edits in and what changed out, every 10 minutes or on "Send now"."""
+    while True:
+        _cloud_now.wait(600)
+        _cloud_now.clear()
+        try:
+            cloud_once()
+        except Exception as e:  # never stop the page; the error goes to cloud.log and the Options line
+            with open(os.path.join(DIR, "cloud.log"), "a") as f:
+                f.write(f"{time.strftime('%F %R')}  CLOUD PROBLEM: {e!r}\n")
+
+
+def cloud_post(body):
+    op = body.get("op")
+    try:
+        if op == "connect":
+            cloud.connect_start(DIR, body.get("url") or None)
+            threading.Thread(target=lambda: cloud.connect_wait(DIR) and _cloud_now.set(), daemon=True).start()
+        elif op in ("on", "off"):
+            c = cloud.load(DIR)
+            c["on"] = op == "on"
+            cloud.save(DIR, c)
+            if op == "on":
+                _cloud_now.set()
+        elif op == "now":
+            _cloud_now.set()
+        elif op == "leave":
+            cloud.disconnect(DIR)
+        else:
+            return "bad request"
+    except cloud.CloudError as e:
+        return str(e)
+    return None
+
+
 def picked_up(got):
     """Songs just taken from Downloads (marked new on the page by freedl.record): logged, and copied to the USB if
     it's plugged in."""
@@ -3103,6 +3159,7 @@ def picked_up(got):
 if __name__ == "__main__":
     threading.Thread(target=watch_downloads, daemon=True).start()
     threading.Thread(target=rekordbox_closes, daemon=True).start()
+    threading.Thread(target=cloud_loop, daemon=True).start()  # (does nothing until a Mac is connected)
     # Soulseek files kept before the right-song check existed are looked at once (the page marks the odd ones).
     threading.Thread(target=soulseek.check_all, args=(DIR, SLSK), daemon=True).start()
     if os.path.exists(dj.PY) and not os.path.exists(os.path.join(DIR, tempo.NOTE)):

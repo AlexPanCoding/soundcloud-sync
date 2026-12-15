@@ -1774,6 +1774,22 @@ function drawOpts() {
   if (lookOpen) box.append(lookEditor());
   sw('Keep Liked Songs apart', 'Spotify Liked Songs stay on their own list until you give one a genre. Off: sorted like every song.', o.likedApart,
     () => setOpt({ likedApart: !o.likedApart }, o.likedApart ? 'Liked Songs are sorted into genres now.' : 'Liked Songs stay on their own list.'));
+  // The Crate cloud (cloud.py): the phone works with this Mac off. Connect shows a code to type on the cloud's page.
+  const C = S.cloud || {}, gbs = b => (b / 1e9).toFixed(b < 1e10 ? 1 : 0) + ' GB';
+  const cl = el('span', { style: 'display:flex;gap:6px;flex-shrink:0' });
+  const cb = (t, body, done) => { const b = el('button', { className: 'ghost mini', textContent: t }); b.onclick = () => setOpt(body, done, '/api/dj/cloud'); cl.append(b); return b; };
+  if (!C.connected) {
+    if (C.code) { const a = el('a', { href: C.url + '/link?code=' + encodeURIComponent(C.code), target: '_blank', rel: 'noopener', textContent: 'Open' }); cl.append(a); }
+    else cb('Connect', { op: 'connect' }, 'Type the code on the cloud\'s page to connect this Mac.');
+  } else {
+    const b = cb(C.on ? 'On' : 'Off', { op: C.on ? 'off' : 'on' }, C.on ? 'The cloud is off. Your phone keeps what it has.' : 'The cloud is on.');
+    b.setAttribute('role', 'switch'); b.setAttribute('aria-checked', !!C.on); b.setAttribute('aria-label', 'Cloud');
+    if (C.on) cb(C.busy ? 'Sending…' : 'Send now', { op: 'now' }, 'Sending what changed.').disabled = !!C.busy;
+    cb('Leave', { op: 'leave' }, 'This Mac left the cloud. Your songs there stay until you delete the account.');
+  }
+  line('Cloud', C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
+    (C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '. Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
+    'Your cues on the phone with this Mac off. Off until you connect.'), cl);
   const dl = el('select', {}, el('option', { value: '', textContent: 'Best', selected: !o.fast }), el('option', { value: '1', textContent: 'Fast', selected: !!o.fast }));
   dl.setAttribute('aria-label', 'Downloads from Soulseek');
   dl.style.flexShrink = '0';  // (its words are longer than the select: it was squeezed to "Be")

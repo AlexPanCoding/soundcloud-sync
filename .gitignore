@@ -192,3 +192,7 @@ rekordbox-forget.txt.tmp
 phone.json
 phone-sync.json
 phone-reviewed.json
+cloud.json
+cloud.json.tmp
+cloud-token
+cloud-token.tmp

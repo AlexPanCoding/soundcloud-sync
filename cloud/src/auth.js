@@ -1,0 +1,350 @@
+// Signing in: an email link, Google, Apple; a cookie session on the phone, a token for the Mac. No passwords.
+// Only SHA-256 hashes of tokens are kept; every session names its user and nothing else.
+import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
+
+const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10;
+const enc = new TextEncoder();
+
+// ---- sessions ------------------------------------------------------------------------------------------------------
+
+/** The signed-in user of a request ({id, email, plan, bytes_used, kind, hash}), or null. A Mac's bearer token is
+ * only ever a Mac session and a cookie only ever a web one. */
+export async function who(req, env) {
+  const auth = req.headers.get('Authorization') || '';
+  let token, kind;
+  if (auth.startsWith('Bearer ')) [token, kind] = [auth.slice(7).trim(), 'mac'];
+  else [token, kind] = [cookies(req)['__Host-crate'], 'web'];
+  if (!token || token.length > 128) return null;
+  const hash = await sha256(token), t = now();
+  const row = await env.DB.prepare(`SELECT s.user_id, s.kind, s.seen, u.email, u.plan, u.bytes_used, u.liked
+      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND s.kind = ? AND s.expires > ?`)
+    .bind(hash, kind, t).first();
+  if (!row) return null;
+  if (!row.seen || t - row.seen > 3600) await env.DB.prepare('UPDATE sessions SET seen = ? WHERE hash = ?').bind(t, hash).run();
+  return {id: row.user_id, email: row.email, plan: row.plan, bytes_used: row.bytes_used, liked: row.liked, kind, hash};
+}
+
+async function newSession(env, user, kind, label = null) {
+  const token = random(32), t = now(), days = kind === 'mac' ? MAC_DAYS : WEB_DAYS;
+  await env.DB.prepare('INSERT INTO sessions (hash, user_id, kind, label, created, expires, seen) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(await sha256(token), user, kind, label, t, t + days * 86400, t).run();
+  return token;
+}
+
+/** Signed in on this browser: a new session (the old one on this browser ends), then on to next. */
+async function signedIn(req, env, user, next) {
+  const old = cookies(req)['__Host-crate'];
+  if (old && old.length <= 128) await env.DB.prepare("DELETE FROM sessions WHERE hash = ? AND kind = 'web'").bind(await sha256(old)).run();
+  const token = await newSession(env, user, 'web');
+  return new Response(null, {status: 303, headers: {Location: safeNext(next), 'Set-Cookie': cookie('crate', token, WEB_DAYS * 86400),
+    'Cache-Control': 'no-store'}});
+}
+
+export async function signOut(req, env) {
+  const s = await who(req, env);
+  if (s) await env.DB.prepare('DELETE FROM sessions WHERE hash = ?').bind(s.hash).run();
+  return json({ok: true}, 200, s && s.kind === 'web' ? {'Set-Cookie': cookie('crate', '', 0)} : {});
+}
+
+/** Where to go after signing in: only the phone page or a Mac's /link, never another site. */
+export function safeNext(n) {
+  return typeof n === 'string' && (n === '/m/' || /^\/link\?code=[A-Z0-9-]{1,12}$/.test(n)) ? n : '/m/';
+}
+
+/** The account a provider's verified identity belongs to: the same sign-in, else the same verified email, else new. */
+async function account(env, provider, subject, email) {
+  const t = now();
+  const got = await env.DB.prepare('SELECT user_id FROM identities WHERE provider = ? AND subject = ?').bind(provider, subject).first();
+  if (got) return got.user_id;
+  email = email ? String(email).toLowerCase() : null;
+  let user = email && (await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first())?.id;
+  if (!user) {
+    user = newId();
+    await env.DB.prepare('INSERT INTO users (id, email, created) VALUES (?, ?, ?)').bind(user, email, t).run();
+  }
+  await env.DB.prepare('INSERT OR IGNORE INTO identities (provider, subject, user_id, created) VALUES (?, ?, ?, ?)')
+    .bind(provider, subject, user, t).run();
+  // (two first sign-ins at once: the identity that won names the account)
+  return (await env.DB.prepare('SELECT user_id FROM identities WHERE provider = ? AND subject = ?').bind(provider, subject).first()).user_id;
+}
+
+// ---- email link ----------------------------------------------------------------------------------------------------
+
+const EMAIL = /^[^\s@<>()",;:\\]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$/;
+
+async function clientIp(req) {
+  return sha256('ip|' + (req.headers.get('CF-Connecting-IP') || 'local'));
+}
+
+export async function emailStart(req, env) {
+  const b = await body(req, 4096);
+  const email = String(b?.email || '').trim().toLowerCase(), form = !(req.headers.get('Content-Type') || '').includes('json');
+  if (!EMAIL.test(email) || email.length > 254) return form ? page('Sign in', '<p>That email address doesn\'t look right.</p><p><a href="/signin">Try again</a></p>', 400) : fail(400, 'That email address doesn\'t look right.');
+  const t = now(), ip = await clientIp(req);
+  const byMail = await env.DB.prepare('SELECT count(*) n FROM email_tokens WHERE email = ? AND created > ?').bind(email, t - 3600).first();
+  const byIp = await env.DB.prepare('SELECT count(*) n FROM email_tokens WHERE ip = ? AND created > ?').bind(ip, t - 3600).first();
+  if (byMail.n >= 5 || byIp.n >= 20) return form ? page('Sign in', '<p>Too many sign-in emails. Try again in an hour.</p>', 429) : fail(429, 'Too many sign-in emails. Try again in an hour.');
+  const token = random(32), link = `${new URL(req.url).origin}/auth/link?t=${token}`;
+  await env.DB.prepare('DELETE FROM email_tokens WHERE expires < ?').bind(t - 86400).run();
+  await env.DB.prepare('INSERT INTO email_tokens (hash, email, next, ip, created, expires) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(await sha256(token), email, safeNext(b.next), ip, t, t + LINK_MIN * 60).run();
+  await sendMail(env, email, link);
+  return form ? page('Check your email', `<p>We sent a sign-in link to <b>${esc(email)}</b>. It works once, for ${LINK_MIN} minutes.</p>`) : json({ok: true});
+}
+
+async function sendMail(env, email, link) {
+  if (env.MAIL_MODE === 'resend' && env.RESEND_KEY && env.MAIL_FROM) {
+    const r = await fetch('https://api.resend.com/emails', {method: 'POST',
+      headers: {Authorization: `Bearer ${env.RESEND_KEY}`, 'Content-Type': 'application/json'},
+      body: JSON.stringify({from: env.MAIL_FROM, to: [email], subject: 'Sign in to The Crate',
+        text: `Sign in to The Crate:\n\n${link}\n\nThe link works once, for ${LINK_MIN} minutes. If you didn't ask for it, ignore this email.`})});
+    if (!r.ok) throw new Error(`mail not sent (${r.status})`);
+  } else if (env.DEV === '1') {
+    await env.DB.prepare('INSERT INTO outbox (email, link, created) VALUES (?, ?, ?)').bind(email, link, now()).run();
+  } else {
+    throw new Error('no mail service is set up (MAIL_MODE=resend, RESEND_KEY, MAIL_FROM)');
+  }
+}
+
+/** The link from the email opens a page with one button, so a mail scanner opening links never uses it up. */
+export async function emailLinkPage(req) {
+  const t = new URL(req.url).searchParams.get('t') || '';
+  if (!/^[A-Za-z0-9_-]{20,64}$/.test(t)) return page('Sign in', '<p>That link isn\'t complete. <a href="/signin">Sign in again</a></p>', 400);
+  return page('Sign in', `<form method="post" action="/auth/link"><input type="hidden" name="t" value="${esc(t)}">
+    <button>Sign in to The Crate</button></form>`);
+}
+
+export async function emailLinkUse(req, env) {
+  const b = await body(req, 4096), t = String(b?.t || '');
+  if (!/^[A-Za-z0-9_-]{20,64}$/.test(t)) return page('Sign in', '<p>That link isn\'t complete.</p>', 400);
+  const row = await env.DB.prepare('UPDATE email_tokens SET used = 1 WHERE hash = ? AND used = 0 AND expires > ? RETURNING email, next')
+    .bind(await sha256(t), now()).first();
+  if (!row) return page('Sign in', '<p>That link was used already or has run out. <a href="/signin">Send a new one</a></p>', 400);
+  return signedIn(req, env, await account(env, 'email', row.email, row.email), row.next);
+}
+
+// ---- Google and Apple (OpenID Connect) -------------------------------------------------------------------------------
+
+const PROVIDERS = {
+  google: {
+    on: env => env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET,
+    authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token',
+    jwks: 'https://www.googleapis.com/oauth2/v3/certs', iss: ['https://accounts.google.com', 'accounts.google.com'],
+    client: env => env.GOOGLE_CLIENT_ID, scope: 'openid email',
+  },
+  apple: {
+    on: env => env.APPLE_CLIENT_ID && env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_KEY,
+    authorize: 'https://appleid.apple.com/auth/authorize', token: 'https://appleid.apple.com/auth/token',
+    jwks: 'https://appleid.apple.com/auth/keys', iss: ['https://appleid.apple.com'],
+    client: env => env.APPLE_CLIENT_ID, scope: 'email',
+  },
+};
+
+export const providers = env => Object.keys(PROVIDERS).filter(p => PROVIDERS[p].on(env));
+
+/** Off to the provider: state, nonce and (Google) PKCE kept in a signed cookie for 10 minutes. */
+export async function oidcStart(req, env, name) {
+  const p = PROVIDERS[name];
+  if (!p || !p.on(env)) return fail(404, 'not set up');
+  const origin = new URL(req.url).origin, state = random(24), nonce = random(24), verifier = random(48);
+  const payload = b64url(enc.encode(JSON.stringify({p: name, s: state, n: nonce, v: verifier,
+    next: safeNext(new URL(req.url).searchParams.get('next')), e: now() + 600})));
+  const q = new URLSearchParams({client_id: p.client(env), redirect_uri: `${origin}/auth/${name}/callback`,
+    response_type: 'code', scope: p.scope, state, nonce});
+  if (name === 'google') {
+    q.set('code_challenge', b64url(await crypto.subtle.digest('SHA-256', enc.encode(verifier))));
+    q.set('code_challenge_method', 'S256');
+  } else {
+    q.set('response_mode', 'form_post');  // (Apple posts back from its own site: that cookie must be SameSite=None)
+  }
+  return new Response(null, {status: 302, headers: {Location: `${p.authorize}?${q}`, 'Cache-Control': 'no-store',
+    'Set-Cookie': cookie('oidc', `${payload}.${await sign(env.SESSION_KEY, 'oidc|' + payload)}`, 600, name === 'apple' ? 'None' : 'Lax')}});
+}
+
+export async function oidcBack(req, env, name) {
+  const p = PROVIDERS[name];
+  if (!p || !p.on(env)) return fail(404, 'not set up');
+  const q = req.method === 'POST' ? (await body(req, 16384)) || {} : Object.fromEntries(new URL(req.url).searchParams);
+  const bad = msg => page('Sign in', `<p>${msg} <a href="/signin">Try again</a></p>`, 400, {'Set-Cookie': cookie('oidc', '', 0, name === 'apple' ? 'None' : 'Lax')});
+  const [payload, sig] = (cookies(req)['__Host-oidc'] || '').split('.');
+  if (!payload || !sig || !(await verify(env.SESSION_KEY, 'oidc|' + payload, sig))) return bad('That sign-in took too long or came from somewhere else.');
+  let st;
+  try { st = JSON.parse(new TextDecoder().decode(unb64url(payload))); } catch { return bad('That sign-in didn\'t work.'); }
+  if (st.p !== name || st.e < now() || !equal(String(q.state || ''), st.s)) return bad('That sign-in took too long or came from somewhere else.');
+  if (q.error || !q.code) return bad('Sign-in was cancelled.');
+  const origin = new URL(req.url).origin;
+  const form = new URLSearchParams({grant_type: 'authorization_code', code: String(q.code),
+    redirect_uri: `${origin}/auth/${name}/callback`, client_id: p.client(env),
+    client_secret: name === 'google' ? env.GOOGLE_CLIENT_SECRET : await appleSecret(env)});
+  if (name === 'google') form.set('code_verifier', st.v);
+  const r = await fetch(p.token, {method: 'POST', body: form, headers: {'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json'}});
+  const tok = r.ok ? await r.json().catch(() => null) : null;
+  if (!tok || !tok.id_token) return bad('That sign-in didn\'t work.');
+  let claims;
+  try {
+    claims = await verifyIdToken(tok.id_token, {jwks: p.jwks, iss: p.iss, aud: p.client(env), nonce: st.n});
+  } catch {
+    return bad('That sign-in didn\'t work.');
+  }
+  const verified = claims.email_verified === true || claims.email_verified === 'true';
+  const user = await account(env, name, String(claims.sub), verified ? claims.email : null);
+  const res = await signedIn(req, env, user, st.next);
+  res.headers.append('Set-Cookie', cookie('oidc', '', 0, name === 'apple' ? 'None' : 'Lax'));
+  return res;
+}
+
+/** Apple's client secret: an ES256 JWT signed with the .p8 key, five minutes. */
+async function appleSecret(env) {
+  const der = unb64url(env.APPLE_KEY.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '').replace(/\+/g, '-').replace(/\//g, '_'));
+  const key = await crypto.subtle.importKey('pkcs8', der, {name: 'ECDSA', namedCurve: 'P-256'}, false, ['sign']);
+  const t = now(), part = o => b64url(enc.encode(JSON.stringify(o)));
+  const head = `${part({alg: 'ES256', kid: env.APPLE_KEY_ID})}.${part({iss: env.APPLE_TEAM_ID, iat: t, exp: t + 300,
+    aud: 'https://appleid.apple.com', sub: env.APPLE_CLIENT_ID})}`;
+  return `${head}.${b64url(await crypto.subtle.sign({name: 'ECDSA', hash: 'SHA-256'}, key, enc.encode(head)))}`;
+}
+
+const keysCache = new Map();  // jwks url -> {at, keys}
+
+async function jwk(url, kid) {
+  for (const fresh of [false, true]) {
+    let got = keysCache.get(url);
+    if (fresh || !got || Date.now() - got.at > 3600e3) {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('keys unavailable');
+      got = {at: Date.now(), keys: (await r.json()).keys || []};
+      keysCache.set(url, got);
+    }
+    const k = got.keys.find(x => x.kid === kid && x.kty === 'RSA');
+    if (k) return k;
+  }
+  throw new Error('unknown key');
+}
+
+/** An id_token's claims, once its RS256 signature, issuer, audience, time and nonce all check out. */
+export async function verifyIdToken(token, {jwks, iss, aud, nonce}) {
+  const parts = String(token).split('.');
+  if (parts.length !== 3) throw new Error('not a JWT');
+  const head = JSON.parse(new TextDecoder().decode(unb64url(parts[0])));
+  const claims = JSON.parse(new TextDecoder().decode(unb64url(parts[1])));
+  if (head.alg !== 'RS256' || !head.kid) throw new Error('wrong algorithm');
+  const key = await crypto.subtle.importKey('jwk', await jwk(jwks, head.kid), {name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256'}, false, ['verify']);
+  if (!(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, unb64url(parts[2]), enc.encode(`${parts[0]}.${parts[1]}`))))
+    throw new Error('bad signature');
+  const t = now(), auds = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if (!iss.includes(claims.iss)) throw new Error('wrong issuer');
+  if (!auds.includes(aud) || (auds.length > 1 && claims.azp !== aud)) throw new Error('wrong audience');
+  if (!(claims.exp > t - 60) || (claims.iat && claims.iat > t + 300)) throw new Error('expired');
+  if (!nonce || !equal(String(claims.nonce || ''), nonce)) throw new Error('wrong nonce');
+  if (!claims.sub) throw new Error('no subject');
+  return claims;
+}
+
+// ---- connecting a Mac (device code) ------------------------------------------------------------------------------
+
+const CODE_CHARS = 'BCDFGHJKLMNPQRSTVWXZ';
+
+function userCode() {
+  const b = crypto.getRandomValues(new Uint8Array(8));
+  const s = [...b].map(x => CODE_CHARS[x % CODE_CHARS.length]).join('');  // (256 % 20 != 0: a tiny bias, fine for 10 minutes)
+  return `${s.slice(0, 4)}-${s.slice(4)}`;
+}
+
+const normCode = c => {
+  const s = String(c || '').toUpperCase().replace(/[^A-Z]/g, '');
+  return s.length === 8 ? `${s.slice(0, 4)}-${s.slice(4)}` : '';
+};
+
+/** The Mac asks to be connected: it shows user_code and opens /link; it then collects its token. */
+export async function deviceStart(req, env) {
+  const b = (await body(req, 4096)) || {}, t = now(), device = random(32), code = userCode(), origin = new URL(req.url).origin;
+  await env.DB.prepare('DELETE FROM device_codes WHERE expires < ?').bind(t - 3600).run();
+  await env.DB.prepare('INSERT INTO device_codes (hash, user_code, label, created, expires) VALUES (?, ?, ?, ?, ?)')
+    .bind(await sha256(device), code, String(b.label || 'Mac').slice(0, 60), t, t + DEVICE_MIN * 60).run();
+  return json({device_code: device, user_code: code, verification_uri: `${origin}/link`,
+    verification_uri_complete: `${origin}/link?code=${code}`, expires_in: DEVICE_MIN * 60, interval: 5});
+}
+
+export async function deviceToken(req, env) {
+  const b = (await body(req, 4096)) || {}, device = String(b.device_code || ''), t = now();
+  if (!/^[A-Za-z0-9_-]{40,64}$/.test(device)) return fail(400, 'expired');
+  const hash = await sha256(device);
+  const row = await env.DB.prepare('SELECT user_id, label, expires, polled FROM device_codes WHERE hash = ?').bind(hash).first();
+  if (!row || row.expires < t) return fail(400, 'expired');
+  if (row.polled && t - row.polled < 4) return fail(400, 'slow_down');
+  await env.DB.prepare('UPDATE device_codes SET polled = ? WHERE hash = ?').bind(t, hash).run();
+  if (!row.user_id) return fail(400, 'pending');
+  const got = await env.DB.prepare('DELETE FROM device_codes WHERE hash = ? AND user_id IS NOT NULL RETURNING user_id, label').bind(hash).first();
+  if (!got) return fail(400, 'expired');
+  return json({token: await newSession(env, got.user_id, 'mac', got.label)});
+}
+
+export async function linkPage(req, env, user) {
+  const code = normCode(new URL(req.url).searchParams.get('code'));
+  if (!user) return new Response(null, {status: 302, headers: {Location: `/signin?next=${encodeURIComponent(code ? `/link?code=${code}` : '/m/')}`}});
+  return page('Connect a Mac', `<p>Signed in as <b>${esc(user.email || 'you')}</b>.</p>
+    <form method="post" action="/link"><label>The code your Mac shows<br>
+    <input name="code" value="${esc(code)}" autocomplete="off" autocapitalize="characters" required></label>
+    <button>Connect this Mac</button></form><p class="small">Only connect a Mac you're using right now.</p>`);
+}
+
+export async function linkAllow(req, env, user) {
+  if (!user) return page('Connect a Mac', '<p>Sign in first.</p>', 401);
+  const t = now();
+  const tries = await env.DB.prepare("SELECT count(*) n FROM email_tokens WHERE email = ? AND created > ?").bind(`link-fail:${user.id}`, t - 3600).first();
+  if (tries.n >= 10) return page('Connect a Mac', '<p>Too many wrong codes. Try again in an hour.</p>', 429);
+  const b = (await body(req, 4096)) || {}, code = normCode(b.code);
+  const ok = code && (await env.DB.prepare('UPDATE device_codes SET user_id = ? WHERE user_code = ? AND user_id IS NULL AND expires > ?')
+    .bind(user.id, code, t).run()).meta.changes === 1;
+  if (!ok) {
+    // (a wrong code counts against this account: ten an hour)
+    await env.DB.prepare('INSERT INTO email_tokens (hash, email, created, expires, used) VALUES (?, ?, ?, ?, 1)')
+      .bind(await sha256(random(16)), `link-fail:${user.id}`, t, t + 3600).run();
+    return page('Connect a Mac', '<p>That code isn\'t right or has run out. Check the Mac and try again.</p><p><a href="/link">Back</a></p>', 400);
+  }
+  return page('Mac connected', '<p>Your Mac is connected. You can go back to it now.</p>');
+}
+
+export async function devices(env, user) {
+  const {results} = await env.DB.prepare('SELECT hash, kind, label, created, seen FROM sessions WHERE user_id = ? AND expires > ? ORDER BY created')
+    .bind(user.id, now()).all();
+  return json({devices: results.map(r => ({id: r.hash.slice(0, 16), kind: r.kind, label: r.label, created: r.created,
+    seen: r.seen, here: r.hash === user.hash}))});
+}
+
+export async function deviceRevoke(req, env, user) {
+  const b = (await body(req, 4096)) || {}, id = String(b.id || '');
+  if (!/^[0-9a-f]{16}$/.test(id)) return fail(400, 'bad id');
+  const r = await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND substr(hash, 1, 16) = ?').bind(user.id, id).run();
+  return r.meta.changes ? json({ok: true}) : fail(404, 'not found');
+}
+
+// ---- pages ---------------------------------------------------------------------------------------------------------
+
+export function signinPage(req, env) {
+  const next = safeNext(new URL(req.url).searchParams.get('next')), on = providers(env), n = encodeURIComponent(next);
+  const btn = {apple: 'Continue with Apple', google: 'Continue with Google'};
+  return page('Sign in', `${on.map(p => `<a class="btn" href="/auth/${p}?next=${n}">${btn[p]}</a>`).join('')}
+    ${on.length ? '<p class="or">or</p>' : ''}
+    <form method="post" action="/auth/email"><input type="hidden" name="next" value="${esc(next)}">
+    <label>Email<br><input type="email" name="email" autocomplete="email" required></label>
+    <button>Email me a sign-in link</button></form>
+    <p class="small">No password. Your music stays in your own private space.</p>`);
+}
+
+export function page(title, inner, status = 200, headers = {}) {
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)} · The Crate</title>
+<link rel="icon" href="/icon.svg"><style>
+:root{color-scheme:light dark;--bg:#f6f5f2;--fg:#1d1d1f;--mut:#6e6e73;--card:#fff;--line:#d9d7d2;--acc:#ff5500}
+@media (prefers-color-scheme:dark){:root{--bg:#121212;--fg:#f2f2f2;--mut:#a1a1a6;--card:#1e1e1e;--line:#333;--acc:#ff7a33}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 -apple-system,system-ui,sans-serif}
+main{max-width:380px;margin:12vh auto;padding:0 16px}h1{font-size:24px;margin:0 0 20px}
+.btn,button{display:block;width:100%;box-sizing:border-box;padding:12px;margin:8px 0;border-radius:10px;border:1px solid var(--line);
+background:var(--card);color:var(--fg);font:inherit;text-align:center;text-decoration:none;cursor:pointer}
+button{background:var(--acc);color:#fff;border:0}input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;
+border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;margin-top:4px}
+label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
+.small{color:var(--mut);font-size:13px}a{color:var(--acc)}</style></head>
+<body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`,
+  {status, headers: {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers}});
+}
