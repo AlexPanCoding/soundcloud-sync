@@ -323,29 +323,29 @@
     return m;
   }
   // Learn: this song is cued your way, so the smart cues learn from it, straight away (a few quick presses on several
-  // songs make one Learn), and the update after puts it on songs not cued yet. Pressed again: stop learning from it.
+  // songs make one Learn), and the update after puts it on songs not cued yet. Pressed again: learns again (taking a
+  // song off is the × in Options › Smart cues)
   function learnBtn(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, on = learning(D);
     const b = mk('button', { className: 'ceBtn ceLearn' + (on ? ' ghost' : ''), disabled: !D.song || (on && l.busy) });
     if (on && l.busy) b.append(mk('span', { className: 'spin' }), 'Learning…');
-    else b.textContent = on ? 'Learnt ✓' : 'Learn';
-    b.title = on ? 'Learnt from this song. Press to stop learning from it.' : 'Cued your way? Smart cues learn from it.';
-    b.onclick = () => learnMark(D, !on);
+    else b.textContent = on && l.learnt ? 'Learnt ✓' : 'Learn';
+    b.title = on && l.learnt ? 'Smart cues learnt from this song. Press to learn again.' : 'Cued your way? Smart cues learn from it.';
+    b.onclick = () => learnMark(D);
     return b;
   }
   function learning(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {};
     return !!(D.song && (l.songs || []).includes(D.song.file));
   }
-  async function learnMark(D, on) {
+  async function learnMark(D) {
     const file = D.song && D.song.file; if (!file) return;
-    const r = await fetch('/api/dj/learn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: on ? 'teach' : 'unmark', f: file }) }).catch(() => null);
+    const r = await fetch('/api/dj/learn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'teach', f: file }) }).catch(() => null);
     const j = r && await r.json().catch(() => null);
     if (!(r && r.ok && j)) return say(D, 'That didn\'t work. Try again.', true);
     if (typeof S !== 'undefined') S = j;
-    if (on) D.taught = 1;  // (its line says what changed once it's done: busy)
+    D.taught = 1;  // (its line says what changed once it's done: busy)
     busy();  // (its Learn button, the spinner)
-    if (!on && D.song && D.song.file === file) say(D, 'Not learning from this song now.');
   }
   async function fill(D) {
     if (!D.song) return;
