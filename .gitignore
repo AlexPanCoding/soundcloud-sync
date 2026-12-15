@@ -175,6 +175,10 @@ marked-ok.lock
 sc-names.json
 .sc-more
 .sc-ask
+sc-asked.json
+sc-asked.json.tmp
+credit.json
+credit.json.tmp
 smart-learn.json
 smart-learn.json.tmp
 smart-learn-progress.json

@@ -7,10 +7,11 @@ ones never seen, for the sync to ask SoundCloud once (.sc-more, the same JSON yt
 
     python3 scnames.py DIR        merges .listing and .sc-more in, prints the links still without a name
 
-Record in DIR: sc-names.json {link: {"id", "title", "uploader", "secs"}}. Standard library only."""
-import json, os, sys
+Record in DIR: sc-names.json {link: {"id", "title", "uploader", "secs"}}; sc-asked.json {link: when asked}, so a
+track SoundCloud no longer shows (taken down, made private) is asked again only after a week. Standard library only."""
+import json, os, sys, time
 
-FILE, MORE = "sc-names.json", ".sc-more"
+FILE, MORE, ASKED, WEEK = "sc-names.json", ".sc-more", "sc-asked.json", 7 * 86400
 
 
 def _read(d, name):
@@ -62,19 +63,30 @@ def update(d):
     return rec
 
 
+def asked(d):
+    try:
+        with open(os.path.join(d, ASKED), encoding="utf-8") as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        got = {}
+    return got if isinstance(got, dict) else {}
+
+
 def missing(d, rec=None):
-    """The links with no name on record: playlist tracks (.playlist: "id link") and the songs got for a link."""
+    """The links with no name on record: playlist tracks (.playlist: "id link") and the songs got for a link; one
+    asked in the last week and still unnamed waits."""
     rec = load(d) if rec is None else rec
     ids = {v.get("id") for v in rec.values()}
-    out = []
+    late = time.time() - WEEK
+    skip, out = {k for k, t in asked(d).items() if t > late}, []
     for line in _read(d, ".playlist").splitlines():
         i, _, url = line.partition(" ")
-        if i and url and i not in ids and url not in rec:
+        if i and url and i not in ids and url not in rec and url not in skip:
             out.append(url)
     for name in ("soulseek.tsv", "free.tsv"):
         for line in _read(d, name).splitlines():
             url = line.split("\t")[0]
-            if "soundcloud.com/" in url and url not in rec and url not in out:
+            if "soundcloud.com/" in url and url not in rec and url not in out and url not in skip:
                 out.append(url)
     return out
 
@@ -87,5 +99,14 @@ def names(d):
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    for url in missing(sys.argv[1], update(sys.argv[1])):
+    d = sys.argv[1]
+    rec = update(d)
+    ask, now = missing(d, rec), time.time()
+    keep = {k: t for k, t in asked(d).items() if k not in rec and t > now - WEEK}
+    keep.update({url: now for url in ask})
+    tmp = os.path.join(d, ASKED + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(keep, f)
+    os.replace(tmp, os.path.join(d, ASKED))
+    for url in ask:
         print(url)

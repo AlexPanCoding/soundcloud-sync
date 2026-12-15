@@ -348,6 +348,8 @@ def apply(d, src, song, way, how="", seen=None):
     """Writes this name into the song's file. The name it had is kept for the undo. seen: what the record held when
     a job looked at the song (_mark): if you acted on the song since (a pick, Undo, "It's fine"), yours stays."""
     rel, path = song["rel"], os.path.join(src, song["rel"])
+    import credit
+    way = credit.keep(d, rel, way)  # a song credited to its maker keeps that credit in any name written later
     with locked(d):
         rec = load(d)
         if seen is not None and _mark(rec, rel) != seen:

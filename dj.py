@@ -517,9 +517,9 @@ def convert(dir, src):
     if (pid and not os.environ.get("CRATE_FINAL") and os.getppid() != pid) or not os.path.exists(PY):
         return
     here = os.path.dirname(os.path.abspath(__file__))
-    for job, name in (("review.py", "NAMES"), ("aiff.py", "AIFF"), ("mp3.py", "MP3"), ("details.py", "DETAILS")):
-        # each song's name as its source has it first (review.py: a WAV's own tags never reach its MP3), then MP3s
-        # (when switched on: mp3.py), then their missing cover and details
+    for job, name in (("aiff.py", "AIFF"), ("mp3.py", "MP3"), ("details.py", "DETAILS"), ("credit.py", "NAMES")):
+        # then MP3s (when switched on: mp3.py), then their missing cover and details, and last the maker's credit
+        # in the artist (credit.py: a new MP3 made from a WAV's own notes gets it too)
         r = subprocess.run([PY, os.path.join(here, job), "auto", dir, src], capture_output=True, text=True)
         if r.returncode:
             log(dir, f"{name} PROBLEM: {(r.stderr.strip().splitlines() or ['it stopped'])[-1]}"[:300])
