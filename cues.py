@@ -1444,7 +1444,8 @@ def smart_clear(data, own):
         if not mine or smartedit.upgrade(song) or not song.get("moved"):  # (not moved just now)
             continue
         bar = float(song.get("bar") or 0) or 2.0
-        drop = [p for p in song.get("points") or [] if p.get("was") and any(abs(p["s"] - t) < bar for t in mine)]
+        drop = [p for p in song.get("points") or [] if p.get("was") and any(abs(p["s"] - t) < bar for t in mine)
+                and all(abs(w[0] - p["s"]) > 0.0005 for w in p["was"])]  # (moved just now: only renamed stays)
         if not drop:
             continue
         song["gone"] = song.get("gone", []) + [list(w) for p in drop for w in p["was"]]

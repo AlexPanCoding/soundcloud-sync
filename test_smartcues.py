@@ -718,6 +718,37 @@ class Upgrade(unittest.TestCase):
         song = smartcues.load(self.dir)["songs"]["a.mp3"]
         self.assertEqual((song["tries"], [p["s"] for p in song["points"]]), (1, [0.025, 28.72]))
 
+    def test_cued_by_ear_is_moved_by_ear(self):
+        """rekordbox had the song but no phrases for it: cued by ear then, so worked out by ear now is fine."""
+        self.placed()
+        data = smartcues.load(self.dir)
+        data["songs"]["a.mp3"].update(rb=True, **{"from": "sound"})
+        smartcues.save(self.dir, data)
+        fake = smartcues.points
+        smartcues.points = lambda *a, **k: {**fake(*a, **k), "from": "sound"}
+        smartcues.find(self.dir, self.src, ["a.mp3"], {"a.mp3": ("x.EXT", "x.DAT")})
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertFalse(smartedit.upgrade(song))
+        self.assertEqual([p["s"] for p in song["points"]], [self.DOWN, 28.72])
+
+    def test_old_bar_names_kept_with_the_bar_hidden(self):
+        """"Show the bar" off now: a deck away since still has "Drop (17.3)", so that name is kept to know it by."""
+        self.placed()
+        data = smartcues.load(self.dir)
+        data["bars"] = data["songs"]["a.mp3"]["bars"] = False
+        smartcues.save(self.dir, data)
+        smartcues.find(self.dir, self.src, ["a.mp3"], {})
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        drop = next(p for p in song["points"] if p["label"] == "Drop")
+        self.assertIn("Drop (17.3)", [w[1] for w in drop.get("was") or []])
+
+    def test_a_renamed_smart_cue_beside_yours_stays(self):
+        """Only a cue moved onto yours comes off: one only renamed ("17.3" to "17.1") was there already."""
+        mac = self.placed(start=False)
+        mac.have["a.mp3"]["cues"]["hot:H"] = {"ms": 29000, "name": "my drop"}
+        data, _ = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac], "all", 60)
+        self.assertEqual([p["label"] for p in data["songs"]["a.mp3"]["points"]], ["Intro", "Drop"])
+
     def test_your_serato_start_cue_counts_too(self):
         """A start cue only in the USB copy's Serato tag: The Crate's Intro doesn't move onto it either."""
         mac = self.placed(start=False)

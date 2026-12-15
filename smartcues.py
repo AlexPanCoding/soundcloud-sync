@@ -389,7 +389,8 @@ def remap(have, got):
                 p["s"] = b["s"]
             was = [list(w) for w in b.get("was") or []]
             if abs(b["s"] - p["s"]) > 0.0005 or shown(b) != p["label"] or \
-                    smartedit.shown(have, b) != smartedit.shown(new, p):  # (its bar number counted afresh too)
+                    smartedit.shown(have, b, True) != smartedit.shown(new, p, True):
+                # (its bar number counted afresh too, shown or not: a deck away while "Show the bar" was on has it)
                 was = smartedit.gone_names(have, b)  # (every name its cue may have: bar on or off, earlier looks)
             if was:
                 p["was"] = was
@@ -506,13 +507,13 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
         if time.time() - t0 > budget:
             break
         if cued(have):  # (worked out before FIX: once more, its cues The Crate put follow)
-            got = None
-            if rb or not have.get("rb"):  # (cued from rekordbox's phrases: only with them again, not by ear)
+            got, phrases = None, have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
+            if rb or not phrases:  # (cued from rekordbox's phrases: only with them again, not by ear)
                 try:
                     got = points(path, pssi.get(rel), step, **on(grid.get(rel), path))
                 except Exception:  # (a file that couldn't be read just now)
                     got = None
-            if got is not None and have.get("rb") and got.get("from") != "rekordbox":  # (its phrases unreadable now)
+            if got is not None and phrases and got.get("from") != "rekordbox":  # (its phrases unreadable now)
                 got = None
             if got is None and have.get("tries", 0) + 1 < TRIES:  # tried again next run
                 have["tries"] = have.get("tries", 0) + 1
