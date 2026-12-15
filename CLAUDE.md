@@ -25,7 +25,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   a file, so every file is checked again once it's here: its real length against the playlist's, the song named
   inside it, a remix by someone else, the same size as a file thrown back before. A wrong one is thrown back: into
   the Trash (never deleted), back on the to-get list, remembered in `soulseek-wrong.tsv` so that file and that
-  person are never taken again (`--banned-users`); three wrong files in a row and the track rests 30 days. The page
+  person are never taken again (`--banned-users`); a file it threw back that had reached the USB leaves it too, and
+  a leftover under a to-get track's name (its MP3 copy, say) is checked the same way each run (`strays`); three wrong files in a row and the track rests 30 days. The page
   has "Wrong or bad file" under every song on the Mac, wherever it came from (`soulseek.py` `bad`), for what the
   check can't hear (a bad copy); a file he marks is looked for again at once (`.soulseek-again`, `soulseek-now.sh`:
   the Soulseek step alone, one at a time with a sync) and leaves the USB too (`usb-thrown.tsv`, below).
@@ -202,7 +203,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   difference is an edit there; the newest edit wins per slot; a missing cue is sent, never deleted; replaced
   values go to `cues-history.json` and the page's Undo (`dj.py --cues-back`) puts the last run's back. rekordbox's
   files are written only while it is closed (`app.py` runs `dj.py` when it closes). Not carried, and said on the
-  page (`cues-unmapped.txt`): MP3/M4A cues to or from Engine, memory cues to Engine, beat grids. Tests must set
+  page (`cues-unmapped.txt`): MP3/M4A cues to or from Engine, beat grids. A memory cue goes to Engine and to the
+  USB's Serato copies as a 40 ms saved-loop marker (`MARK_MS`) with its name and colour, earliest first, only in an
+  empty loop slot or one of its own markers (never over his loop); how many didn't fit the 8 slots is said. Tests must set
   `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
 - **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** Intro, Build-up, Drop, Breakdown,
   Outro (never Chorus/Verse) from rekordbox's PSSI phrases, else the song's energy on its downbeats; results in

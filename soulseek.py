@@ -596,7 +596,8 @@ def trash(d, path, word="thrown back"):
 
 def throw_back(d, path, link, who, why, src=None, usb=False):
     """One file out: to the Trash, and remembered so the same file is never taken again. With usb (you threw it
-    back on the page), its copy on the USB goes as well, the next time the USB is in (usb_tidy.py)."""
+    back on the page, or a file kept before is found wrong), its copy on the USB goes as well, the next time the USB
+    is in (usb_tidy.py)."""
     try:
         size = os.path.getsize(path)
     except OSError:
@@ -909,7 +910,7 @@ def record(d, slsk):
                 fakes = sum(w[5] == "check" and w[6].startswith(FAKE) for w in mine)
                 why = "" if os.path.realpath(p) in fine else judge(
                     p, name, length_of(secs, link, name), at[1], {int(w[2]) for w in mine}, sound=fakes < FAKE_TRIES)
-                if why and throw_back(d, p, link, "check", why, at):
+                if why and throw_back(d, p, link, "check", why, at, usb=True):  # (a file kept before may be on the USB)
                     print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
                     continue
                 got.append([link, name, p])
@@ -930,8 +931,36 @@ def record(d, slsk):
         except OSError:
             pass
     check_all(d, slsk)
+    strays(d, slsk)
     if any(why == DAMAGED for why in suspects(d).values()):  # a damaged file already kept: thrown back by itself and
         print(f"thrown back, damaged: {bad(d, slsk, damaged_only=True)} file(s), looked for again")  # looked for anew
+
+
+def strays(d, slsk):
+    """A file under the name of a track still to get that no list says is got: what a thrown-back file left behind
+    (its MP3 copy, say). Looked at as a new download is; a wrong one is thrown back and leaves the USB as well. Songs
+    waiting for a better copy (better.tsv) keep the copy they have. Returns how many were thrown back."""
+    try:
+        with open(os.path.join(d, BETTER), errors="replace") as f:
+            better = {(l.split("\t") + [""])[1] for l in f}
+    except OSError:
+        better = set()
+    n = 0
+    with locked(d):
+        got = {os.path.realpath(g[2]) for g in load_got(d)} | okmark.paths(d)
+        secs, wrong = lengths(d), load_wrong(d)
+        for link, name, *_ in to_get(d):
+            if link in better or "/" in name:
+                continue
+            for p in (os.path.join(slsk, name + e) for e in AUDIO):
+                if not os.path.isfile(p) or os.path.realpath(p) in got:
+                    continue
+                why = judge(p, name, length_of(secs, link, name), "", {int(w[2]) for w in wrong if w[0] == link},
+                            sound=False)
+                if why and throw_back(d, p, link, "check", why, usb=True):
+                    print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
+                    n += 1
+    return n
 
 
 # sockseek's per-track log lines ("[004] SongJob: failed [No search results]: Artist - Title"), in plain words.
