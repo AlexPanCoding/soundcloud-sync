@@ -36,7 +36,12 @@ class Chips(unittest.TestCase):
         for f in ("index.html", "dj.html", "cueeditor.js", "songmenu.js", "cueplaylist.js"):
             path = os.path.join(HERE, f)
             if os.path.exists(path):
-                text += open(path, encoding="utf-8").read()
+                page = open(path, encoding="utf-8").read()
+                # Only real controls count: the help dialog and the "?" help blocks are prose (and hold chips
+                # themselves), so a chip there must not vouch for a button that no longer exists.
+                page = re.sub(r'<dialog id="faq".*?</dialog>', "", page, flags=re.S)
+                page = re.sub(r'<div class="help".*?</div>', "", page, flags=re.S)
+                text += page
         # A label put together in code: "✨ Have " + the helper's name + " download them" (index.html).
         text += "'✨ Have Claude download them'"
         return text.replace("&amp;", "&").replace("&#8943;", "⋯").replace("&#9654;", "▶").replace("&times;", "×")
