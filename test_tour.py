@@ -3,7 +3,8 @@
 tour.js runs in node against a small stand-in page: two tabs (`main.cues` shows the Cue Editor, as dj.html's CSS does),
 where a Cue Editor element and a Library card sit at the same height, so a highlight left behind on the wrong tab lands
 on something else (Michael's report: "Edit a cue" outlining the USB folders card). Every step is walked, then the page
-goes to the Library under "Edit a cue" the way a tab click would.
+goes to the Library under "Edit a cue" the way a tab click would. "Smart cues here" (Michael's second report) is then
+held through page refreshes (scroll, resize, a stray switch to the Library between them) and fast Next/Back clicks.
 """
 import json
 import os
@@ -112,8 +113,10 @@ const ctx = {
     disconnect() { for (const w of this.on) watchers.splice(watchers.indexOf(w), 1); this.on = []; } },
   location: { pathname: '/dj', hash: '', search: '', href: '/dj' }, history: { replaceState() {} },
   fetch: () => Promise.resolve({ json: () => ({ dj: 'seen' }) }),
-  addEventListener() {}, removeEventListener() {},
+  addEventListener: (t, f) => (on[t] = on[t] || []).push(f),
+  removeEventListener: (t, f) => { if (on[t]) on[t] = on[t].filter(g => g !== f); },
 };
+const on = {}, fire = t => (on[t] || []).slice().forEach(f => f({ type: t }));
 ctx.window = ctx;
 vm.createContext(ctx);
 vm.runInContext(SRC, ctx);
@@ -138,7 +141,7 @@ function check() {
 const STEP_TAB = { 'Two decks': 'cues', 'Edit a cue': 'cues', 'Smart cues here': 'cues' };
 
 (async () => {
-  const out = { steps: [], switches: null, forced: null };
+  const out = { steps: [], switches: null, forced: null, held: [] };
   ctx.CrateTour.start(0); await sleep(60);
   for (let i = 0; i < 40; i++) {
     out.steps.push(Object.assign({ title: title() }, check()));
@@ -147,6 +150,21 @@ const STEP_TAB = { 'Two decks': 'cues', 'Edit a cue': 'cues', 'Smart cues here':
       // The page goes to the Library under the step, as a tab click or the page itself would do it.
       crateTab('lib'); await sleep(80);
       out.forced = Object.assign({ title: title() }, check());
+    }
+    if (title() === 'Smart cues here' && !out.held.length) {
+      // The page refreshes every few seconds; a scroll, a resize and a stray switch to the Library come in between.
+      for (let k = 0; k < 4; k++) {
+        fire('scroll'); fire('resize');
+        if (k % 2) crateTab('lib');
+        await sleep(30); fire('resize'); await sleep(50);
+        out.held.push(Object.assign({ title: title(), how: 'refresh ' + k }, check()));
+      }
+      // Next and Back clicked fast, with no time for the steps to settle in between, ending back on this step.
+      const back = () => root().querySelector('.tour-back');
+      for (let k = 0; k < 5; k++) { root().querySelector('.tour-next').onclick(); back().onclick(); }
+      await sleep(5); root().querySelector('.tour-next').onclick(); await sleep(2); back().onclick();
+      await sleep(120);
+      out.held.push(Object.assign({ title: title(), how: 'next/back' }, check()));
     }
     if (next.textContent === 'Done') break;
     next.onclick(); await sleep(60);
@@ -172,16 +190,20 @@ class TourTabs(unittest.TestCase):
         self.assertEqual(len(titles), 19, titles)  # every Library Manager step with something to point at
         targets = {"Two decks": "ceDecks", "Edit a cue": "ceTools", "Smart cues here": "ceSmart", "USB folders": "folders",
                    "Club check": "club", "Update decks now": "run", "Find a song": "q"}
-        for s in out["steps"] + [out["forced"]]:
-            with self.subTest(width=width, step=s["title"]):
+        self.assertEqual(len(out["held"]), 5, out["held"])
+        self.assertTrue(all(s["title"] == "Smart cues here" for s in out["held"]), out["held"])
+        for s in out["steps"] + [out["forced"]] + out["held"]:
+            with self.subTest(width=width, step=s["title"], how=s.get("how")):
                 self.assertEqual(s["tab"], s["want"], "the step's tab is up")
                 self.assertEqual(s["painted"], s["want"], "the step's tab is the one painted")
                 if s["title"] in targets:
                     self.assertFalse(s["none"], "the step is highlighted")
                     self.assertEqual(s["under"], targets[s["title"]], "the highlight is on what the step talks about")
         # Measuring the steps never flips the page's tab: it switches only when a step on the other tab comes up
-        # (and once more to bring the Cue Editor back under "Edit a cue").
-        self.assertEqual(out["switches"], ["cues", "lib", "cues", "lib"], out["switches"])
+        # (and once more to bring the Cue Editor back after each stray switch to the Library: 1 under "Edit a cue",
+        # 2 under "Smart cues here"; and once per fast Next or Back: 6 of each).
+        want = ["cues", "lib", "cues"] + ["lib", "cues"] * 2 + ["lib", "cues"] * 6 + ["lib"]
+        self.assertEqual(out["switches"], want, out["switches"])
 
     def test_desktop(self):
         self.check(1280)
