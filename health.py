@@ -380,8 +380,9 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
 
     # 2. every rekordbox analysis file reads: on the USB, and rekordbox's own on this Mac
     share = os.path.join(os.path.dirname(master_db or MASTER), "share", "PIONEER", "USBANLZ")
-    anlz = (files(os.path.join(usb, "PIONEER", "USBANLZ"), ANLZ) if usb else []) + \
-        (files(share, ANLZ) if os.path.isdir(share) else [])
+    anlz = [p for p in (files(os.path.join(usb, "PIONEER", "USBANLZ"), ANLZ) if usb else []) +
+            (files(share, ANLZ) if os.path.isdir(share) else [])
+            if os.path.basename(p).upper().startswith("ANLZ")]  # (not USBMNG.DAT: rekordbox's own list of the USB)
     broken_anlz = {}
     for p in anlz:
         why_not = cache.get(p, "anlz", anlz_check)

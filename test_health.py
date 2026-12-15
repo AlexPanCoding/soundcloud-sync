@@ -239,6 +239,13 @@ class Health(unittest.TestCase):
         out = self.go()
         self.assertEqual(out["parts"]["Analysis files"], [2, 0])
 
+    def test_rekordbox_s_list_of_the_usb_is_not_an_analysis_file(self):
+        self.anlz()
+        with open(os.path.join(self.usb, "PIONEER", "USBANLZ", "USBMNG.DAT"), "wb") as f:
+            f.write(b"PMNG" + b"\0" * 60)  # (its own kind of file, not PMAI)
+        out = self.go()
+        self.assertEqual(out["parts"]["Analysis files"], [2, 0])
+
     def test_a_song_is_played_through_once_until_it_changes(self):
         song(os.path.join(self.src, "a.wav"))
         calls = []
