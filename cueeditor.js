@@ -534,6 +534,27 @@
     const est = D.vt == null ? a : D.vt + (ms - D.vms) / 1000 * (D.audio.playbackRate || 1), err = a - est;
     D.vt = Math.abs(err) > 0.12 ? a : est + err * 0.08; D.vms = ms;
   }
+  // The beat grid as rekordbox draws it: a line on every beat, the bar's first beat stronger (every 16th bar the
+  // strongest), each beat named bar.beat (5.1, 5.2...) on the waveform (at `ly`), the way the pads count bars.
+  // Further out only the bars' first beats are named, then every 4th, 8th or 16th bar, so names never run together.
+  function drawGrid(x, g, t, mid, pps, top, wh, k, ly = top + wh - 12) {
+    const p = per(g), f = firstDown(g), a = t - mid / pps, b = t + mid / pps, bw = p * pps;
+    const px = v => Math.round(v * k) / k, every = bw >= 36 ? 0 : [1, 4, 8, 16].find(n => n * 4 * bw > 44) || 32;
+    x.font = '10px ui-monospace, Menlo, monospace'; x.textBaseline = 'top';
+    for (let i = Math.ceil((Math.max(a - 2 * p, g.t0) - g.t0) / p - 1e-6); ; i++) {
+      const s = g.t0 + i * p; if (s > b + p) break;
+      const rel = Math.round((s - f) / p), beat = ((rel % 4) + 4) % 4, down = beat === 0, bar = Math.floor(rel / 4) + 1;
+      const phrase = down && (bar - 1) % 16 === 0, lw = down ? 1.5 : 1, X = px(mid + (s - t) * pps - lw / 2);
+      if (down || bw >= 4) {  // beat lines only where they don't blur together
+        x.fillStyle = phrase ? 'rgba(255,255,255,.7)' : down ? 'rgba(255,255,255,.42)' : 'rgba(255,255,255,.14)';
+        x.fillRect(X, top, lw, wh);
+      }
+      if (bar < 1 || (every ? !down || (bar - 1) % every : false)) continue;
+      const name = bar + '.' + (beat + 1), tw = x.measureText(name).width;
+      x.fillStyle = 'rgba(7,7,11,.62)'; x.fillRect(X + lw, ly - 1, tw + 5, 12);
+      x.fillStyle = phrase ? '#fff' : down ? 'rgba(255,255,255,.85)' : 'rgba(255,255,255,.5)'; x.fillText(name, X + lw + 2, ly);
+    }
+  }
   function drawClose(D) {
     const [x, w, h, k] = size(D.cv); if (!w) return;
     x.fillStyle = '#07070b'; x.fillRect(0, 0, w, h);
@@ -544,22 +565,7 @@
       drawBands(x, W, t - mid / pps, t + mid / pps, mid - t * pps, pps, cy, wh / 2);
       x.fillStyle = 'rgba(7,7,11,.5)'; x.fillRect(0, top, mid, wh);  // what has played, dimmed
     }
-    if (D.grid) {  // the beat grid: bars brighter, with their number
-      const g = D.grid, p = per(g), f = firstDown(g), a = t - mid / pps, b = t + mid / pps;
-      // as many numbers as fit: every bar close up, every 4, 8 or 16 further out; every 16th (17, 33...) brighter
-      const k0 = Math.ceil((Math.max(a, g.t0) - g.t0) / p - 1e-6), every = [1, 4, 8, 16].find(n => n * 4 * p * pps > 34) || 32;
-      x.font = '10px ui-monospace, Menlo, monospace'; x.textBaseline = 'top';
-      for (let i = k0; ; i++) {
-        const s = g.t0 + i * p; if (s > b) break;
-        const rel = Math.round((s - f) / p), down = ((rel % 4) + 4) % 4 === 0, lw = down ? 1.5 : 1, X = px(mid + (s - t) * pps - lw / 2);
-        const bar = Math.floor(rel / 4) + 1, phrase = down && (bar - 1) % 16 === 0;
-        if (!down && p * pps < 4) continue;  // beat ticks only where they don't blur together
-        x.fillStyle = phrase ? 'rgba(255,255,255,.7)' : down ? 'rgba(255,255,255,.42)' : 'rgba(255,255,255,.14)';
-        x.fillRect(X, top, lw, wh);
-        if (down && bar >= 1 && (bar - 1) % every === 0) {
-          x.fillStyle = phrase ? 'rgba(255,255,255,.95)' : 'rgba(255,255,255,.55)'; x.fillText(bar, X + 3, 2); }
-      }
-    }
+    if (D.grid) drawGrid(x, D.grid, t, mid, pps, top, wh, k);
     for (const m of D.mem) { const X = mid + (m.s - t) * pps; if (X < -8 || X > w + 8) continue;
       x.fillStyle = '#e62828'; x.beginPath(); x.moveTo(X - 5, h); x.lineTo(X + 5, h); x.lineTo(X, h - 7); x.fill(); }
     D.pads.forEach((c, i) => {  // the hot cues: a line, and a flag with the letter
@@ -600,15 +606,16 @@
   // it again to stop it. A song that was playing plays on from where it stops.
   const FRICTION = 0.32;  // seconds for a glide to lose about two thirds of its speed
   function hold(D) {  // start moving by hand: where it is now, the player paused for now
-    if (D.scrub == null) { D.scrub = at(D); D.resume = D.audio && !D.audio.paused; if (D.resume) D.audio.pause(); }
+    if (D.scrub == null) { D.scrub = D.from = at(D); D.resume = D.audio && !D.audio.paused; if (D.resume) D.audio.pause(); }
     D.glide = null; clearTimeout(D.letGo);
   }
   function scrubTo(D, s) { D.scrub = Math.max(0, Math.min(length(D) || s, s)); D.dirty = true; drawTrans(D); loop(); }
-  // the player takes the place the hand left it at (still: it never moved, so the song just carries on); at the very
-  // end it stays paused there (playing from the end would start the song again)
+  // the player takes the place the hand left it at (still: a tap that moved nothing, so the song just carries on); at
+  // the very end it stays paused just before it (playing from the end would start the song again, and it would end)
   function release(D, still) {
     if (D.scrub == null) return;
-    const s = D.scrub, go = D.resume && s < length(D) - 0.05; D.scrub = null; D.glide = null; D.resume = false; clearTimeout(D.letGo);
+    const L = length(D), go = D.resume && D.scrub < L - 0.05, s = go || !L ? D.scrub : Math.min(D.scrub, L - 0.05);
+    still = still && D.scrub === D.from; D.scrub = null; D.glide = null; D.resume = false; clearTimeout(D.letGo);
     if (D.audio) { if (!still) D.audio.currentTime = s; if (go) D.audio.play().catch(() => {}); }
     D.dirty = true; drawTrans(D);
   }
@@ -674,6 +681,7 @@
     if (raf) return;
     const tick = ms => {
       raf = 0; if (tab !== 'cues') return;
+      raf = requestAnimationFrame(tick);  // the next frame is booked first: a glide's loop() inside this one starts no second chain
       let more = false;
       for (const D of decks) {
         const moving = glide(D, ms);
@@ -682,7 +690,6 @@
         if (on || moving || D.dirty) { drawClose(D); drawOver(D); drawTrans(D); D.dirty = false; }
         more = more || on || moving;
       }
-      raf = requestAnimationFrame(tick);
       if (!more && !decks.some(D => D.dirty)) { cancelAnimationFrame(raf); raf = 0; setTimeout(loop, 250); }
     };
     raf = requestAnimationFrame(tick);
@@ -711,6 +718,7 @@
     $('tabLib').setAttribute('aria-selected', tab === 'lib'); $('tabCues').setAttribute('aria-selected', tab === 'cues');
     $('tabLib').tabIndex = tab === 'lib' ? 0 : -1; $('tabCues').tabIndex = tab === 'cues' ? 0 : -1;
     if (tab === 'cues') {
+      if (window.crateStopScrub) window.crateStopScrub();  // a Library swipe or glide under way stops where it is
       const pa = $('pAudio'); if (pa && !pa.paused) pa.pause();  // one song at a time: the Library's player stops
       decks.forEach(D => { D.dirty = true; fillLists(D); }); top(); loop();
     } else decks.forEach(D => { if (D.scrub != null) { D.resume = false; release(D); } if (D.audio) D.audio.pause(); });  // a swipe left mid-way stops there
@@ -718,7 +726,7 @@
     if (location.hash !== want && !(tab === 'lib' && location.hash && location.hash !== '#cues')) history.replaceState(null, '', location.pathname + location.search + want);
   }
   window.crateTab = name => { if (name) show(name); return tab; };
-  window.crateWave = { bandWave, drawBands, size, per, firstDown };  // the Library's player draws its moving waveform the same way
+  window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };  // the Library's player draws its moving waveform the same way
   build();
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
   document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };

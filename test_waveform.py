@@ -119,6 +119,46 @@ console.log(JSON.stringify([calls, pts]));""" % json.dumps(wave_of(rows))
         self.assertLessEqual(pts, 3 * 2 * 210)  # about one point a pixel, each way, per band (not 1500)
 
 
+GRID = ("  const per = g", "  // \"Bar number in cue names\"")
+GRIDFN = ("  // The beat grid as rekordbox draws it", "  function drawClose(D)")
+DRAWGRID = """const said = []; const x = { font: '', textBaseline: '', fillStyle: '', fillRect() {},
+  measureText: s => ({ width: s.length * 6 }), fillText(s, X) { said.push([s, X]); } };"""
+
+
+@unittest.skipUnless(NODE, "needs node")
+class BeatNames(unittest.TestCase):
+    def names(self, pps, t=60, w=800):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        code = js[js.index(GRID[0]):js.index(GRID[1])] + js[js.index(GRIDFN[0]):js.index(GRIDFN[1])] + DRAWGRID + """
+const g = { t0: 0.5, bpm: 120, b0: 1 };  // bar 1 starts at 0.5 s; a beat is 0.5 s
+drawGrid(x, g, %s, %s, %s, 16, 90, 2);
+console.log(JSON.stringify({ said, cue: barBeat(36 * 2 + 0.5, g), at: %s / 2 + (36 * 2 + 0.5 - %s) * %s }));""" % (t, w / 2, pps, w, t, pps)
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-400:]
+        return json.loads(r.stdout)
+
+    def test_close_up_every_beat_is_named_bar_dot_beat(self):
+        got = self.names(80, t=74)
+        names = [n for n, _ in got["said"]]
+        self.assertIn("37.1", names)
+        self.assertIn("37.2", names)
+        self.assertIn("37.4", names)
+        self.assertEqual(got["cue"], "37.1")  # a cue named "(37.1)" ...
+        X = dict((n, X) for n, X in got["said"])["37.1"]
+        self.assertAlmostEqual(X, got["at"], delta=4)  # ... sits on the 37.1 name
+
+    def test_further_out_only_bars_then_every_4th(self):
+        names = [n for n, _ in self.names(25)["said"]]  # a beat is 12.5 px: bars only
+        self.assertTrue(names and all(n.endswith(".1") for n in names))
+        far = [n for n, _ in self.names(4)["said"]]  # a bar is 8 px
+        self.assertTrue(far and all((int(n.split(".")[0]) - 1) % 4 == 0 for n in far))
+
+    def test_names_never_run_together(self):
+        for pps in (2, 4, 8, 15, 25, 40, 60, 80, 200):
+            xs = sorted(X for _, X in self.names(pps)["said"])
+            self.assertTrue(all(b - a >= 30 for a, b in zip(xs, xs[1:])), pps)
+
+
 MOVE = ("  // Moving through the song by hand", "  // On the close-up: drag a cue's flag")
 STUBS = """let looped = 0; const loop = () => { looped++; }, drawTrans = () => {}, length = D => 300;
 const at = D => D.scrub != null ? D.scrub : D.audio.currentTime;
@@ -147,7 +187,7 @@ console.log(JSON.stringify({ moved: D.audio.currentTime - 12, playing: !D.audio.
         code = STUBS + """const D = { audio: { currentTime: 299, paused: true, pause() {}, play() { throw 'no'; } } };
 hold(D); D.glide = { v: 30, pps: 50, ms: 0 }; let ms = 0; while (glide(D, ms += 16)) {}
 console.log(JSON.stringify([D.audio.currentTime, D.audio.paused]));"""
-        self.assertEqual(page(*MOVE, code), [300, True])
+        self.assertEqual(page(*MOVE, code), [299.95, True])  # just before the end: reaching it would end the song (and close the player)
 
     def test_playing_the_drawn_time_runs_smoothly_between_the_players_steps(self):
         """The player's clock moves in steps; the drawn time moves on every frame and stays close to it."""
@@ -171,13 +211,36 @@ console.log(JSON.stringify([Math.min(...steps), Math.max(...steps), drawn[119]])
         code = STUBS + """const D = { audio: { currentTime: 290, paused: false, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } } };
 hold(D); D.glide = { v: 60, pps: 50, ms: 0 }; let ms = 0; while (glide(D, ms += 16)) {}
 console.log(JSON.stringify([D.audio.currentTime, D.audio.paused]));"""
-        self.assertEqual(page(*MOVE, code), [300, True])
+        self.assertEqual(page(*MOVE, code), [299.95, True])  # just before the end: reaching it would end the song (and close the player)
 
     def test_a_tap_without_moving_leaves_the_song_where_it_is(self):
         code = STUBS + """const D = { audio: { currentTime: 10, paused: false, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } } };
 hold(D); D.audio.currentTime = 10.4; release(D, true);
 console.log(JSON.stringify([D.audio.currentTime, D.audio.paused, D.scrub]));"""
         self.assertEqual(page(*MOVE, code), [10.4, False, None])
+
+    def test_a_tap_that_stops_a_glide_keeps_the_place_it_glided_to(self):
+        code = STUBS + """const D = { audio: { currentTime: 10, paused: false, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } } };
+hold(D); scrubTo(D, 40); hold(D); release(D, true);  // flung to 40 s, then a tap stops it there
+console.log(JSON.stringify([D.audio.currentTime, D.audio.paused]));"""
+        self.assertEqual(page(*MOVE, code), [40, False])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class Frames(unittest.TestCase):
+    """The Cue Editor draws once a frame, however the frame got asked for."""
+
+    def test_a_glide_asks_for_one_frame_at_a_time(self):
+        # a glide moves the song from inside a frame, and moving the song asks for a frame (loop()): that must not
+        # start a second chain of frames (it doubled every frame: 1024 draws a frame after a flick, and the lag)
+        code = """let raf = 0, tab = 'cues', drawn = 0; const q = [];
+const requestAnimationFrame = f => { q.push(f); return q.length; }, cancelAnimationFrame = id => { q[id - 1] = null; }, setTimeout = () => {};
+const D = { audio: null, dirty: false }, decks = [D], drawClose = () => drawn++, drawOver = () => {}, drawTrans = () => {}, advance = () => {};
+let left = 20; const glide = () => { loop(); return --left > 0; };
+loop(); const per = [];
+for (let i = 0; i < 25; i++) { const now = q.splice(0).filter(Boolean); per.push(now.length); now.forEach(f => f(i * 16)); }
+console.log(JSON.stringify([Math.max(...per), drawn]));"""
+        self.assertEqual(page("  function loop() {", "  // ---- keys", code), [1, 19])  # one frame each time; the glide ends on the 20th
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -254,7 +317,7 @@ console.log(JSON.stringify([go(16), go(1000)]));""")
     def test_never_past_the_end_and_stays_paused_there(self):
         got = self.run_player("""audio.currentTime = 290; pHold(); P.glide = { v: 80, ms: 0 }; let ms = 0; while (pGlide(ms += 16)) {}
 console.log(JSON.stringify([audio.currentTime, audio.paused]));""")
-        self.assertEqual(got, [300, True])
+        self.assertEqual(got, [299.95, True])  # just before the end: reaching it would end the song (and close the player)
 
 
 if __name__ == "__main__":
