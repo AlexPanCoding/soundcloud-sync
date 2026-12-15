@@ -256,6 +256,7 @@
     a.onloadedmetadata = () => { D.dirty = true; drawTrans(D); };
     a.onerror = () => { D.note.textContent = 'This kind of file doesn\'t play here.'; };
     drawHead(D); drawPads(D); drawTools(D); drawTrans(D); busy();  // (a Fill on the song before isn't going now)
+    document.dispatchEvent(new CustomEvent('crate:deckload', { detail: { n: D.n, file: s.file } }));  // (the playlist box marks it)
     const f = encodeURIComponent(s.file);
     fetch('/wave?fine=1&f=' + f).then(r => r.ok ? r.json() : null).then(w => { if (D.song === s && w) { D.wave = bandWave(w); D.dirty = true; } }).catch(() => {});
     await refresh(D);
@@ -917,6 +918,9 @@
     const D = on || decks.find(d => !d.song) || decks[0]; active = D.n; if (!on) { D.gone = null; load(D, s); } return D.n; };
   window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };  // the Library's player draws its moving waveform the same way
   window.crateDeckAudio = deckAudio;  // (tests)
+  // the playlist box (cueplaylist.js): which deck a song goes to, and putting it there
+  window.crateCue = { load: (n, s) => { const D = decks[n]; active = n; D.gone = null; load(D, s); }, song: n => decks[n].song,
+    get active() { return active; }, set active(n) { active = n; } };
   build();
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
   document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };

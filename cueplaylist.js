@@ -1,0 +1,263 @@
+/* The Cue Editor's playlist box (dj.html, under the decks), as rekordbox's browser: pick one of The Crate's
+ * playlists (/api/dj/playlists, the decks' own, in their order) and its songs scroll past in short rows: cover
+ * (/art), title, artist, BPM, key, genre and a small waveform (/wave). A row clicked, or ↑ ↓ (and the ▲ ▼ buttons),
+ * puts that song on the deck picked here (the one last touched), its waveform and cues with it; nothing plays by
+ * itself. A column's name sorts by it (again: the other way); # is the playlist's own order. Only the rows on screen
+ * are made, and their covers and waveforms are asked for once the list stops moving. The box's height (the grip
+ * under it), the playlist and the sort are kept in this browser (localStorage).
+ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const mk = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); kids.forEach(k => k != null && e.append(k)); return e; };
+  const root = $('cueEditor'), C = window.crateCue;
+  if (!root || !C) return;
+  const KEEP = 'crate.cuePlaylist', ALL = 'All songs';
+  const WHEEL = { C: '8B', G: '9B', D: '10B', A: '11B', E: '12B', B: '1B', 'F#': '2B', 'C#': '3B', Ab: '4B', Eb: '5B', Bb: '6B', F: '7B',
+    Am: '8A', Em: '9A', Bm: '10A', 'F#m': '11A', 'C#m': '12A', Abm: '1A', Ebm: '2A', Bbm: '3A', Fm: '4A', Cm: '5A', Gm: '6A', Dm: '7A' };
+  const phone = matchMedia('(max-width: 640px)');
+  const row = () => phone.matches ? 42 : 34;  // a row's height (px): on a phone the artist goes under the title
+  const LOOK = 6;  // rows made above and below the ones on screen
+
+  let kept = {};
+  try { kept = JSON.parse(localStorage.getItem(KEEP)) || {}; } catch (e) { kept = {}; }
+  let lists = null, got = 0, asking = null, name = kept.list || ALL, by = kept.sort || '#', dir = kept.dir === -1 ? -1 : 1;
+  let view = null, at = -1, shown = new Map(), was = null, files = new Map(), settle = 0, going = 0;
+  const save = () => { if (list.offsetHeight) kept.h = list.offsetHeight;  // (hidden on the Library tab: the height kept stays)
+    try { localStorage.setItem(KEEP, JSON.stringify({ list: name, sort: by, dir, h: kept.h })); } catch (e) { /* private window */ } };
+
+  // ---- what's in the list ----------------------------------------------------------------------------------------
+  const songs = () => (typeof S !== 'undefined' && S && S.songs) || null;
+  const text = (a, b) => (a || '').localeCompare(b || '', undefined, { sensitivity: 'base', numeric: true });
+  const cam = t => { const w = WHEEL[t]; return w ? parseInt(w, 10) * 2 + (w.endsWith('B') ? 1 : 0) : 0; };
+  const genre = s => (s.genres || [])[0] || '';
+  // by: how two songs compare going up; a song without the value goes last either way
+  const SORTS = {
+    '#': null,
+    title: (a, b) => text(a.title, b.title) || text(a.artist, b.artist),
+    artist: (a, b) => text(a.artist, b.artist) || text(a.title, b.title),
+    bpm: (a, b) => (a.bpm || 0) - (b.bpm || 0),
+    key: (a, b) => cam(a.tone) - cam(b.tone),
+    genre: (a, b) => text(genre(a), genre(b)) || text(a.title, b.title),
+  };
+  const empty = { bpm: s => !s.bpm, key: s => !cam(s.tone), genre: s => !genre(s), artist: s => !s.artist };
+  function items() {  // the playlist's songs in its own order; null while it's still coming
+    const all = songs(); if (!all) return null;
+    if (files.size !== all.length || was !== all) { files = new Map(all.map(s => [s.file, s])); was = all; }
+    if (!lists) return name === ALL ? all : null;
+    const l = lists.find(x => x.name === name) || lists.find(x => x.name === ALL);
+    return l ? l.files.map(f => files.get(f)).filter(Boolean) : all;
+  }
+  function order(list, by, dir) {  // the rows: each song with its place in the playlist (n)
+    const v = list.map((s, n) => ({ s, n }));
+    const f = SORTS[by], none = empty[by];
+    if (!f) return dir < 0 ? v.reverse() : v;
+    return v.sort((a, b) => { const x = none && none(a.s), y = none && none(b.s);
+      if (x !== y) return x ? 1 : -1;  // (missing ones at the bottom, both ways)
+      return (f(a.s, b.s) || a.n - b.n) * dir; });
+  }
+
+  // ---- the box ---------------------------------------------------------------------------------------------------
+  const pick = mk('select', { className: 'cePlPick' }); pick.setAttribute('aria-label', 'Playlist');
+  const count = mk('span', { className: 'cePlCount' });
+  const spin = mk('span', { className: 'spin', hidden: true }); spin.setAttribute('aria-label', 'Loading the playlists');
+  const up = mk('button', { className: 'ceMini', textContent: '▲', title: 'Previous song (↑)' }); up.setAttribute('aria-label', 'Previous song');
+  const down = mk('button', { className: 'ceMini', textContent: '▼', title: 'Next song (↓)' }); down.setAttribute('aria-label', 'Next song');
+  up.onclick = () => step(-1); down.onclick = () => step(1);
+  const to = [0, 1].map(n => { const b = mk('button', { className: 'ceMini', textContent: n + 1 });
+    b.setAttribute('aria-label', 'Load to deck ' + (n + 1)); b.onclick = () => { C.active = n; mark(); }; return b; });
+  const seg = mk('span', { className: 'ceSeg', title: 'The deck a song goes to' }, ...to);
+  seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Load to deck');
+  const top = mk('div', { className: 'cePlTop' }, pick, count, spin, mk('span', { className: 'cePlNav' }, up, down, mk('span', { className: 'ceDim', textContent: 'to deck' }), seg));
+  const COLS = [['#', '#', 'pN'], [null, '', 'pCov'], ['title', 'Title', 'pT'], ['artist', 'Artist', 'pA'], ['bpm', 'BPM', 'pB'], ['key', 'Key', 'pK'], ['genre', 'Genre', 'pG'], [null, '', 'pW']];
+  const head = mk('div', { className: 'cePlHead' }); head.setAttribute('role', 'row');
+  for (const [k, label, cls] of COLS) {
+    if (!k) { head.append(mk('span', { className: cls })); continue; }
+    const b = mk('button', { className: cls, textContent: label }); b.dataset.k = k;
+    b.title = k === '#' ? 'Playlist order' : 'Sort by ' + label;
+    b.setAttribute('role', 'columnheader');
+    b.onclick = () => { if (by === k) dir = -dir; else { by = k; dir = 1; } save(); fill(true); };
+    head.append(b);
+  }
+  const inner = mk('div', { className: 'cePlIn' });
+  const list = mk('div', { className: 'cePlBody', tabIndex: 0 }, inner);
+  list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Songs in the playlist');
+  const grip = mk('div', { className: 'cePlGrip', tabIndex: 0, title: 'Drag to make the list taller or shorter' });
+  grip.setAttribute('role', 'separator'); grip.setAttribute('aria-orientation', 'horizontal'); grip.setAttribute('aria-label', 'List height');
+  const box = mk('section', { className: 'cePl' }, top, head, list, grip);
+  box.setAttribute('aria-label', 'Playlist');
+  root.append(box);
+  if (kept.h > 0) list.style.height = Math.round(Math.max(row() * 3, Math.min(innerHeight * 0.8, kept.h))) + 'px';
+
+  function names() {
+    const want = lists ? lists.map(l => l.name) : [...new Set([ALL, name])];
+    if ([...pick.options].map(o => o.value).join('\n') !== want.join('\n')) {
+      pick.textContent = '';
+      want.forEach(n => pick.append(mk('option', { value: n, textContent: n })));
+    }
+    if (lists && !want.includes(name)) name = ALL;
+    pick.value = name;
+  }
+  pick.onchange = () => { name = pick.value; save(); fill(true); pick.blur(); };
+  pick.addEventListener('pointerdown', () => ask());  // (a playlist made meanwhile shows)
+  pick.addEventListener('focus', () => ask());
+
+  async function ask(force) {  // the decks' playlists, now and then: they change with a sync or a genre picked
+    if (asking || (!force && lists && Date.now() - got < 30000)) return asking;
+    spin.hidden = false;
+    asking = fetch('/api/dj/playlists').then(r => r.ok ? r.json() : null).then(j => {
+      if (j && Array.isArray(j.lists)) { lists = j.lists; got = Date.now(); names(); fill(false); }
+    }).catch(() => {}).finally(() => { spin.hidden = true; asking = null; });
+    return asking;
+  }
+
+  // ---- drawing the rows ------------------------------------------------------------------------------------------
+  function fill(fresh) {  // the list again: another playlist, another sort, or the songs changed
+    names();
+    const l = items();
+    head.querySelectorAll('button').forEach(b => { const on = b.dataset.k === by;
+      b.classList.toggle('on', on); b.setAttribute('aria-sort', on ? (dir > 0 ? 'ascending' : 'descending') : 'none');
+      b.dataset.arrow = on ? (dir > 0 ? '▲' : '▼') : ''; });
+    shown.forEach(el => el.remove()); shown.clear();
+    inner.querySelectorAll('.cePlNone, .cePlSkel').forEach(e => e.remove());
+    if (!l) { view = null; count.textContent = ''; inner.style.height = '';
+      for (let i = 0; i < 8; i++) inner.append(mk('div', { className: 'cePlSkel' }, mk('span', { className: 'skel' }), mk('span', { className: 'skel' }), mk('span', { className: 'skel' })));
+      return; }
+    view = order(l, by, dir);
+    count.textContent = view.length === 1 ? '1 song' : view.length + ' songs';
+    inner.style.height = view.length * row() + 'px';
+    if (!view.length) inner.append(mk('div', { className: 'cePlNone', textContent: 'No songs in this playlist.' }));
+    if (fresh) list.scrollTop = 0;
+    at = where(C.song(C.active));
+    draw();
+    if (fresh && at >= 0) into(at);
+  }
+  const where = s => s && view ? view.findIndex(v => v.s.file === s.file) : -1;
+  function draw() {
+    if (!view) return;
+    const h = row(), y = list.scrollTop, a = Math.max(0, Math.floor(y / h) - LOOK), b = Math.min(view.length, Math.ceil((y + list.clientHeight) / h) + LOOK);
+    shown.forEach((el, i) => { if (i < a || i >= b) { el.remove(); shown.delete(i); } });
+    for (let i = a; i < b; i++) if (!shown.has(i)) { const el = make(i); inner.append(el); shown.set(i, el); }
+    mark();
+    clearTimeout(settle); settle = setTimeout(fetchShown, 120);  // covers and waveforms once it stops moving
+  }
+  const covered = new Set();  // covers this page has shown: the browser has them, so at once
+  function make(i) {
+    const { s, n } = view[i], f = encodeURIComponent(s.file);
+    const cov = mk('span', { className: 'pCov' });
+    if (covered.has(s.file)) cov.append(img(s.file, f));
+    const w = mk('span', { className: 'pW' });
+    const g = s.genres || [];
+    const el = mk('div', { className: 'cePlRow' },
+      mk('span', { className: 'pN', textContent: n + 1 }), cov,
+      mk('span', { className: 'pT', title: s.title }, mk('b', { textContent: s.title }), mk('small', { textContent: s.artist || '' })),
+      mk('span', { className: 'pA', textContent: s.artist || '', title: s.artist || '' }),
+      mk('span', { className: 'pB', textContent: s.bpm ? String(Math.round(s.bpm * 10) / 10) : '' }),
+      mk('span', { className: 'pK', textContent: WHEEL[s.tone] || '', title: s.tone || '' }),
+      mk('span', { className: 'pG', textContent: g[0] || '', title: g.join(', ') }), w);
+    el.style.transform = `translateY(${i * row()}px)`;
+    el.dataset.i = i; el.setAttribute('role', 'option');
+    el.onclick = () => choose(i, true);
+    const wv = waves.get(s.file);
+    if (wv && wv !== 'none' && wv !== 'wait') paint(w, wv); else if (wv !== 'none') w.classList.add('skel');
+    return el;
+  }
+  function img(file, f) {
+    const im = mk('img', { alt: '', decoding: 'async', src: '/art?f=' + f });
+    im.onload = () => covered.add(file);
+    im.onerror = () => im.remove();
+    return im;
+  }
+  function mark() {  // the row the arrows are on, and the songs on the decks
+    const d0 = C.song(0), d1 = C.song(1);
+    to.forEach((b, n) => b.setAttribute('aria-pressed', C.active === n));
+    shown.forEach((el, i) => { const s = view[i].s, on = i === at;
+      el.classList.toggle('on', on); el.setAttribute('aria-selected', on);
+      const deck = [d0, d1].map((d, n) => d && d.file === s.file ? n + 1 : 0).filter(Boolean);
+      const nb = el.firstChild; nb.textContent = deck.length ? '▶' + deck.join('') : view[i].n + 1; nb.classList.toggle('deck', !!deck.length); });
+  }
+  function into(i) {  // row i on screen
+    const h = row(), y = i * h;
+    if (y < list.scrollTop) list.scrollTop = y;
+    else if (y + h > list.scrollTop + list.clientHeight) list.scrollTop = y + h - list.clientHeight;
+  }
+  list.addEventListener('scroll', () => requestAnimationFrame(draw), { passive: true });
+
+  // ---- covers and waveforms of the rows on screen: two at a time, the ones still showing first -------------------
+  const waves = new Map(), queue = [];
+  function fetchShown() {
+    queue.length = 0;
+    shown.forEach((el, i) => { const s = view[i].s;
+      const cov = el.querySelector('.pCov'); if (!cov.firstChild) cov.append(img(s.file, encodeURIComponent(s.file)));
+      if (!waves.has(s.file)) queue.push(s.file); });
+    pump();
+  }
+  function pump() {
+    while (going < 2 && queue.length) {
+      const file = queue.shift();
+      if (waves.has(file) || ![...shown.values()].some((el, j) => el.isConnected)) continue;
+      going++; waves.set(file, 'wait');
+      fetch('/wave?f=' + encodeURIComponent(file)).then(r => r.ok ? r.json() : null).then(w => {
+        waves.set(file, w && w.top ? w : 'none');
+      }).catch(() => waves.delete(file)).finally(() => {
+        going--;
+        shown.forEach((el, i) => { if (view && view[i] && view[i].s.file === file) { const c = el.querySelector('.pW'), w = waves.get(file);
+          c.classList.remove('skel'); if (w && w !== 'none' && w !== 'wait') paint(c, w); } });
+        pump();
+      });
+    }
+  }
+  function paint(cell, w) {  // the whole song, small: the loudest point dim, the average bright (as the Library's)
+    const cv = mk('canvas'), dpr = devicePixelRatio || 1, W = cell.clientWidth || 110, H = cell.clientHeight || 18;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    const g = cv.getContext('2d'), n = w.top.length, mid = cv.height / 2;
+    for (let x = 0; x < cv.width; x++) {
+      const k = Math.min(n - 1, Math.floor(x / cv.width * n)), t = w.top[k] / 255 * mid, a = (w.avg[k] || 0) / 255 * mid;
+      g.fillStyle = '#35548a'; g.fillRect(x, mid - t, 1, Math.max(1, t * 2));
+      g.fillStyle = '#8fb4ff'; g.fillRect(x, mid - a, 1, Math.max(1, a * 2));
+    }
+    cell.textContent = ''; cell.classList.remove('skel'); cell.append(cv);
+  }
+
+  // ---- one song at a time ----------------------------------------------------------------------------------------
+  let soon = 0;
+  function choose(i, now) {  // row i onto the deck: at once for a click, a moment after the last ↑ ↓ (held down: not each)
+    if (!view || !view[i]) return;
+    at = i; mark(); into(i);
+    const s = view[i].s, n = C.active;
+    clearTimeout(soon);
+    soon = setTimeout(() => { const d = C.song(n); if (!d || d.file !== s.file) C.load(n, s); }, now ? 0 : 160);
+  }
+  function step(d) {
+    if (!view || !view.length) return;
+    const from = at >= 0 ? at : where(C.song(C.active));
+    choose(from < 0 ? (d > 0 ? 0 : view.length - 1) : Math.max(0, Math.min(view.length - 1, from + d)));
+  }
+  document.addEventListener('keydown', e => {
+    if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    if (!window.crateTab || window.crateTab() !== 'cues' || !view || !view.length) return;
+    // a name being typed, a menu, the bar box or the grip keep their arrows (as the Cue Editor's own keys)
+    if (e.target.closest && e.target.closest('input, select, textarea, dialog, .songmenu, [contenteditable], .cePlGrip')) return;
+    e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1);
+  });
+  document.addEventListener('crate:deckload', e => { if (!view) return;
+    if (e.detail.n === C.active) at = view.findIndex(v => v.s.file === e.detail.file); mark(); });
+  root.addEventListener('pointerdown', () => setTimeout(() => { if (view) { const i = where(C.song(C.active)); if (i >= 0) at = i; mark(); } }), true);
+
+  // ---- the grip: the box taller or shorter -----------------------------------------------------------------------
+  const tall = h => { list.style.height = Math.round(Math.max(row() * 3, Math.min(innerHeight * 0.8, h))) + 'px'; draw(); };
+  grip.addEventListener('pointerdown', e => {
+    e.preventDefault(); grip.setPointerCapture(e.pointerId);
+    const y0 = e.clientY, h0 = list.offsetHeight;
+    grip.onpointermove = m => tall(h0 + m.clientY - y0);
+    grip.onpointerup = grip.onpointercancel = () => { grip.onpointermove = grip.onpointerup = grip.onpointercancel = null; save(); };
+  });
+  grip.onkeydown = e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); tall(list.offsetHeight + (e.key === 'ArrowDown' ? 1 : -1) * row()); save(); } };
+
+  // ---- coming in -------------------------------------------------------------------------------------------------
+  phone.addEventListener('change', () => fill(false));
+  new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) { ask(); draw(); } }).observe(box);
+  if (typeof window.draw === 'function') { const prev = window.draw; window.draw = function () { const r = prev.apply(this, arguments);
+    const all = songs(); if (all && all !== was) fill(false); return r; }; }
+  fill(false);
+  window.cratePlaylist = { fill, step, view: () => view, ask, order };  // (tests; the iPhone page)
+})();
