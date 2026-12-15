@@ -196,12 +196,19 @@ def analyse(path, rate=0):
 
 
 def times(g, clock="rekordbox"):
-    """Every beat of a grid as (time in seconds on that app's clock, beat in bar 1-4), from the first at or after 0."""
+    """Every beat of a grid as (time in seconds on that app's clock, beat in bar 1-4), from the first at or after 0.
+    An MP3 whose start in Engine is measured (g["eng"], mp3clock.py: seconds Engine's clock runs behind rekordbox's)
+    goes by that on Engine's clock, so both play on the same beat (a grid you set, gridedit.py)."""
     P = 60 / g["bpm"]
-    late = LATE + (g["lead"] if clock == "rekordbox" else ENGINE_MP3 if g["lead"] else 0)
+    if clock != "rekordbox" and g.get("eng") is not None:
+        late = LATE + g["lead"] - g["eng"]
+    else:
+        late = LATE + (g["lead"] if clock == "rekordbox" else ENGINE_MP3 if g["lead"] else 0)
     t, k = g["first"] + late, 0
     while t - P >= 0:
         t, k = t - P, k - 1
+    while t < 0:  # (a grid you set can sit just before 0 on Engine's clock)
+        t, k = t + P, k + 1
     out = []
     while t < g["secs"]:
         out.append((t, (k - g["bar"]) % 4 + 1))
