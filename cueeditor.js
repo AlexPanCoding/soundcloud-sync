@@ -390,7 +390,7 @@
     const fits = () => n.scrollHeight <= n.clientHeight + 1;
     put(t + (t && b ? ' ' : ''));
     if (!n.clientHeight || fits()) return;  // (not on screen yet: fitted when it is)
-    const ch = Array.from(t), cut = k => ch.slice(0, k).join('').trimEnd() + '… ';  // (by character: an emoji is never cut in half)
+    const ch = Array.from(t), cut = k => ch.slice(0, k).join('').trimEnd() + '… ';  // (by code point, so a plain emoji is never cut in half)
     let lo = 0, hi = ch.length;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; put(cut(m)); if (fits()) lo = m; else hi = m - 1; }
     put(lo ? cut(lo) : '');
