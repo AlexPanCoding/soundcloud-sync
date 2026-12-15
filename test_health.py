@@ -123,6 +123,55 @@ class Health(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.usb, "Mine", "a.wav")))
         self.assertTrue(os.path.exists(os.path.join(self.crate, "a.wav")))
 
+    def test_a_copy_of_another_time_is_not_taken_as_the_same_song(self):
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        os.utime(os.path.join(self.src, "a.wav"), (1, 1))  # (another song under the same name: The Crate's copy keeps the time)
+        out = self.go()
+        self.assertEqual(out["counts"]["fixed"], 0)
+        self.assertEqual(out["items"][0]["fix"], "yours")
+
+    def test_a_bad_copy_stays_when_the_good_one_cannot_be_copied(self):
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        with mock.patch("shutil.copy2", side_effect=OSError(28, "No space left")):
+            self.assertFalse(health.fix_copy(self.dir, os.path.join(self.crate, "a.wav"), os.path.join(self.src, "a.wav"),
+                                             self.src, self.crate))
+        self.assertTrue(os.path.exists(os.path.join(self.crate, "a.wav")))
+        self.assertFalse(os.path.exists(os.path.join(self.usb, ".Trashes")))
+
+    def test_no_second_copy_moves_while_a_deck_library_cannot_be_read(self):
+        song(os.path.join(self.src, "a.wav"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), self.crate)
+        os.makedirs(os.path.join(self.crate, "EDM"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), os.path.join(self.crate, "EDM", "a.wav"))
+        os.makedirs(os.path.join(self.usb, "PIONEER", "rekordbox"))
+        with open(os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db"), "wb") as f:
+            f.write(b"not a database" * 100)
+        out = self.go()
+        self.assertEqual(sum(f.endswith(".wav") for _, _, fs in os.walk(self.crate) for f in fs), 2)
+        self.assertFalse(any(i["fix"] == "fixed" for i in out["items"]))
+
+    def test_rekordbox_opening_part_way_stops_the_writes(self):
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        opened, real = [], health.decode
+        with mock.patch("cues.running", lambda: bool(opened)), \
+                mock.patch.object(health, "decode", lambda p, t=None: opened.append(p) or real(p, t)):
+            self.assertFalse(cues.running())  # (closed when the check starts, opened while songs play)
+            out = health.run(self.dir, self.src, self.vol, master_db=os.path.join(self.t, "no-master.db"), workers=2)
+        self.assertEqual(out["counts"]["fixed"], 0)
+        self.assertTrue(health.decode(os.path.join(self.crate, "a.wav")))
+
+    def test_a_song_that_fails_is_looked_at_again_next_time(self):
+        junk(os.path.join(self.src, "b.mp3"))
+        calls = []
+        real = health.decode
+        with mock.patch.object(health, "decode", lambda p, t=None: calls.append(p) or real(p, t)):
+            self.go(read_only=True)
+            self.go(read_only=True)
+        self.assertEqual(len(calls), 2)
+
     def anlz(self, broken=False):
         import test_anlz_mend as t
         dat, ext = t.made()
@@ -132,11 +181,17 @@ class Health(unittest.TestCase):
             with open(os.path.join(a, n), "wb") as f:
                 f.write(d)
 
-    def test_a_broken_analysis_file_is_listed(self):
-        self.anlz(broken=True)
-        out = self.go()
+    def test_a_broken_analysis_file_of_any_song_on_the_usb_is_mended(self):
+        self.anlz(broken=True)  # (no deck library lists it as The Crate's: mended all the same, nothing for him to do)
+        out = self.go(read_only=True)
         self.assertEqual(out["parts"]["Analysis files"], [2, 1])
-        self.assertEqual([i["fix"] for i in out["items"]], ["yours"])  # (no deck library lists it as The Crate's)
+        self.assertEqual([i["fix"] for i in out["items"]], ["fixable"])
+        self.assertNotIn("Analyze", json.dumps(out))
+        out = self.go()
+        self.assertEqual([i["fix"] for i in out["items"]], ["fixed"])
+        import health as h
+        self.assertEqual(h.anlz_check(os.path.join(self.usb, "PIONEER", "USBANLZ", "P000", "00000001",
+                                                   "ANLZ0000.DAT")), "")
 
     def test_a_broken_analysis_file_of_the_crates_own_song_is_mended_cues_kept(self):
         self.anlz(broken=True)
@@ -207,7 +262,20 @@ class Health(unittest.TestCase):
         self.go()
         with open(os.path.join(self.dir, "dj.log")) as f:
             self.assertIn("HEALTH PROBLEM", f.read())
+        self.go()  # (still broken: on the card, not said loud again)
+        with open(os.path.join(self.dir, "dj.log")) as f:
+            self.assertEqual(f.read().count("HEALTH PROBLEM"), 1)
 
+
+
+class Banner(unittest.TestCase):
+    def test_the_health_line_never_hides_a_deck_problem(self):
+        import app
+        deck = "2026-12-15 10:00 ENGINE PROBLEM: the USB's Engine library is locked"
+        hl = "2026-12-15 10:05 HEALTH PROBLEM: 1 newly broken (x: y), see Health check on the page"
+        self.assertEqual(app.dj_problem([deck, hl]), deck)
+        self.assertEqual(app.dj_problem([hl]), hl)
+        self.assertEqual(app.dj_problem([hl, "2026-12-15 11:00 health check: 9 checked, all whole"]), "")
 
 if __name__ == "__main__":
     unittest.main()

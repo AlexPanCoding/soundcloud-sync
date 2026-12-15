@@ -1349,13 +1349,17 @@ def dj_problem(lines):
     fine = {"ENGINE": "Engine DJ on", "REKORDBOX": "rekordbox: ", "REKORDBOX USB": 'rekordbox on "',
             "SERATO": "Serato on", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
             "COPY": "USB copy from", "BACKUP": "backup: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "'}
+    health = ""  # (the health check's line is said only when no deck's own problem stands: it never hides one)
     for i in range(len(lines) - 1, -1, -1):
         if "PROBLEM" in lines[i]:
             m = re.search(r"((?:REKORDBOX )?[A-Z]+) PROBLEM", lines[i])
             after = fine.get(m.group(1)) if m else None
             if not (after and any(after in l and "PROBLEM" not in l for l in lines[i + 1:])):
+                if m and m.group(1) == "HEALTH":
+                    health = health or lines[i]
+                    continue
                 return lines[i]
-    return ""
+    return health
 
 
 def usb_asking():
@@ -1508,8 +1512,10 @@ def health_state():
             h = json.load(f)
     except (OSError, ValueError):
         return None
-    return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts", "more")} | \
-        {"items": [i for i in h.get("items") or [] if i.get("fix") != "fixed"][:30]}
+    left = [i for i in h.get("items") or [] if i.get("fix") != "fixed"]
+    n = h.get("left", len(left) + (h.get("more") or 0))
+    return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts")} | \
+        {"items": left[:30], "more": max(0, n - min(len(left), 30))}
 
 
 def dj_state():

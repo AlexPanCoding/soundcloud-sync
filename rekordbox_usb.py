@@ -670,16 +670,100 @@ def mend(job, run, own, is_open=running):
     if failed:
         said.append(f"PROBLEM: {len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken and not "
                     f"mended ({os.path.relpath(failed[0], usb)}): the deck analyses that song itself")
-    theirs = sorted({a for a, in run("SELECT analysisDataFilePath FROM content") if a} - set(mine))
-    broken = cues.anlz_broken(usb, theirs, whole)
-    if broken:
-        said.append(f"{len(broken)} song{'s' * (len(broken) != 1)} outside The Crate's folder with broken analysis "
-                    f"(rekordbox's own; left alone: analyse them again in rekordbox)")
+    # songs outside The Crate's folder: only a file rekordbox left broken is touched, mended the same way (every part
+    # but the cue lists kept byte for byte, the cues it holds kept); one that can't be is copied from rekordbox on
+    # this Mac once it's closed (from_mac), the USB's cues put on it
+    song = {a: p for p, a in run("SELECT path, analysisDataFilePath FROM content") if a and p}
+    theirs = sorted(set(song) - set(mine))
+    m, bad = cues.anlz_mend(usb, theirs, job["backups"], whole, SETTLE if is_open() else 0, later)
+    if bad and not is_open():
+        k, bad = from_mac(usb, bad, song, job["backups"], whole, job.get("mac_db"))
+        m += k
+    if m:
+        said.append(f"{m} song{'s’' if m != 1 else '’s'} analysis outside The Crate's folder mended (waveform and "
+                    f"cues show again)")
+    if bad:
+        said.append(f"{len(bad)} analysis file{'s' * (len(bad) != 1)} outside The Crate's folder broken"
+                    + (": put right from rekordbox on this Mac once it's closed" if is_open() else
+                       f" and not on this Mac to copy ({os.path.relpath(bad[0], usb)}): the deck analyses that song "
+                       f"itself"))
     if json.dumps(whole, sort_keys=True) != was:
         with open(keep + ".tmp", "w") as f:
             json.dump(whole, f)
         os.replace(keep + ".tmp", keep)
     return "; ".join(said)
+
+
+def from_mac(usb, failed, song, backups, whole=None, mac_db=None):
+    """Broken analysis files on the USB the mend couldn't make whole, copied from the same song's analysis in rekordbox
+    on this Mac (same file name and size), with the cues the USB's files still hold put on (a cue set there is
+    never lost), backed up first. Only while rekordbox is closed. Returns (songs put right, [files still broken])."""
+    import cues
+    firsts = sorted({f[len(usb):-3] + "DAT" for f in failed})
+    try:
+        db = cues.mac_open(mac_db)
+    except Exception:
+        return 0, failed
+    try:
+        from sqlalchemy import text
+        share = os.path.join(os.path.dirname(cues.mac_file(db, mac_db)), "share")
+        rows = {}
+        for path, a in db.session.execute(text("SELECT FolderPath, AnalysisDataPath FROM djmdContent "
+                                               "WHERE rb_local_deleted = 0")):
+            if path and a and path.startswith("/"):
+                rows.setdefault(nfc(os.path.basename(path)).casefold(), []).append((path, share + a))
+    finally:
+        db.session.close()
+    n, left = 0, []
+    for a in firsts:
+        files = {usb + a[:-3] + x: None for x in ("DAT", "EXT")}
+        try:
+            size = os.path.getsize(usb + song[a])
+            mac = [m for p, m in rows.get(nfc(os.path.basename(song[a])).casefold(), [])
+                   if os.path.isfile(p) and os.path.getsize(p) == size]
+        except (OSError, KeyError):
+            mac = []
+        new = {}
+        for f in files:
+            try:
+                with open(f, "rb") as fh:
+                    files[f] = fh.read()
+            except OSError:
+                files[f] = b""
+        try:
+            have = cues.anlz_merged({f: d for f, d in files.items() if cues.anlz_ok(d)} or
+                                    {f: d for f, d in files.items() if d})
+        except Exception:
+            have = None  # (no cue readable on the USB: the Mac's own cues stand)
+        for f in files:
+            if not files[f] or cues.anlz_ok(files[f]) or not mac:
+                continue
+            try:
+                with open(mac[0][:-3] + f[-3:], "rb") as fh:
+                    d = fh.read()
+                d = cues.anlz_apply(d, have, f.endswith(".EXT")) if have is not None else d
+            except Exception:
+                d = b""
+            if cues.anlz_ok(d):
+                new[f] = d
+        broken = [f for f, d in files.items() if d and not cues.anlz_ok(d)]
+        if not new or len(new) < len(broken):
+            left += broken
+            continue
+        try:
+            cues.anlz_backup(usb, list(new), backups, "mac")
+            for f, d in new.items():
+                with open(f + ".crate-tmp", "wb") as fh:
+                    fh.write(d)
+                os.replace(f + ".crate-tmp", f)
+                if whole is not None:
+                    st = os.stat(f)
+                    whole[f] = [st.st_size, st.st_mtime_ns]
+        except OSError:
+            left += broken
+            continue
+        n += 1
+    return n, left
 
 
 def put_back(usb, saved, added=()):
