@@ -243,6 +243,141 @@ console.log(JSON.stringify([Math.max(...per), drawn]));"""
         self.assertEqual(page("  function loop() {", "  // ---- keys", code), [1, 19])  # one frame each time; the glide ends on the 20th
 
 
+JUMP = ("  const per = g", "  // the letter a new cue at s takes")
+
+
+@unittest.skipUnless(NODE, "needs node")
+class Jumps(unittest.TestCase):
+    """Beat jump and the bar jumps land on the bar the waveform names: 37.1 and 8 bars on is 45.1."""
+
+    def run_js(self, code):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        head = js[js.index("  const JUMPS"):js.index("  const ZOOM")]
+        r = subprocess.run([NODE, "-e", head + js[js.index(JUMP[0]):js.index(JUMP[1])] + "\n" + code], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-400:]
+        return json.loads(r.stdout)
+
+    GRIDS = "[{ t0: 0.21, bpm: 138, b0: 1 }, { t0: 0, bpm: 128, b0: 1 }, { t0: 1.37, bpm: 174, b0: 3 }, { t0: 0.086, bpm: 123.97, b0: 2 }]"
+
+    def test_eight_bars_on_from_37_1_is_45_1_at_any_tempo_and_first_beat(self):
+        got = self.run_js("""const out = [];
+for (const g of %s) { const s = barAt(37, g);
+  out.push([barBeat(beatsOn(s, 32, g, true), g), barBeat(beatsOn(s + 0.03, 32, g, true), g),  // (a playhead read a little late)
+    barBeat(barsAway(s, 8, g), g), barBeat(barsAway(s, -8, g), g), barBeat(beatsOn(s, -32, g, true), g),
+    barBeat(beatsOn(s, 1, g, true), g), barBeat(beatsOn(barAt(37, g) + per(g) * 2, 16, g, true), g)]); }
+console.log(JSON.stringify(out));""" % self.GRIDS)
+        for row in got:
+            self.assertEqual(row, ["45.1", "45.1", "45.1", "29.1", "29.1", "37.2", "41.3"])
+
+    def test_many_jumps_never_drift(self):
+        got = self.run_js("""const out = [];
+for (const g of %s) { let s = barAt(37, g); for (let i = 0; i < 50; i++) s = beatsOn(s, 4, g, true);
+  let u = s; for (let i = 0; i < 50; i++) u = barsAway(u, -1, g); out.push([barBeat(s, g), barBeat(u, g)]); }
+console.log(JSON.stringify(out));""" % self.GRIDS)
+        self.assertEqual(got, [["87.1", "37.1"]] * 4)
+
+    def test_quantize_off_keeps_the_exact_place_in_the_bar(self):
+        got = self.run_js("""const g = { t0: 0.21, bpm: 138, b0: 1 }, s = barAt(37, g) + 0.1;
+console.log(JSON.stringify(Math.round((beatsOn(s, 32, g, false) - s) * 1e6) / 1e6));""")
+        self.assertEqual(got, round(32 * 60 / 138, 6))
+
+    def test_playing_a_jump_keeps_the_music_in_time_and_stopped_it_lands_on_the_beat(self):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  // ◀ ▶: the length picked"):js.index("  function goBar(D)")]
+        got = self.run_js("""let quant = true, at = []; const say = () => {}, seek = (D, s) => at.push(Math.round(s * 1000) / 1000);
+""" + part + """
+const g = { t0: 0.21, bpm: 138, b0: 1 }, p = per(g), s = barAt(37, g) + p * 0.4;  // playing, 0.4 of a beat past 37.1
+const D = { audio: { paused: false }, grid: g, jump: 32, scrub: null }; const now = () => s;
+jump(D, 1); hop(D, 8); hop(D, -16); D.audio.paused = true; jump(D, 1); hop(D, 8);
+console.log(JSON.stringify(at.map(t => [barBeat(t, g), Math.round(((t - g.t0) / p % 1) * 100) / 100])));""")
+        self.assertEqual(got, [["45.1", 0.4], ["45.1", 0.4], ["21.1", 0.4], ["45.1", 0], ["45.1", 0]])
+
+    def test_the_length_says_beats_or_bars(self):
+        got = self.run_js("console.log(JSON.stringify(JUMPS.map(jumpName)));")
+        self.assertEqual(got, ["1 beat", "2 beats", "1 bar", "2 bars", "4 bars", "8 bars", "16 bars", "32 bars"])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class Seamless(unittest.TestCase):
+    """The Cue Editor plays the decoded song through Web Audio: a jump plays from there at once, with a 5 ms crossfade,
+    never by seeking the <audio> element (which stops to buffer: the stutter)."""
+
+    def run_js(self, code):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  let AC = null;"):js.index("  // ---- time and the beat grid")]
+        stubs = """const log = [];
+class Ctx { constructor() { this.currentTime = 0; this.state = 'running'; this.outputLatency = 0; this.baseLatency = 0; this.destination = {}; }
+  createGain() { const g = { ramps: [], gain: { value: 1, cancelScheduledValues() {}, setValueAtTime(v, t) { g.ramps.push(['set', v, t]); },
+    linearRampToValueAtTime(v, t) { g.ramps.push(['ramp', v, t]); } }, connect() {}, disconnect() {} }; return g; }
+  createBufferSource() { const s = { connect(g) { s.g = g; }, disconnect() {}, start(t, at) { log.push(['start', t, at]); s.started = at; },
+    stop(t) { log.push(['stop', t]); s.stopAt = t; } }; sources.push(s); return s; }
+  decodeAudioData() { return Promise.resolve({ duration: 300 }); } resume() { return Promise.resolve(); } }
+const sources = [];
+const window = { AudioContext: Ctx };
+let els = [];
+class Audio { constructor(src) { this.src = src; this.paused = true; this.duration = 300; this._t = 0; this.seeks = 0; els.push(this); }
+  get currentTime() { return this._t; } set currentTime(v) { this._t = v; this.seeks++; }
+  play() { this.paused = false; return Promise.resolve(); } pause() { this.paused = true; } removeAttribute() {} load() {} }
+const fetch = () => Promise.resolve({ ok: true, arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) });
+const tick = () => new Promise(r => setImmediate(r));
+"""
+        r = subprocess.run([NODE, "-e", stubs + part + "\n(async () => {\n" + code + "\n})();"], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-600:]
+        return json.loads(r.stdout)
+
+    def test_a_jump_while_playing_crossfades_at_once(self):
+        got = self.run_js("""const a = deckAudio('/play?f=x'), el = els[0], ev = [];
+a.onplay = () => ev.push('play'); a.onpause = () => ev.push('pause');
+el.onloadedmetadata(); await tick(); await tick();
+a.play(); AC.currentTime = 2; const at2 = a.currentTime;
+a.currentTime = 60; const s0 = sources[0], s1 = sources[1];
+AC.currentTime = 3; const at61 = a.currentTime;
+a.pause(); AC.currentTime = 9; const still = a.currentTime;
+console.log(JSON.stringify({ decoded: a.decoded(), at2, at61, still, paused: a.paused, ev, elSeeks: el.seeks, elPlayed: !el.paused,
+  start1: s1.started, oldStop: s0.stopAt, oldFade: s0.g.ramps.slice(-1)[0], newFade: s1.g.ramps.slice(0, 2), pauseFade: s1.g.ramps.slice(2) }));""")
+        self.assertTrue(got["decoded"])
+        self.assertEqual(got["at2"], 2)
+        self.assertEqual(got["start1"], 60)            # plays from 60 at once
+        self.assertEqual(got["oldFade"], ["ramp", 0, 2.005])  # the sound before fades out over 5 ms
+        self.assertEqual(got["newFade"], [["set", 0, 2], ["ramp", 1, 2.005]])  # and the new one in
+        self.assertEqual(got["pauseFade"], [["set", 1, 3], ["ramp", 0, 3.005]])  # pause: out over 5 ms, no click
+        self.assertAlmostEqual(got["oldStop"], 2.007)
+        self.assertEqual(got["at61"], 61)
+        self.assertEqual(got["still"], 61)             # paused: stays where it was heard
+        self.assertTrue(got["paused"])
+        self.assertEqual(got["ev"], ["play", "pause"])
+        self.assertEqual(got["elSeeks"], 0)            # the <audio> element is never seeked
+        self.assertFalse(got["elPlayed"])
+
+    def test_until_decoded_the_audio_element_plays_and_hands_over_at_the_next_jump(self):
+        got = self.run_js("""let done; const slow = new Promise(r => done = r); Ctx.prototype.decodeAudioData = () => slow;
+const a = deckAudio('/play?f=x'), el = els[0];
+el.onloadedmetadata(); a.play(); el._t = 5; const before = [a.decoded(), !el.paused, a.currentTime];
+done({ duration: 300 }); await tick(); await tick();
+const playingOn = [a.decoded(), !el.paused];  // (still the element: it hands over at a jump, never mid-sound)
+a.currentTime = 40; const after = [a.decoded(), el.paused, sources.length && sources[0].started, a.paused];
+console.log(JSON.stringify({ before, playingOn, after }));""")
+        self.assertEqual(got["before"], [False, True, 5])
+        self.assertEqual(got["playingOn"], [False, True])
+        self.assertEqual(got["after"], [True, True, 40, False])
+
+    def test_the_end_pauses_and_says_ended_and_play_there_starts_again(self):
+        got = self.run_js("""const a = deckAudio('/play?f=x'), el = els[0], ev = [];
+a.onpause = () => ev.push('pause'); a.onended = () => ev.push('ended');
+el.onloadedmetadata(); await tick(); await tick();
+a.currentTime = 299; a.play(); sources[0].onended(); const end = [a.paused, a.currentTime];
+a.play(); console.log(JSON.stringify({ end, ev, again: sources[1].started }));""")
+        self.assertEqual(got["end"], [True, 300])
+        self.assertEqual(got["ev"], ["pause", "ended"])
+        self.assertEqual(got["again"], 0)
+
+    def test_a_mix_too_long_to_hold_stays_on_the_audio_element(self):
+        got = self.run_js("""const a = deckAudio('/play?f=x'), el = els[0]; el.duration = 3600;
+el.onloadedmetadata(); await tick(); await tick(); a.currentTime = 100;
+console.log(JSON.stringify([a.decoded(), el.seeks, typeof AC]));""")
+        self.assertEqual(got, [False, 1, "object"])
+
+
 @unittest.skipUnless(NODE, "needs node")
 class Player(unittest.TestCase):
     """The Library's player: its waveform moves past a still playhead in the middle (dj.html)."""

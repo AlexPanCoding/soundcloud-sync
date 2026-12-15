@@ -16,13 +16,82 @@
     [32, '#c3af04'], [38, '#e0641b'], [42, '#e62828'], [45, '#ff127b']];
   const HEX = Object.fromEntries(MENU);
   const NEW_CODE = 22;  // a new cue: rekordbox's green
-  const JUMPS = [1, 2, 4, 8, 16, 32];
+  const JUMPS = [1, 2, 4, 8, 16, 32, 64, 128];  // beat jump, in beats: shown as beats under a bar, else bars (8 bars: 32)
+  const jumpName = n => n < 4 ? n + (n > 1 ? ' beats' : ' beat') : n / 4 + (n > 4 ? ' bars' : ' bar');
   const ZOOM = [16, 32, 64];  // beats across the close-up
 
   let quant = true, tab = 'lib', active = 0, raf = 0, idle = 0;
   const decks = [0, 1].map(n => ({ n, song: null, audio: null, wave: null, grid: null, shift: 0, pads: Array(8).fill(null),
     mem: [], base: Array(8).fill(null), baseMem: [], saved: Array(8).fill(null), savedMem: [], sel: -1, undo: [], notes: [], jump: 4, zoom: 1, dirty: true,
     naming: -1, saving: 0 }));
+
+  // ---- the player ------------------------------------------------------------------------------------------------
+  // As a DJ app plays: the whole song decoded once and played through Web Audio, so a jump, a cue or letting go of
+  // the waveform plays from there at once, the sound before fading out over 5 ms (an <audio> element stops to
+  // buffer again on every jump: the stutter). Until the song is decoded (about a second), and for a song over 20
+  // minutes (a mix: too big to hold) or one the browser can't decode, the <audio> element plays it; it hands over at
+  // the next jump, pause or play. It answers as an <audio> element does: currentTime, paused, duration, play(), pause().
+  let AC = null;
+  const FADE = 0.005, LONGEST = 20 * 60;
+  const context = () => AC || (AC = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }));
+  function deckAudio(src) {
+    const el = new Audio(src); el.preload = 'auto';
+    const me = { playbackRate: 1, onplay: null, onpause: null, onended: null, onloadedmetadata: null, onerror: null };
+    let buf = null, next = null, on = false, pos = 0, t0 = 0, node = null, gone = false;
+    const fire = k => { if (me[k]) me[k](); };
+    el.onplay = () => { if (!buf) fire('onplay'); }; el.onpause = () => { if (!buf) fire('onpause'); };
+    el.onended = () => { if (!buf) fire('onended'); }; el.onerror = () => { if (!buf) fire('onerror'); };
+    el.onloadedmetadata = () => { fire('onloadedmetadata'); if (!gone && !(el.duration > LONGEST)) decode(); };
+    const lag = () => (AC.outputLatency || 0) + (AC.baseLatency || 0);  // (the time shown is the time heard)
+    const clock = () => on ? Math.min(buf.duration, Math.max(pos, pos + AC.currentTime - t0 - lag())) : pos;
+    function fade() {  // the sound playing now fades out over 5 ms
+      if (!node) return; const { s, g } = node, t = AC.currentTime; node = null; s.onended = () => { s.disconnect(); g.disconnect(); };
+      g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0, t + FADE); s.stop(t + FADE + 0.002);
+    }
+    function start(at) {  // play from `at`, fading in over 5 ms as the sound before fades out
+      const c = context(), s = c.createBufferSource(), g = c.createGain(), t = c.currentTime;
+      at = Math.max(0, Math.min(buf.duration, at));
+      s.buffer = buf; s.connect(g); g.connect(c.destination);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + FADE);
+      fade(); s.start(t, at); node = { s, g }; pos = at; t0 = t;
+      s.onended = () => { if (node && node.s === s) { node = null; s.disconnect(); g.disconnect(); on = false; pos = buf.duration; fire('onpause'); fire('onended'); } };
+    }
+    function take() {  // the decoded song takes over from the <audio> element
+      if (!next || buf) return; buf = next; next = null; pos = Math.min(el.currentTime || 0, buf.duration); el.pause();
+    }
+    function decode() {
+      fetch(src).then(r => r.ok ? r.arrayBuffer() : null).then(b => b && !gone ? context().decodeAudioData(b) : null)
+        .then(d => { if (!d || gone) return; next = d; if (el.paused) take(); }).catch(() => {});  // (else the <audio> element plays on)
+    }
+    Object.defineProperties(me, {
+      paused: { get: () => buf ? !on : el.paused },
+      duration: { get: () => buf ? buf.duration : el.duration },
+      currentTime: {
+        get: () => buf ? clock() : el.currentTime,
+        set: v => {
+          v = Math.max(0, +v || 0);
+          if (!buf && next) { const was = !el.paused; take(); if (was) { on = true; start(v); return; } }
+          if (!buf) { el.currentTime = v; return; }
+          v = Math.min(v, buf.duration); if (on) start(v); else pos = v;
+        } },
+    });
+    me.play = () => {
+      if (!buf && next && el.paused) take();
+      if (!buf) return el.play();
+      const c = context(), ok = c.state === 'suspended' ? c.resume() : Promise.resolve();
+      if (on) return ok;
+      if (pos >= buf.duration - 0.01) pos = 0;  // (as an <audio> element: played at the end, from the start)
+      on = true; start(pos); fire('onplay'); return ok;
+    };
+    me.pause = () => {
+      if (!buf && next) { const was = !el.paused; take(); if (was) fire('onpause'); return; }
+      if (!buf) return el.pause();
+      if (!on) return; pos = clock(); on = false; fade(); fire('onpause');
+    };
+    me.close = () => { gone = true; on = false; if (AC) fade(); buf = next = null; el.pause(); el.removeAttribute('src'); el.load(); };
+    me.decoded = () => !!buf;
+    return me;
+  }
 
   // ---- time and the beat grid ------------------------------------------------------------------------------------
   const per = g => 60 / g.bpm;
@@ -48,7 +117,11 @@
   // n bars on: the first beat of that bar (a new cue), or the same beat of the bar (the playhead's bar jumps)
   const downbeat = (s, n, g) => barAt(barOf(s, g) + n, g);
   // (the grid's own beats, also before its first marker: bar 1 may start before it)
-  const barsAway = (s, n, g) => { const p = per(g), t = s + n * 4 * p; return Math.max(0, Math.round((g.t0 + Math.round((t - g.t0) / p) * p) * 1000) / 1000); };
+  // n beats along the grid (on: landing on the grid's nearest beat, so 37.1 and 8 bars on is 45.1, at any tempo and
+  // wherever the grid's first beat is); every jump (◀ ▶, −16 −8 +8 +16) goes through here, so they all agree
+  const beatsOn = (s, n, g, on) => { const p = per(g), t = s + n * p;
+    return Math.max(0, on ? Math.round((g.t0 + Math.round((t - g.t0) / p) * p) * 1000) / 1000 : t); };
+  const barsAway = (s, n, g) => beatsOn(s, n * 4, g, true);
   // the letter a new cue at s takes: before the first cue later than it (pads in time order), else the first empty one
   const slot = (pads, s) => { const i = pads.findIndex(c => c && c.s > s + 0.01); return i >= 0 ? i : pads.indexOf(null); };
   // c in at letter `at`, the ones from there down a letter into the first empty pad (null: all 8 full)
@@ -120,8 +193,8 @@
     const back = mk('button', { className: 'ceMini', textContent: '◀' }), fwd = mk('button', { className: 'ceMini', textContent: '▶' });
     back.setAttribute('aria-label', 'Beat jump back'); fwd.setAttribute('aria-label', 'Beat jump forward');
     back.onclick = () => jump(D, -1); fwd.onclick = () => jump(D, 1);
-    D.jumpSel = mk('select', { className: 'ceSmall' }); D.jumpSel.setAttribute('aria-label', 'Beats to jump');
-    JUMPS.forEach(n => D.jumpSel.append(mk('option', { value: n, textContent: n, selected: n === D.jump })));
+    D.jumpSel = mk('select', { className: 'ceSmall' }); D.jumpSel.setAttribute('aria-label', 'How far to jump');
+    JUMPS.forEach(n => D.jumpSel.append(mk('option', { value: n, textContent: jumpName(n), selected: n === D.jump })));
     D.jumpSel.onchange = () => { D.jump = +D.jumpSel.value; };
     D.bar = mk('input', { type: 'number', min: 1, step: 1, className: 'ceBar', placeholder: '9' });
     D.bar.setAttribute('aria-label', 'Go to bar (its first beat)');
@@ -169,11 +242,11 @@
     D.hits.hidden = false;
   }
   async function load(D, s) {
-    if (D.audio) { D.audio.pause(); D.audio.removeAttribute('src'); D.audio.load(); }
+    if (D.audio) D.audio.close();
     clearTimeout(D.letGo);
     Object.assign(D, { song: s, wave: null, ovKey: '', scrub: null, glide: null, resume: false, vt: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [], saved: Array(8).fill(null), savedMem: [],
       sel: -1, undo: [], notes: [], naming: -1, dirty: true, ready: false });  // ready: its cues have come (no edits before)
-    const a = D.audio = new Audio('/play?f=' + encodeURIComponent(s.file)); a.preload = 'auto';
+    const a = D.audio = deckAudio('/play?f=' + encodeURIComponent(s.file));
     a.onplay = a.onpause = a.onended = () => { drawTrans(D); loop(); };
     a.onloadedmetadata = () => { D.dirty = true; drawTrans(D); };
     a.onerror = () => { D.note.textContent = 'This kind of file doesn\'t play here.'; };
@@ -225,12 +298,14 @@
     seek(D, c && Math.abs(now(D) - c.s) > 0.05 ? c.s : 0); }
   function seek(D, s) { if (!D.audio) return; if (D.scrub != null) { clearTimeout(D.letGo); release(D); }
     D.audio.currentTime = Math.max(0, Math.min(length(D) || s, s)); D.dirty = true; drawTrans(D); }
-  function jump(D, dir) { if (!D.audio) return; const p = D.grid ? per(D.grid) : 0.5; seek(D, now(D) + dir * D.jump * p); }
-  // −16 −8 +8 +16: that many bars from the playhead (a pad just touched: from its cue), on the beat
+  // ◀ ▶: the length picked, along the beat grid from the playhead. Playing, it moves exactly that many beats, so the
+  // music stays in time (as a deck's beat jump); stopped, it lands on the beat (Quantize on)
+  function jump(D, dir) { if (!D.audio) return; seek(D, D.grid ? beatsOn(now(D), dir * D.jump, D.grid, quant && D.audio.paused) : now(D) + dir * D.jump * 0.5); }
+  // −16 −8 +8 +16: that many bars from the playhead (a pad just touched: from its cue); stopped, on the beat
   function hop(D, n) {
     if (!D.audio) return;
     if (!D.grid) return say(D, 'This song has no beat grid yet.', true);
-    seek(D, barsAway(now(D), n, D.grid));
+    seek(D, D.audio.paused ? barsAway(now(D), n, D.grid) : beatsOn(now(D), n * 4, D.grid, false));
   }
   function goBar(D) {
     const n = parseInt(D.bar.value, 10); if (!D.song || !(n >= 1)) return;
@@ -783,7 +858,8 @@
     if (location.hash !== want && !(tab === 'lib' && location.hash && location.hash !== '#cues')) history.replaceState(null, '', location.pathname + location.search + want);
   }
   window.crateTab = name => { if (name) show(name); return tab; };
-  window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };  // the Library's player draws its moving waveform the same way
+  window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };
+  window.crateDeckAudio = deckAudio;  // (tests)  // the Library's player draws its moving waveform the same way
   build();
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
   document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };
