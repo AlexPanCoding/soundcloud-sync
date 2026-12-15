@@ -360,8 +360,9 @@
   #cueEditor .ceTog { background: transparent; color: var(--dim); border: 1px solid var(--line); }
   #cueEditor .ceTog[aria-pressed="true"] { background: #1d3b10; border-color: #4f9a2a; color: #b6f58c; }
   .ceSaid { color: var(--dim); font-size: 13px; margin-left: auto; }
-  .ceBusy { color: var(--dim); font-size: 13px; margin-left: auto; white-space: nowrap; }
+  .ceBusy { color: var(--dim); font-size: 13px; margin-left: auto; min-width: 0; }
   .ceBusy:empty { display: none; }
+  .ceBusy.bad { color: var(--bad); }
   .ceBusy:not(:empty) + .ceSaid { margin-left: 0; }
   .ceSaid.bad { color: var(--bad); }
   .ceWaves { background: #07070b; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -444,6 +445,18 @@
   .ceColors { position: absolute; z-index: 6; bottom: 36px; left: 0; display: grid; grid-template-columns: repeat(8, 26px); gap: 4px; padding: 6px; background: #1b1b25; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px #0009; }
   #cueEditor .ceColors button { width: 26px; height: 26px; padding: 0; border-radius: 4px; border: 2px solid transparent; }
   #cueEditor .ceColors button.on { border-color: #fff; }
+  .songmenu.ceCueMenu { position: fixed; min-width: 190px; max-width: min(260px, calc(100vw - 16px)); }
+  .songmenu.ceCueMenu .say { padding: 4px 10px 6px; overflow-wrap: anywhere; }
+  .ceMenuColors { display: grid; grid-template-columns: repeat(8, 18px); gap: 4px; padding: 4px 10px 6px; }
+  .songmenu .ceMenuColors button { width: 18px; height: 18px; padding: 0; border-radius: 3px; border: 2px solid transparent; }
+  .songmenu .ceMenuColors button.on, .songmenu .ceMenuColors button:focus-visible { border-color: #fff; }
+  .ceBarIn { margin: 0 8px; padding: 6px 8px; font: inherit; font-size: 15px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+  .ceBarWhy { color: var(--bad); font-size: 12px; min-height: 16px; padding: 3px 10px 2px; }
+  .songmenu .row button.on { background: var(--lib); color: #000; border-color: var(--lib); }
+  .songmenu .row button:disabled { opacity: .45; cursor: default; }
+  .songmenu button:disabled { color: var(--dim); cursor: default; }
+  .ceUndo { background: none; border: 0; padding: 0; color: var(--text); text-decoration: underline; font: inherit; cursor: pointer; }
+  #cueEditor .cePad { -webkit-touch-callout: none; }
   .ceTabs button:focus-visible, #cueEditor button:focus-visible, #cueEditor .cePad:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   @media (max-width: 900px) { .ceDecks { grid-template-columns: 1fr; } }
   @media (max-width: 520px) { .ceMeta { grid-column: 1 / -1; margin-top: 4px; } }
@@ -1821,10 +1834,12 @@ function drawOpts() {
   const l = S.learn || { songs: [] }, asSong = f => { const x = (S.songs || []).find(s => s.file === f); return x ? asName(x) : f.split('/').pop(); };
   const learnB = el('button', { className: 'ghost mini', textContent: l.busy ? 'Learning…' : 'Learn', disabled: l.busy || !l.songs.length });
   learnB.onclick = () => setOpt({ op: 'learn' }, 'Learning from your ' + l.songs.length + ' songs.', '/api/dj/learn');
-  line('Learn from your cues', l.busy ? '' : l.line || 'In the Cue Editor, press Learn from my cues on songs you cued your way.', learnB);
+  line('Learn from your cues', l.busy ? '' : l.line ? (/^Couldn/.test(l.line) ? l.line : '✓ ' + l.line)  // (a failed Learn: no ✓)
+    : 'In the Cue Editor, press Learn from my cues on songs you cued your way.', learnB);
   if (l.busy) {  // a spinner, how far it has got (cuelearn.how_far) and a thin bar
     const p = l.progress || {}, at = box.lastChild.querySelector('small');
-    at.append(el('span', { className: 'spin' }), p.total ? p.step + ': ' + num(p.done) + ' of ' + num(p.total) : 'Learning from your ' + l.songs.length + ' songs…');
+    at.append(el('span', { className: 'spin' }), p.total ? p.step + ': ' + num(p.done) + ' of ' + num(p.total) : 'Learning from your ' + l.songs.length + ' songs…',
+      ' · In the background: use The Crate or close this page, just keep the Mac on.');
     at.after(p.total ? el('progress', { max: p.total, value: p.done }) : el('progress'));
   }
   if (l.songs.length) box.append(el('ul', { className: 'learnList' }, ...l.songs.map(f => {

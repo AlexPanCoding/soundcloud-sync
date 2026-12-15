@@ -313,9 +313,10 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
     def test_learning_shows_how_far_with_a_spinner(self):
         got = self.run_js("S = { learn: { busy: true, progress: { step: 'Reading your songs', done: 2, total: 5 } } }; busy();",
                           "$('ceBusy').kids")
-        self.assertEqual(got, [{"tag": "span", "className": "spin"}, "Learning from your cues: 2 of 5"])
+        self.assertEqual(got, [{"tag": "span", "className": "spin"},
+                               "Learning from your cues: 2 of 5 · In the background: use The Crate or close this page, just keep the Mac on."])
         got = self.run_js("S = { learn: { busy: true, progress: null } }; busy();", "$('ceBusy').kids")
-        self.assertEqual(got[1], "Learning from your cues…")
+        self.assertEqual(got[1], "Learning from your cues… · In the background: use The Crate or close this page, just keep the Mac on.")
 
     def test_a_fill_waiting_shows_until_it_is_in_and_then_nothing(self):
         got = self.run_js("const s = { file: 'a.mp3' }; decks[1].song = s; decks[1].fill = { s }; busy(); const was = $('ceBusy').kids.slice();"
@@ -326,7 +327,8 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
         got = self.run_js("S = { learn: { busy: true, songs: ['a.mp3'] } }; decks[0].taught = 1; busy();"
                           " S = { learn: { busy: false, songs: ['a.mp3'], line: 'Learnt from 1 songs: 2 → 5 of your 6 cues right.' } }; busy();",
                           "[$('ceSaid').kids, decks[0].taught, $('ceBusy').kids]")
-        self.assertEqual(got, [["Learnt from 1 songs: 2 → 5 of your 6 cues right."], 0, []])
+        # (and beside Learn, a ✓ with the same line for a little while: Dec 14)
+        self.assertEqual(got, [["Learnt from 1 songs: 2 → 5 of your 6 cues right."], 0, ["✓ Learnt from 1 songs: 2 → 5 of your 6 cues right."]])
 
     def test_a_pressed_learn_spins_at_once_and_gives_up_after_20_s(self):
         got = self.run_js("S = { learn: { busy: false, songs: ['a.mp3'], line: 'L' } }; decks[0].taught = 1; decks[0].taughtAt = Date.now(); busy();"
@@ -439,3 +441,72 @@ class SmartOptions(unittest.TestCase):
         self.assertEqual(self.dj.options(self.tmp.name)["smartLook"], {"Drop": {"name": "Peak"}})
         self.assertIsNone(self.dj.set_options(self.tmp.name, {"smartBars": False}))
         self.assertFalse(self.dj.options(self.tmp.name)["smartBars"])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class LearnRunsOnItsOwn(unittest.TestCase):
+    """Michael, Dec 14: while it learns, one short line: keep using The Crate, just don't close it. A Learn runs in
+    The Crate's background service (app.py's thread), so closing the page is fine; only a shutdown stops it."""
+
+    def test_the_line_shows_in_both_places_and_a_tick_after(self):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        line = "In the background: use The Crate or close this page, just keep the Mac on."
+        self.assertIn(line, js)
+        self.assertIn(line, page)
+        self.assertIn("if (tick) t = failed ? l.line : '✓ ' + (l.line", js)  # (a failed Learn: red, no ✓)
+        self.assertNotIn(".ceBusy { color: var(--dim); font-size: 13px; margin-left: auto; white-space: nowrap", page)
+
+
+class MoveToBar(unittest.TestCase):
+    """Michael, Dec 14: "right click on a cue and change it to an exact bar that i set like 19.1 or 20.4 ensure input
+    validation correctly too": bar.beat on the song's own grid, as the labels count it; anything else is said, in red."""
+    G = {"bpm": 120, "t0": 0.25, "b0": 1}  # a bar: 2 s, bar 1 at 0.25; 200 s long: it ends in bar 100
+
+    def parse(self, texts, length=200):
+        return cue_js("%s.map(t => parseBar(t, %s, %r))" % (json.dumps(texts), json.dumps(self.G), length))
+
+    def test_bar_and_beat_land_exactly_on_that_beat(self):
+        out = self.parse(["19.1", "20.4", "19", " 37.1 ", "1.1", "100.4", "019.2"])
+        self.assertEqual([o["at"] for o in out], ["19.1", "20.4", "19.1", "37.1", "1.1", "100.4", "19.2"])
+        self.assertEqual([o["s"] for o in out], [36.25, 39.75, 36.25, 72.25, 0.25, 199.75, 36.75])
+        # and the label reads it back the same: the same numbering
+        self.assertEqual(cue_js("%s.map(s => barBeat(s, %s))" % (json.dumps([o["s"] for o in out]), json.dumps(self.G))),
+                         ["19.1", "20.4", "19.1", "37.1", "1.1", "100.4", "19.2"])
+
+    def test_anything_else_is_said_and_never_moves(self):
+        bad = {"": "Type a bar", "   ": "Type a bar", "0": "Bars start at 1", "0.1": "Bars start at 1", "-3": "Bars start at 1",
+               "−3.1": "Bars start at 1", "19.0": "The beat is 1 to 4", "19.5": "The beat is 1 to 4", "19.10": "The beat is 1 to 4",
+               "abc": "A bar and a beat", "19a": "A bar and a beat", "19.1.2": "A bar and a beat", "19,1": "A bar and a beat",
+               "19.": "A bar and a beat", ".4": "A bar and a beat", "1e3": "A bar and a beat", "+19": "A bar and a beat",
+               "１９": "A bar and a beat", "101.1": "The song ends at 100.4", "99999": "The song ends at 100.4"}
+        out = self.parse(list(bad))
+        for (text, why), o in zip(bad.items(), out):
+            self.assertNotIn("s", o, text)
+            self.assertTrue(o["why"].startswith(why), (text, o))
+
+    def test_no_grid_no_move(self):
+        self.assertEqual(cue_js("parseBar('19.1', null, 200)"), {"why": "This song has no beat grid yet."})
+        # its length not here yet: nothing past the end can slip through
+        self.assertEqual(cue_js("parseBar('99999', {bpm: 120, t0: 0.25, b0: 1}, 0)"), {"why": "Still loading this song: try again in a moment."})
+
+    def test_bar_1_a_hair_before_the_start_is_the_start(self):
+        self.assertEqual(cue_js("parseBar('1.1', {bpm: 120, t0: -0.01, b0: 1}, 200)"), {"s": 0, "at": "1.1"})
+        # a grid whose first marker is beat 2: bar 1 is the downbeat before it, as the labels count
+        self.assertEqual(cue_js("parseBar('2.1', {bpm: 120, t0: 1.99, b0: 2}, 200)"), {"s": 3.49, "at": "2.1"})
+
+    def test_a_move_keeps_the_name_and_its_bar_follows(self):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        self.assertIn("const n = renumber({ ...c, s: r.s }, D.grid); delete n.ms; delete n.smart;", js)
+        out = cue_js("[renumber({ s: 39.75, name: 'Drop 1 (37.1)' }, %s).name, renumber({ s: 39.75, name: 'My drop' }, %s).name]"
+                     % (json.dumps(self.G), json.dumps(self.G)))
+        self.assertEqual(out, ["Drop 1 (20.4)", "My drop"])
+
+    def test_the_menu_asks_before_landing_on_a_cue_and_before_delete(self):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        self.assertIn("' is already there. Both stay, on the same beat.'", js)
+        self.assertIn("item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky')", js)
+        self.assertIn("go.disabled = !!r.why", js)  # Move stays off until it's right
+        self.assertIn("did(D, '✓ Moved ' + LET[i] + ' to ' + r.at + '.')", js)
+        self.assertIn("el.addEventListener('contextmenu'", js)
+        self.assertIn("e.pointerType !== 'touch'", js)  # a finger held on a cue opens it too
