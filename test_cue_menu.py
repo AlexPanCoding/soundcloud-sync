@@ -44,6 +44,38 @@ console.log(JSON.stringify([n, active, tab, decks.map(d => d.song && d.song.file
 
 
 @unittest.skipUnless(NODE, "needs node")
+class FromTheMainPage(unittest.TestCase):
+    """/dj?cue=<file>#cues (the main page's ⋯ "Open in Cue Editor"): the Cue Editor tab, that song on a deck."""
+    def asked(self, search, lists):
+        i = JS.index("  let asked = new URLSearchParams"); part = JS[i:JS.index("  window.crateWave =", i)]
+        return run("""
+const location = { pathname: '/dj', search: %s, hash: '#cues' }; let url = null, tab = 'lib', said = null;
+const history = { replaceState: (a, b, u) => { url = u; } };
+const window = { crateCueOpen: s => { tab = 'cues'; window.got = s.file; } };
+const decks = [{}, {}]; function show(t) { tab = t; } function say(D, m) { said = m; }
+let S = { songs: [] };
+function songs() { return S.songs; }
+%s
+const out = [];
+for (const l of %s) { S = { songs: l.map(f => ({ file: f })) }; opened(); out.push([tab, window.got || null, url, said]); }
+console.log(JSON.stringify(out));
+""" % (json.dumps(search), part, json.dumps(lists)))
+
+    def test_waits_for_the_songs_then_opens_that_one_once(self):
+        got = self.asked("?cue=Artist%20-%20Song.mp3", [[], ["b.mp3", "Artist - Song.mp3"], ["Artist - Song.mp3"]])
+        self.assertEqual(got[0], ["lib", None, None, None])  # (the library not in yet: nothing)
+        self.assertEqual(got[1], ["cues", "Artist - Song.mp3", "/dj#cues", None])
+        self.assertEqual(got[2], got[1])  # (once only)
+
+    def test_other_query_kept_and_a_song_not_there_is_said(self):
+        got = self.asked("?x=1&cue=gone.mp3", [["b.mp3"]])
+        self.assertEqual(got[0], ["cues", None, "/dj?x=1#cues", "That song isn't in the library yet."])
+
+    def test_no_cue_asked_nothing_happens(self):
+        self.assertEqual(self.asked("", [["b.mp3"]])[0], ["lib", None, None, None])
+
+
+@unittest.skipUnless(NODE, "needs node")
 class DeckMenu(unittest.TestCase):
     def items(self, song):
         part = PAGE[PAGE.index("const GONE = {"):PAGE.index("async function removeSongs")] + \
