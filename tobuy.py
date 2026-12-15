@@ -136,6 +136,11 @@ try:  # fetched from the artist's free-download link or taken from Downloads (fr
         have |= {g[0] for g in (l.rstrip("\n").split("\t") for l in f) if len(g) == 3}
 except OSError:
     pass
+try:  # already in the music folder as another copy (freedl.have): counts only while that file is there
+    with open(os.path.join(os.path.dirname(os.path.abspath(out_path)), "library.tsv")) as f:
+        have |= {g[0] for g in (l.rstrip("\n").split("\t") for l in f) if len(g) == 3 and os.path.isfile(g[2])}
+except OSError:
+    pass
 try:  # got from Soulseek (soulseek.py); the artist's own file still replaces it when it comes (sync.sh pass 1)
     with open(os.path.join(os.path.dirname(os.path.abspath(out_path)), "soulseek.tsv")) as f:
         have |= {l.split("\t")[0] for l in f if l.count("\t") == 2}

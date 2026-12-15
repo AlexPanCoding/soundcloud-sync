@@ -13,11 +13,18 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   get from `~/Downloads` (a free gate, Bandcamp $0, or a purchase) when its title is in the file name, the length
   matches and it's top quality; (5) shop links on the page to buy lossless (Bandcamp, Beatport, Traxsource, Juno, Qobuz). Never YouTube or a
   recorded stream (lossy).
+- **Already here counts as got (`freedl.py have`, each sync and every minute from `app.py`):** a to-get track whose
+  song is already in the music folder under another copy (a Spotify Liked Song, a song moved into a folder by hand):
+  title and artist in the file's name, the same version, its real length within 3 s and the right-song check
+  (`soulseek.judge`). Noted in `library.tsv` (link, name, path) while the file is there.
 - **Top quality only** for anything fetched beyond the artist's upload: lossless, or 320 kbps (`audio.py`, macOS
   `afinfo`). The page flags any file under 320 kbps.
 - **`soulseek.sh`:** last fallback: sockseek (`~/.local/bin/sockseek`, pinned in `install.sh`) searches every track
   still to get; pass 1 lossless only, pass 2 MP3 at a confirmed 320 kbps; exact title and within 5 s of the
-  SoundCloud length (same version). Into the music folder with everything else (no folder of its own; `soulseek.py`
+  SoundCloud length (same version). A track it missed is also searched one other way, once at once and then with its waits
+  (`also()`, `soulseek-also.tsv`): whoever made the version first ("Levity - Toxic" for "Toxic (Levity Remix)"), else
+  plain spelling without a catalogue number or second artist; a file found that way must name the maker, and a
+  second file for one track goes to the Trash. Into the music folder with everything else (no folder of its own; `soulseek.py`
   `flatten` moves an older `From Soulseek/` in once, noting each move in `soulseek-moved.tsv` so the records, the
   decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives.
   Download-only. Sign-in: `soulseek-login.sh` once (Keychain `soundcloud-sync-soulseek`).

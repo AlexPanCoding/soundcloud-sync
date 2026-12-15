@@ -1088,7 +1088,7 @@ def song_of():
                 by_link[r["webpage_url"]] = (name, round(r.get("duration") or 0))
         _names[:] = [m, by_name, by_link]
     by_path = {}
-    for name in ("soulseek.tsv", "free.tsv"):
+    for name in (freedl.LIBRARY, "soulseek.tsv", "free.tsv"):  # a file's own record wins over a library match
         for link, title, p in soulseek.rows_of(DIR, name, 3):
             by_path[p] = (link, title)
     return _names[1], _names[2], by_path
@@ -3184,6 +3184,11 @@ def watch_downloads():
                 f.write(f"{time.strftime('%F %R')}  Downloads pickup FAILED: {e!r}\n")
         if got:
             picked_up(got)
+        try:  # a song to get already in the music folder as another copy (moved by hand, a Liked Song): got
+            freedl.have(DIR, OUT)
+        except Exception as e:
+            with open(os.path.join(DIR, "free.log"), "a") as f:
+                f.write(f"{time.strftime('%F %R')}  library check FAILED: {e!r}\n")
 
 
 def picked_up(got):

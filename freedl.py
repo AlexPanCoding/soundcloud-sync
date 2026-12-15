@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fetches the artist's own free download when their SoundCloud description links straight to a file host.
 
+  freedl.py have DIR OUT    notes still-to-get tracks already in OUT as another copy (see have())
   freedl.py inbox DIR OUT   takes still-to-get tracks you downloaded by hand out of ~/Downloads (see inbox())
   freedl.py DIR OUT   reads DIR/to-buy.tsv, downloads what it can into OUT, records it in DIR/free.tsv
                       (link, name, file) and takes it off DIR/to-buy.tsv
@@ -12,7 +13,8 @@ opened and only its audio is taken. A link that gave a non-audio or low-quality 
 """
 import json, os, re, shutil, stat, sys, tempfile, time, urllib.parse, urllib.request, zipfile
 import safety
-from soulseek import CUT, locked, split
+import soulseek
+from soulseek import CUT, locked, split, version_words
 from audio import info, top_quality
 
 MAX = 2_000_000_000  # bytes; nothing an artist gives away is bigger
@@ -140,7 +142,11 @@ def record(d, got):
         save_json(d, JUST, {**{k: t for k, t in load_json(d, JUST).items()
                                if isinstance(t, (int, float)) and now - t < JUST_SECS},
                             **{os.path.splitext(os.path.basename(g[2]))[0]: now for g in got}})
-    done = {g[1] for g in got}
+    drop(d, {g[1] for g in got})
+
+
+def drop(d, done):
+    """Takes the songs named in done off to-buy.tsv."""
     path = os.path.join(d, "to-buy.tsv")
     with locked(d):
         with open(path) as f:
@@ -148,6 +154,86 @@ def record(d, got):
         with open(path + ".tmp", "w") as f:
             f.writelines(rows)
         os.replace(path + ".tmp", path)
+
+
+LIBRARY = "library.tsv"  # (link, name, file): a song to get that is already in the music folder as another copy
+KINDS = {"remix", "flip", "edit", "bootleg", "vip", "rework", "mashup", "refix"}  # words that make it another version
+
+
+def library(d):
+    """[(link, name, file)] from library.tsv whose file is still there: only those count as got."""
+    try:
+        with open(os.path.join(d, LIBRARY)) as f:
+            rows = [l.rstrip("\n").split("\t") for l in f]
+    except OSError:
+        return []
+    return [tuple(r) for r in rows if len(r) == 3 and os.path.isfile(r[2])]
+
+
+def same_version(name, base):
+    """True when the file is the same version as the playlist's song: a remix for that remix (the same names in its
+    brackets), the plain song never taken by a remix, flip or edit and the other way round."""
+    want, there = version_words(name), version_words(base)
+    if want or there:
+        return want == there
+    return not (set(words(base)) & KINDS) - set(words(name))
+
+
+def have(d, out):
+    """Songs still to get that are already in the music folder as another copy: a Spotify Liked Song, another
+    playlist's file, one moved by hand into a folder. The song's title (whole words) and its artist must be in the
+    file's name, it must be the same version (same_version), its real length within 3 s of SoundCloud's (a row
+    with no length, or a preview's, is left alone) and it must pass the right-song check (soulseek.judge). Noted in library.tsv, which counts as got only while that file
+    is there, and taken off to-buy.tsv. Nothing is copied, moved or changed."""
+    try:
+        with open(os.path.join(d, "to-buy.tsv")) as f:
+            rows = [(l.rstrip("\n").split("\t") + ["", "", "", ""])[:4] for l in f if l.strip()]
+    except OSError:
+        return []
+    rows = [r for r in rows if r[3] and not CUT.search(r[0]) and len(song_key(r[0])[0]) >= 3]
+    if not rows:
+        return []
+    files = []
+    for root, dirs, names in os.walk(out):
+        dirs[:] = [x for x in dirs if not x.startswith(".")]  # never .sockseek-staging and the like
+        files += [os.path.join(root, n) for n in names if n.lower().endswith(AUDIO_EXT) and not n.startswith(".")]
+    known = {r[0] for r in library(d)}
+    thrown = {}
+    for w in soulseek.load_wrong(d):
+        if len(w) > 2 and w[2].isdigit():
+            thrown.setdefault(w[0], set()).add(int(w[2]))
+    got, secs_of = [], {}
+    for name, link, _, secs in rows:
+        if link in known:
+            continue
+        short, _, who = wanted(name)
+        for p in sorted(files):
+            base = os.path.splitext(os.path.basename(p))[0]
+            w = words(base)
+            if not (has(w, short) and (not who or any(has(w, x) for x in who)) and same_version(name, base)):
+                continue
+            if p not in secs_of:
+                secs_of[p] = soulseek.inside(p)[0]
+            try:
+                close = secs_of[p] and abs(secs_of[p] - float(secs)) <= 3
+            except ValueError:
+                close = False
+            # The right-song check as for a Soulseek file (the song named inside it, a size thrown back before):
+            # a wrong file left under the song's name (an MP3 copy of one thrown back) never counts as got
+            if close and not soulseek.judge(p, name, float(secs), thrown=thrown.get(link, ()), damage=False,
+                                            sound=False):
+                got.append((link, name, p))
+                print(f"already in the library: {name} is {os.path.relpath(p, out)}")
+                break
+    if got:
+        with locked(d, ".library.lock"):
+            keep = [r for r in library(d) if r[0] not in {g[0] for g in got}]
+            path = os.path.join(d, LIBRARY)
+            with open(path + ".tmp", "w") as f:
+                f.writelines("\t".join(r) + "\n" for r in keep + got)
+            os.replace(path + ".tmp", path)
+        drop(d, {g[1] for g in got})
+    return got
 
 
 CLAIM_MINS = 45  # how long after a Free Download click a new file in Downloads may count as that track
@@ -459,6 +545,8 @@ def main(d, out):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "inbox":
         inbox(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] == "have":
+        have(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 3:
         main(sys.argv[1], sys.argv[2])
     else:
