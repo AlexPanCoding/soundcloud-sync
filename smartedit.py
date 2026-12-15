@@ -312,6 +312,46 @@ def spots(cues):
     return out
 
 
+def on(e, path=None):
+    """smartcues.points()'s grid= when the song has a settled grid (dj-tempo.json's entry, for this very file: same
+    size and time, as tempo.grid_said() asks)."""
+    if not isinstance(e, dict) or not isinstance(e.get("grid"), dict):
+        return {}
+    try:
+        st = os.stat(path) if path else None
+        if st and e.get("size") is not None and e["size"] != st.st_size:
+            return {}
+        if st and e.get("mtime") is not None and e["mtime"] != int(st.st_mtime):
+            return {}
+    except OSError:
+        return {}
+    return {"grid": e["grid"]}
+
+
+def gridtag(e, path):
+    """The settled grid a song's points were worked out on, as text (smartcues.find() works an uncued song out again
+    when it changes); "" for none."""
+    g = on(e, path).get("grid")
+    return json.dumps(g, sort_keys=True) if g else ""
+
+
+def grids(dir):
+    """Each song's settled grid (dj-tempo.json, tempo.py): {rel: its entry} (on() takes the grid out)."""
+    try:
+        import tempo
+        return {k: v for k, v in tempo.load(dir).items() if isinstance(v, dict) and isinstance(v.get("grid"), dict)}
+    except Exception:
+        return {}
+
+
+def waiting(song, e, path):
+    """Points not on a deck yet that aren't the ones to put there: worked out before the downbeat fix, or on a grid
+    settled since (e: its dj-tempo.json entry). They wait till smartcues.find() works them out again."""
+    if not song.get("points") or song.get("placed") or song.get("put") or song.get("done"):
+        return False
+    return int(song.get("v") or 0) < FIX or song.get("gs", "") != gridtag(e, path)
+
+
 FIX = 3  # smartcues.VERSION that put smart cues on bar 1's downbeats and counted their bar numbers from it
 
 

@@ -776,7 +776,9 @@ def smart_due(dir, src, songs, how="all", bars=None, look=None, usb=False):
                    for s in songs):  # (cued before the downbeat fix, with the USB in: cues.smart_start; a song whose
         # file is gone waits for it)
         return True
-    todo = [s for s in songs if "v" not in (data["songs"].get(s["rel"]) or {})]  # not worked out yet
+    grid = smartedit.grids(dir)  # (worked out on a grid since moved, or before the downbeat fix, not on a deck yet)
+    todo = [s for s in songs if "v" not in (data["songs"].get(s["rel"]) or {}) or smartedit.waiting(
+        data["songs"][s["rel"]], grid.get(s["rel"]), os.path.join(src, s["rel"]))]  # not worked out yet
     if any((data["songs"].get(s["rel"]) or {}).get("asked") for s in todo):  # asked for on the page, whatever the choice
         return True
     if how == "off":

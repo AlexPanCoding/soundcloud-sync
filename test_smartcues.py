@@ -218,7 +218,7 @@ class Aim(unittest.TestCase):
                          is_open=lambda: False, bars=bars, look=look)
 
     def seed(self, **extra):
-        data = {"songs": {r: {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, **extra}
+        data = {"songs": {r: {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "v": smartcues.VERSION, **extra}
                           for r in ("a.mp3", "b.mp3")}, "since": 0}
         smartcues.save(self.dir, data)
 
@@ -519,7 +519,7 @@ class Aim(unittest.TestCase):
     def test_a_song_worked_out_for_the_first_time_gets_the_bar_and_your_names(self):
         def find(dir, src, rels, places, budget, data=None, **k):  # (like smartcues.find: records made afresh)
             for r in rels:
-                data["songs"][r] = {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0}
+                data["songs"][r] = {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "v": smartcues.VERSION}
             return data
         cues.smart_find = find
         mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
@@ -839,6 +839,20 @@ class Upgrade(unittest.TestCase):
                                                       "rb": False, "gs": ""}}, "since": 0})
         with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
             json.dump({"a.mp3": {"grid": {"first": 0.9, "bpm": 128}, "size": st.st_size, "mtime": int(st.st_mtime)}}, f)
+        mac = Fake("mac", "mac", {"a.mp3": {}})
+        mac.file = os.path.join(self.dir, "master.db")
+        _, wanted = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 0)  # (no time left)
+        self.assertNotIn("a.mp3", wanted)
+
+    def test_not_cued_from_before_the_fix_waits_and_is_due(self):
+        """A song not on a deck yet, worked out before the downbeat fix: its old points never go in, and a run is due
+        for it without the USB."""
+        import dj
+        st = os.stat(os.path.join(self.src, "a.mp3"))
+        smartcues.save(self.dir, {"songs": {"a.mp3": {"points": [{"s": 0.025, "label": "Intro"}], "bar": 1.875,
+                                                      "lead": 0, "v": 2, "size": st.st_size, "rb": False}},
+                                  "since": 1})
+        self.assertTrue(dj.smart_due(self.dir, self.src, [{"rel": "a.mp3"}], "all"))
         mac = Fake("mac", "mac", {"a.mp3": {}})
         mac.file = os.path.join(self.dir, "master.db")
         _, wanted = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 0)  # (no time left)

@@ -1442,9 +1442,8 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
         data = stamp(smart_find(dir, src, want + fix, places, budget, data,  # (a song worked out just now too)
                                 before=lambda d: smart_clear(d, own), ahead=ahead))  # (one save with the move)
     grid = smartcues.grids(dir)  # (a song not cued yet whose grid moved, not worked out again this run: it waits, so
-    # points from the old grid never go in)
-    wanted -= {r for r in want if not smartcues.cued(data["songs"].get(r) or {}) and (data["songs"].get(r) or {}).get(
-        "gs", "") != smartcues.gridtag(grid.get(r), os.path.join(src, r))}
+    # points from the old grid, or from before the downbeat fix, never go in)
+    wanted -= {r for r in want if smartedit.waiting(data["songs"].get(r) or {}, grid.get(r), os.path.join(src, r))}
     return data, wanted
 
 
