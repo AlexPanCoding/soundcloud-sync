@@ -13,6 +13,7 @@ soulseek.csv
 soulseek.tsv
 soulseek.tsv.tmp
 free.tsv
+library.tsv
 free-tried.txt
 buttons.tsv
 buttons.tsv.tmp
@@ -114,6 +115,7 @@ dj-rekordbox-usb.json
 dj-rekordbox-usb.json.tmp
 soulseek-moved.tsv
 soulseek-moved.tsv.tmp
+soulseek-flattened
 usb-thrown.tsv
 usb-thrown.tsv.tmp
 dj-friends.json
@@ -199,3 +201,13 @@ dj-anlz-whole.json
 dj-anlz-whole.json.tmp
 rekordbox-waiting.json
 rekordbox-waiting.json.tmp
+.library.lock
+liked-filed.json
+liked-filed.json.tmp
+usb-copied.json
+.usb-copied-*.json
+dj-lists-written.json
+.lists-*.json
+.written-*.json
+.lists.lock
+.usb-copied.lock

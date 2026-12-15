@@ -13,7 +13,8 @@ Standard library only. Tempo and key need the private Python dj-setup.sh sets up
 still reach the decks, which then analyse them on load."""
 import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
-import cueedit, dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, removed, smartedit, tempo, usb_ask, usb_tidy, waiting
+import cueedit, dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, removed, smartedit, tempo, usb_ask, usb_tidy, usbcopy, \
+    waiting
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -110,9 +111,11 @@ def tracks(dir, src):
 
 
 def moved(dir, src):
-    """A song's file that moved inside the music folder (into the Liked Songs folder, or into one you made) is still
-    the same song. Each move is noted once (dj-moved.tsv: where it was, where it is): a file that was listened to is
-    gone, and the only file of that name now sits somewhere else in there."""
+    """A song's file that moved or was renamed inside the music folder (into the Liked Songs folder, into one you
+    made, or given another name in Finder) is still the same song. Each move is noted once (dj-moved.tsv: where it
+    was, where it is): a file that was listened to is gone, and the only file of that name now sits somewhere else
+    in there; or, renamed, the one new file of its kind with its very size whose time matches (its date, else its
+    length within a second)."""
     try:
         cache = json.load(open(os.path.join(dir, CACHE)))
     except (OSError, ValueError):
@@ -123,14 +126,43 @@ def moved(dir, src):
             gone.setdefault(layout.cf(os.path.basename(k)), []).append(k)
     if not gone:
         return
-    at = {}
+    at, new = {}, {}
     for root, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for f in files:
+            rel = os.path.relpath(os.path.join(root, f), src)
             if layout.cf(f) in gone:
-                at.setdefault(layout.cf(f), []).append(os.path.relpath(os.path.join(root, f), src))
+                at.setdefault(layout.cf(f), []).append(rel)
+            elif f.lower().endswith(AUDIO) and not f.startswith(".") and rel not in cache:
+                try:
+                    st = os.stat(os.path.join(src, rel))
+                except OSError:
+                    continue
+                new.setdefault(st.st_size, []).append((rel, st.st_mtime))
     rows = [(old[0], at[n][0]) for n, old in gone.items()
             if len(old) == 1 and len(at.get(n, [])) == 1 and at[n][0] not in cache]
+    # renamed: matched by size, then by its date or its length; only where exactly one file can be it
+    done = {a for a, _ in rows}
+    left = [k for ks in gone.values() for k in ks if k not in done and isinstance(cache.get(k), dict)]
+    by = {}
+    for k in left:
+        e = cache[k]
+        ext = os.path.splitext(k)[1].lower()
+        for rel, mtime in new.get(e.get("size"), []):
+            if os.path.splitext(rel)[1].lower() != ext:
+                continue
+            same = e.get("mtime") is not None and abs(float(e["mtime"]) - mtime) < 1
+            if not same and e.get("length"):
+                import audio
+                i = audio.info(os.path.join(src, rel))
+                same = bool(i and i["secs"] and abs(i["secs"] - float(e["length"])) < 1)
+            if same:
+                by.setdefault(k, []).append(rel)
+    taken = {}
+    for k, rels in by.items():
+        for rel in rels:
+            taken[rel] = taken.get(rel, 0) + 1
+    rows += [(k, rels[0]) for k, rels in by.items() if len(rels) == 1 and taken[rels[0]] == 1]
     if rows:
         with open(os.path.join(dir, usb_tidy.MOVES), "a") as f:
             f.writelines(f"{a}\t{b}\n" for a, b in rows)
@@ -160,6 +192,7 @@ def follow(dir, src):
             turned[new] = old
     was.update({new: old for new, old in turned.items()
                 if os.path.isfile(os.path.join(src, new)) and not os.path.lexists(os.path.join(src, old))})
+    usbcopy.follow(dir, src)  # (what each USB got of it, and a copy he took off one, go along too)
     if not was:
         return was
     # a song can be converted and renamed between two looks here (Song?.flac -> Song?.aiff -> Song？.aiff): followed
@@ -257,14 +290,17 @@ def liked_songs(dir, src):
 
 
 def pair(dir, src, rels, rows):
-    """Which playlist track each file is: {rel: row}. Soulseek files by the record soulseek.sh keeps; the artist's
-    own files by their name ("uploader - title"); then a title that only one file carries."""
+    """Which playlist track each file is: {rel: row}. Files got for a track by their record (link, name, file):
+    Soulseek's (soulseek.tsv), a free download's (free.tsv) and a copy already in the library that counts as the
+    track (library.tsv, freedl.have); the artist's own files by their name ("uploader - title"); then a title that
+    only one file carries."""
     by_url = {r["url"]: r for r in rows}
     out = {}
-    for line in read(dir, "soulseek.tsv").splitlines():
-        p = line.split("\t")
-        if len(p) >= 3 and p[0] in by_url:
-            out[os.path.relpath(os.path.realpath(p[2]), os.path.realpath(src))] = by_url[p[0]]
+    for log in ("soulseek.tsv", "free.tsv", "library.tsv"):
+        for line in read(dir, log).splitlines():
+            p = line.split("\t")
+            if len(p) >= 3 and p[0] in by_url:
+                out.setdefault(os.path.relpath(os.path.realpath(p[2]), os.path.realpath(src)), by_url[p[0]])
     names = {}
     for r in rows:
         names.setdefault(flat(r["uploader"] + " - " + r["title"]), r)
@@ -305,7 +341,10 @@ def library(dir, src):
         cache = {}
     rows = listing(dir)
     fav, home, apart = liked_songs(dir, src), liked.folder(dir), options(dir)["likedApart"]
-    pairs = pair(dir, src, [r for r in rels if r not in fav], rows)  # (a Liked Song is no playlist's track)
+    counts = {os.path.relpath(os.path.realpath(p[2]), os.path.realpath(src))  # a library copy that counts as a
+              for p in (l.split("\t") for l in read(dir, "library.tsv").splitlines()) if len(p) >= 3}  # track
+    pairs = pair(dir, src, [r for r in rels if r not in fav or r in counts], rows)  # (a Liked Song is no playlist's
+    # track, unless freedl.have found it is one: then it is paired by that record)
     known = recognise.load(dir)  # what each track sounds like, when recognise.py has asked
     g = genres.load(dir)
     table = genres.table_of(g)
@@ -568,7 +607,7 @@ def place(dir, songs, stick, usb="", file=False):
     try:
         if file:
             cfg = layout.load(dir)
-            moved, stuck, twice, at = layout.arrange(dest, songs, cfg)
+            moved, stuck, twice, at = layout.arrange(dest, songs, cfg, d=dir)
             said = layout.say(moved, stuck, twice, cfg["mode"] == "flat")
             if said:
                 log(dir, f'USB "{usb}": {said}')
@@ -582,6 +621,8 @@ def place(dir, songs, stick, usb="", file=False):
         return
     for s in songs:
         s["at"] = at.get(s["rel"], s["rel"])
+        if not os.path.isfile(os.path.join(dest, s["at"])):  # renamed or moved by hand: where the record found it
+            s["at"] = usbcopy.where(dir, dest, s["rel"]) or s["at"]
 
 
 def once(dir, src, volumes):
@@ -646,7 +687,7 @@ def once(dir, src, volumes):
     if stick:  # Serato's crates on the USB: small files of its own, beside the songs
         import serato
         try:
-            said = serato.write(stick, deck, deck_lists)
+            said = serato.write(stick, deck, deck_lists, dir)
             if said:
                 log(dir, f'Serato on "{usb}": {said}')
         except Exception as e:

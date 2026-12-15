@@ -1,0 +1,176 @@
+"""Songs to get that are already in the music folder as another copy (freedl.have): a Spotify Liked Song counts
+as the SoundCloud song of the same name and length, a remix or another length never does.
+
+    python3 -m unittest test_have
+
+Temp folders stand in and the length check (afinfo) is replaced: nothing of yours is read or written."""
+import os, tempfile, unittest
+from unittest import mock
+
+import freedl, playlists
+
+COSTA = "https://soundcloud.com/user-63968721/costa-you-got-me-feat-fortune"
+REMIX = "https://soundcloud.com/someone/heaven-trap-remix"
+
+
+class Have(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.music = os.path.join(self.d, "music")
+        os.makedirs(os.path.join(self.music, "Spotify Liked Songs"))
+        os.makedirs(os.path.join(self.music, ".sockseek-staging"))
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.write(f"COSTA - COSTA - You Got Me (Feat. Fortune Favor)\t{COSTA}\t\t154\n"
+                    f"Someone - Heaven Trap (Other Remix)\t{REMIX}\t\t200\n")
+        self.lengths = {}
+        self.patch = mock.patch.object(freedl.soulseek, "inside", side_effect=lambda p: self.lengths.get(p, (0.0, "", "")))
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+
+    def song(self, rel, secs, safe=True):
+        p = os.path.join(self.music, rel)
+        with open(p, "wb") as f:
+            f.write(b"x")
+        if safe:  # passed the safety check (safety.py)
+            with open(os.path.join(self.d, "safety-ok.tsv"), "a") as f:
+                f.write(f"{rel}\t1\t1\t1\n")
+        self.lengths[p] = secs if isinstance(secs, tuple) else (secs, "", "")
+        return p
+
+    def left(self):
+        with open(os.path.join(self.d, "to-buy.tsv")) as f:
+            return [l.split("\t")[1] for l in f]
+
+    def test_liked_song_counts_as_the_soundcloud_song(self):
+        p = self.song("Spotify Liked Songs/COSTA - You Got Me.mp3", 154.4)
+        got = freedl.have(self.d, self.music)
+        self.assertEqual(got, [(COSTA, "COSTA - COSTA - You Got Me (Feat. Fortune Favor)", p)])
+        self.assertEqual(self.left(), [REMIX])
+        self.assertIn(COSTA, playlists.got(self.d))
+
+    def test_a_file_the_safety_check_hasnt_passed_never_counts(self):
+        self.song("Spotify Liked Songs/COSTA - You Got Me.mp3", 154.4, safe=False)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+
+    def test_a_soulseek_file_not_yet_judged_never_counts(self):
+        # sockseek just saved it; record() hasn't run its damage and fake-quality checks yet: left for it
+        self.song("COSTA - You Got Me.mp3", 154.4)
+        with open(os.path.join(self.music, ".index.sldl"), "w") as f:
+            f.write("filepath,artist,title,state\nCOSTA - You Got Me.mp3,COSTA,You Got Me,1\n")
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        with open(os.path.join(self.d, "soulseek.tsv"), "w") as f:  # once record() kept it (for its Spotify link)
+            f.write(f"https://open.spotify.com/track/x\tCOSTA - You Got Me\t{os.path.join(self.music, 'COSTA - You Got Me.mp3')}\n")
+        self.assertEqual(len(freedl.have(self.d, self.music)), 1)
+
+    def test_counts_only_while_the_file_is_there(self):
+        p = self.song("Spotify Liked Songs/COSTA - You Got Me.mp3", 154)
+        freedl.have(self.d, self.music)
+        os.rename(p, p + ".gone")
+        self.assertNotIn(COSTA, playlists.got(self.d))
+
+    def test_another_length_is_another_song(self):
+        self.song("Spotify Liked Songs/COSTA - You Got Me.mp3", 190)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        self.assertEqual(self.left(), [COSTA, REMIX])
+
+    def test_a_remix_never_stands_for_the_plain_song(self):
+        self.song("COSTA - You Got Me (Someone Remix).mp3", 154)
+        self.song("COSTA - You Got Me VIP.mp3", 154)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+
+    def test_the_plain_song_never_stands_for_a_remix(self):
+        self.song("Someone - Heaven Trap.mp3", 200)
+        self.song("Someone - Heaven Trap (Another Remix).mp3", 200)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        p = self.song("Someone - Heaven Trap (Other Remix).wav", 201)
+        self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p])
+
+    def test_another_song_inside_never_counts(self):
+        # an MP3 copy left under the song's name after its Soulseek file was thrown back: the tags name another song
+        self.song("COSTA - You Got Me.mp3", (154, "Beat ft. DJ Professor K", "i said it before and i'll say it again"))
+        self.assertEqual(freedl.have(self.d, self.music), [])
+
+    def test_a_size_thrown_back_before_never_counts(self):
+        p = self.song("COSTA - You Got Me.mp3", 154)
+        with open(os.path.join(self.d, "soulseek-wrong.tsv"), "w") as f:
+            f.write(f"{COSTA}\t1794828949\t{os.path.getsize(p)}\t\t\tcheck\tit is 0:00 long\n")
+        self.assertEqual(freedl.have(self.d, self.music), [])
+
+    def test_the_artist_must_be_named(self):
+        self.song("Somebody Else - You Got Me.mp3", 154)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+
+    def test_hidden_folders_are_never_looked_in(self):
+        self.song(".sockseek-staging/COSTA - You Got Me.mp3", 154)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+
+    def test_a_featured_artist_in_the_tags_counts(self):
+        p = self.song("You Got Me.mp3", (154.2, "Fortune Favor, COSTA", "You Got Me"))
+        self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p])
+
+    def test_another_remixer_is_another_song(self):
+        self.song("Someone - Heaven Trap (Third Remix).wav", 200)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        self.assertEqual(freedl.asking(self.d), {})
+
+    def test_a_file_naming_another_artist_is_never_asked_about(self):
+        self.song("Somebody Else - You Got Me.mp3", 154)
+        freedl.have(self.d, self.music)
+        self.assertEqual(freedl.asking(self.d), {})
+
+    def test_close_but_not_certain_is_asked_once_and_his_answer_kept(self):
+        p = self.song("COSTA - You Got Me.mp3", 160)  # 6 s off: maybe another edit
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        self.assertEqual(list(freedl.asking(self.d)), [COSTA])
+        self.assertIsNone(freedl.answer(self.d, COSTA, p, True))
+        self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p])
+        self.assertEqual(freedl.asking(self.d), {})
+
+    def test_his_no_is_never_asked_again(self):
+        p = self.song("You Got Me.mp3", 154)  # no artist on it at all
+        freedl.have(self.d, self.music)
+        self.assertEqual(list(freedl.asking(self.d)), [COSTA])
+        freedl.answer(self.d, COSTA, p, False)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        self.assertEqual(freedl.asking(self.d), {})
+        self.assertEqual(self.left(), [COSTA, REMIX])
+
+    def test_too_far_off_is_not_even_asked(self):
+        self.song("COSTA - You Got Me.mp3", 170)
+        freedl.have(self.d, self.music)
+        self.assertEqual(freedl.asking(self.d), {})
+
+    def test_a_copy_moved_in_finder_keeps_counting(self):
+        p = self.song("Spotify Liked Songs/COSTA - You Got Me.mp3", 154.4)
+        freedl.have(self.d, self.music)
+        os.makedirs(os.path.join(self.music, "JL"))
+        to = os.path.join(self.music, "JL", "You Got Me.mp3")
+        os.rename(p, to)  # moved and renamed by hand; dj.py notes it
+        with open(os.path.join(self.d, "dj-moved.tsv"), "w") as f:
+            f.write("Spotify Liked Songs/COSTA - You Got Me.mp3\tJL/You Got Me.mp3\n")
+        freedl.have(self.d, self.music)
+        self.assertEqual([r[2] for r in freedl.library(self.d)], [to])
+        self.assertEqual(self.left(), [REMIX])
+
+    def test_another_take_of_the_same_song_never_counts(self):
+        for take in ("Instrumental", "Acapella", "Live", "Clean"):
+            self.song(f"COSTA - You Got Me ({take}).mp3", 154)
+        self.song("COSTA - You Got Me Instrumental.mp3", 154)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        self.assertEqual(freedl.asking(self.d), {})
+
+    def test_the_same_maker_s_other_version_is_another_song(self):
+        self.song("Someone - Heaven Trap (Other VIP).mp3", 200)
+        self.song("Someone - Heaven Trap (Other Edit).mp3", 200)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+
+    def test_a_longer_title_is_another_song(self):
+        self.song("COSTA - You Got Me Up.mp3", 154)
+        self.song("COSTA - You Got Me Now (feat. Fortune Favor).mp3", 154)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1088,7 +1088,7 @@ def song_of():
                 by_link[r["webpage_url"]] = (name, round(r.get("duration") or 0))
         _names[:] = [m, by_name, by_link]
     by_path = {}
-    for name in ("soulseek.tsv", "free.tsv"):
+    for name in (freedl.LIBRARY, "soulseek.tsv", "free.tsv"):  # a file's own record wins over a library match
         for link, title, p in soulseek.rows_of(DIR, name, 3):
             by_path[p] = (link, title)
     return _names[1], _names[2], by_path
@@ -1189,7 +1189,7 @@ def state():
         "signIn": sign_in_status(browser()),
         "profile": acct.get("profile", ""), "browser": browser(),
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
-        "have": have, "buy": buy, "watching": watching(), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
+        "have": have, "buy": buy, "sameSong": same_song(), "watching": watching(), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
@@ -2051,6 +2051,17 @@ def low_song(s):
 
 TYPES = {".mp3": "audio/mpeg", ".flac": "audio/flac", ".wav": "audio/wav", ".aif": "audio/aiff", ".aiff": "audio/aiff",
          ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".opus": "audio/ogg"}
+
+
+def same_song():
+    """Library copies close to a song still to get but not certain (freedl.have): one "Same song?" tap each."""
+    out = []
+    for link, q in freedl.asking(DIR).items():
+        rel = os.path.relpath(q.get("file", ""), OUT)
+        if song_path(rel):
+            out.append({"link": link, "name": q.get("name", ""), "file": rel,
+                        "secs": q.get("secs", 0), "fileSecs": q.get("fileSecs", 0)})
+    return out
 
 
 def song_path(rel):
@@ -3177,6 +3188,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(404, {"error": "not found"})
         elif self.path == "/api/signin":  # the sign-in link was used, or the page is back in front
             _login["soon"] = time.time() + 300
+        elif self.path == "/api/same-song":  # "Same song?" Yes: the Mac's copy counts as got; No: never asked again
+            p = song_path(body.get("file", ""))
+            err = "That song isn't on this Mac." if not p else freedl.answer(DIR, str(body.get("link", "")), p, bool(body.get("yes")))
+            if err:
+                return self.send(400, {"error": err})
+            if body.get("yes"):
+                freedl.have(DIR, OUT)
         elif self.path == "/api/take":  # "Use this file": the file turned away for its length is this song
             got = freedl.take(DIR, OUT, str(body.get("link", "")))
             if isinstance(got, str):
@@ -3323,6 +3341,11 @@ def watch_downloads():
                 f.write(f"{time.strftime('%F %R')}  Downloads pickup FAILED: {e!r}\n")
         if got:
             picked_up(got)
+        try:  # a song to get already in the music folder as another copy (moved by hand, a Liked Song): got
+            freedl.have(DIR, OUT)
+        except Exception as e:
+            with open(os.path.join(DIR, "free.log"), "a") as f:
+                f.write(f"{time.strftime('%F %R')}  library check FAILED: {e!r}\n")
 
 
 def picked_up(got):

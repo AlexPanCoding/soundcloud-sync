@@ -134,6 +134,11 @@
   #buy li.shop .n { flex-basis: 100%; }  /* still to get: the name on its line, the links together under it */
   li .shops { color: var(--dim); font-size: 13.5px; margin-left: 4px; }
   #buy li.shop { gap: 4px 10px; }
+  #same { list-style: none; margin: 0 0 10px; padding: 0; }
+  #same li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 0; }
+  #same .n { flex-basis: 100%; }
+  #same .q { font-weight: 600; }
+  #same .hear { background: none; border: 0; padding: 0; color: var(--dim); font: inherit; font-size: 13.5px; text-decoration: underline dotted; cursor: pointer; }
   li a.free { color: var(--ok); border-bottom-style: solid; border-color: var(--ok); font-weight: 700; }
   li a:hover { color: var(--hot); border-color: var(--hot); }
   .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
@@ -483,6 +488,7 @@
         <h2>Getting now <em id="cNow"></em></h2>
         <ul id="now"></ul>
       </div>
+      <ul id="same" hidden></ul>
       <div class="tabs" role="tablist" aria-label="Left to find">
         <button role="tab" data-v="free"><span>Free links</span><b id="cFree"></b></button>
         <button role="tab" data-v="wait"><span>Waiting to search</span><b id="cWait"></b></button>
@@ -586,6 +592,7 @@ function render(s) {
   $('unread').textContent = capNote ? capNote
     : s.unread ? `Plus ${s.unread} song${s.unread > 1 ? 's' : ''} SoundCloud hasn't shown yet. The next sync asks again.` : '';
   $('nBuy').textContent = s.buy.length;
+  sameSong(s.sameSong || []);
   if (Date.now() - urlSaid > 12000) say('urlNote', s.service === 'spotify' && s.capped
       ? 'Spotify shows the first 100 songs. For all of them: in the Spotify app, click a song, press ⌘A, then ⌘C, and paste here. (Web player: click the first song, Shift-click the last, ⌘C.)'
       : s.service === 'spotify' && s.pasted ? `All ${s.pasted} songs are in. Added more in Spotify? Copy and paste them here again.`
@@ -1008,6 +1015,18 @@ function draw() {
     : view === 'wait' ? 'Nothing waiting: every track still to get has been searched.'
     : view === 'free' ? 'No free links among the tracks still to get.' : 'Nothing here.';
   $('buy').replaceChildren(...(rows.length ? rows : [el('div', { className: 'empty', textContent: none })]));
+}
+// A copy on the Mac close to a song still to get, but not certain (freedl.have): hear both, one tap. Yes, it counts as
+// got; No, it's never asked about again.
+function sameSong(l) {
+  $('same').hidden = !l.length;
+  $('same').replaceChildren(...l.map(t => el('li', { className: 'same' },
+    el('span', { className: 'n', textContent: t.name }),
+    el('span', { className: 'q' }, 'Same song?'),
+    el('a', { className: 'hear', href: t.link, target: '_blank', rel: 'noopener', textContent: '▶ SoundCloud ' + mmss(t.secs) }),
+    el('button', { className: 'hear', onclick: () => listen(t.file), textContent: '▶ Mac ' + mmss(t.fileSecs) }),
+    el('button', { className: 'ghost', onclick: () => call('/api/same-song', { link: t.link, file: t.file, yes: true }) }, 'Yes'),
+    el('button', { className: 'ghost', onclick: () => call('/api/same-song', { link: t.link, file: t.file, yes: false }) }, 'No'))));
 }
 // Not found, split two ways: shared on Soulseek but the sharers were away (it'll likely come), or not there at all.
 const MISS = [['all', 'All'], ['near', 'Sharers away'], ['far', 'Not on Soulseek']];

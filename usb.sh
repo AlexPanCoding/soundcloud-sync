@@ -73,12 +73,16 @@ TOTAL=$(wc -l <"$LIST" | tr -d ' ')
 # (layout.py: by genre, picked on the Library Manager page) a song already in its folder counts as on it; a new one
 # lands in the main folder and dj.py files it right after.
 python3 "$DIR/layout.py" missing "$CRATE" <"$LIST" >"$LIST.new" && mv "$LIST.new" "$LIST"
+# A song The Crate copied here before that is gone now was taken off by hand in Finder (or moved or renamed: then
+# its record follows it): it is not copied back (usbcopy.py, usb-copied.json, per USB).
+python3 "$DIR/usbcopy.py" keep "$DIR" "$SRC" "$CRATE" <"$LIST" >"$LIST.new" && mv "$LIST.new" "$LIST"
 NEW=$(wc -l <"$LIST" | tr -d ' ')
 echo "$$ copying $NEW" >"$STATE"
 rm -f "$CRATE/To Buy.txt"  # The Crate's own list, put there by older versions: not music
 if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$CRATE/" \
      >"$DIR/.usb-progress" 2>"$DIR/.usb-err"; then
   echo "$(date '+%F %R')  copied to \"$NAME\" ($NEW new, $TOTAL on it${MID:+, sync still running})" >> "$DIR/usb.log"
+  python3 "$DIR/usbcopy.py" note "$DIR" "$SRC" "$CRATE" <"$DIR/.usb-progress" 2>>"$DIR/usb.log"  # what The Crate put there
   touch "$DIR/.usb-done"
   [ -n "$MID" ] && [ "$NEW" -gt 0 ] && touch "$DIR/.usb-mid"  # tracks went on mid-sync: the last copy ejects
   # The decks' libraries (dj.py): the tracks now on the USB join its Engine DJ library, and rekordbox on this Mac
