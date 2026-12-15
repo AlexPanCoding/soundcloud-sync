@@ -84,10 +84,12 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   folder is read or changed (exceptions, rekordbox on the Mac only, after the backup: a song deleted on the page
   leaves it, `forget()`; a row whose file moved, was renamed or became another kind of file (`left_behind()`: the
   records `dj.renamed()` reads, else the one same-name file of its size, else the one same-named song of another kind
-  within 2 s) is pointed at the file, or, when that file has its own row, joined into it (`merge()`: list places,
-  cues it lacks (not smart cues), rating, colour, comment, plays) and taken out; a row whose file is nowhere is
-  listed in `rekordbox-dead.json`, shown on `/dj` ("Gone from your Mac"), and leaves only on its Clear, with Undo
-  until rekordbox is closed), no track is ever deleted, the decks' own analysis and grids are never touched, and
+  in the same folder within 2 s) is pointed at the file, or, when that file has its own row, joined into it
+  (`merge()`: list places, every cue at a time the live row has none (a taken pad: a free one, else a memory cue),
+  censor spots, gain, rating, colour, comment, plays) and taken out, unless it holds his own grid, a bank-list place or
+  censor spots beside the live row's (`twins.apart`: both rows stay); a row whose file is nowhere is listed in
+  `rekordbox-dead.json` (not one he threw back whose song is to get again, `dj.coming`), shown on `/dj` ("Gone from
+  your Mac"), and leaves only on its Clear, with Undo until rekordbox is closed), no track is ever deleted, the decks' own analysis and grids are never touched, and
   the library file is copied to `dj-backups/` before every change (last 20 kept). Music files change only through
   `aiff.py` and `details.py`, cues only through `cues.py` (all below).
   New rows are "not analysed", so the deck draws its own grid and waveform on first load. rekordbox rows get the

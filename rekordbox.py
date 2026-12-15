@@ -208,12 +208,12 @@ def sync(db, job, models, running, db_file):
     found, lost = left_behind({p: c for p, c in have.items() if p.startswith(root) and not os.path.exists(p)},
                         renamed, songs, path) if os.path.isdir(src) else ([], [])
     merges = []
-    for old, c, to in found:
-        if to not in have:
-            have[to] = have.pop(old)
-            moved.append((to, c, by_song[to]))
-        elif have[to] is not c:
-            merges.append((have.pop(old), have[to]))
+    for old, c, now in found:  # (not `to`: that is the twins' hand-over map above)
+        if now not in have:
+            have[now] = have.pop(old)
+            moved.append((now, c, by_song[now]))
+        elif have[now] is not c:
+            merges.append((have.pop(old), have[now]))
     def listed(rows):
         return [{"path": c.FolderPath, "title": c.Title or "", "artist": c.Artist.Name if c.Artist is not None else ""}
                 for c in rows]
@@ -223,7 +223,9 @@ def sync(db, job, models, running, db_file):
     except (KeyError, OSError, ValueError, TypeError):
         was = set()
     if job.get("dead"):
-        keep_json(job["dead"], listed(lost + [c for c in gone if nfc(c.FolderPath) in was]))
+        coming = {nfc(p) for p in job.get("coming") or []}  # (thrown back and to get again: its row waits for it)
+        keep_json(job["dead"], listed([c for c in lost if nfc(c.FolderPath) not in coming]
+                                      + [c for c in gone if nfc(c.FolderPath) in was]))
 
     def genre_of(c):
         return c.Genre.Name if c.Genre is not None else ""
@@ -257,6 +259,16 @@ def sync(db, job, models, running, db_file):
         except (OSError, ValueError):
             pass
         return {k: v for k, v in out.items() if v}
+
+    # An old row holding something of his a fold would lose (twins.apart: a beat grid of its own, a place in a hot
+    # cue bank list; censor spots where the song's row has its own) stays as it is, beside the song's row: never folded in, never listed for Clear.
+    censor = getattr(models, "DjmdActiveCensor", None)
+
+    def censored(c):  # (his censor spots: the live row's own would be kept and the old row's lost)
+        return censor is not None and db.query(censor).filter_by(ContentID=c.ID).first() is not None
+    apart = [d for d, l in merges if twins.apart(fact(d), fact(l), twins.fresh(job.get("dir") or "", rel_of(l)))
+             or (censored(d) and censored(l))]
+    merges = [(d, l) for d, l in merges if d not in apart]
 
     def note():  # for twins.py's next look (written whole, then swapped in); read only, so also while rekordbox is open
         if not job.get("facts"):
@@ -494,6 +506,9 @@ def sync(db, job, models, running, db_file):
         said += f"; {len(retempo)} tempo{'s' if len(retempo) != 1 else ''} put right"
     if merges:
         said += f"; {len(merges)} old row{'s' if len(merges) != 1 else ''} joined to {'their songs' if len(merges) != 1 else 'its song'}"
+    if apart:
+        said += (f"; {len(apart)} old row{'s' if len(apart) != 1 else ''} left beside {'their songs' if len(apart) != 1 else 'its song'}"
+                 " (a beat grid or bank list of yours in it)")
     if gone:
         said += f"; {len(gone)} thrown-out song{'s' if len(gone) != 1 else ''} taken out"
     if skipped:
@@ -565,10 +580,6 @@ def forget(db, models, c):
     db.delete(c)
 
 
-# The Crate's own smart cue names (smartcues.py): made again on the song's live row, so never carried from an old one.
-SMART = re.compile(r"^(?:1\.1 ?Bars|(?:Intro|Build-up|Drop|Breakdown|Outro)(?: \d+)?(?: Hit)?)(?: \(\d+\.\d+\))?$")
-
-
 def chase(renamed, p):
     """Where a file that moved, was renamed or converted (dj.py's records, {was: is}) is now: followed along every
     step to the last name that is there."""
@@ -582,8 +593,8 @@ def chase(renamed, p):
 def left_behind(rows, renamed, songs, path):
     """Rows in the music folder whose file is gone ({path: row}), each with the library song it is now: by the
     records of moves, renames and conversions; else the one song file of that very name and size elsewhere in the
-    music folder (moved in Finder); else the one of that name as another kind of file whose length is within 2 s (a
-    FLAC that became an MP3). Returns ([(old path, row, new path)], [rows with no file anywhere])."""
+    music folder (moved in Finder); else the one of that name as another kind of file in the same folder whose length
+    is within 2 s (a FLAC that became an MP3: converted where it was; a move as well is on the records). Returns ([(old path, row, new path)], [rows with no file anywhere])."""
     at = {nfc(path[s["rel"]]): s for s in songs}
     by_name, by_stem = {}, {}
     for p in at:
@@ -599,7 +610,7 @@ def left_behind(rows, renamed, songs, path):
             to = same[0] if len(same) == 1 else ""
         if not to:
             kin = [p for p in by_stem.get(os.path.splitext(n)[0], []) if os.path.splitext(p)[1].lower() !=
-                   os.path.splitext(old)[1].lower() and c.Length and at[p].get("length")
+                   os.path.splitext(old)[1].lower() and os.path.dirname(p) == os.path.dirname(old) and c.Length and at[p].get("length")
                    and abs(float(at[p]["length"]) - c.Length) <= 2]
             to = kin[0] if len(kin) == 1 else ""
         if to and to in at:
@@ -634,9 +645,10 @@ def merge(db, models, dead, live, share):
     """An old row whose song has a live row of its own is folded into it: hand_over() moves its places in lists, My
     Tags and history (not where the live row already is) and its rating, colour and comment where the live row has
     none; here its hot cue banks, related tracks, sampler slots and the rest of its history come too, its plays are
-    added (both were plays of this song), and hot cues on pads the live row leaves empty and memory cues it lacks
-    come along (moved by the grids' difference; The Crate's own smart cues are made again anyway). Then the old row
-    goes (forget()). Returns whether a cue moved (the live row's cue list is then written afresh: cues.mac_write)."""
+    added (both were plays of this song), its censor spots, gain and tag list where the live row has none, and every
+    cue it holds that the live row has none at (moved by the grids' difference; a hot cue whose pad is taken goes to a
+    free pad, else becomes a memory cue). Then the old row goes (forget()). Returns whether a cue moved (the live
+    row's cue list is then written afresh: cues.mac_write)."""
     import cues
     plays = [str(x.DJPlayCount or "0") for x in (live, dead)]
     hand_over(db, models, dead, live)
@@ -649,19 +661,42 @@ def merge(db, models, dead, live, share):
             if name == "DjmdSongHistory" or getattr(r, parent) not in there:  # (each history row is a play of its own)
                 r.ContentID = live.ID
                 there.add(getattr(r, parent))
-    shift, keys, moved = shift_of(share, dead, live), set(), False
+    for name in ("DjmdActiveCensor", "DjmdMixerParam", "DjmdSongTagList"):  # (his censor spots, gain, tag list:
+        m = getattr(models, name, None)                                    # where the live row has none)
+        if m is not None and not db.query(m).filter_by(ContentID=live.ID).first():
+            for r in db.query(m).filter_by(ContentID=dead.ID).all():
+                r.ContentID = live.ID
+                if name == "DjmdActiveCensor":
+                    shift = shift_of(share, dead, live)
+                    r.InMsec, r.OutMsec = max(0, (r.InMsec or 0) + shift), max(0, (r.OutMsec or 0) + shift)
+    # Every cue of the old row comes along unless the live row already has one at that very time (the same cue, or
+    # The Crate's smart cue made again there). A hot cue whose pad is taken goes to a free pad, else (or when the
+    # live row has a cue of that name somewhere else) it comes as a memory cue at its time: none is lost.
+    shift, pads, times, names, moved = shift_of(share, dead, live), set(), [], set(), False
     for r in db.query(models.DjmdCue).filter_by(ContentID=live.ID).all():
         k, v = cues.rb_cue(r.Kind, r.InMsec, r.OutMsec, r.Comment, r.Color, r.ColorTableIndex)
-        keys.add(k if k and k.startswith("hot:") else ("mem", (r.InMsec or 0) // 50))
+        if k and k.startswith("hot:"):
+            pads.add(k)
+        times.append(r.InMsec or 0)
+        names.add((r.Comment or "").strip())
     for r in db.query(models.DjmdCue).filter_by(ContentID=dead.ID).all():
         k, v = cues.rb_cue(r.Kind, r.InMsec, r.OutMsec, r.Comment, r.Color, r.ColorTableIndex)
-        if not k or SMART.match((r.Comment or "").strip()) or getattr(r, "rb_local_deleted", 0):
+        if not k or getattr(r, "rb_local_deleted", 0):
             continue
         ms = max(0, (r.InMsec or 0) + shift)
-        key = k if k.startswith("hot:") else ("mem", ms // 50)
-        if key in keys:
+        if any(abs(ms - t) <= 50 for t in times):
             continue
-        keys.add(key)
+        name = (r.Comment or "").strip()
+        if k.startswith("hot:") and (k in pads or (name and name in names)):
+            free = [i for i, letter in enumerate(cues.LETTERS) if f"hot:{letter}" not in pads]
+            if free and not (name and name in names):
+                r.Kind, k = cues.KIND[free[0]], f"hot:{cues.LETTERS[free[0]]}"
+            else:
+                r.Kind, r.Color = 0, -1  # (a memory cue: rekordbox's own colour for one)
+        if k.startswith("hot:"):
+            pads.add(k)
+        times.append(ms)
+        names.add(name)
         r.ContentID, r.ContentUUID, r.InMsec, r.InFrame = live.ID, live.UUID, ms, ms * 150 // 1000
         if r.OutMsec and r.OutMsec > 0:
             r.OutMsec = max(ms + 1, r.OutMsec + shift)

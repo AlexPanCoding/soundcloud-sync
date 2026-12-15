@@ -101,13 +101,120 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual(self.db.get_content(ID=dead.ID).FolderPath, os.path.join(self.src, "d.mp3"))
 
     def test_another_kind_of_file_found_by_its_length(self):
-        far = self.old_row("x/b.wav", Length=300)       # another song of that name: too long
-        near = self.old_row("y/c.wav", Length=101)
+        far = self.old_row("b.wav", Length=300)         # another song of that name: too long
+        near = self.old_row("c.wav", Length=101)
         self.write(["b.mp3", "c.mp3"])
         self.assertEqual(self.db.get_content(ID=near.ID).FolderPath, os.path.join(self.src, "c.mp3"))
-        self.assertEqual(self.db.get_content(ID=far.ID).FolderPath, os.path.join(self.src, "x/b.wav"))
+        self.assertEqual(self.db.get_content(ID=far.ID).FolderPath, os.path.join(self.src, "b.wav"))
         listed = [r["title"] for r in dj.dead_rows(self.dir)]
         self.assertEqual(listed, ["b"])
+
+    def test_another_kind_of_file_in_another_folder_is_not_taken_for_it(self):
+        self.put("e.mp3", 11, where=self.src)
+        other = self.old_row("Other folder/e.wav", Length=100)  # a song of that name elsewhere, not on any record
+        self.cue(other, 1, 5000, "His")
+        self.write(["e.mp3"])
+        self.assertEqual(self.db.get_content(ID=other.ID).FolderPath, os.path.join(self.src, "Other folder/e.wav"))
+        self.assertEqual(self.cues_of(self.cid("e.mp3")), [])
+        self.assertEqual([r["title"] for r in dj.dead_rows(self.dir)], ["e"])
+
+    def test_a_twin_and_a_row_left_behind_in_one_run(self):
+        self.put("a (2).mp3", 11, where=self.src)
+        self.put("f.mp3", 12, where=self.src)
+        self.write(["a.mp3", "a (2).mp3", "f.mp3"])
+        twin, live = self.cid("a (2).mp3"), self.cid("a.mp3")
+        os.replace(os.path.join(self.src, "a (2).mp3"), os.path.join(self.tmp, "a2"))
+        dead = self.old_row("f.wav")
+        self.cue(dead, 1, 3000, "Mine")
+        job = {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"),
+               "songs": [song(r, "House") | {"length": 100} for r in ("a.mp3", "f.mp3")],
+               "lists": [["All songs", ["a.mp3", "f.mp3"]]], "dead": os.path.join(self.dir, dj.DEAD),
+               "renamed": {os.path.join(self.src, "f.wav"): os.path.join(self.src, "f.mp3")},
+               "forget": [os.path.join(self.src, "a (2).mp3")],
+               "handover": {os.path.join(self.src, "a (2).mp3"): os.path.join(self.src, "a.mp3")}}
+        said = self.rb.sync(self.db, job, self.models, lambda: 0, self.file)
+        self.db.session.expire_all()
+        self.assertIn("1 old row joined to its song", said)
+        self.assertIsNone(self.db.get_content(ID=twin))
+        self.assertIsNotNone(self.db.get_content(ID=live))
+        self.assertEqual(self.cues_of(self.cid("f.mp3")), [(1, 3000, "Mine")])
+
+    def test_his_cues_named_like_smart_cues_come_along(self):
+        self.put("g.mp3", 11, where=self.src)
+        self.write(["g.mp3"])
+        live = self.cid("g.mp3")
+        dead = self.old_row("g.flac")
+        self.cue(dead, 1, 2000, "Drop")         # his own, on a part name The Crate also uses
+        self.cue(dead, 0, 9000, "Intro")
+        self.write(["g.mp3"], {os.path.join(self.src, "g.flac"): os.path.join(self.src, "g.mp3")})
+        self.assertEqual(self.cues_of(live), [(0, 9000, "Intro"), (1, 2000, "Drop")])
+
+    def test_a_hot_cue_whose_pad_is_taken_goes_to_a_free_pad_or_memory(self):
+        self.put("h.mp3", 11, where=self.src)
+        self.write(["h.mp3"])
+        live = self.db.get_content(ID=self.cid("h.mp3"))
+        for kind, ms in ((1, 1000), (2, 2000)):
+            self.cue(live, kind, ms, "1.1 Bars" if kind == 1 else "Drop 1")  # smart cues on pads A and B
+        dead = self.old_row("h.flac")
+        self.cue(dead, 1, 1000, "1.1 Bars")     # the same cue at the same time: not twice
+        self.cue(dead, 2, 40000, "Vocal")       # his, on pad B: goes to the next free pad (C)
+        self.cue(dead, 3, 50000, "Drop 1")      # a name the song's row has elsewhere: a memory cue at its time
+        self.write(["h.mp3"], {os.path.join(self.src, "h.flac"): os.path.join(self.src, "h.mp3")})
+        self.assertEqual(self.cues_of(live.ID), [(0, 50000, "Drop 1"), (1, 1000, "1.1 Bars"), (2, 2000, "Drop 1"),
+                                                 (3, 40000, "Vocal")])
+
+    def test_an_old_row_with_his_own_grid_stays_beside_the_song(self):
+        self.put("k.mp3", 11, where=self.src)
+        self.write(["k.mp3"])
+        dead = self.old_row("k.flac")
+        self.cue(dead, 1, 2000, "Mine")
+        real = self.rb.twins.apart
+        self.rb.twins.apart = lambda g, k, own=None: "grid"
+        try:
+            self.write(["k.mp3"], {os.path.join(self.src, "k.flac"): os.path.join(self.src, "k.mp3")})
+        finally:
+            self.rb.twins.apart = real
+        self.assertEqual(self.db.get_content(ID=dead.ID).FolderPath, os.path.join(self.src, "k.flac"))
+        self.assertEqual(self.cues_of(dead.ID), [(1, 2000, "Mine")])
+        self.assertEqual(dj.dead_rows(self.dir), [])  # not listed for Clear either
+
+    def test_an_old_row_with_censor_spots_stays_when_the_song_has_its_own(self):
+        self.put("m.mp3", 11, where=self.src)
+        self.write(["m.mp3"])
+        live = self.db.get_content(ID=self.cid("m.mp3"))
+        dead = self.old_row("m.flac")
+        for c in (live, dead):
+            self.db.session.add(self.models.DjmdActiveCensor(
+                ID=str(self.db.generate_unused_id(self.models.DjmdActiveCensor)), ContentID=c.ID, InMsec=1000,
+                OutMsec=2000, Info=0, rb_local_deleted=0))
+        self.db.commit()
+        self.write(["m.mp3"], {os.path.join(self.src, "m.flac"): os.path.join(self.src, "m.mp3")})
+        self.assertIsNotNone(self.db.get_content(ID=dead.ID))
+        self.assertEqual(dj.dead_rows(self.dir), [])
+
+    def test_a_song_thrown_back_and_to_get_again_is_not_listed_for_clear(self):
+        self.write(["a.mp3"])
+        gone = self.old_row("n.mp3")
+        p = os.path.join(self.src, "n.mp3")
+        for name, line in (("usb-thrown.tsv", f"{p}\t1234\n"),
+                           ("soulseek-wrong.tsv", "https://sc/n\t1\t1234\tpeer\tf\tyou\tbad\n"),
+                           ("to-buy.tsv", "N\thttps://sc/n\t\t100\n")):
+            with open(os.path.join(self.dir, name), "w") as f:
+                f.write(line)
+        self.assertEqual(dj.coming(self.dir), [p])
+        job_coming = dj.coming(self.dir)
+        lists = [["All songs", ["a.mp3"]]]
+        job = {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"),
+               "songs": [song("a.mp3", "House") | {"length": 100}], "lists": lists, "renamed": {},
+               "dead": os.path.join(self.dir, dj.DEAD), "forget": [], "coming": job_coming}
+        self.rb.sync(self.db, job, self.models, lambda: 0, self.file)
+        self.assertEqual(dj.dead_rows(self.dir), [])
+        with open(os.path.join(self.dir, "to-buy.tsv"), "w") as f:
+            f.write("")  # got again: the old row has no song now, and is listed
+        self.assertEqual(dj.coming(self.dir), [])
+        self.write(["a.mp3"])
+        self.assertEqual([r["title"] for r in dj.dead_rows(self.dir)], ["n"])
+        self.assertIsNotNone(self.db.get_content(ID=gone.ID))
 
     def test_a_row_with_no_file_anywhere_is_listed_and_cleared_on_the_page(self):
         self.write(["a.mp3"])

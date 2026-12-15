@@ -901,6 +901,17 @@ def renamed(dir, src):
     return out
 
 
+def coming(dir):
+    """Files thrown back on the page ("Wrong or bad file") whose song is on the to-get list again: their old
+    rekordbox rows wait for it rather than being listed for Clear. Full paths (usb-thrown.tsv: path, bytes;
+    soulseek-wrong.tsv: link, when, bytes, ...; to-buy.tsv: name, link, ...)."""
+    want = {(l.split("\t") + [""])[1] for l in read(dir, "to-buy.tsv").splitlines()}
+    sizes = {r[2] for r in (l.split("\t") for l in read(dir, "soulseek-wrong.tsv").splitlines())
+             if len(r) > 2 and r[0] in want and r[2]}
+    return sorted({r[0] for r in (l.split("\t") for l in read(dir, "usb-thrown.tsv").splitlines())
+                   if len(r) > 1 and r[0] and r[1] in sizes})
+
+
 def dead_rows(dir):
     """rekordbox-dead.json as rekordbox.py last wrote it: [{"path", "title", "artist"}]."""
     try:
@@ -964,7 +975,7 @@ def rekordbox(dir, src, songs, lists, leftover=()):
             hand.setdefault(l[0], l[1])
     leftover = [l[0] if isinstance(l, (list, tuple)) else l for l in leftover]
     job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked + list(leftover),
-           "handover": hand, "renamed": renamed(dir, src), "dead": os.path.join(dir, DEAD),
+           "handover": hand, "renamed": renamed(dir, src), "dead": os.path.join(dir, DEAD), "coming": coming(dir),
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
            "dir": dir, "facts": os.path.join(dir, twins.FACTS), "sure": twins.sure(dir, src),
            "twins": [g for g in hand if g in twinned]}
