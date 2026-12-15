@@ -211,10 +211,12 @@
   }
   // ---- the song's ⋯: the Library's own menu (songmenu.js) with its items and confirm lines (dj.html deckItems) --
   const onMac = f => songs().find(x => x.file === f && x.only !== 'usb');
+  // the same song under a new file name (FLAC made AIFF, a USB-safe rename): found by its SoundCloud key
+  const moved = s => s.key && !s.key.startsWith('file:') && songs().find(x => x.key === s.key && x.only !== 'usb');
   function songBtn(D) {
     if (typeof songMenu !== 'function' || typeof deckItems !== 'function') return null;
     const s = D.song, b = songMenu('deck' + D.n + ':' + s.file, s.title,
-      () => deckItems(onMac(s.file) || s).map(it => it && it.run ? { ...it, run: async () => { const r = await it.run(); said(); return r; } } : it));
+      () => deckItems(onMac(s.file) || s).map(it => it && it.run ? { ...it, run: async () => { const n = $('note'); if (n) n.textContent = ''; const r = await it.run(); said(); return r; } } : it));
     b.classList.add('ceDots'); return b;
   }
   // what the Library said about it (done, and its Undo) is said here, where you are looking
@@ -223,7 +225,8 @@
   // A song taken off the Mac (Remove from Mac, Delete everywhere, thrown back) leaves its deck; its Undo puts it back.
   function gone(D) {
     if (typeof S === 'undefined' || !S || !S.songs || !S.songs.length) return;
-    if (D.song && !onMac(D.song.file)) { const s = D.song; unload(D); D.gone = s; }
+    if (D.song && !onMac(D.song.file)) { const s = D.song, m = moved(s);
+      if (m) { load(D, m); say(D, 'Its file changed (' + m.file.split('.').pop().toUpperCase() + '): loaded again on deck ' + (D.n + 1) + '.'); } else { unload(D); D.gone = s; } }
     else if (!D.song && D.gone) { const s = onMac(D.gone.file); if (s) { D.gone = null; load(D, s); say(D, 'Back on deck ' + (D.n + 1) + '.'); } }
   }
   function unload(D) {
@@ -809,7 +812,8 @@
   }
   window.crateTab = name => { if (name) show(name); return tab; };
   // the Library's ⋯ "Open in Cue Editor": on the free deck (deck 1 when both hold a song), ready to play
-  window.crateCueOpen = s => { show('cues'); const D = decks.find(d => !d.song) || decks[0]; active = D.n; D.gone = null; load(D, s); return D.n; };
+  window.crateCueOpen = s => { show('cues'); const on = decks.find(d => d.song && d.song.file === s.file);  // already on a deck: that deck
+    const D = on || decks.find(d => !d.song) || decks[0]; active = D.n; if (!on) { D.gone = null; load(D, s); } return D.n; };
   window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };  // the Library's player draws its moving waveform the same way
   build();
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');

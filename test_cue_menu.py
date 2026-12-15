@@ -21,20 +21,23 @@ class OpenInCueEditor(unittest.TestCase):
         self.assertLess(rb, ce)
         self.assertNotIn("label:", menu[rb + 10:ce])  # nothing in between
 
-    def opened(self, loaded):
-        line = next(l for l in JS.splitlines() if "window.crateCueOpen =" in l)
+    def opened(self, loaded, file="new.aiff"):
+        i = JS.index("  window.crateCueOpen ="); line = JS[i:JS.index("};", i) + 2]
         return run("""
 const window = {}; let active = -1, tab = 'lib'; const shown = [];
 const decks = %s.map((s, n) => ({ n, song: s }));
 function show(t) { tab = t; } function load(D, s) { D.song = s; }
 %s
-const n = window.crateCueOpen({ file: 'new.aiff' });
+const n = window.crateCueOpen({ file: '%s' });
 console.log(JSON.stringify([n, active, tab, decks.map(d => d.song && d.song.file)]));
-""" % (json.dumps(loaded), line))
+""" % (json.dumps(loaded), line, file))
 
     def test_the_free_deck_takes_it(self):
         self.assertEqual(self.opened([{"file": "a.mp3"}, None]), [1, 1, "cues", ["a.mp3", "new.aiff"]])
         self.assertEqual(self.opened([None, None]), [0, 0, "cues", ["new.aiff", None]])
+
+    def test_already_on_a_deck_that_deck_is_picked_not_a_second_copy(self):
+        self.assertEqual(self.opened([None, {"file": "a.mp3"}], "a.mp3"), [1, 1, "cues", [None, "a.mp3"]])
 
     def test_both_full_deck_1_takes_it(self):
         self.assertEqual(self.opened([{"file": "a.mp3"}, {"file": "b.mp3"}]), [0, 0, "cues", ["new.aiff", "b.mp3"]])
@@ -109,6 +112,20 @@ S = { songs: [A, C] }; gone(D);
 console.log(JSON.stringify([D.song.file, loaded]));
 """ % part)
         self.assertEqual(out, ["c.mp3", []])
+
+    def test_a_file_renamed_or_converted_is_loaded_again_not_dropped(self):
+        part = JS[JS.index("  const onMac = f =>"):JS.index("  function drawTrans(D) {")]
+        out = run("""
+const songs = () => S.songs; const told = []; const loaded = [];
+function songMenu() {} function drawHead() {} function drawPads() {} function drawTools() {} function drawTrans() {} function busy() {}
+function say(D, t) { told.push(t); } function load(D, s) { D.gone = null; D.song = s; loaded.push(s.file); }
+%s
+const A = { file: 'a.flac', key: 'https://soundcloud.com/x/a' }, own = { file: 'b.flac', key: 'file:b.flac' };
+const D1 = { n: 0, song: A, audio: null }, D2 = { n: 1, song: own, audio: null };
+let S = { songs: [{ ...A, file: 'a.aiff' }, { ...own, file: 'b.aiff', key: 'file:b.aiff' }] }; [D1, D2].forEach(gone);
+console.log(JSON.stringify([D1.song.file, D2.song, D2.gone.file, loaded, told]));
+""" % part)
+        self.assertEqual(out, ["a.aiff", None, "b.flac", ["a.aiff"], ["Its file changed (AIFF): loaded again on deck 1."]])
 
     def test_the_draw_hook_checks_each_deck(self):
         self.assertIn("decks.forEach(gone)", JS)
