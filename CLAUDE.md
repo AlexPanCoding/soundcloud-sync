@@ -15,18 +15,22 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   recorded stream (lossy).
 - **Already here counts as got (`freedl.py have`, each sync and every minute from `app.py`):** a to-get track whose
   song is already in the music folder under another copy (a Spotify Liked Song, a song moved into a folder by hand):
-  title and artist in the file's name, the same version, its real length within 3 s and the right-song check
-  (`soulseek.judge`). Noted in `library.tsv` (link, name, path) while the file is there.
+  its title in the file's name, one of its artists (featured too, any order) in the name or the file's tags, the
+  same version and remixer, its real length within 3 s and the right-song check (`soulseek.judge`). Close but not
+  sure (3 to 10 s off, or no artist on the file) is one "Same song?" tap on the main page (`library-ask.json`,
+  `/api/same-song`); a No is never asked again, a file naming another artist is never asked. Noted in `library.tsv`
+  (link, name, path) while the file is there; it follows a move in `dj-moved.tsv` (`freedl.follow`).
 - **Top quality only** for anything fetched beyond the artist's upload: lossless, or 320 kbps (`audio.py`, macOS
   `afinfo`). The page flags any file under 320 kbps.
 - **`soulseek.sh`:** last fallback: sockseek (`~/.local/bin/sockseek`, pinned in `install.sh`) searches every track
   still to get; pass 1 lossless only, pass 2 MP3 at a confirmed 320 kbps; exact title and within 5 s of the
-  SoundCloud length (same version). A track it missed is also searched one other way, once at once and then with its waits
-  (`also()`, `soulseek-also.tsv`): whoever made the version first ("Levity - Toxic" for "Toxic (Levity Remix)"), else
-  plain spelling without a catalogue number or second artist; a file found that way must name the maker, and a
-  second file for one track goes to the Trash. Into the music folder with everything else (no folder of its own; `soulseek.py`
-  `flatten` moves an older `From Soulseek/` in once, noting each move in `soulseek-moved.tsv` so the records, the
-  decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives.
+  SoundCloud length (same version). A track it missed, or whose file was thrown back, is also searched up to three
+  other ways, in that sync's both passes and then with its waits (`also()`, `soulseek-also.tsv`): whoever made the
+  version first ("Levity - Toxic" for "Toxic (Levity Remix)"), its featured artists as artists, then plain spelling
+  (no feat, prod., catalogue number, emoji, [FREE DL], doubled artist); a file found that way must name the maker,
+  a file another track holds is never taken, and a second file for one track goes to the Trash. Into the music folder with everything else (no folder of its own; `soulseek.py`
+  `flatten` moves an older `From Soulseek/` in once (`soulseek-flattened`: never again), noting each move in `soulseek-moved.tsv` so the records, the
+  decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives (the copy to the Trash).
   Download-only. Sign-in: `soulseek-login.sh` once (Keychain `soundcloud-sync-soulseek`).
 - **The right-song check (`soulseek.py` `judge`):** sockseek only sees what the other person's computer says about
   a file, so every file is checked again once it's here: its real length against the playlist's, the song named

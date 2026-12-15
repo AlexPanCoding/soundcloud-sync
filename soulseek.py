@@ -60,11 +60,8 @@ EDITS = set("slowed reverb reverbed sped speed nightcore daycore super ultra cho
             "tiktok".split())
 VERSION = re.compile(r"[(\[][^)\]]*\b(?:remix|flip|edit|bootleg|vip|rework|mashup|refix)\b[^)\]]*[)\]]", re.I)
 PREFIX = re.compile(r"^\s*(?:premiere|free download|free dl|out now)\s*[:|\-]\s*", re.I)
-ALSO = "soulseek-also.tsv"  # the other way each missed track was searched (also()): link, artist, title
+ALSO = "soulseek-also.tsv"  # the other ways each missed track was searched (also()): link, artist, title, added
 KIND = r"remix|flip|edit|bootleg|vip|rework|mashup|refix"
-# Words in a version's brackets that aren't who made it: "(Levity Pre-release Remix)", "(Smoked Out By SativaMane)"
-NOT_WHO = re.compile(r"\b(?:" + KIND + r"|pre-?release|unreleased|official|extended|original|radio|club|mix|"
-                     r"smoked out|chopped|screwed|by)\b", re.I)
 CATALOGUE = re.compile(r"\s*[(\[]\s*[A-Za-z]{0,6}\d{2,}[A-Za-z]?\s*[)\]]")  # "(JADŪ282)", "[ABC001]"
 
 
@@ -137,13 +134,20 @@ def ours(d, slsk):
     return {g[2] for g in load_got(d)} | set(finished(slsk).values())
 
 
+FLATTENED = "soulseek-flattened"  # flatten() has run here: never again
+
+
 def flatten(d, music):
     """Soulseek files used to sit in "From Soulseek" inside the music folder; now they are with every other song.
     Moves each one across, once, with every note of where it is (a name already taken there stays where it was).
     Returns {old path: new path}; dj.py renames its own notes with it, so nothing is listened to twice."""
-    old = os.path.join(music, OLD)
-    if not os.path.isdir(old):
+    old, done = os.path.join(music, OLD), os.path.join(d, FLATTENED)
+    if os.path.exists(done) or not os.path.isdir(old):
+        # once only: a folder you make later under that name is yours and stays as you left it
+        if not os.path.exists(done):
+            open(done, "w").close()
         return {}
+    open(done, "w").close()
     moved = {}
     with locked(d):
         for f in sorted(os.listdir(old)):
@@ -233,45 +237,115 @@ def plain(s):
     return "".join(c for c in s if not unicodedata.combining(c))
 
 
+# How people name a version: "(Levity Remix)", "[DENNETT Edit]", "(Jkyl & Hyde Redo)", "(DENNETT RE-COLOUR)"
+MAKES = KIND + r"|redo|re\s*-?\s*colou?r|remake|mashvp|blend"
+# Words in a version's brackets that aren't who made it: "(Levity Pre-release Remix)", "(Smoked Out By SativaMane)",
+# "TikTok Guitar Remix", "(full remix)"
+NOT_WHO = re.compile(r"\b(?:" + MAKES + r"|pre-?release|official|extended|original|radio|club|mix|full|"
+                     r"smoked out|chopped|screwed|by|tiktok|guitar|piano|acoustic|instrumental|hardstyle|house|"
+                     r"techno|trap|dubstep|dnb|jersey|bass|festival|weapon|edm|version)\b", re.I)
+FEAT = r"(?:feat\.?|ft\.?|featuring)"
+SYMBOLS = re.compile(r"[^\w\s'&,.()\[\]!?$+-]|_")  # emoji, "✦", "†": never in a peer's file name
+PROD = re.compile(r"\s*[(\[]\s*prod\.?(?:uced)?(?:\s+by)?\b[^)\]]*[)\]]|\s+prod\.?(?:uced)?\s+by\s+.*$|^\s*prod\.?\s*", re.I)
+NOISE = re.compile(r"\s*[(\[][^)\]]*\b(?:festival weapon|mix cut|unreleased id|id)\b[^)\]]*[)\]]", re.I)
+
+
+def tidy(s):
+    """A name as peers type it: plain letters, no symbols, promo tags, catalogue numbers or "prod. by"."""
+    s = SYMBOLS.sub(" ", plain(s or ""))
+    s = CATALOGUE.sub(" ", PROD.sub(" ", PROMO.sub(" ", s)))
+    return re.sub(r"\s+", " ", s).strip(" -|*")
+
+
+def feats(title):
+    """(the title without its featured artists, [their names]): "You Got Me (Feat. Fortune Favor)" ->
+    ("You Got Me", ["Fortune Favor"])."""
+    names = []
+
+    def take(m):
+        names.extend(n.strip() for n in re.split(r"\s*(?:,|&|\band\b)\s*", m.group(1)) if n.strip())
+        return " "
+
+    t = re.sub(r"\s*[(\[]\s*(?:" + FEAT + r"|with)\s+([^)\]]+)[)\]]", take, title, flags=re.I)
+    t = re.sub(r"\s+" + FEAT + r"\s+(.+?)(?=\s*[(\[]|\s+-\s+|$)", take, t, flags=re.I)
+    return re.sub(r"\s+", " ", t).strip(" -"), names
+
+
 def maker(title):
-    """(who made this version, the song's own title) for "Song (Who Flip)", "Song (Smoked Out By Who)" or an
-    unbracketed "Song who flip"; ("", title) for a plain song."""
-    t = plain(title).strip()
-    m = re.search(r"\s*[(\[]([^)\]]*\b(?:" + KIND + r"|by)\b[^)\]]*)[)\]]", t, re.I)
-    if m:
-        who, core = m.group(1), (t[:m.start()] + " " + t[m.end():])
-    else:
-        m = re.match(r"^(.*\S)\s+([^()\[\]\s]+)\s+(?:" + KIND + r")$", t, re.I)
+    """(who made this version, the song's own title) for "Song (Who Flip)", "Song (Smoked Out By Who)",
+    "Song - WHO REMIX" or an unbracketed "Song who flip"; ("", title) for a plain song. With two versions
+    ("(Adventure Club Remix) [DENNETT Edit]") the last one is who made this file."""
+    t = re.sub(r"\s+", " ", SYMBOLS.sub(" ", PROD.sub(" ", PROMO.sub(" ", plain(title))))).strip()
+    found = list(re.finditer(r"\s*[(\[]([^)\]]*\b(?:" + MAKES + r"|by)\b[^)\]]*)[)\]]", t, re.I))
+    who = ""
+    for m in reversed(found):
+        who = re.sub(r"\s+", " ", NOT_WHO.sub(" ", m.group(1))).strip(" -&x")
+        if who:
+            break
+    if found:
+        core = t
+        for m in reversed(found):
+            core = core[:m.start()] + " " + core[m.end():]
+    if not who:
+        m = re.match(r"^(.*\S)\s+-\s+(.+?)\s+(?:" + MAKES + r")\b.*$", t, re.I) \
+            or re.match(r"^(.*\S)\s+([^()\[\]\s]+)\s+(?:" + MAKES + r")$", t, re.I)
         if not m:
             return "", title
-        who, core = m.group(2), m.group(1)
-    who = re.sub(r"\s+", " ", NOT_WHO.sub(" ", who)).strip(" -")
-    core = re.sub(r"\s+", " ", CATALOGUE.sub(" ", core)).strip(" -")
+        who, core = re.sub(r"\s+", " ", NOT_WHO.sub(" ", m.group(2))).strip(" -"), m.group(1)
+    core = re.sub(r"\s*[(\[][^)\]]*\b(?:" + MAKES + r")\b[^)\]]*[)\]]", " ", core, flags=re.I)
+    core = re.sub(r"\s+", " ", NOISE.sub(" ", CATALOGUE.sub(" ", feats(core)[0]))).strip(" -")
     return (who, core) if who and core else ("", title)
 
 
 def also(artist, title):
-    """One other way to search a track that Soulseek had nothing for, as peers name their files: whoever made the
-    version first with the song's own title ("Levity - Toxic" for "Britney Spears - Toxic (Levity Pre-release
-    Remix)"), else the names in plain spelling without a catalogue number or a second artist ("HerShe - SWANGIN'"
-    for "HerShe - SWANGIN' (JADŪ282)"). None when that is the same search. A file found this way still has to pass
-    every check, and the maker's name must be on it (record)."""
-    who, core = maker(title)
+    """Other ways to search a track that Soulseek had nothing right for, as peers name their files, best first
+    (at most 3). Every naming case is put plainly:
+      - featured artists out of the title, into the artist: "COSTA, Fortune Favor - You Got Me" and "COSTA - You
+        Got Me" for "COSTA - You Got Me (Feat. Fortune Favor)" (sockseek wants the whole title in the file name);
+      - whoever made the version first: "Levity - Toxic" for "Britney Spears - Toxic (Levity Pre-release Remix)",
+        "SativaMane - HDMI" for "(Smoked Out By SativaMane)", the last maker of "(X Remix) [Y Edit]";
+      - plain spelling: accents, curly quotes, emoji and symbols, "prod. by", promo tags ("[FREE DL]"),
+        catalogue numbers ("(JADŪ282)"), the artist named twice, and only the first of "A x B" / "A & B" / "A, B".
+    A file found any of these ways still has to pass every check, and when the track is a version its maker
+    must be named on it (record): the original song of the same length is never taken for the flip."""
+    a, t = tidy(artist), tidy(title)
+    if a and t.lower().startswith(a.lower() + " - "):  # "COSTA - COSTA - You Got Me"
+        t = t[len(a) + 3:].strip()
+    first = re.split(r"\s+(?:x|&|and|vs\.?|b2b|" + FEAT + r"|with)\s+|\s*,\s*", a, maxsplit=1, flags=re.I)[0].strip()
+    core, with_ = feats(t)
+    who, song = maker(title)
+    out = []
     if who:
-        alt = (who, core)
-    else:
-        first = re.split(r"\s+(?:x|&|feat\.?|ft\.?|featuring|with)\s+|,\s*", plain(artist), maxsplit=1, flags=re.I)[0]
-        alt = (first.strip(), re.sub(r"\s+", " ", CATALOGUE.sub(" ", plain(title))).strip())
-    if not alt[1] or (alt[0].lower(), alt[1].lower()) == (artist.lower(), title.lower()):
-        return None
-    return alt
+        out.append((tidy(re.split(r"\s+x\s+|\s*,\s*", who, maxsplit=1, flags=re.I)[0]) or tidy(who), tidy(song)))
+    if with_:
+        out.append((", ".join([first or a] + with_), core))
+    out.append((first or a, re.sub(r"\s+", " ", NOISE.sub(" ", core)).strip()))
+    seen, alts = {(artist.lower(), title.lower())}, []
+    for x, y in out:
+        if y and (x.lower(), y.lower()) not in seen:
+            seen.add((x.lower(), y.lower()))
+            alts.append((x, y))
+    return alts[:3]
+
+
+def alsos(d):
+    """The other searches on record (ALSO): (link, artist, title, when it was added)."""
+    out = []
+    for p in rows_of(d, ALSO, 4) + [r + ["0"] for r in rows_of(d, ALSO, 3)]:
+        try:
+            out.append((p[0], p[1], p[2], float(p[3])))
+        except ValueError:
+            pass
+    return out
 
 
 def asked(d):
-    """(link, artist, title) for every way a track still to get is searched: its own and the other one (ALSO)."""
+    """(link, artist, title) for every way a track still to get is searched: the other ways (ALSO) first, so a
+    track's own search wins its label wherever two tracks would share one."""
     rows = [(link, artist, title) for link, name, artist, title, _ in to_get(d)]
     known = {r[0] for r in rows}
-    return rows + [tuple(r) for r in rows_of(d, ALSO, 3) if r[0] in known]
+    own = {(a.lower(), t.lower()) for _, a, t in rows}
+    return [r[:3] for r in alsos(d) if r[0] in known and (r[1].lower(), r[2].lower()) not in own] + rows
 
 
 def prepare(d, slsk):
@@ -288,35 +362,43 @@ def prepare(d, slsk):
         for link, name, path in load_got(d):
             # Got once, never fetched again: a copy moved or deleted by hand (it's on the USB) stays remembered.
             if os.path.exists(path) and link not in wanted and norm(name) in originals:
-                os.remove(path)  # the artist's own file is here now; it replaces the Soulseek copy
-                print(f"replaced by the original: {os.path.basename(path)}")
-                continue
+                # the artist's own file is here now; it replaces the Soulseek copy, which goes to the Trash
+                if trash(d, path, "replaced by the original"):
+                    print(f"replaced by the original: {os.path.basename(path)}")
+                    continue
             kept.append([link, name, path])
         save_got(d, kept)
     have = {k[0] for k in kept}
     miss, now, thrown = load_missed(d), time.time(), strikes(d)
-    tried = {tuple(r) for r in rows_of(d, ALSO, 3)}
+    tried = {r[:3]: r[3] for r in alsos(d)}
+    own = {(artist.lower(), title.lower()) for _, _, artist, title, _ in rows}
     seen, out, later, alts = set(), [], 0, []
     for link, name, artist, title, secs in rows:
         key = (artist.lower(), title.lower())
         if link in have or not title or key in seen:
             continue
         seen.add(key)
-        # a track Soulseek had nothing for is also searched one other way (also()), and at once the first time
-        alt = also(artist, title) if link in miss and secs else None
-        fresh = alt and (link, *alt) not in tried
+        # a track Soulseek had nothing for, or only wrong files, is also searched other ways (also()), at once
+        # the first time; "fresh" until the passes of the sync that added them are counted (missed())
+        ways = [w for w in also(artist, title) if (w[0].lower(), w[1].lower()) not in own] \
+            if (link in miss or link in thrown) and secs else []
+        last = miss[link][2] if link in miss else 0
+        fresh = any((link, *w) not in tried or tried[(link, *w)] > last for w in ways)
         if resting(thrown.get(link), now) or not (fresh or due(miss.get(link), query(artist, title), now)):
             later += 1
             continue
         out.append((artist, title, secs))
-        if alt and (alt[0].lower(), alt[1].lower()) not in seen:
-            seen.add((alt[0].lower(), alt[1].lower()))
-            out.append((*alt, secs))
-            alts.append((link, *alt))
+        for w in ways:
+            if (w[0].lower(), w[1].lower()) not in seen:
+                seen.add((w[0].lower(), w[1].lower()))
+                out.append((*w, secs))
+                alts.append((link, *w))
     wanted_links = {r[0] for r in rows}
-    keep = [r for r in tried if r[0] in wanted_links] + [a for a in alts if a not in tried]
+    keep = {k: t for k, t in tried.items() if k[0] in wanted_links and (k[1].lower(), k[2].lower()) not in own}
+    for a in alts:
+        keep.setdefault(a, now)
     with open(os.path.join(d, ALSO + ".tmp"), "w") as f:
-        f.writelines("\t".join(r) + "\n" for r in keep)
+        f.writelines("\t".join([*k, str(int(t))]) + "\n" for k, t in keep.items())
     os.replace(os.path.join(d, ALSO + ".tmp"), os.path.join(d, ALSO))
     with open(os.path.join(d, "soulseek.csv"), "w", newline="") as f:
         w = csv.writer(f)
@@ -581,8 +663,9 @@ def length_of(secs, link, name):
 
 
 def sources(d):
-    """SoundCloud link -> (peer, the peer's file), from sockseek's "succeeded" lines of the last passes."""
-    label = {query(artist, title): link for link, artist, title in asked(d)}
+    """(artist, title) of a search -> (peer, the peer's file), from sockseek's "succeeded" lines of the last passes:
+    per search, not per track, so a file is judged by what its own search found (finished() is keyed the same)."""
+    label = {query(artist, title): (artist.lower(), title.lower()) for link, artist, title in asked(d)}
     out = {}
     for log in ("soulseek-run.log", "soulseek-pass.log"):
         try:
@@ -970,13 +1053,22 @@ def record(d, slsk):
         src, secs, wrong, came = sources(d), lengths(d), load_wrong(d), load_from(d)
         fine = okmark.paths(d)  # marked OK on the page while this sync was still on it: kept as it is
         other = {}
-        for r in rows_of(d, ALSO, 3):
+        for r in alsos(d):
             other.setdefault(r[0], []).append((r[1].lower(), r[2].lower()))
+        # a file another track already holds (its own search, a free download, a library copy) is never this
+        # track's: never judged against this one's length, never trashed as its second copy
+        held = {os.path.realpath(g[2]) for g in got} | {os.path.realpath(r[2]) for f in ("free.tsv", "library.tsv")
+                                                         for r in rows_of(d, f, 3)}
         for link, name, artist, title, _ in to_get(d):
             # its own search first, then the other way it was searched (also())
-            own = done.get((artist.lower(), title.lower()))
-            found = [p for p in dict.fromkeys([own] + [done.get(k) for k in other.get(link, [])])
-                     if p and os.path.exists(p)]
+            mykey = (artist.lower(), title.lower())
+            own = done.get(mykey)
+            found, by = [], {}
+            for k in [mykey] + other.get(link, []):
+                p = done.get(k)
+                if p and p not in by and os.path.exists(p) and os.path.realpath(p) not in held:
+                    found.append(p)
+                    by[p] = k
             if link in have:
                 continue
             for p in found:
@@ -984,7 +1076,7 @@ def record(d, slsk):
                     if trash(d, p, "a second copy"):
                         print(f"not kept, a second copy: {os.path.basename(p)}")
                     continue
-                at = src.get(link, ("", ""))
+                at = src.get(by[p], ("", ""))  # the peer and file of the search that brought this one
                 mine = [w for w in wrong if w[0] == link]
                 fakes = sum(w[5] == "check" and w[6].startswith(FAKE) for w in mine)
                 ok = os.path.realpath(p) in fine
@@ -993,14 +1085,17 @@ def record(d, slsk):
                 who = maker(title)[0]
                 # found the other way ("Levity - Toxic"): the version's maker must be named in the peer's file or
                 # its tags, so the original song of the same length is never taken for the flip
-                if not why and not ok and p != own and words(who) and not words(who) & words(
-                        at[1] + " " + " ".join(inside(p)[1:])):
+                # (the peer's file name only: Soulseek matches every searched word anywhere in the path, so a
+                # folder named after the maker says nothing)
+                if not why and not ok and p != own and words(who) and not words(who) <= words(
+                        at[1].replace("\\", "/").rsplit("/", 1)[-1] + " " + " ".join(inside(p)[1:])):
                     why = f"{who} isn't named on it"
                 if why and throw_back(d, p, link, "check", why, at, usb=True):  # (harmless if it never reached the USB)
                     print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
                     continue
                 got.append([link, name, p])
                 have.add(link)
+                held.add(os.path.realpath(p))
                 came[p] = at
         for p in late_ignored(d, done, got):
             if trash(d, p, "ignored"):
