@@ -72,7 +72,7 @@ console.log(JSON.stringify(deckItems(%s).map(i => [i.label, i.ask || '', i.yes |
         self.assertNotIn("className: 'songmenu'", JS)  # no menu of its own
 
     def test_keys_in_the_open_menu_dont_reach_the_deck(self):
-        self.assertIn("closest('input, select, textarea, dialog, .songmenu')", JS)
+        self.assertIn("closest('input, select, textarea, [contenteditable], dialog, .songmenu')", JS)
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -133,3 +133,58 @@ console.log(JSON.stringify([D1.song.file, D2.song, D2.gone.file, loaded, told]))
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(NODE, "needs node")
+class TypingNeverTouchesPlayback(unittest.TestCase):
+    """Typing a cue's name (spaces and all) while the song plays: no pad click, no shortcut, no seek."""
+
+    def test_a_space_in_the_name_box_never_clicks_the_pad(self):
+        i = JS.index("  function drawPads(D) {"); body = JS[i:JS.index("  // a cue's name in two lines", i)]
+        out = run("""
+const calls = [];
+const El = (tag, p = {}) => Object.assign({ tag, kids: [], dataset: {}, style: { setProperty() {} },
+  classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, focus() {}, select() {},
+  append(...k) { this.kids.push(...k); }, querySelector() { return null; }, querySelectorAll() { return []; } }, p);
+const mk = (tag, p = {}) => El(tag, p);
+const document = { activeElement: null }, LET = 'ABCDEFGH';
+const tint = () => '#fff', light = () => false, clock = s => String(s), fitName = () => {};
+const setTimeout = () => {};
+function pad(D, i) { calls.push('pad' + i); } function change() { calls.push('change'); }
+function moveTo() {} function drawTools() {}
+%s
+const D = { song: {}, ready: true, sel: 4, naming: 4, dragging: -1, tools: {},
+  padBox: El('div'), pads: [null, null, null, null, { s: 12, name: 'Breakdown 1 (35.1)' }, null, null, null] };
+drawPads(D);
+const b = D.padBox.kids[4], inp = b.kids.find(k => k.className === 'ceName');
+let stopped = 0, prevented = 0;
+for (const key of ['B', ' ', 'x', ' ', 'Enter']) {
+  const e = { key, stopPropagation() { stopped++; }, preventDefault() { prevented++; } };
+  inp.onkeyup(e);
+  b.onclick();  // what Chromium does after a space or Enter let go inside a button
+}
+D.naming = -1; b.onclick();  // a plain click on the pad still plays its cue
+console.log(JSON.stringify([calls, stopped, prevented]));
+""" % body)
+        self.assertEqual(out, [["pad4"], 5, 3])
+
+    def test_no_shortcut_while_typing_in_a_box(self):
+        i = JS.index("  function keys(e) {"); body = JS[i:JS.index("\n  }\n", i) + 4]
+        out = run("""
+const calls = [], tab = 'cues', active = 0;
+const decks = [{ sel: 2, pads: [1, 1, 1] }];
+const toggle = () => calls.push('toggle'), jump = () => calls.push('jump'), del = () => calls.push('del'),
+      undo = () => calls.push('undo'), drawPads = () => calls.push('draw');
+%s
+const box = (tagName, type) => ({ tagName, type, closest(q) { return q.includes('input') ? this : null; } });
+const page = { closest() { return null; } };
+let prevented = 0;
+const press = (target, key, mod = {}) => keys({ target, key, ...mod, preventDefault() { prevented++; } });
+for (const t of [box('INPUT', 'text'), box('INPUT', 'search'), box('TEXTAREA'), box('DIV')])
+  for (const k of [' ', 'ArrowLeft', 'ArrowRight', 'Enter', 'Backspace', 'Delete', '1', 'a']) press(t, k);
+press(box('INPUT', 'text'), 'z', { metaKey: true });
+const typed = [calls.length, prevented];
+press(page, ' ');
+console.log(JSON.stringify([typed, calls]));
+""" % body)
+        self.assertEqual(out, [[0, 0], ["toggle"]])

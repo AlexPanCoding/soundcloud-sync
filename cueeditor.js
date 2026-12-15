@@ -368,6 +368,9 @@
         let done = false;
         const end = ok => { if (done) return; done = true; D.naming = -1; if (ok && c && inp.value.trim() !== (c.name || '')) change(D, () => { D.pads[i] = { ...c, name: inp.value.trim() }; delete D.pads[i].smart; }); else drawPads(D); };
         inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); end(true); } if (e.key === 'Escape') { e.preventDefault(); end(false); } };
+        // the box sits inside the pad's button, and Chromium turns a space or Enter let go there into a click on the pad
+        // (a jump to its cue: the music stutters); the space is already typed by then, so stop the button's part
+        inp.onkeyup = e => { e.stopPropagation(); if (e.key === ' ' || e.key === 'Enter') e.preventDefault(); };
         inp.onblur = () => end(true);
         inp.onclick = e => e.stopPropagation();
         b.append(inp);
@@ -375,7 +378,7 @@
       } else { const n = mk('span', { className: 'ceN' }), m = /^(.*?)\s*(\(\d+\.\d+\))$/.exec(c ? c.name || '' : '');
         n.dataset.t = m ? m[1] : c ? c.name || '' : ''; n.dataset.b = m ? m[2] : ''; b.append(n); }
       b.setAttribute('aria-label', 'Cue ' + LET[i] + (c ? ' ' + (c.name || '') + ' at ' + clock(c.s) : ', empty: set a cue here'));
-      b.onclick = () => pad(D, i);
+      b.onclick = () => { if (D.naming !== i) pad(D, i); };  // never while its name is being typed (see onkeyup)
       if (c) { b.draggable = true; b.ondragstart = e => { e.dataTransfer.setData('text/plain', 'pad' + i); e.dataTransfer.effectAllowed = 'move'; D.dragging = i; }; }
       b.ondragend = () => { D.dragging = -1; D.padBox.querySelectorAll('.over').forEach(x => x.classList.remove('over')); };
       b.ondragover = e => { if (D.dragging >= 0 && D.dragging !== i) { e.preventDefault(); b.classList.add('over'); } };
@@ -901,7 +904,7 @@
   // ---- keys: Space plays the deck you last touched; ← → beat jump; Enter renames the picked pad; Delete; ⌘Z ------
   function keys(e) {
     if (tab !== 'cues' || e.altKey) return;
-    const D = decks[active], field = e.target.closest('input, select, textarea, dialog, .songmenu');
+    const D = decks[active], field = e.target.closest('input, select, textarea, [contenteditable], dialog, .songmenu');
     // Space plays / pauses from a menu or the bar box too (it would only open the menu); a name being typed keeps it
     if (field && !(e.key === ' ' && !e.metaKey && (field.tagName === 'SELECT' || field.type === 'number'))) return;
     if (e.key === ' ' && !e.metaKey) { e.preventDefault(); toggle(D); }
