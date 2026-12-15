@@ -14,6 +14,7 @@ on The Crate's own python: `python3 cuelearn.py learn <The Crate's folder> <musi
 import bisect, json, os, re, sys, time
 
 FILE = "smart-learn.json"
+PROGRESS = "smart-learn-progress.json"  # how far a Learn has got, for the page: {"step", "done", "total"}
 PARTS = {"Intro", "Build-up", "Drop", "Breakdown", "Outro"}  # (smartcues.NAMES)
 # rekordbox's colour codes Michael gives each part (a cue named only by its bar goes by its colour)
 BYCOLOR = {38: "Build-up", 32: "Build-up", 42: "Drop", 1: "Breakdown", 56: "Outro", 9: "Intro", 5: "Intro",
@@ -96,15 +97,21 @@ def merit(t):
     return t["hit"] - 0.5 * t["extra"] - 0.25 * t["wrong"]
 
 
-def fit(examples, start=None):
+ROUNDS = 4  # (fit: rounds at most)
+
+
+def fit(examples, start=None, tick=None):
     """Settings that get more of your cues right: each setting in turn, each of its values, kept when it's better
-    (ties: the one nearer the built-in settings), until a round changes nothing. Returns (step, counts)."""
+    (ties: the one nearer the built-in settings), until a round changes nothing. Returns (step, counts).
+    tick(done, total): each setting tried, out of the most it could try (the rest skipped when it settles early)."""
     import smartcues
     step = {k: smartcues.STEP[k] for k in CHOICES}
     step.update({k: v for k, v in (start or {}).items() if k in CHOICES})
     near = lambda s: -sum(s[k] != smartcues.STEP[k] for k in CHOICES)
     best = (merit(total(examples, step)), near(step))
-    for _ in range(4):
+    per = sum(len(vals) - (step[k] in vals) for k, vals in CHOICES.items())
+    most, done = ROUNDS * per, 0
+    for _ in range(ROUNDS):
         moved = False
         for k, vals in CHOICES.items():
             for v in vals:
@@ -114,8 +121,13 @@ def fit(examples, start=None):
                 sc = (merit(total(examples, trial)), near(trial))
                 if sc > best:
                     best, step, moved = sc, trial, True
+                done += 1
+                if tick:
+                    tick(min(done, most), most)
         if not moved:
             break
+    if tick:
+        tick(most, most)
     return step, total(examples, step)
 
 
@@ -181,7 +193,7 @@ def learn(dir, examples, names):
     import smartcues
     now = {**smartcues.STEP, **step(dir)}
     before = total(examples, now)
-    new, after = fit(examples, step(dir))
+    new, after = fit(examples, step(dir), lambda done, most: progress(dir, "Trying settings", done, most))
     kept = merit(after) > merit(before)
     n = before["n"]
     if not n:
@@ -189,7 +201,8 @@ def learn(dir, examples, names):
     elif not kept:
         line = f"Already as good as it gets on these songs: {before['hit']} of {n} of your cues right"
     else:
-        line = f"Learnt from {len(examples)} songs: {before['hit']} → {after['hit']} of your {n} cues right"
+        line = (f"Learnt from {len(examples)} songs: {before['hit']} → {after['hit']} of your {n} cues right. "
+                "Songs not cued yet get your style")
     data = load(dir)  # (read again: songs marked or unmarked while it learnt stay so)
     if kept:
         data["step"] = {k: v for k, v in new.items() if v != smartcues.STEP[k]}
@@ -198,6 +211,27 @@ def learn(dir, examples, names):
                     "at": int(time.time()), "line": line}
     save(dir, data)
     return line
+
+
+def progress(dir, what, done, most):
+    """Notes how far a Learn has got (smart-learn-progress.json): the page shows "Reading your songs: 2 of 5"."""
+    try:
+        tmp = os.path.join(dir, PROGRESS + ".tmp")
+        with open(tmp, "w") as f:
+            json.dump({"step": what, "done": int(done), "total": int(most)}, f)
+        os.replace(tmp, os.path.join(dir, PROGRESS))
+    except OSError:  # (only the page's progress bar: never stops a Learn)
+        pass
+
+
+def how_far(dir):
+    """How far the Learn running now has got: {"step", "done", "total"}, or None."""
+    try:
+        with open(os.path.join(dir, PROGRESS)) as f:
+            got = json.load(f)
+        return {"step": str(got["step"]), "done": int(got["done"]), "total": int(got["total"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def marked(dir):
@@ -220,13 +254,16 @@ def code(color):
     return next((k for k, v in cues.HOT.items() if v == c), None)
 
 
-def examples(src, rels, pssi, mine):
+def examples(src, rels, pssi, mine, tick=None):
     """The marked songs, analysed, with your cues: [(song, truth)], and all your cue names. pssi: {rel: (ext,
     dat)}, rekordbox's analysis files; mine(rel): your cues in the song, [{"ms" on rekordbox's clock, "name",
-    "color"}] (The Crate's smart cues left out). A song that can't be read is left out."""
+    "color"}] (The Crate's smart cues left out). A song that can't be read is left out. tick(done, total): each
+    song read."""
     import smartcues
     out, names = [], []
-    for rel in rels:
+    for n, rel in enumerate(rels):
+        if tick:
+            tick(n, len(rels))
         have = [c for c in mine(rel) or [] if c and "ms" in c]
         if not have:
             continue
@@ -305,9 +342,12 @@ def run(dir, src):
     """Learn: the marked songs, read and analysed, teach the setter (learn). Returns the line for the page."""
     rels = [r for r in marked(dir) if os.path.isfile(os.path.join(src, r))]
     if not rels:
-        line = "Mark songs you cued the way you want first (Cue Editor: Smart cues › Learn from this song)"
+        line = "Mark songs you cued the way you want first (Cue Editor: Learn on a song)"
     else:
-        got, names = examples(src, rels, pssi_of(src, rels), lambda rel: yours(dir, rel))
+        progress(dir, "Reading your songs", 0, len(rels))
+        got, names = examples(src, rels, pssi_of(src, rels), lambda rel: yours(dir, rel),
+                              lambda done, most: progress(dir, "Reading your songs", done, most))
+        progress(dir, "Reading your songs", len(rels), len(rels))
         if not got:
             line = "None of the marked songs has cues of yours to learn from yet"
         else:

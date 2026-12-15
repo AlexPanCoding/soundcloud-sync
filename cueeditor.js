@@ -56,7 +56,7 @@
     const qb = mk('button', { id: 'ceQuant', className: 'ceTog', textContent: 'Quantize' });
     qb.setAttribute('aria-pressed', 'true');
     qb.onclick = () => { quant = !quant; qb.setAttribute('aria-pressed', quant); };
-    const top = mk('div', { className: 'ceTop' }, qb, mk('div', { id: 'ceSmart' }), mk('span', { id: 'ceSaid', className: 'ceSaid', role: 'status' }));
+    const top = mk('div', { className: 'ceTop' }, qb, mk('div', { id: 'ceSmart' }), mk('span', { id: 'ceBusy', className: 'ceBusy' }), mk('span', { id: 'ceSaid', className: 'ceSaid', role: 'status' }));
     const waves = mk('div', { className: 'ceWaves' });
     const row = mk('div', { className: 'ceDecks', id: 'ceDecks' });
     for (const D of decks) {
@@ -162,7 +162,7 @@
     a.onplay = a.onpause = a.onended = () => { drawTrans(D); loop(); };
     a.onloadedmetadata = () => { D.dirty = true; drawTrans(D); };
     a.onerror = () => { D.note.textContent = 'This kind of file doesn\'t play here.'; };
-    drawHead(D); drawPads(D); drawTools(D); drawTrans(D);
+    drawHead(D); drawPads(D); drawTools(D); drawTrans(D); busy();  // (a Fill on the song before isn't going now)
     const f = encodeURIComponent(s.file);
     fetch('/wave?fine=1&f=' + f).then(r => r.ok ? r.json() : null).then(w => { if (D.song === s && w) { D.wave = w; D.dirty = true; } }).catch(() => {});
     await refresh(D);
@@ -312,18 +312,26 @@
       moveSel(D, c),
       btn('Delete', () => del(D), !c),
       btn('↶', () => undo(D), !D.undo.length, 'Undo'),
-      smartSel(D));
+      smartSel(D), learnBtn(D));
   }
   // Smart cues for this song, on purpose: in its empty pads (yours stay), or in place of every cue it has (asked first)
-  // or marked as cued the way you want, for the smart cues to learn from (Options › Smart cues › Learn)
   function smartSel(D) {
     const m = mk('select', { className: 'ceSmall', disabled: !D.song }); m.setAttribute('aria-label', 'Smart cues');
-    const on = learning(D);
     m.append(mk('option', { value: '', textContent: 'Smart cues' }), mk('option', { value: 'fill', textContent: 'Fill empty pads' }),
-      mk('option', { value: 'replace', textContent: 'Replace all cues…' }),
-      mk('option', { value: 'learn', textContent: (on ? '✓ ' : '') + 'Learn from this song' }));
-    m.onchange = () => { const v = m.value; m.value = ''; if (v === 'fill') fill(D); if (v === 'replace') askReplace(D); if (v === 'learn') learnMark(D, !on); };
+      mk('option', { value: 'replace', textContent: 'Replace all cues…' }));
+    m.onchange = () => { const v = m.value; m.value = ''; if (v === 'fill') fill(D); if (v === 'replace') askReplace(D); };
     return m;
+  }
+  // Learn: this song is cued your way, so the smart cues learn from it, straight away (a few quick presses on several
+  // songs make one Learn), and the update after puts it on songs not cued yet. Pressed again: stop learning from it.
+  function learnBtn(D) {
+    const l = (typeof S !== 'undefined' && S && S.learn) || {}, on = learning(D);
+    const b = mk('button', { className: 'ceBtn ceLearn' + (on ? ' ghost' : ''), disabled: !D.song || (on && l.busy) });
+    if (on && l.busy) b.append(mk('span', { className: 'spin' }), 'Learning…');
+    else b.textContent = on ? 'Learnt ✓' : 'Learn';
+    b.title = on ? 'Learnt from this song. Press to stop learning from it.' : 'Cued your way? Smart cues learn from it.';
+    b.onclick = () => learnMark(D, !on);
+    return b;
   }
   function learning(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {};
@@ -331,11 +339,13 @@
   }
   async function learnMark(D, on) {
     const file = D.song && D.song.file; if (!file) return;
-    const r = await fetch('/api/dj/learn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: on ? 'mark' : 'unmark', f: file }) }).catch(() => null);
+    const r = await fetch('/api/dj/learn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: on ? 'teach' : 'unmark', f: file }) }).catch(() => null);
     const j = r && await r.json().catch(() => null);
     if (!(r && r.ok && j)) return say(D, 'That didn\'t work. Try again.', true);
     if (typeof S !== 'undefined') S = j;
-    if (D.song && D.song.file === file) { drawTools(D); say(D, on ? 'Marked. Press Learn in Options › Smart cues to teach the smart cues your way.' : 'Not learning from this song now.'); }
+    if (on) D.taught = 1;  // (its line says what changed once it's done: busy)
+    busy();  // (its Learn button, the spinner)
+    if (!on && D.song && D.song.file === file) say(D, 'Not learning from this song now.');
   }
   async function fill(D) {
     if (!D.song) return;
@@ -343,6 +353,7 @@
     const r = await fetch('/api/dj/smart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'add', files: [D.song.file] }) }).catch(() => null);
     say(D, r && r.ok ? 'Smart cues go in its empty pads at the next update. Yours stay.' : 'That didn\'t work. Try again.', !(r && r.ok));
     if (r && r.ok) D.fill = { s: D.song, at: typeof S !== 'undefined' && S ? S.lastRun || '' : '' };
+    busy();
   }
   // After a Fill, once the update that did it has finished: the song's pads come in again, with the smart cues.
   // Your own edits meanwhile were saved and come back with them; a save still going or a name being typed waits.
@@ -354,7 +365,8 @@
     // an edit while the answer is on its way wins: the answer is dropped and the next update asks again
     const rev = D.rev, idle = () => D.rev === rev && !D.sending && !(D.q && D.q.length) && D.naming < 0;
     D.fill = null;
-    if (!await refresh(D, idle)) { if (D.song === f.s && !D.fill) D.fill = f; return; }
+    if (!await refresh(D, idle)) { if (D.song === f.s && !D.fill) D.fill = f; busy(); return; }
+    busy();
     D.undo = [];  // (an undo from before would take the smart cues off with it)
     say(D, 'Smart cues are in its empty pads.');
   }
@@ -374,7 +386,7 @@
     const close = () => { dlg.close(); dlg.remove(); };
     no.onclick = close; dlg.oncancel = close;
     dlg.onkeydown = e => { if (e.key === 'Enter' && document.activeElement !== no) { e.preventDefault(); e.stopPropagation(); } e.stopPropagation(); };
-    yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working out its parts…'; await replace(D); close(); };
+    yes.onclick = async () => { yes.disabled = true; yes.replaceChildren(mk('span', { className: 'spin' }), 'Working out its parts…'); await replace(D); close(); };
     $('cueEditor').append(dlg); dlg.showModal(); no.focus();
   }
   async function replace(D) {
@@ -396,7 +408,25 @@
     m.onchange = () => { if (m.value !== '') moveTo(D, D.sel, +m.value); };
     return m;
   }
-  function say(D, text, bad) { const e = $('ceSaid'); if (!e) return; e.textContent = text || ''; e.classList.toggle('bad', !!bad); clearTimeout(say.t); if (text && !bad) say.t = setTimeout(() => { e.textContent = ''; }, 6000); }
+  function say(D, text, bad, spin) {  // (spin: still going, with a spinner, until the next word)
+    const e = $('ceSaid'); if (!e) return; e.textContent = text || ''; e.classList.toggle('bad', !!bad); clearTimeout(say.t);
+    if (spin) e.prepend(mk('span', { className: 'spin' })); else if (text && !bad) say.t = setTimeout(() => { e.textContent = ''; }, 6000);
+  }
+  // What's still going while you work here, with a spinner: a Learn (how far it has got; when done, what changed) or
+  // a Fill waiting for the update that puts the smart cues in
+  function busyText() {
+    const l = (typeof S !== 'undefined' && S && S.learn) || {}, p = l.progress || {};
+    if (l.busy) return 'Learning from your cues' + (p.total ? ': ' + p.done + ' of ' + p.total : '…');
+    if (decks.some(D => D.fill && D.fill.s === D.song)) return 'Filling empty pads…';
+    return '';
+  }
+  function busy() {
+    const l = (typeof S !== 'undefined' && S && S.learn) || {}, k = !!l.busy + ':' + (l.songs || []).join('|');
+    decks.forEach(D => { if (D.taught && l.busy) D.taught = 2; else if (D.taught === 2) { D.taught = 0; say(D, l.line); } });
+    if (busy.k !== k) { busy.k = k; decks.forEach(D => { const b = D.tools && D.tools.querySelector('.ceLearn'); if (b) b.replaceWith(learnBtn(D)); }); }  // (only that: a pick open there stays)
+    const e = $('ceBusy'), t = busyText(); if (!e || e.dataset.t === t) return;
+    e.dataset.t = t; e.textContent = t; if (t) e.prepend(mk('span', { className: 'spin' }));
+  }
 
   // ---- saving ----------------------------------------------------------------------------------------------------
   const snapshot = D => ({ pads: D.pads.map(x => x && { ...x }), mem: D.mem.map(x => ({ ...x })), sel: D.sel });
@@ -429,7 +459,7 @@
     // base: what the last save of this song left (the queue keeps the first base while an edit waits; once the
     // decks took it, an undo back to the song as it loaded is still a change)
     const body = { file: s.file, base: ok ? ok.pads : job.base, baseMem: ok ? ok.mem : job.baseMem, pads: sent.pads, mem: sent.mem, quantize: quant };
-    D.saving++; say(D, 'Saving…');
+    D.saving++; say(D, 'Saving…', false, true);
     try {
       const r = await fetch('/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const j = await r.json();
@@ -437,7 +467,7 @@
       if (typeof S !== 'undefined') { S = j; if (typeof draw === 'function') draw(); }
       D.saving--; D.lastOk = { s, pads: sent.pads, mem: sent.mem };
       if (D.song === s) { D.saved = sent.pads; D.savedMem = sent.mem; }
-      if (D.song === s && !D.saving) say(D, 'Saved. Your decks get it at the next update.');
+      if (!decks.some(x => x.saving)) say(D, D.song === s ? 'Saved. Your decks get it at the next update.' : '');  // (no spinner left on)
     } catch (e) { D.saving--; say(D, e.message || 'Not saved: the app didn\'t answer.', true); }
   }
 
@@ -604,6 +634,6 @@
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
   document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };
   // the Library's state comes in later and changes: the smart cue choice and the playlists follow it
-  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(filled); return r; }; }
+  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(filled); busy(); return r; }; }
   if (location.hash === '#cues') show('cues');
 })();

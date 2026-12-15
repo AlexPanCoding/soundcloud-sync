@@ -1473,6 +1473,8 @@ def song_cues(rel):
 
 
 _learning = threading.Lock()  # one Learn at a time
+_learn_more = threading.Event()  # songs marked while it learnt: one more Learn after
+_learn_at = 0.0  # when the last song was marked to learn from (learn_go)
 
 
 def log_line(text):
@@ -1485,31 +1487,56 @@ def log_line(text):
 
 
 def learn_state():
-    """Settings, Smart cues: the songs marked to learn from, whether it's learning now, and how the last Learn went."""
-    got = cuelearn.load(DIR)
-    return {"songs": cuelearn.marked(DIR), "busy": _learning.locked(), "line": (got.get("last") or {}).get("line", ""),
-            "learnt": bool(got.get("step") or got.get("style"))}
+    """Settings, Smart cues: the songs marked to learn from, whether it's learning now and how far it has got
+    (progress: {step, done, total}, cuelearn.how_far), and how the last Learn went."""
+    got, busy = cuelearn.load(DIR), _learning.locked()
+    return {"songs": cuelearn.marked(DIR), "busy": busy, "line": (got.get("last") or {}).get("line", ""),
+            "learnt": bool(got.get("step") or got.get("style")), "progress": cuelearn.how_far(DIR) if busy else None}
 
 
-def learn_go():
+def learn_go(more=False, quiet=0):
     """Learns from the marked songs, in the background on The Crate's own python (cuelearn.py: reads rekordbox's
-    library, never writes it); new songs get what it learnt at the next update. False if it's learning already."""
+    library, never writes it); new songs get what it learnt at the next update, run by itself right after. False if
+    it's learning already, unless more: then one more Learn follows this one, so songs marked during it count too.
+    quiet: waits until no song was marked for that long, so a few quick presses make one Learn (the Cue Editor's)."""
+    global _learn_at
+    _learn_at = time.time()
     if not _learning.acquire(blocking=False):
-        return False
+        if more:
+            _learn_more.set()
+        return more
 
-    def go():
+    cuelearn.progress(DIR, "Starting", 0, 0)  # (not the last Learn's numbers)
+
+    def once():
         try:
             r = subprocess.run([dj.PY, "cuelearn.py", "learn", DIR, OUT], capture_output=True, text=True,
                                timeout=1800, cwd=os.path.dirname(os.path.abspath(__file__)))
             line = json.loads(r.stdout.strip().splitlines()[-1])["line"]
             log_line(f"smart cues learnt: {line}")
-        except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired) as e:
-            got = cuelearn.load(DIR)
-            got["last"] = {**(got.get("last") or {}), "line": "Couldn't learn this time. Try again.", "at": int(time.time())}
-            cuelearn.save(DIR, got)
+        except Exception as e:  # (any: the next press and the update must still follow)
+            try:
+                got = cuelearn.load(DIR)
+                got["last"] = {**(got.get("last") or {}), "line": "Couldn't learn this time. Try again.", "at": int(time.time())}
+                cuelearn.save(DIR, got)
+            except Exception:
+                pass
             log_line(f"SMART CUES LEARN PROBLEM: {type(e).__name__} {(getattr(e, 'stderr', '') or '')[-300:]}")
+
+    def go():
+        try:
+            while True:
+                while time.time() - _learn_at < quiet:
+                    time.sleep(0.5)
+                _learn_more.clear()
+                once()
+                if not _learn_more.is_set():
+                    break
+                cuelearn.progress(DIR, "Starting", 0, 0)
         finally:
             _learning.release()
+        if _learn_more.is_set() and learn_go(True, quiet):  # (marked as this one let go)
+            return
         dj_run(0)
     threading.Thread(target=go, daemon=True).start()
     return True
@@ -2119,6 +2146,13 @@ def dj_post(path, body):
             if not isinstance(rel, str) or not song_path(rel):
                 return "not found"
             cuelearn.mark(DIR, rel, op == "mark")
+            return None
+        if op == "teach":  # the Cue Editor's Learn: marks the song and learns, quick presses in one Learn
+            rel = body.get("f")
+            if not isinstance(rel, str) or not song_path(rel):
+                return "not found"
+            cuelearn.mark(DIR, rel, True)
+            learn_go(True, quiet=3)
             return None
         if op == "learn":
             if not cuelearn.marked(DIR):
