@@ -858,6 +858,17 @@ class Upgrade(unittest.TestCase):
         _, wanted = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 0)  # (no time left)
         self.assertNotIn("a.mp3", wanted)
 
+    def test_all_taken_off_counts_as_none_placed(self):
+        data = {"songs": {"a.mp3": {"points": [{"s": 10.0, "label": "Drop", "id": "d", "was": [[9.2, "Drop (5.3)"]]}],
+                                    "bar": 1.875, "moved": True, "put": ["d"], "placed": 1, "v": 3}}}
+        self.assertTrue(cues.smart_clear(data, {"a.mp3": [10.5]}))
+        self.assertEqual((data["songs"]["a.mp3"]["put"], data["songs"]["a.mp3"]["placed"]), ([], 0))
+
+    def test_a_move_not_done_this_run_puts_nothing_on_a_deck(self):
+        mac = self.placed(start=False)
+        _, wanted = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 0)  # (no time left)
+        self.assertNotIn("a.mp3", wanted)
+
     def test_your_serato_start_cue_counts_too(self):
         """A start cue only in the USB copy's Serato tag: The Crate's Intro doesn't move onto it either."""
         mac = self.placed(start=False)

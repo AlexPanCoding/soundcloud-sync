@@ -1443,7 +1443,8 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
                                 before=lambda d: smart_clear(d, own), ahead=ahead))  # (one save with the move)
     grid = smartcues.grids(dir)  # (a song not cued yet whose grid moved, not worked out again this run: it waits, so
     # points from the old grid, or from before the downbeat fix, never go in)
-    wanted -= {r for r in want if smartedit.waiting(data["songs"].get(r) or {}, grid.get(r), os.path.join(src, r))}
+    wanted -= {r for r in want if smartedit.waiting(data["songs"].get(r) or {}, grid.get(r), os.path.join(src, r))
+               or smartedit.upgrade(data["songs"].get(r) or {})}  # (a move not done this run: no deck gets the old ones)
     return data, wanted
 
 
@@ -1467,6 +1468,8 @@ def smart_clear(data, own):
         song["points"] = [p for p in song["points"] if p not in drop]
         if "put" in song:  # (what The Crate put: not these any more)
             song["put"] = sorted(set(song["put"]) - {p["id"] for p in drop})
+            if not song["put"] and song.get("placed"):  # (none of them on a deck any more)
+                song["placed"] = 0
         song.pop("pst", None)  # (not what working it out gives any more: a Replace works it out afresh)
         song["rev"] = song.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
         changed = True
