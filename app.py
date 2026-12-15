@@ -6,7 +6,7 @@ in the browser cannot press the buttons.
 """
 import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
 import audio, freedl, ignore, links, playlists, safety, soulseek, tour
-import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
+import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import backup, cuelearn, cueedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo
 
@@ -2609,7 +2609,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, state())
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
-        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js"):  # Check new downloads; the ⋯ menu beside
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
@@ -2637,6 +2637,24 @@ class Handler(BaseHTTPRequestHandler):
             p = song_path((q.get("f") or [""])[0])
             got = p and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none") and waveform.get(DIR, p, (q.get("fine") or [""])[0] == "1")
             return self.send(200, got) if got else self.send(404, {"error": "no waveform"})
+        if self.path.split("?")[0] == "/art":  # a song's cover, small, for the Cue Editor's playlist rows (as /wave)
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            p = song_path((q.get("f") or [""])[0])
+            got = p and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none") and covers.thumb(DIR, p)
+            if not got:
+                return self.send(404, {"error": "no cover"})
+            with open(got, "rb") as f:
+                b = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "private, max-age=600")
+            self.end_headers()
+            return self.wfile.write(b)
+        if self.path == "/api/dj/playlists":  # the Cue Editor's playlist box: the decks' playlists, in their order
+            g, lib = genres.load(DIR), dj.library(DIR, OUT)
+            lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
+            return self.send(200, {"lists": [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]})
         if self.path.split("?")[0] == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues and beat grid
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
