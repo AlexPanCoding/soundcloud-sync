@@ -187,7 +187,7 @@ def tag(st):
     return json.dumps({k: st[k] for k in sorted(st)}, sort_keys=True) if st else ""
 
 
-def learn(dir, examples, names):
+def learn(dir, examples, names, rels=()):
     """Learns from the marked songs: examples [(analysed song, truth)], names: all their cue names. Saves the
     settings (when they beat the ones in use) and the naming style; returns the line for the page (kept as last)."""
     import smartcues
@@ -208,7 +208,7 @@ def learn(dir, examples, names):
         data["step"] = {k: v for k, v in new.items() if v != smartcues.STEP[k]}
     data["style"] = {k: v for k, v in style(names).items() if v is not None}
     data["last"] = {"before": before, "after": after if kept else before, "songs": len(examples),
-                    "at": int(time.time()), "line": line}
+                    "at": int(time.time()), "line": line, "from": list(rels)}  # (from: the songs it read)
     save(dir, data)
     return line
 
@@ -351,7 +351,7 @@ def run(dir, src):
         if not got:
             line = "None of the marked songs has cues of yours to learn from yet"
         else:
-            return learn(dir, got, names)
+            return learn(dir, got, names, rels)
     data = load(dir)
     data["last"] = {**(data.get("last") or {}), "line": line, "at": int(time.time())}
     save(dir, data)

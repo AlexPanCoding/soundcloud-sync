@@ -327,10 +327,11 @@
   // song off is the × in Options › Smart cues)
   function learnBtn(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, on = learning(D);
-    const b = mk('button', { className: 'ceBtn ceLearn' + (on ? ' ghost' : ''), disabled: !D.song || (on && l.busy) });
+    const done = on && l.learnt && (l.from || []).includes(D.song.file);  // (learnt from THIS song)
+    const b = mk('button', { className: 'ceBtn ceLearn' + (done ? ' ghost' : ''), disabled: !D.song || (on && l.busy) });
     if (on && l.busy) b.append(mk('span', { className: 'spin' }), 'Learning…');
-    else b.textContent = on && l.learnt ? 'Learnt ✓' : 'Learn';
-    b.title = on && l.learnt ? 'Smart cues learnt from this song. Press to learn again.' : 'Cued your way? Smart cues learn from it.';
+    else b.textContent = done ? 'Learnt ✓' : 'Learn';
+    b.title = done ? 'Smart cues learnt from this song. Press to learn again.' : 'Cued your way? Smart cues learn from it.';
     b.onclick = () => learnMark(D);
     return b;
   }
@@ -421,7 +422,7 @@
     return '';
   }
   function busy() {
-    const l = (typeof S !== 'undefined' && S && S.learn) || {}, k = !!l.busy + ':' + (l.songs || []).join('|');
+    const l = (typeof S !== 'undefined' && S && S.learn) || {}, k = [!!l.busy, !!l.learnt, l.songs || [], l.from || []].join('/');
     decks.forEach(D => { if (D.taught && l.busy) D.taught = 2; else if (D.taught === 2) { D.taught = 0; say(D, l.line); } });
     if (busy.k !== k) { busy.k = k; decks.forEach(D => { const b = D.tools && D.tools.querySelector('.ceLearn'); if (b) b.replaceWith(learnBtn(D)); }); }  // (only that: a pick open there stays)
     const e = $('ceBusy'), t = busyText(); if (!e || e.dataset.t === t) return;

@@ -68,8 +68,9 @@ class Score(unittest.TestCase):
             old = smartcues.STEP["names"]
             smartcues.STEP["names"] = "all"  # (rekordbox's names as they are: its Build-up is the miss here)
             try:
-                line = cuelearn.learn(d, ex, ["Intro", "Drop 1", "Outro"])
+                line = cuelearn.learn(d, ex, ["Intro", "Drop 1", "Outro"], ["a.mp3"])
                 self.assertIn("2 → 3 of your 3", line)
+                self.assertEqual(cuelearn.load(d)["last"]["from"], ["a.mp3"])  # (the deck's Learnt ✓: this song)
                 self.assertEqual(cuelearn.step(d)["names"], "ends")
                 self.assertEqual(cuelearn.load(d)["style"], {"number": True, "bars": False, "start": False})
                 self.assertIn("as good as it gets", cuelearn.learn(d, ex, []))  # nothing better: kept as it is
@@ -418,7 +419,7 @@ class Learning(unittest.TestCase):
                 self.assertEqual(cuelearn.run(d, d), "Learnt")
             ps.assert_called_once_with(d, ["a.mp3"])
             self.assertEqual(ex.call_args[0][1], ["a.mp3"])
-            le.assert_called_once_with(d, ["x"], ["Drop"])
+            le.assert_called_once_with(d, ["x"], ["Drop"], ["a.mp3"])
 
     def test_start_cue_when_learnt(self):
         from unittest import mock
