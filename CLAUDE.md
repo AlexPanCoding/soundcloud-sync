@@ -177,7 +177,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   artist shared, within 1 s) become one file: the best (lossless, then 320, the artist's own upload, the name that
   fits, the older) stays and sits on both lists; the other goes to the Trash, off the USB and out of rekordbox on
   the Mac; its link stays on record so it is never fetched again. 1 to 3 s apart, or a name that says another
-  version: one line on the song's row, Make one / Keep both. The artist's own upload is never thrown out unasked.
+  version: one line on the song's row (Listen to the other, Yes, make one / No, keep both). As good copies: the one with his cues or grid stays, then SoundCloud's; the kept file takes the SoundCloud name (`review.sources`). An artist in front of a SoundCloud title ("X - Song") is left out when matching. The artist's own upload is never thrown out unasked.
   Undo in the ⋯ menu brings the copy back and never asks again.
 - **Don't get this song (`ignore.py`, `ignored.json`; ⋯ menu on both pages; Options on `/dj`, "Deleted songs", Restore):** a song he never
   wants, keyed by its SoundCloud or Spotify link (or its name when no link is known). The file goes to the Trash and

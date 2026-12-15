@@ -1481,8 +1481,10 @@ function row(song) {
   if (song.name) li.append(nameLine(song));
   if (song.twin) {  // the same song twice, not sure enough to make one by itself (twins.py)
     const t = song.twin, ans = one => () => post('/api/dj/twins', { a: song.file, b: t.other, one });
-    li.append(el('div', { className: 'fix', title: t.why + '. Make one: ' + (t.keep ? 'this copy' : 'the other copy') + ' stays, on both lists; the other goes to the Trash (Undo in its ⋯ menu).' },
-      'Same song as ' + t.other.split('/').pop().replace(/\.[^.]+$/, '') + '?', link('Make one', ans(true)), link('Keep both', ans(false))));
+    li.append(el('div', { className: 'fix', title: t.why + '. Yes, make one: ' + (t.keep ? 'this copy' : 'the other copy') + ' stays, on both lists; the other goes to the Trash (Undo in its ⋯ menu).' },
+      'Same song as ' + t.other.split('/').pop().replace(/\.[^.]+$/, '') + '?',
+      link(playing === t.other ? 'Stop the other' : 'Listen to the other', () => listen({ file: t.other, title: t.other.split('/').pop().replace(/\.[^.]+$/, ''), artist: '' })),
+      link('Yes, make one', ans(true)), link('No, keep both', ans(false))));
   }
   if (song.ask) {
     const on = look.has(song.file);

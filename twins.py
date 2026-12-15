@@ -5,7 +5,7 @@ The same song can come in twice: a SoundCloud playlist track and a Spotify Liked
 release. Two files are the same song when their titles agree once the guests ("feat. X", "with Y") are left out,
 they name the same version ("X Remix" in either way of writing it), they share an artist, and their lengths are
 within a second. Within 3 seconds, or when the one that would go is the artist's own upload, it is a question on the
-song's row ("Same song as ...? Make one / Keep both"), asked once.
+song's row ("Same song as ...? Listen to the other · Yes, make one · No, keep both"), asked once.
 
 A pair whose names say different versions ("Instrumental", "Extended Mix"), or whose copy that would go has cues
 you set yourself, is a question too.
@@ -62,8 +62,17 @@ def kept(d):
     return out
 
 
+def _bare(s):
+    """The title without the artist put in front of it ("Hostage Situation - One Who Lost (Ft. Jason Leech)", as
+    SoundCloud uploads often are), so it isn't read as Spotify's "Song - X Remix"."""
+    t = str(s.get("title") or "")
+    left, dash, right = t.partition(" - ")
+    w = soulseek.words(left)
+    return right if dash and right.strip() and w and w <= _artists(s) else t
+
+
 def _title(s):
-    t = GUESTS.sub("", s.get("title") or "")
+    t = GUESTS.sub("", _bare(s))
     return TAIL.sub(r" (\1)", t).strip()
 
 
@@ -85,7 +94,7 @@ def _who(text):
 
 def _versions(s):
     stem = os.path.splitext(os.path.basename(s["rel"]))[0]
-    return _who(s.get("title")) | _who(stem.partition(" - ")[2] or stem)
+    return _who(_bare(s)) | _who(stem.partition(" - ")[2] or stem)
 
 
 def _artists(s):
@@ -100,7 +109,7 @@ PLAIN = {soulseek.norm(x) for x in ("original mix", "original", "explicit", "")}
 
 def _extras(s):
     """What the name says beyond the song (guests left out): "Instrumental", "Extended Mix", "Clean", "Live"..."""
-    t = TAIL.sub(r" (\1)", GUESTS.sub("", str(s.get("title") or "").replace("{", "(").replace("}", ")")))
+    t = TAIL.sub(r" (\1)", GUESTS.sub("", _bare(s).replace("{", "(").replace("}", ")")))
     return {soulseek.norm(m.group(0)) for m in BRACKETS.finditer(t)} - PLAIN
 
 
@@ -108,7 +117,8 @@ SMART = re.compile(r"^\s*(1\.1\s*bars|start|intro|build-?up|drop|breakdown|outro
 
 
 def cued(d):
-    """The songs with a cue you set yourself on any deck (cues-state.json; The Crate's smart cues don't count)."""
+    """The songs with a cue you set yourself on any deck (cues-state.json; The Crate's smart cues don't count), or a
+    beat grid you set (grid-edits.json)."""
     try:
         with open(os.path.join(d, "cues-state.json")) as f:
             tracks = json.load(f).get("tracks") or {}
@@ -120,13 +130,18 @@ def cued(d):
             for c in (slots.values() if isinstance(slots, dict) else ()):
                 if isinstance(c, dict) and not SMART.match(str(c.get("name") or "")):
                     out.add(rel)
+    try:
+        with open(os.path.join(d, "grid-edits.json")) as f:
+            out |= set(json.load(f) or {})
+    except (OSError, ValueError, TypeError):
+        pass
     return out
 
 
 def _named(s):
     """The file's name says the same version its tags do (a remix named as the original is the worse of two)."""
     stem = os.path.splitext(os.path.basename(s["rel"]))[0]
-    return _who(stem.partition(" - ")[2] or stem) == _who(s.get("title"))
+    return _who(stem.partition(" - ")[2] or stem) == _who(_bare(s))
 
 
 def grade(s):
@@ -170,7 +185,10 @@ def find(d, src, songs, fetched, mine=frozenset()):
         if not k or len(group) < 2:
             continue
         own = lambda s: _own(s, fetched)
-        group.sort(key=lambda s: (grade(s), own(s), _named(s), -(s.get("mtime") or 0), s.get("size") or 0), reverse=True)
+        sc = lambda s: "soundcloud.com/" in str(fetched.get(s["rel"]) if isinstance(fetched, dict) else "")
+        group.sort(key=lambda s: (grade(s), own(s), s["rel"] in mine, sc(s), _named(s), -(s.get("mtime") or 0),
+                                  s.get("size") or 0), reverse=True)  # (as good: the one with your cues, then
+                                                                     # SoundCloud's, which names it)
         used = set()
         for i, keep in enumerate(group):
             if keep["rel"] in used:

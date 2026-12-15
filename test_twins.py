@@ -74,6 +74,22 @@ class Find(unittest.TestCase):
         got = self.pairs([song("a/X - Song.mp3", "X", "Song", 200.0, bitrate=320), song("b/X - Song (Original Mix).flac", "X", "Song (Original Mix)", 200.2)], f)
         self.assertEqual(got, [("b/X - Song (Original Mix).flac", "a/X - Song.mp3", "sure")])
 
+    def test_a_soundcloud_title_with_the_artist_in_front_is_the_same_song(self):
+        # Hostage Situation "One Who Lost": SoundCloud's title repeats the artist; Spotify's doesn't
+        a = "Hostage Situation - One Who Lost (Ft. Jason Leech).mp3"
+        b = "Spotify Liked Songs/Hostage Situation - One Who Lost.mp3"
+        f = {a: ("https://soundcloud.com/the-hostage-situation/one-who-lost-ft-jason-leech", "soulseek"),
+             b: ("https://open.spotify.com/track/36W8PJVjbfquTFoe9zJDDh", "soulseek")}
+        songs = [song(b, "Hostage Situation Jason Leech", "One Who Lost", 224.0, bitrate=320, mtime=1),
+                 song(a, "Hostage Situation & Jason Leech", "Hostage Situation - One Who Lost (Ft. Jason Leech)", 224.0, bitrate=320, mtime=2)]
+        self.assertEqual(self.pairs(songs, f), [(a, b, "sure")])  # as good: SoundCloud's stays (and names it)
+        got = twins.find("", "", songs, f, {b})  # your cues on the Spotify copy: that one stays, nothing lost
+        self.assertEqual([(k["rel"], g["rel"], w) for k, g, w in got], [(b, a, "sure")])
+
+    def test_a_song_named_after_its_artist_is_not_cut(self):
+        got = self.pairs([song("a/X - Song.mp3", "X", "Y - Song", 200.0), song("b/X - Song.mp3", "X", "Song", 200.0)], {"a/X - Song.mp3": 1, "b/X - Song.mp3": 1})
+        self.assertEqual(got, [])  # (another artist's name in front: "Y - Song" stays as it is)
+
     def test_a_copy_with_your_cues_is_asked_before_it_goes(self):
         f = {"X - Song.mp3": 1, "X - Song.flac": 1}
         got = twins.find("", "", [song("X - Song.mp3", "X", "Song", 200.0, bitrate=320), song("X - Song.flac", "X", "Song", 200.2)], f, {"X - Song.mp3"})
@@ -95,6 +111,19 @@ class Cued(unittest.TestCase):
                                   "b.mp3": {"rekordbox": {"hot:C": {"ms": 5, "name": ""}}},
                                   "c.mp3": {"rekordbox": {"mem:1": {"ms": 5, "name": "vocal in"}}}}}, f)
         self.assertEqual(twins.cued(d), {"b.mp3", "c.mp3"})
+        with open(os.path.join(d, "grid-edits.json"), "w") as f:
+            json.dump({"d.mp3": {"bpm": 128.0, "ms": 12}}, f)
+        self.assertEqual(twins.cued(d), {"b.mp3", "c.mp3", "d.mp3"})  # (a grid you set counts as yours too)
+
+    def test_the_kept_spotify_copy_is_named_from_soundcloud(self):
+        import review
+        src = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, src, True)
+        sp, sc = os.path.join(src, "Spotify Liked Songs", "X - Song.mp3"), "https://soundcloud.com/x/song"
+        got = [["https://open.spotify.com/track/1", "", sp]]
+        with mock.patch.object(soulseek, "load_got", return_value=got), mock.patch.object(soulseek, "rows_of", return_value=[]), \
+                mock.patch.object(twins, "kept", return_value={"Spotify Liked Songs/X - Song.mp3": [sc]}):
+            self.assertEqual(review.sources("", src), {"Spotify Liked Songs/X - Song.mp3": (sc, "soulseek")})
 
 
 class Merge(unittest.TestCase):
@@ -153,7 +182,7 @@ class Merge(unittest.TestCase):
                                        self.sp: {"length": 202.0, "title": "Gold", "artist": "SoDown"}}))
         self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 0)
         self.assertEqual(set(twins.asks(self.d)), {self.sc, self.sp})
-        twins.answer(self.d, self.sc, self.sp, True)  # "Make one"
+        twins.answer(self.d, self.sc, self.sp, True)  # "Yes, make one"
         self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 1)
         self.assertEqual(twins.asks(self.d), {})
 

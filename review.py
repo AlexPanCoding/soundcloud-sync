@@ -125,11 +125,17 @@ def truth(d):
 
 
 def sources(d, src):
-    """{rel: (link, how)}: "soulseek" (renamed with its record) or "free" (known by its file name)."""
+    """{rel: (link, how)}: "soulseek" (renamed with its record) or "free" (known by its file name); a file kept for
+    the same song from SoundCloud and Spotify (twins.py) by its SoundCloud link."""
     root, out = os.path.realpath(src), {}
     for how, rows in (("free", soulseek.rows_of(d, "free.tsv", 3)), ("soulseek", soulseek.load_got(d))):
         for link, _, path in rows:
             out[os.path.relpath(os.path.realpath(path), root)] = (link, how)
+    import twins  # the same song come in twice is one file: named from SoundCloud, his main source, when either was
+    for rel, links in twins.kept(d).items():
+        sc = [x for x in links if "soundcloud.com/" in x]
+        if rel in out and sc and "soundcloud.com/" not in out[rel][0]:
+            out[rel] = (sc[-1], out[rel][1])
     return out
 
 
