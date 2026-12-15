@@ -209,8 +209,10 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   grids. A USB .DAT that rekordbox 7.3 left broken (a hot cue outside its list: no waveform, no cues there; it does this to its own exports
   too) is made
   whole each run (`cues.anlz_ok`, `anlz_mend`; `rekordbox_usb.mend`), cues kept, backed up, any song's on the USB
-  (outside The Crate's folder too, only when broken); one that can't be mended so gets the same song's analysis from
-  rekordbox on the Mac (`from_mac`: same file name and size, the USB's cues put in, once rekordbox is closed); never a
+  (outside The Crate's folder too, only when broken); one that can't be mended so, and any USB song whose .DAT, .EXT
+  or .2EX is missing or blank (`cues.anlz_lacking`, `anlz_blank`: no grid, or a flat waveform), gets the same song's
+  analysis from rekordbox on the Mac when that one is good (`from_mac`: same file name and size, path set to the USB's
+  song, the USB's cues put in, all three files or none, backed up `mac-anlz-*`, read back, once rekordbox is closed); never a
   step for him (rekordbox can't analyse a USB song). Also while rekordbox is open (only files untouched 60 s, `SETTLE`: rekordbox never holds
   them open; its databases still wait), and every minute while it is open (`app.usb_mend`, `rekordbox_usb.py mend`,
   library only read). Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.

@@ -682,6 +682,15 @@ def mend(job, run, own, is_open=running):
     if m:
         said.append(f"{m} song{'s’' if m != 1 else '’s'} analysis outside The Crate's folder mended (waveform and "
                     f"cues show again)")
+    # any song on the USB whose analysis is missing a part, or has one that is blank (no waveform drawn) or still
+    # broken, where rekordbox on this Mac has a good analysis of the same file: the Mac's put in, the USB's cues on it
+    if not is_open():
+        held = {f[len(usb):-3] + "DAT" for f in bad}  # (said above already)
+        lack = {a: p for a, p in cues.anlz_lacking(usb, sorted(song), whole).items() if a not in held}
+        k, _ = from_mac(usb, lack, song, job["backups"], whole, job.get("mac_db"))
+        if k:
+            said.append(f"{k} song{'s’' if k != 1 else '’s'} missing or blank analysis put in from rekordbox on this "
+                        f"Mac (waveform and cues show)")
     if bad:
         said.append(f"{len(bad)} analysis file{'s' * (len(bad) != 1)} outside The Crate's folder broken"
                     + (": put right from rekordbox on this Mac once it's closed" if is_open() else
@@ -694,16 +703,25 @@ def mend(job, run, own, is_open=running):
     return "; ".join(said)
 
 
-def from_mac(usb, failed, song, backups, whole=None, mac_db=None):
-    """Broken analysis files on the USB the mend couldn't make whole, copied from the same song's analysis in rekordbox
-    on this Mac (same file name and size), with the cues the USB's files still hold put on (a cue set there is
-    never lost), backed up first. Only while rekordbox is closed. Returns (songs put right, [files still broken])."""
+def from_mac(usb, want, song, backups, whole=None, mac_db=None):
+    """A USB song's analysis parts that are missing, broken or blank (want: {first file: {"DAT", "EXT", "2EX"}}, a
+    list of broken files also taken) replaced by the same song's analysis in rekordbox on this Mac (same file name
+    and size; its own files whole and not blank), its place set to the USB's song (repath) and the cues the USB's
+    files hold put on (a cue set there wins and is never lost), backed up first, each written beside its place,
+    swapped in and read back. Only while rekordbox's library on this Mac isn't being written (rekordbox closed), or
+    for one song asked for by hand. Returns (songs put right, [files still broken])."""
     import cues
-    firsts = sorted({f[len(usb):-3] + "DAT" for f in failed})
+    if not isinstance(want, dict):
+        parts = {}
+        for f in want:
+            parts.setdefault(f[len(usb):-3] + "DAT", set()).add(f[-3:])
+        want = parts
+    if not want:
+        return 0, []
     try:
         db = cues.mac_open(mac_db)
     except Exception:
-        return 0, failed
+        return 0, broken_of(usb, want)
     try:
         from sqlalchemy import text
         share = os.path.join(os.path.dirname(cues.mac_file(db, mac_db)), "share")
@@ -712,58 +730,90 @@ def from_mac(usb, failed, song, backups, whole=None, mac_db=None):
                                                "WHERE rb_local_deleted = 0")):
             if path and a and path.startswith("/"):
                 rows.setdefault(nfc(os.path.basename(path)).casefold(), []).append((path, share + a))
+    except Exception:  # (the Mac's library unreadable now: left as it is, tried again next run)
+        return 0, broken_of(usb, want)
     finally:
         db.session.close()
     n, left = 0, []
-    for a in firsts:
-        files = {usb + a[:-3] + x: None for x in ("DAT", "EXT")}
+    for a in sorted(want):
+        parts = {usb + a[:-3] + x: x for x in sorted(want[a])}
+        bad = broken_of(usb, {a: want[a]})
         try:
             size = os.path.getsize(usb + song[a])
             mac = [m for p, m in rows.get(nfc(os.path.basename(song[a])).casefold(), [])
                    if os.path.isfile(p) and os.path.getsize(p) == size]
         except (OSError, KeyError):
             mac = []
-        new = {}
-        for f in files:
+        here = {}
+        for x in ("DAT", "EXT"):
             try:
-                with open(f, "rb") as fh:
-                    files[f] = fh.read()
+                with open(usb + a[:-3] + x, "rb") as fh:
+                    here[x] = fh.read()
             except OSError:
-                files[f] = b""
-        try:
-            have = cues.anlz_merged({f: d for f, d in files.items() if cues.anlz_ok(d)} or
-                                    {f: d for f, d in files.items() if d})
+                pass
+        try:  # (the cues on the USB: from its whole files, else whatever its files hold)
+            have = cues.anlz_merged({x: d for x, d in here.items() if cues.anlz_ok(d)} or
+                                    {x: d for x, d in here.items() if d}) if here else None
         except Exception:
             have = None  # (no cue readable on the USB: the Mac's own cues stand)
-        for f in files:
-            if not files[f] or cues.anlz_ok(files[f]) or not mac:
-                continue
-            try:
-                with open(mac[0][:-3] + f[-3:], "rb") as fh:
-                    d = fh.read()
-                d = cues.anlz_apply(d, have, f.endswith(".EXT")) if have is not None else d
-            except Exception:
-                d = b""
-            if cues.anlz_ok(d):
+        new = {}
+        for src in mac:
+            new = {}
+            for f, x in parts.items():
+                try:
+                    with open(src[:-3] + x, "rb") as fh:
+                        d = fh.read()
+                    if not cues.anlz_ok(d) or cues.anlz_blank(d, x):
+                        break
+                    d = repath(d, song[a])
+                    if have is not None and x != "2EX":
+                        d = cues.anlz_apply(d, have, x == "EXT")
+                except Exception:
+                    break
+                if not cues.anlz_ok(d) or cues.anlz_blank(d, x):
+                    break
                 new[f] = d
-        broken = [f for f, d in files.items() if d and not cues.anlz_ok(d)]
-        if not new or len(new) < len(broken):
-            left += broken
+            if len(new) == len(parts):
+                break
+        if len(new) != len(parts):
+            left += bad
             continue
         try:
-            cues.anlz_backup(usb, list(new), backups, "mac")
+            old = [f for f in new if os.path.isfile(f)]
+            if old:
+                cues.anlz_backup(usb, old, backups, "mac")
             for f, d in new.items():
+                os.makedirs(os.path.dirname(f), exist_ok=True)
                 with open(f + ".crate-tmp", "wb") as fh:
                     fh.write(d)
                 os.replace(f + ".crate-tmp", f)
+                with open(f, "rb") as fh:  # (read back: what is there is what was meant)
+                    if fh.read() != d:
+                        raise OSError(f)
                 if whole is not None:
                     st = os.stat(f)
                     whole[f] = [st.st_size, st.st_mtime_ns]
         except OSError:
-            left += broken
+            left += bad
             continue
         n += 1
     return n, left
+
+
+def broken_of(usb, want):
+    """The files of want ({first: {parts}}) that are there and not whole: what is said as broken when not put right."""
+    import cues
+    out = []
+    for a, parts in want.items():
+        for x in sorted(parts):
+            f = usb + a[:-3] + x
+            try:
+                with open(f, "rb") as fh:
+                    if not cues.anlz_ok(fh.read()):
+                        out.append(f)
+            except OSError:
+                pass
+    return out
 
 
 def put_back(usb, saved, added=()):

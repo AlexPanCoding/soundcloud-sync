@@ -739,6 +739,57 @@ def _anlz_ok(data):
     return end == len(data)
 
 
+def anlz_blank(data, part):
+    """Does a whole analysis file lack what the decks draw: the .DAT with no beat grid or a flat overview, the .EXT
+    with a flat detail waveform, the .2EX with no 3-band one (rekordbox then shows the song with no waveform)."""
+    try:
+        have = {name: (i, size) for name, i, size in tags(data)}
+        if part == "DAT" and b"PQTZ" not in have:
+            return True
+        name = {"DAT": b"PWAV", "EXT": b"PWV3", "2EX": b"PWV7"}[part]
+        if name not in have:
+            return True
+        i, size = have[name]
+        body = data[i + struct.unpack(">I", data[i + 4:i + 8])[0]:i + size]
+        return not any(body) if part == "2EX" else not any(b & 31 for b in body)  # (the low 5 bits: its height)
+    except (ValueError, struct.error, KeyError):
+        return True
+
+
+def anlz_lacking(usb, firsts, whole=None, settled=0, later=None):
+    """{first file: {parts}} for each song whose analysis on the USB lacks a part: a .DAT, .EXT or .2EX that isn't
+    there, isn't whole (anlz_ok) or is blank (anlz_blank). Only songs with a first file are looked at; whole: as
+    anlz_broken (the .2EX remembered there too); settled: as anlz_broken."""
+    out, whole = {}, {} if whole is None else whole
+    now = time.time()
+    for a in firsts:
+        if settled and any(now - mtime(usb + a[:-3] + p) < settled for p in ("DAT", "EXT", "2EX")):
+            if later is not None:
+                later.append(a)
+            continue
+        want = set()
+        for p in ("DAT", "EXT", "2EX"):
+            f = usb + a[:-3] + p
+            try:
+                st = os.stat(f)
+                if whole.get(f) == [st.st_size, st.st_mtime_ns]:
+                    continue
+                with open(f, "rb") as fh:
+                    d = fh.read()
+            except FileNotFoundError:
+                want.add(p)
+                continue
+            except OSError:  # (can't be read now: next run)
+                continue
+            if anlz_ok(d) and not anlz_blank(d, p):
+                whole[f] = [st.st_size, st.st_mtime_ns]
+            else:
+                want.add(p)
+        if want:
+            out[a] = want
+    return out
+
+
 def mtime(f):
     try:
         return os.stat(f).st_mtime
@@ -769,7 +820,8 @@ def anlz_broken(usb, firsts, whole=None, settled=0, later=None):
             except OSError:  # (a file that can't be read now: left as it is, read again next run)
                 continue
             if anlz_ok(files[f]):
-                whole[f] = [st.st_size, st.st_mtime_ns]
+                if not anlz_blank(files[f], p):  # (a blank one is read again: anlz_lacking looks at it)
+                    whole[f] = [st.st_size, st.st_mtime_ns]
             else:
                 whole.pop(f, None)
                 ok = False
