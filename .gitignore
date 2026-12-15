@@ -195,3 +195,5 @@ phone-sync.json
 phone-reviewed.json
 .quality-cache.json
 .quality-cache.json.*.tmp
+dj-anlz-whole.json
+dj-anlz-whole.json.tmp

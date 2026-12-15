@@ -416,13 +416,15 @@ def usb_cues(data, p, old):
     """data (part p of rekordbox's analysis from the Mac) with the cues of the USB's copy (old: its first file, in
     full): that file's own lists, and a file the USB's copy lacks made from the cues its other files hold, so no
     list from the Mac's side wins over them (cues.anlz_read)."""
+    import cues
     if os.path.isfile(old[:-3] + p):
         with open(old[:-3] + p, "rb") as f:
-            return with_cues(data, f.read())
+            there = f.read()
+        if p not in ("DAT", "EXT") or cues.anlz_ok(there):
+            return with_cues(data, there)
     if p not in ("DAT", "EXT"):
         return data
-    import cues
-    have = {}
+    have = {}  # (a broken file's lists aren't copied as they are: made afresh from the cues it holds, cues.anlz_ok)
     for q in ("DAT", "EXT"):
         if os.path.isfile(old[:-3] + q):
             with open(old[:-3] + q, "rb") as f:
@@ -588,6 +590,41 @@ def carry(usb, anlz, dat, path):
     except Exception:
         clear([t for t, _ in new if os.path.isfile(t)])
         raise
+
+
+def mend(job, run, own, is_open=running):
+    """The Crate's songs whose analysis files on the USB are broken (cues.anlz_ok: rekordbox 7.3 leaves a .DAT so
+    when a cue is changed on a song on the USB, and then shows it with no waveform and no cues) made whole, cues
+    kept; only while rekordbox is closed, backed up first. Songs outside The Crate's folder are only counted. Files
+    found whole are remembered by size and time (dj-anlz-whole.json), so a run reads only what changed. What was
+    said, "" when every file was whole."""
+    import cues
+    usb = job["usb"].rstrip("/")
+    keep = os.path.join(job.get("dir") or job["backups"], "dj-anlz-whole.json")
+    try:
+        with open(keep) as f:
+            whole = json.load(f)
+    except (OSError, ValueError):
+        whole = {}
+    was, said = json.dumps(whole, sort_keys=True), []
+    mine = sorted({o["anlz"] for o in own.values() if o["anlz"]})
+    if not is_open():
+        n, failed = cues.anlz_mend(usb, mine, job["backups"], whole)
+        if n:
+            said.append(f"{n} song{'s’' if n != 1 else '’s'} analysis mended (waveform and cues show again)")
+        if failed:
+            said.append(f"PROBLEM: {len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken and not "
+                        f"mended ({os.path.relpath(failed[0], usb)}): the deck analyses that song itself")
+    theirs = sorted({a for a, in run("SELECT analysisDataFilePath FROM content") if a} - set(mine))
+    broken = cues.anlz_broken(usb, theirs, whole)
+    if broken:
+        said.append(f"{len(broken)} song{'s' * (len(broken) != 1)} outside The Crate's folder with broken analysis "
+                    f"(rekordbox's own; left alone: analyse them again in rekordbox)")
+    if json.dumps(whole, sort_keys=True) != was:
+        with open(keep + ".tmp", "w") as f:
+            json.dump(whole, f)
+        os.replace(keep + ".tmp", keep)
+    return "; ".join(said)
 
 
 def put_back(usb, saved, added=()):
@@ -951,11 +988,12 @@ def one(job, master=None, is_open=running):
         stale = [n for (pid, _), (n, rels) in zip(kids, wanted)
                  if members(pid) != [own[at[r]]["id"] for r in rels]] if same_lists and not new else []
         old_covers = [r for r in covers if at[r] in own]
+        mended = mend(job, run, own, is_open)
         if not (made or new or moved or gone or resite or regenre or fill or fixed or old_covers or stale or rename
                 or retempo) and same_lists:
             keep_copies(job, cp, seen, cp0)
             note(job, name, [s["rel"] for s in songs], sum(bool(own[at[s["rel"]]]["anlz"]) for s in songs))
-            return ""
+            return mended
         if is_open():
             keep_copies(job, cp, seen, cp0)
             return OPEN
@@ -1159,6 +1197,8 @@ def one(job, master=None, is_open=running):
             said += f"; {len(gone)} taken out (no longer on the USB)"
         if skipped:
             said += f"; {skipped} left out (a file type rekordbox doesn't play)"
+        if mended:
+            said += "; " + mended
         return said
     finally:
         lib.close()
