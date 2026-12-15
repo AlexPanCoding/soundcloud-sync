@@ -140,7 +140,7 @@ class Again(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_sync(self, places, keep=False, bars=False):
-        cues.gather = lambda src, usb, rels, mac_db, is_open, problems: (places, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=keep,
                          is_open=lambda: False, bars=bars)
 

@@ -1692,8 +1692,13 @@ def pad_cues(rel):
     notes = []
     if rb_running():
         notes.append("rekordbox is open: it gets these once you close it.")
-    if os.path.splitext(rel)[1].lower() in (".mp3", ".m4a"):
-        notes.append("Engine DJ doesn't take cues on MP3 or M4A songs.")
+    kind = os.path.splitext(rel)[1].lower()  # (an MP3 whose start in Engine DJ couldn't be timed exactly: mp3clock.py)
+    clock = jload("mp3-clock.json") if kind == ".mp3" else {}  # (there once The Crate keeps cues on an Engine USB)
+    why = ("Engine DJ's start for this kind of file isn't checked yet" if kind in (".m4a", ".mp4", ".aac") else
+           clock[rel].get("why") if rel in clock else "its start is still being timed (the next sync or two)"
+           if clock else None)
+    if why:
+        notes.append(f"Its cues stay off Engine DJ: {why}.")
     sm = smartedit.view(DIR)["songs"].get(rel) or {}
     sc = song_cues(rel)
     smart = [(m["s"], smartedit.forms(sm, m["s"] + sc["shift"], m["name"])) for m in sc["smart"]]

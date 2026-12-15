@@ -177,7 +177,7 @@ class Through(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_sync(self, places, keep=True, is_open=lambda: False):
-        cues.gather = lambda src, usb, rels, mac_db, op, problems: (places, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, op, problems, dir=None, **k: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3"], smart="off", keep=keep, is_open=is_open)
 
     def places(self, have, writable=True):
@@ -205,7 +205,7 @@ class Through(unittest.TestCase):
                              ["Drop", "Breakdown", "Build-up", "Drop 2", "Build-up 2", "Drop 3"], p.name)
             self.assertEqual(got["hot:C"]["ms"], B["ms"])
         self.assertEqual(cueedit.pending(self.dir), {})
-        cues.gather = lambda src, usb, rels, mac_db, op, problems: (ps, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, op, problems, dir=None, **k: (ps, [], [])
         cues.undo(self.dir, self.src, "", is_open=lambda: False)
         self.assertEqual(ps[0].cues("a.mp3")["hot:B"]["name"], "Drop")
 
@@ -298,7 +298,7 @@ class Through(unittest.TestCase):
         for keep in (False, True):
             ps = self.places({})
             cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
-            cues.gather = lambda src, usb, rels, mac_db, op, problems: (ps, [], [])
+            cues.gather = lambda src, usb, rels, mac_db, op, problems, dir=None, **k: (ps, [], [])
             cues.sync(self.dir, self.src, "", rels=["a.mp3"], smart="all", keep=keep, is_open=lambda: False)
             self.assertEqual(ps[0].cues("a.mp3"), {"hot:A": A}, keep)
 
