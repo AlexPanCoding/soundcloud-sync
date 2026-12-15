@@ -239,6 +239,22 @@ class Health(unittest.TestCase):
         out = self.go()
         self.assertEqual(out["parts"]["Analysis files"], [2, 0])
 
+    def test_a_tag_after_an_mp3_s_sound_is_not_a_broken_song(self):
+        import subprocess as sp
+        f = os.path.join(self.src, "a.mp3")
+        for end, mid, want in ((b"APETAGEX" + b"\0" * 24, False, ""), (b"APETAGEX" + b"\0" * 24, True, "Header missing"),
+                               (b"\xff\xfb" * 64, False, "Header missing")):
+            with open(f, "wb") as o:
+                o.write(b"ID3\3\0\0\0\0\0\0" + b"\xff\xfb\x90\x00" * 2000 + end)
+
+            def run(cmd, **k):
+                if "format=duration" in cmd:
+                    return sp.CompletedProcess(cmd, 0, "200.0\n", "")
+                cut = "-t" in cmd  # (the run that stops 3 s before the end)
+                return sp.CompletedProcess(cmd, 0, "", "[mp3float @ 0x1] Header missing\n" if mid or not cut else "")
+            with mock.patch.object(health.subprocess, "run", run):
+                self.assertEqual(health.decode(f, "/x/ffmpeg"), want and "[mp3float @ 0x1] Header missing")
+
     def test_rekordbox_s_list_of_the_usb_is_not_an_analysis_file(self):
         self.anlz()
         with open(os.path.join(self.usb, "PIONEER", "USBANLZ", "USBMNG.DAT"), "wb") as f:
