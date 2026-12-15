@@ -102,10 +102,11 @@ def flat(s):
 
 def tracks(dir, src):
     """The current, safety-checked tracks (safety-ok.tsv), relative to the music folder."""
-    out = []
+    import swap
+    out, held = [], swap.pending(dir)  # (a copy waiting for his "Use it anyway" isn't a song of its own yet)
     for line in read(dir, "safety-ok.tsv").splitlines():
         rel = line.split("\t")[0]
-        if rel.lower().endswith(AUDIO) and os.path.isfile(os.path.join(src, rel)):
+        if rel.lower().endswith(AUDIO) and rel not in held and os.path.isfile(os.path.join(src, rel)):
             out.append(rel)
     return out
 
@@ -179,6 +180,11 @@ def follow(dir, src):
         old, _, new = line.partition("\t")
         if old and new:
             was[os.path.relpath(new, src)] = os.path.relpath(old, src)
+    import swap  # a song's file swapped for a good copy (swap.py): the same song, its records and deck rows follow
+    swaps = [(old, new) for old, new, *_ in swap.rows(dir) if old and new]
+    swapped = {new: old for old, new in swaps
+               if os.path.isfile(os.path.join(src, new)) and not os.path.lexists(os.path.join(src, old))}
+    was.update(swapped)
     moved(dir, src)
     went = {}
     for old, new in usb_tidy.rows(dir, usb_tidy.MOVES):
@@ -197,20 +203,37 @@ def follow(dir, src):
         return was
     # a song can be converted and renamed between two looks here (Song?.flac -> Song?.aiff -> Song？.aiff): followed
     # back along every step to the name its notes are kept under
-    try:
-        known = json.load(open(os.path.join(dir, CACHE)))
-    except (OSError, ValueError):
-        known = {}
-    if isinstance(known, dict):
+    # A copy swapped in and then converted (a damaged MP3 -> the good FLAC -> its AIFF, before any deck run saw the
+    # FLAC) goes back past the swap too: the playlists, deck rows and tempo are still under the MP3's name, and the
+    # cues and grid the swap moved over under the FLAC's (`also`, taken first: they are the newer).
+    known = set()
+    for name in (CACHE, WRITTEN):
+        try:
+            got = json.load(open(os.path.join(dir, name)))
+        except (OSError, ValueError):
+            continue
+        if isinstance(got, dict):
+            known |= set(got) if name == CACHE else {k for v in got.values() if isinstance(v, dict) for k in v}
+    also = []
+    if known:
         step = dict(turned)
         step.update({b: a for a, b in usb_tidy.rows(dir, usb_tidy.MOVES)})  # {a name: the one before it}
+        for old, new in swaps:
+            step.setdefault(new, old)
+        through = {new for _, new in swaps}
         for new, old in was.items():
-            seen, at = {new}, old
+            seen, at, path = {new}, old, []
             while at not in known and at in step and step[at] not in seen and not os.path.lexists(os.path.join(src, at)):
                 seen.add(at)
+                path.append(at)
                 at = step[at]
-            if at in known:
+            if at in known and (at == old or not os.path.lexists(os.path.join(src, at))):
+                # (never onto a song still here: a swap whose old file the Trash said no to isn't finished)
                 was[new] = at
+                if at != old:
+                    also += [(new, p) for p in path]
+                    if through & set(path):
+                        swapped[new] = at
 
     def rename(name, inner=False):
         try:
@@ -221,7 +244,7 @@ def follow(dir, src):
             return
         changed = False
         for part in ([v for v in got.values() if isinstance(v, dict)] if inner else [got]):
-            for new, old in was.items():
+            for new, old in [(n, o) for n, o in also if n in was] + list(was.items()):
                 if old in part and new not in part:
                     part[new] = part.pop(old)
                     if isinstance(part[new], dict) and "path" in part[new]:  # (recognised.json keeps the full path too)
@@ -254,9 +277,14 @@ def follow(dir, src):
     rename(tempo.NOTE)
     rename("grid-edits.json")  # (a beat grid you set, gridedit.py)
     rename(recognise.FILE)
+    rename(WRITTEN, inner=True)
+    import cueedit  # (a cue edit still waiting goes along: the one a swap moved over, above all)
+    cueedit.follow(dir, also + list(was.items()))
+    every = was
+    was = {n: o for n, o in every.items() if n not in swapped}  # (not to a copy that replaced it: a new file)
     with okmark.held(dir):
         rename(okmark.FILE)  # a song you marked OK stays OK where it moved (its "path" follows too)
-    rename(WRITTEN, inner=True)
+    was = every
     # a name that was fixed stays fixed, with its undo (naming.py)
     naming.moved(dir, {new: old for new, old in was.items() if not os.path.lexists(os.path.join(src, old))})
     twins.moved(dir, {new: old for new, old in was.items() if not os.path.lexists(os.path.join(src, old))})
@@ -760,7 +788,7 @@ def better(dir, src):
     to the new one. Until then you keep the old file to play."""
     if not friend.wanted(dir):
         return
-    import soulseek
+    import soulseek, swap
     with soulseek.locked(dir):  # with the page's "Find a better copy" and the Soulseek search: one writer at a time
         got = {g[0]: g[2] for g in soulseek.load_got(dir)}
         left, g, changed = [], genres.load(dir), False
@@ -773,11 +801,45 @@ def better(dir, src):
                 if os.path.isfile(was) or fresh(row[7]):
                     left.append(row)
                 continue
+            kept = ""
+            if os.path.isfile(was) and swap.waits(dir, old, os.path.relpath(new, src)):
+                left.append(row)  # (waiting for his "Use it anyway": nothing played or lined up again meanwhile)
+                continue
+            if row[2] == swap.DAMAGED and os.path.isfile(was) and not os.path.samefile(was, new):
+                import health  # a good copy for one that doesn't play through must play through itself
+                why = health.decode(new)
+                if health.slow(why):  # (ran out of time: not thrown back, looked at again next run)
+                    left.append(row)
+                    continue
+                low = "" if why else swap.worse(new, was)  # never a lower quality than the song it replaces
+                if low:
+                    soulseek.throw_back(dir, new, link, "The Crate", f"lower quality than the song it would replace ({low})")
+                    soulseek.save_got(dir, [g for g in soulseek.load_got(dir) if g[0] != link])
+                    log(dir, f"the copy of {name} that came in is of lower quality ({low}): thrown back, another is "
+                             "looked for")
+                    left.append(row)
+                    continue
+                if why:
+                    soulseek.throw_back(dir, new, link, "The Crate", f"{soulseek.DAMAGED} ({why})"[:200])
+                    soulseek.save_got(dir, [g for g in soulseek.load_got(dir) if g[0] != link])
+                    log(dir, f"the copy of {name} that came in doesn't play through either: thrown back, "
+                             "another is looked for")
+                    left.append(row)
+                    continue
             if os.path.isfile(was) and not os.path.samefile(was, new):
                 size = os.path.getsize(was)
-                if not soulseek.trash(dir, was):
-                    left.append(row)  # (couldn't be moved: tried again next time)
+                try:  # (first, while the old file is here to line the two up: his cues and grid go along)
+                    kept = swap.replace(dir, src, was, new)
+                except swap.Unsure as e:  # (his cues never moved blindly: kept waiting for his word)
+                    log(dir, f"a copy of {name} came in, but {e}")
+                    left.append(row)
                     continue
+                except Exception as e:  # never silent; the swap goes on, its records and deck rows following
+                    log(dir, f"COPY PROBLEM: {name}'s cues couldn't be carried over ({e!r})"[:300])
+                if not soulseek.trash(dir, was):
+                    left.append(row)  # (couldn't be moved: tried again next time, his grid still kept)
+                    continue
+                swap.done(dir, src, was, new)
                 with open(os.path.join(dir, soulseek.USB_THROWN), "a") as f:
                     f.write(f"{was}\t{size}\n")
             now = os.path.relpath(new, src)
@@ -786,8 +848,9 @@ def better(dir, src):
             if a in g["songs"] and b not in g["songs"]:
                 g["songs"][b] = g["songs"].pop(a)
                 changed = True
-            log(dir, f"a better copy of {name} came in from Soulseek ({os.path.splitext(now)[1][1:].upper()}); "
-                     "the one it replaces is in the Trash")
+            log(dir, f"a {'good' if row[2] == swap.DAMAGED else 'better'} copy of {name} came in from Soulseek "
+                     f"({os.path.splitext(now)[1][1:].upper()}); the one it replaces is in the Trash" +
+                     (f"; its {kept}" if kept else ""))
         if changed:
             genres.save(dir, g)
         friend.save_wanted(dir, left)
