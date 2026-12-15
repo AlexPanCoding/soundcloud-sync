@@ -330,6 +330,12 @@
   .decksFold > summary::after { content: '\203A'; margin-left: auto; color: var(--dim); font-size: 20px; line-height: 1; transition: transform .15s; }
   .decksFold[open] > summary::after { transform: rotate(90deg); }
   .decksFold[open] .decksIn { margin-bottom: 8px; }
+  /* Your decks folds too, the way the USB section does; kept shut or open in this browser. */
+  .deckList > summary { list-style: none; cursor: pointer; width: fit-content; align-items: center; }
+  .deckList > summary::-webkit-details-marker { display: none; }
+  .deckList > summary::before { content: '\203A'; color: var(--dim); font-size: 20px; line-height: 1; transition: transform .15s; }
+  .deckList[open] > summary::before { transform: rotate(90deg); }
+  .deckList:not([open]) > summary { margin-bottom: 6px; }
   .smartBar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 0 0 14px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); font-size: 14px; }
   .smartBar > b { font-size: 14.5px; }
   .smartBar .smSay { color: var(--dim); flex: 1 1 auto; min-width: 0; }
@@ -641,8 +647,9 @@
     <div class="stat deckSay"><b class="word" id="sDecks">&nbsp;</b><small id="sDecksNote">&nbsp;</small></div>
   </summary>
   <div class="decksIn">
-  <div class="hd"><b>Your decks</b>
-    <button class="q" data-help="hDecks" aria-expanded="false" aria-label="How your decks are updated">?</button></div>
+  <details class="deckList" id="deckList" open>
+  <summary class="hd"><b>Your decks</b>
+    <button class="q" data-help="hDecks" aria-expanded="false" aria-label="How your decks are updated">?</button></summary>
   <div class="help" id="hDecks" hidden>
     <p><b>Update decks now</b> sends new songs, genres, tempo and key to your USB and rekordbox right away. rekordbox is written only while it's closed; it catches up when you close it.</p>
     <p><b>Cues</b> you set on the Prime 4, in rekordbox or on a club's decks reach the others. Newest wins, none is deleted, and <b>Undo</b> puts the last change back.</p>
@@ -653,6 +660,7 @@
   </div>
   <div class="call" id="smBoth" hidden></div>
   <div class="decks" id="decks" aria-hidden="true"><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>
+  </details>
   </div>
   </details>
   <div class="smartBar" id="smartBar">
@@ -807,6 +815,9 @@ let lay = null;               // the USB layout being looked at before it is pic
 let oneAsk = false;           // "Free … GB" tapped: its Go ahead question is open
 let deckShut = false;         // he closed the decks line himself: it isn't opened again by itself
 $('deckFold').querySelector('summary').addEventListener('click', () => { deckShut = $('deckFold').open; });
+// Your decks shows or hides on its name, remembered in this browser ("crate-decks-hidden")
+try { if (localStorage.getItem('crate-decks-hidden') === '1') $('deckList').open = false; } catch (e) { /* private window: shown */ }
+$('deckList').addEventListener('toggle', () => { try { localStorage.setItem('crate-decks-hidden', $('deckList').open ? '0' : '1'); } catch (e) {} });
 let opened = false;           // the USB section was opened by itself once, for something to do in it
 let restOpen = false;         // the "which genres aren't EDM" picker is open
 let placeAt = null;
@@ -2091,8 +2102,10 @@ function drawAsk() {
 }
 $('all').onchange = () => { inList.forEach(s => $('all').checked ? picks.add(s.file) : picks.delete(s.file)); draw(); };
 $('doUsb').onclick = () => { say('Copying to your USB. Keep it plugged in.'); post('/api/dj/put', {}); };
-document.querySelectorAll('button.q').forEach(b => b.onclick = () => {
-  const h = $(b.dataset.help); h.hidden = !h.hidden; b.setAttribute('aria-expanded', !h.hidden);
+document.querySelectorAll('button.q').forEach(b => b.onclick = e => {
+  const h = $(b.dataset.help), fold = b.closest('summary') && b.closest('details');
+  if (fold) { e.preventDefault(); if (!fold.open) { fold.open = true; if (!h.hidden) return; } }  // a "?" on a fold's name opens its note, never shuts the fold
+  h.hidden = !h.hidden; b.setAttribute('aria-expanded', !h.hidden);
 });
 $('more').onclick = () => { shown += 80; draw(); };
 $('q').oninput = () => { shown = 80; picks.clear(); draw(); };
