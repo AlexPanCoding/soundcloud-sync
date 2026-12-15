@@ -208,7 +208,7 @@ def learn(dir, examples, names, rels=()):
         data["step"] = {k: v for k, v in new.items() if v != smartcues.STEP[k]}
     data["style"] = {k: v for k, v in style(names).items() if v is not None}
     data["last"] = {"before": before, "after": after if kept else before, "songs": len(examples),
-                    "at": int(time.time()), "line": line, "from": list(rels)}  # (from: the songs it read)
+                    "at": int(time.time()), "line": line, "from": list(rels) if n else []}  # (from: the songs it learnt from)
     save(dir, data)
     return line
 
@@ -254,7 +254,7 @@ def code(color):
     return next((k for k, v in cues.HOT.items() if v == c), None)
 
 
-def examples(src, rels, pssi, mine, tick=None):
+def examples(src, rels, pssi, mine, tick=None, used=None):
     """The marked songs, analysed, with your cues: [(song, truth)], and all your cue names. pssi: {rel: (ext,
     dat)}, rekordbox's analysis files; mine(rel): your cues in the song, [{"ms" on rekordbox's clock, "name",
     "color"}] (The Crate's smart cues left out). A song that can't be read is left out. tick(done, total): each
@@ -273,6 +273,8 @@ def examples(src, rels, pssi, mine, tick=None):
             continue
         if not len(song["F"]):
             continue
+        if used is not None:
+            used.append(rel)
         out.append((song, truth([(c["ms"] / 1000, c.get("name") or "", code(c.get("color"))) for c in have],
                                 song["at"])))
         names += [c.get("name") or "" for c in have]
@@ -345,13 +347,14 @@ def run(dir, src):
         line = "Mark songs you cued the way you want first (Cue Editor: Learn on a song)"
     else:
         progress(dir, "Reading your songs", 0, len(rels))
+        took = []
         got, names = examples(src, rels, pssi_of(src, rels), lambda rel: yours(dir, rel),
-                              lambda done, most: progress(dir, "Reading your songs", done, most))
+                              lambda done, most: progress(dir, "Reading your songs", done, most), took)
         progress(dir, "Reading your songs", len(rels), len(rels))
         if not got:
             line = "None of the marked songs has cues of yours to learn from yet"
         else:
-            return learn(dir, got, names, rels)
+            return learn(dir, got, names, took)
     data = load(dir)
     data["last"] = {**(data.get("last") or {}), "line": line, "at": int(time.time())}
     save(dir, data)
