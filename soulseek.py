@@ -594,6 +594,12 @@ def trash(d, path, word="thrown back"):
     return ""
 
 
+def on_usb(d, slsk, p):
+    """Whether a file has passed the safety check, so it may be on the USB (usb.sh copies only those)."""
+    r = _key(os.path.relpath(p, slsk))
+    return any(_key(row[0]) == r for row in rows_of(d, "safety-ok.tsv", 4))
+
+
 def throw_back(d, path, link, who, why, src=None, usb=False):
     """One file out: to the Trash, and remembered so the same file is never taken again. With usb (you threw it
     back on the page, or a file kept before is found wrong), its copy on the USB goes as well, the next time the USB
@@ -910,7 +916,7 @@ def record(d, slsk):
                 fakes = sum(w[5] == "check" and w[6].startswith(FAKE) for w in mine)
                 why = "" if os.path.realpath(p) in fine else judge(
                     p, name, length_of(secs, link, name), at[1], {int(w[2]) for w in mine}, sound=fakes < FAKE_TRIES)
-                if why and throw_back(d, p, link, "check", why, at, usb=True):  # (a file kept before may be on the USB)
+                if why and throw_back(d, p, link, "check", why, at, usb=on_usb(d, slsk, p)):
                     print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
                     continue
                 got.append([link, name, p])
@@ -936,30 +942,62 @@ def record(d, slsk):
         print(f"thrown back, damaged: {bad(d, slsk, damaged_only=True)} file(s), looked for again")  # looked for anew
 
 
+def _key(p):
+    """A file's name as the Mac's disk compares it: case and accent spelling don't matter."""
+    return unicodedata.normalize("NFC", p).casefold()
+
+
+def from_soulseek(d, slsk):
+    """Every file in the music folder that was a Soulseek download, or was made from one (moved in by flatten(),
+    converted to AIFF or MP3), as _key()s of their paths inside the music folder."""
+    rel = lambda p: _key(os.path.relpath(p, slsk))
+    out = {rel(r[0]) for r in rows_of(d, FROM, 3)} | {rel(r[1]) for r in rows_of(d, MOVED, 2)}
+    for r in rows_of(d, "dj-converted.tsv", 4):  # (in the order they were made: a FLAC to AIFF, then to MP3)
+        if _key(r[0]) in out:
+            out.add(_key(r[1]))
+    return out
+
+
 def strays(d, slsk):
-    """A file under the name of a track still to get that no list says is got: what a thrown-back file left behind
-    (its MP3 copy, say). Looked at as a new download is; a wrong one is thrown back and leaves the USB as well. Songs
-    waiting for a better copy (better.tsv) keep the copy they have. Returns how many were thrown back."""
+    """A Soulseek file left under the name of a track still to get after a file for it was thrown back (its MP3
+    copy, say): looked at as a new download is, and a wrong one is thrown back and leaves the USB as well. Only a
+    file that came from Soulseek: a purchase, a free download, a friend's song or the artist's own file is never
+    judged here. Songs waiting for a better copy (better.tsv) keep the copy they have. Returns how many."""
     try:
         with open(os.path.join(d, BETTER), errors="replace") as f:
             better = {(l.split("\t") + [""])[1] for l in f}
     except OSError:
         better = set()
+    try:
+        names = os.listdir(slsk)
+    except OSError:
+        return 0
     n = 0
-    with locked(d):
-        got = {os.path.realpath(g[2]) for g in load_got(d)} | okmark.paths(d)
-        secs, wrong = lengths(d), load_wrong(d)
-        for link, name, *_ in to_get(d):
-            if link in better or "/" in name:
+    with locked(d, ".inbox.lock"), locked(d):  # (the Downloads pickup moves files in before it notes them)
+        def ino(p):
+            try:
+                st = os.stat(p)
+                return st.st_dev, st.st_ino
+            except OSError:
+                return None
+        kept = {ino(p) for p in [g[2] for g in load_got(d)] + [r[2] for r in rows_of(d, "free.tsv", 3)]
+                + list(okmark.paths(d))} - {None}
+        ours, secs, wrong = from_soulseek(d, slsk), lengths(d), load_wrong(d)
+        thrown = {w[0] for w in wrong}
+        want = {_key(name): (link, name) for link, name, *_ in to_get(d)
+                if link in thrown and link not in better and "/" not in name}
+        for f in names:
+            stem, ext = os.path.splitext(f)
+            link, name = want.get(_key(stem), ("", ""))
+            p = os.path.join(slsk, f)
+            if (not link or ext.lower() not in AUDIO or _key(f) not in ours or not os.path.isfile(p)
+                    or ino(p) in kept):
                 continue
-            for p in (os.path.join(slsk, name + e) for e in AUDIO):
-                if not os.path.isfile(p) or os.path.realpath(p) in got:
-                    continue
-                why = judge(p, name, length_of(secs, link, name), "", {int(w[2]) for w in wrong if w[0] == link},
-                            sound=False)
-                if why and throw_back(d, p, link, "check", why, usb=True):
-                    print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
-                    n += 1
+            why = judge(p, name, length_of(secs, link, name), "", {int(w[2]) for w in wrong if w[0] == link},
+                        sound=False)
+            if why and throw_back(d, p, link, "check", why, usb=True):
+                print(f"thrown back, not the playlist's song: {f} ({why})")
+                n += 1
     return n
 
 
