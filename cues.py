@@ -883,7 +883,7 @@ def smart_place(rel, song, places, truth, writes, marks, keep, more=lambda: ()):
                 (p.cues(rel) is not None or rel in getattr(p, "mp3", {}))]
     if not todo:
         return
-    if not song.get("asked") and not smartedit.none_own(smart_own(rel, song, places, truth, more()), pts):
+    if not song.get("asked") and not smartedit.none_own(smart_own(rel, song, places, truth, more()), pts, song.get("down")):
         song["own"] = True  # yours are there: smart cues stay out of it
         return
     song.pop("own", None)
@@ -956,7 +956,8 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
                 finally:
                     os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
                 continue
-            if not song.get("asked") and not smartedit.none_own(mine(rel, [("serato", pads)]), song["points"]):
+            if not song.get("asked") and not smartedit.none_own(mine(rel, [("serato", pads)]), song["points"],
+                                                                       song.get("down")):
                 song["own"] = True
                 continue
             put = []
@@ -1418,8 +1419,10 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None):
         data["since"] = time.time() if data["songs"] else 0
         smartcues.save(dir, data)
     want = [r for r in rels if smartedit.wanted(data, r, how, os.path.join(src, r))]
-    if want:
-        data = stamp(smart_find(dir, src, want, places, budget, data))  # (a song worked out just now too)
+    # (songs cued before smartedit.FIX, whatever the choice now: the cues The Crate put go onto bar 1's downbeats)
+    fix = [r for r in rels if r not in set(want) and smartedit.upgrade(data["songs"].get(r) or {})]
+    if want or fix:
+        data = stamp(smart_find(dir, src, want + fix, places, budget, data))  # (a song worked out just now too)
     return data, set(want)
 
 
@@ -1431,7 +1434,7 @@ def smart_both(data, rel, song, places, truth):
     cues = [("mac", truth)] + [(p.kind, p.cues(rel)) for p in places]
     if not any(c and smart_ours(song, k, rel, c) for k, c in cues):
         return False
-    return not smartedit.none_own(smart_own(rel, song, places, truth), song["points"])
+    return not smartedit.none_own(smart_own(rel, song, places, truth), song["points"], song.get("down"))
 
 
 def serato_reader(dir, usb, rels):

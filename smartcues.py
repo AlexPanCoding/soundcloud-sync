@@ -18,7 +18,8 @@ import numpy as np
 
 import beats
 
-VERSION = 2   # raise it to work the songs not cued yet out again after a change here (cued ones: only redo())
+VERSION = 3   # raise it to work the songs not cued yet out again after a change here (cued ones: only redo(),
+# and once smartedit.upgrade(): songs cued before smartedit.FIX)
 NAMES = ("Intro", "Build-up", "Drop", "Breakdown", "Outro")
 # rekordbox's phrase kinds in its "high" mood (the one it picks for EDM): 1 Intro, 2 Up, 3 Down, 5 Chorus, 6 Outro.
 HIGH = {1: "Intro", 2: "Build-up", 3: "Breakdown", 5: "Drop", 6: "Outro"}
@@ -34,7 +35,7 @@ MIDLOW = {1: "Intro", 10: "Outro"}
 STEP = {"bass": 4.0, "loud": 4.0, "high": 4.0, "on8": 0.7, "on4": 1.3, "drop_bass": 3.0, "drop_loud": 2.5,
         "on16": 0.7, "gap": 4, "kick_drop": 99.0, "names": "ends", "cuts": "rb", "intro": "first", "outro": 0,
         "snap": 0.0, "number": False}
-from smartedit import COLORS  # noqa: E402,F401 (each kind's colour)
+from smartedit import COLORS, edited, upgrade  # noqa: E402,F401 (each kind's colour; cued before the fix)
 
 
 def bars(grid):
@@ -192,10 +193,11 @@ def merge(names, starts, number=False):
     return out
 
 
-def analyse(path, pssi=None):
+def analyse(path, pssi=None, grid=None):
     """What placing the parts needs from a song, worked out once (place() is quick, so settings can be tried on it):
     each bar's sound ("F", from bars(): rekordbox's own downbeats where it has the song's grid, as your cues are on
-    them), where each bar starts on rekordbox's clock ("at"), rekordbox's phrases as [(bar, name or None)]. pssi:
+    them; else the grid the song is shown and written with, grid: dj-tempo.json's, tempo.py; else The Crate's own
+    count), where each bar starts on rekordbox's clock ("at"), rekordbox's phrases as [(bar, name or None)]. pssi:
     (ext, dat), rekordbox's analysis files for the song."""
     rb = None
     if pssi and pssi[1] and os.path.isfile(pssi[1]):
@@ -219,6 +221,16 @@ def analyse(path, pssi=None):
         at = downs
         starts = [t - late for t in downs]
         bar = 4 * (rb[-1][0] - rb[0][0]) / max(len(rb) - 1, 1)  # (its bar too: its tempo can be half the detector's)
+    elif grid and grid.get("bpm"):  # the grid the Cue Editor shows and the decks are written with (tempo.py)
+        try:
+            gd = [t for t, k in beats.times({"bar": 0, "lead": g["lead"], **grid, "secs": g["secs"]}, "rekordbox")
+                  if k == 1]
+        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+            gd = []
+        if len(gd) > 8:
+            at = gd
+            starts = [t - beats.LATE - float(grid.get("lead", g["lead"])) for t in gd]  # (as cueedit.grid shows it)
+            bar = 240 / float(grid["bpm"])
     keep = [i for i, s in enumerate(starts) if s < g["secs"] - P]
     starts, at = [starts[i] for i in keep], [at[i] for i in keep]
     F = profile(W, starts, g["secs"]) if starts else np.zeros((0, 4))
@@ -267,16 +279,33 @@ def place(song, step=None):
     return merge(names, [at[c] for c in cuts], st["number"])
 
 
-def points(path, pssi=None, step=None):
-    """The song's parts in time order, on rekordbox's clock: {"points", "bar": a bar in seconds, "lead": rekordbox's
-    clock less ffmpeg's, "from": "rekordbox" (its phrases) or "sound"}. pssi: (ext, dat), rekordbox's analysis
-    files for the song. With rekordbox's grid the parts start on its downbeats."""
-    song = analyse(path, pssi)
+def points(path, pssi=None, step=None, grid=None):
+    """The song's parts in time order, on rekordbox's clock: {"points", "bar": a bar in seconds, "down": the first
+    downbeat (bar 1), "lead": rekordbox's clock less ffmpeg's, "from": "rekordbox" (its phrases) or "sound"}. pssi:
+    (ext, dat), rekordbox's analysis files for the song; grid: its settled grid (analyse()). The parts start on
+    downbeats."""
+    song = analyse(path, pssi, grid)
     pts = place(song, step)
     if (step or {}).get("start") and len(song["at"]) and not any(abs(p["s"] - song["at"][0]) < song["bar"] / 2 for p in pts):
         pts.insert(0, {"s": round(float(song["at"][0]), 3), "label": "Start"})  # "1.1 Bars" (smartedit.name)
-    return {"points": pts, "bar": song["bar"], "lead": song["lead"],
-            "from": "rekordbox" if song["parts"] else "sound"}
+    out = {"points": pts, "bar": song["bar"], "lead": song["lead"], "from": "rekordbox" if song["parts"] else "sound"}
+    if len(song["at"]):
+        out["down"] = round(float(song["at"][0]), 3)  # (bar numbers count from it: smartedit.bar)
+    return out
+
+
+def on(grid):
+    """points()'s grid= when the song has a settled grid."""
+    return {"grid": grid} if grid else {}
+
+
+def grids(dir):
+    """Each song's settled grid (dj-tempo.json, tempo.py): {rel: grid}."""
+    try:
+        import tempo
+        return {k: v["grid"] for k, v in tempo.load(dir).items() if isinstance(v, dict) and isinstance(v.get("grid"), dict)}
+    except Exception:
+        return {}
 
 
 FILE = "smart-cues.json"
@@ -331,7 +360,10 @@ def remap(have, got):
         return f"{nm} {rest}" if rest else nm
 
     head = lambda p: p["label"].split(" ")[0]
+    if "down" not in got:  # (bar numbers as its cues were named)
+        got["bar"] = have.get("bar", got["bar"])
     near = 1.5 * float(got.get("bar") or have.get("bar") or 2.0)  # (another part only where the old one was)
+    new = {**{k: have[k] for k in ("bars", "look") if k in have}, **got}  # (the names its cues get now)
     pairs = sorted(((head(a) != head(b), abs(a["s"] - b["s"]), i, j) for i, a in enumerate(got["points"])
                     for j, b in enumerate(old) if head(a) == head(b) or abs(a["s"] - b["s"]) <= near))
     took, used = {}, set()
@@ -348,7 +380,8 @@ def remap(have, got):
             if abs(b["s"] - p["s"]) < 0.005:  # (the same place, worked out a hair apart: its cue stays put)
                 p["s"] = b["s"]
             was = [list(w) for w in b.get("was") or []]
-            if abs(b["s"] - p["s"]) > 0.0005 or shown(b) != p["label"]:
+            if abs(b["s"] - p["s"]) > 0.0005 or shown(b) != p["label"] or \
+                    smartedit.shown(have, b) != smartedit.shown(new, p):  # (its bar number counted afresh too)
                 was = smartedit.gone_names(have, b)  # (every name its cue may have: bar on or off, earlier looks)
             if was:
                 p["was"] = was
@@ -366,7 +399,7 @@ def remap(have, got):
     got["put"] = sorted(b["id"] for b in old if b["id"] in {p["id"] for p in got["points"]})
     got["rev"] = have.get("rev", 0) + 1  # (Serato's copies follow an edit)
     got["moved"] = got["rev"]  # (an edit of yours on the page counts past this)
-    got["lead"], got["bar"] = have.get("lead", got["lead"]), have.get("bar", got["bar"])  # (as its cues were put)
+    got["lead"] = have.get("lead", got["lead"])  # (as its cues were put)
     return got
 
 
@@ -395,7 +428,7 @@ def redo(dir, src, rel, pssi=None, data=None):
             step = learnt(dir)
         except Exception:
             step = {}
-        got = points(path, pssi, step)
+        got = points(path, pssi, step, **on(grids(dir).get(rel)))
     except Exception:
         return None
     if cued(have) and not got["points"]:  # (nothing found: its cues stay as they are, still known as ours)
@@ -425,18 +458,22 @@ def fresh(dir, src, rel):
     # ("pst", not "st": find() moves "st" on for a song already cued without working its points out again)
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
             have.get("pst") == (json.dumps(step, sort_keys=True) if step else ""):
-        return {k: have[k] for k in ("points", "bar", "lead") if k in have}
+        return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
     import cuelearn
-    return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step)
+    return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step, **on(grids(dir).get(rel)))
 
 
 def find(dir, src, rels, pssi, budget=240.0, data=None):
     """Works out the parts of the songs not cued yet (or changed since, or worked out with other settings than the
     ones learnt since), for up to budget seconds; the rest next run. A song whose cues are in is never worked out
-    again here, whatever changed (redo() does that, when you ask for it). pssi: {rel: (ext, dat)} where rekordbox
-    has analysed the song. Returns the data (saved)."""
+    again here, whatever changed (redo() does that, when you ask for it), except once after the fix (upgrade()): then,
+    as in redo(), only the cues still as The Crate put them move and are renamed; yours are never touched. pssi:
+    {rel: (ext, dat)} where rekordbox has analysed the song. Returns the data (saved)."""
     data = data or load(dir)
     songs = data["songs"]
+    first = set(data.get("both") or [])  # (the songs the page asks about: worked out first)
+    rels = sorted(rels, key=lambda r: (r not in first, not upgrade(songs.get(r) or {})))
+    grid = grids(dir)
     try:
         step = learnt(dir)
     except Exception:  # (a broken settings file: the built-in settings)
@@ -454,14 +491,27 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
         same = have.get("v") == VERSION and have.get("st", "") == tag
         if same and have.get("size") == st.st_size and have.get("rb", rb) == rb:
             continue
-        if cued(have):  # its cues are in: a new version, settings or analysis changes nothing
+        if cued(have) and not upgrade(have):  # its cues are in: a new version, settings or analysis changes nothing
             have.update(v=VERSION, size=st.st_size, rb=rb, **({"st": tag} if tag else {}))
             changed = True
             continue
         if time.time() - t0 > budget:
             break
+        if cued(have):  # (worked out before FIX: once more, its cues The Crate put follow)
+            try:
+                got = points(path, pssi.get(rel), step, **on(grid.get(rel)))
+            except Exception:
+                got = {"points": []}
+            if got["points"]:
+                song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **remap(have, got)}
+            else:  # (nothing found now: its cues stay as they were)
+                song = have
+            song.update(v=VERSION, size=st.st_size, rb=rb, pst=tag, **({"st": tag} if tag else {}))
+            songs[rel] = song
+            changed = True
+            continue
         try:
-            got = points(path, pssi.get(rel), step)
+            got = points(path, pssi.get(rel), step, **on(grid.get(rel)))
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         keep = {k: v for k, v in have.items() if k in KEEP}

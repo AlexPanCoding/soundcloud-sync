@@ -158,6 +158,8 @@ class Again(unittest.TestCase):
         decks = {p.name: {r: sorted((v["ms"], v["name"]) for v in p.cues(r).values()) for r in ("a.mp3", "b.mp3")}
                  for p in (mac, usb)}
         self.worked_out([{"s": 10.0, "label": "Drop"}])
+        self.addCleanup(setattr, smartedit, "FIX", smartedit.FIX)
+        smartedit.FIX = 0  # (a later version than the one-time fix of cues off the downbeat: test_smartcues.Upgrade)
         data = smartcues.load(self.dir)
         for s in data["songs"].values():
             s["v"] = smartcues.VERSION - 1

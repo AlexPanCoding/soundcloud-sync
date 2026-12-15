@@ -85,11 +85,20 @@ def bar(song, s):
     pts, size = song.get("points") or [], float(song.get("bar") or 0)
     if not pts or size <= 0:
         return ""
-    first = min(p["s"] for p in pts)
+    first = down(song)
     while first - size >= -0.02:  # (as the Cue Editor counts: cueeditor.js firstDown)
         first -= size
     beats = max(int(round((s - first) / size * 4)), 0)
     return f"{beats // 4 + 1}.{beats % 4 + 1}"
+
+
+def down(song):
+    """A downbeat of the song's bars, on rekordbox's clock: the first one where it was worked out ("down"); a song
+    worked out before that was noted counts from its earliest point, as its cues were named then."""
+    d = song.get("down")
+    if isinstance(d, (int, float)):
+        return float(d)
+    return min(p["s"] for p in song.get("points") or [{"s": 0.0}])
 
 
 def shown(song, p, bars=None):
@@ -125,11 +134,11 @@ def ids(song):
 
 
 def snap(song, s):
-    """A time moved to the nearest downbeat of the song's bars (they start where its first part does)."""
+    """A time moved to the nearest downbeat of the song's bars (bar())."""
     pts, bar = song.get("points") or [], float(song.get("bar") or 0)
     if not pts or bar <= 0:
         return round(max(s, 0.0), 3)
-    first = min(p["s"] for p in pts)
+    first = down(song)
     while first - bar >= 0:
         first -= bar
     return round(max(first + round((s - first) / bar) * bar, first), 3)
@@ -303,11 +312,29 @@ def spots(cues):
     return out
 
 
-def none_own(own, points):
-    """Your own cues (seconds) are none: no cue, or one where the song starts (at or just after its first part)."""
+FIX = 3  # smartcues.VERSION that put smart cues on bar 1's downbeats and counted their bar numbers from it
+
+
+def edited(song):
+    """True when one of the song's smart cues was changed on the page (renamed or moved) or worked out again."""
+    return bool(song.get("moved")) or any(p.get("name") or p.get("was") for p in song.get("points") or [])
+
+
+def upgrade(song):
+    """A song whose smart cues are on a deck, worked out before FIX: a sync works it out once more (smartcues.find),
+    as its cues may sit off the downbeat or be named from the wrong bar ("Drop (17.3)"); only the cues still as The
+    Crate put them follow. Not one taken off, nor one whose smart cues were changed on the page."""
+    return (bool(song.get("placed") or song.get("put") or song.get("done")) and bool(song.get("points"))
+            and not song.get("off") and (song.get("v") or 0) < FIX and not edited(song))
+
+
+def none_own(own, points, first=None):
+    """Your own cues (seconds) are none: no cue, or one where the song starts: at or just after its first downbeat
+    (first: the song's "down"; else its first part), whatever its name ("1.1 Bars", rekordbox's own start cue)."""
     at = spots(own)
     if not at:
         return True
     if len(at) > 1 or not points:
         return False
-    return at[0] <= min(p["s"] for p in points) + START_S
+    start = first if isinstance(first, (int, float)) else min(p["s"] for p in points)
+    return at[0] <= start + START_S
