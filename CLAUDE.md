@@ -279,6 +279,18 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   only). A grid moved later in any of them is adopted (newest wins); replaced grids go to `grid-history.json`.
   `tempo.py` ranks "you" first, so tempo, Engine rows and smart cues follow. MP3s via the measured clock. Tests:
   `test_gridedit.py` (scratch copies only). Not yet tried on a real deck.
+- **Every song on the USB in the Cue Editor (`usbsongs.py` in the analyser's Python, `usbedit.py` its bridge,
+  `/api/dj/usbsongs`; page id `usb:<path on the stick>`):** the picker lists the chosen USB's songs outside The
+  Crate's folder too (filter: The Crate's / other songs on the USB / also in rekordbox here; search by title, artist,
+  file name). Cues, loops and grid are read from rekordbox on the USB (`exportLibrary.db` and the song's analysis
+  files), rekordbox on the Mac (same file name and size, one row only), Engine DJ and Serato's tag; the newest is
+  shown and a place that differs is said. Save writes only what changed into each, backed up first, read back,
+  rolled back on a problem; behind the `usb_ask` gate and `.dj.lock`; an open app's part waits in `usb-edits.json`
+  (banner) and `usbedit.flush` sends it when the app closes (`app.rekordbox_closes`), per stick (`usbcopy.ident`) and
+  file size, never over a cue or grid set on a deck since the page read the song (`edit_for`, `grid_for`); a failing
+  place is tried 5 times, each a USB CUES PROBLEM. The song itself is never moved, renamed or deleted; Serato's tag
+  only in its spare room (size kept, written on a copy swapped in, time moved on). `export.pdb` holds no cues: not touched.
+  Grid Undo/Reset are for Mac songs. Tests: `test_usbsongs.py`. Not yet tried on a real deck.
 - **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** as he cues (`phrased()`, step
   `grid: "phrase"`; `"free"` is the older setter): A is 1.1 Bars, every cue on the 8-bar lines from 1.1, Build-up N
   before Drop N (a drop is where the bass is full: `full` dB), Drop N Hit for a fake-out, Breakdown, Outro; at most

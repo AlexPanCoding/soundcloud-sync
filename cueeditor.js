@@ -240,23 +240,44 @@
 
   // ---- loading a song --------------------------------------------------------------------------------------------
   function songs() { return (typeof S !== 'undefined' && S && S.songs) || []; }
+  // The USB's other songs (put there by rekordbox, Engine DJ, Serato or by hand: usbedit.py): searched with The
+  // Crate's, and as their own lists; their cues and grid save straight into every library on the stick.
+  const USB = { songs: [], at: 0, busy: false }, isUsb = f => typeof f === 'string' && f.startsWith('usb:');
+  const SRC = { '\u0001crate': 'The Crate\'s songs', '\u0001usb': 'Other songs on the USB', '\u0001mac': 'On the USB and in rekordbox here' };
+  async function usbSongs(D) {
+    if (USB.busy || Date.now() - USB.at < 20000) return;
+    USB.busy = true;
+    try {
+      const j = await fetch('/api/dj/usbsongs').then(r => r.ok ? r.json() : null);
+      if (j) { USB.songs = (j.songs || []).map(x => ({ file: x.f, title: x.title, artist: x.artist, bpm: x.bpm, name: x.file, usb: true, mac: x.mac }));
+        USB.at = j.busy ? Date.now() - 17000 : Date.now(); }  // (still being read: asked again in a few seconds)
+    } catch (e) { /* no USB answer: The Crate's songs only */ } finally { USB.busy = false; }
+    if (D && document.activeElement === D.find) hits(D);
+  }
   function fillLists(D) {
     const names = new Set(); songs().forEach(s => (s.lists || []).forEach(n => names.add(n)));
-    const want = ['', ...[...names].sort((a, b) => a.localeCompare(b))];
+    const src = USB.songs.length ? Object.keys(SRC).filter(k => k !== '\u0001mac' || USB.songs.some(s => s.mac)) : [];
+    const want = ['', ...src, ...[...names].sort((a, b) => a.localeCompare(b))];
     if (D.list.options.length === want.length) return;
     const was = D.list.value; D.list.textContent = '';
-    want.forEach(n => D.list.append(mk('option', { value: n, textContent: n || 'All songs' })));
+    want.forEach(n => D.list.append(mk('option', { value: n, textContent: SRC[n] || n || 'All songs' })));
     D.list.value = want.includes(was) ? was : '';
   }
+  function pool(l) {
+    if (!l) return songs().concat(USB.songs);
+    if (l === '\u0001crate') return songs();
+    if (l === '\u0001usb') return USB.songs;
+    if (l === '\u0001mac') return USB.songs.filter(s => s.mac);
+    return songs().filter(s => (s.lists || []).includes(l));
+  }
   function hits(D) {
-    fillLists(D);
+    usbSongs(D); fillLists(D);
     const q = D.find.value.trim().toLowerCase(), l = D.list.value;
     if (!q && !l) { D.hits.hidden = true; return; }
-    const got = songs().filter(s => (!l || (s.lists || []).includes(l)) &&
-      (!q || (s.title + ' ' + (s.artist || '')).toLowerCase().includes(q))).slice(0, 40);
+    const got = pool(l).filter(s => !q || (s.title + ' ' + (s.artist || '') + ' ' + (s.name || s.file.split('/').pop())).toLowerCase().includes(q)).slice(0, 40);
     D.hits.textContent = '';
     for (const s of got) {
-      const li = mk('li', {}, mk('b', { textContent: s.title }), mk('small', { textContent: [s.artist, s.bpm ? Math.round(s.bpm * 10) / 10 + ' BPM' : '', s.tone].filter(Boolean).join(' · ') }));
+      const li = mk('li', {}, mk('b', { textContent: s.title }), mk('small', { textContent: [s.usb ? 'USB' : '', s.artist, s.bpm ? Math.round(s.bpm * 10) / 10 + ' BPM' : '', s.tone].filter(Boolean).join(' · ') }));
       li.setAttribute('role', 'option');
       li.onmousedown = e => e.preventDefault();
       li.onclick = () => { D.hits.hidden = true; D.find.value = ''; D.find.blur(); load(D, s); };
@@ -291,6 +312,7 @@
       if (D.song !== s || (still && !still())) return false;
       D.pads = c.pads; D.base = c.pads.map(x => x && { ...x }); D.mem = c.mem; D.baseMem = c.mem.map(x => ({ ...x }));
       D.saved = D.base.map(x => x && { ...x }); D.savedMem = D.baseMem.map(x => ({ ...x }));
+      D.loaded = c.loaded || 0;  // (a USB song: when it was read, so a cue set on a deck since then is kept)
       if (!D.gridT && !D.gridBusy) { D.grid = c.grid; D.gridEdited = !!c.gridEdited; D.gridUndo = !!c.gridUndo; }
       D.shift = c.shift; D.notes = c.notes || [];
       D.ready = true; D.dirty = true; drawHead(D); drawPads(D); drawTools(D);
@@ -315,7 +337,7 @@
   // the same song under a new file name (FLAC made AIFF, a USB-safe rename): found by its SoundCloud key
   const moved = s => s.key && !s.key.startsWith('file:') && songs().find(x => x.key === s.key && x.only !== 'usb');
   function songBtn(D) {
-    if (typeof songMenu !== 'function' || typeof deckItems !== 'function') return null;
+    if (typeof songMenu !== 'function' || typeof deckItems !== 'function' || isUsb(D.song.file)) return null;
     const s = D.song, b = songMenu('deck' + D.n + ':' + s.file, s.title,
       () => deckItems(onMac(s.file) || s).map(it => it && it.run ? { ...it, run: async () => { const n = $('note'); if (n) n.textContent = ''; const r = await it.run(); said(); return r; } } : it));
     b.classList.add('ceDots'); return b;
@@ -326,6 +348,7 @@
   // A song taken off the Mac (Remove from Mac, Delete everywhere, thrown back) leaves its deck; its Undo puts it back.
   function gone(D) {
     if (typeof S === 'undefined' || !S || !S.songs || !S.songs.length) return;
+    if (D.song && String(D.song.file).startsWith('usb:')) return;  // (a USB song: not one of The Crate's)
     if (D.song && !onMac(D.song.file)) { const s = D.song, m = moved(s);
       if (m) { load(D, m); say(D, 'Its file changed (' + m.file.split('.').pop().toUpperCase() + '): loaded again on deck ' + (D.n + 1) + '.'); } else { unload(D); D.gone = s; } }
     else if (!D.song && D.gone) { const s = onMac(D.gone.file); if (s) { D.gone = null; load(D, s); say(D, 'Back on deck ' + (D.n + 1) + '.'); } }
@@ -663,7 +686,7 @@
     if (D.song !== s) return;
     if (!r || !r.ok) { const j = r ? await r.json().catch(() => ({})) : {}; return say(D, j.error || 'The app didn\'t answer. Try again in a moment.', true); }
     if (D.gridRev === rev) { D.gridUndo = true; drawGridRow(D); }
-    say(D, 'Grid kept: the next update puts it on your decks.');
+    say(D, isUsb(s.file) ? 'Grid saved on the USB.' : 'Grid kept: the next update puts it on your decks.');
   }
   async function gridAsk(D, what) {  // Undo or Reset, then the grid as it stands
     const s = D.song; if (!s) return;
@@ -735,8 +758,8 @@
       mk('label', { className: 'ceBpmBox' }, bpm, mk('span', { className: 'ceDim', textContent: 'BPM' })),
       b('TAP', () => tap(D), false, 'Tap the tempo', 'Tap along: the tempo of your last taps'),
       b('To cue', () => toCue(D), none || !(D.pads.some(Boolean) || D.mem.length), 'Grid onto the cue', 'The nearest beat onto the picked cue (none picked: the cue nearest the playhead)'),
-      b('Reset', () => gridAsk(D, 'reset'), !D.gridEdited, null, 'Back to the grid it came with'),
-      b('↶', () => gridAsk(D, 'undo'), !D.gridUndo && !D.gridT, 'Undo grid change', 'Undo the last grid change'),
+      ...(D.song && isUsb(D.song.file) ? [] : [b('Reset', () => gridAsk(D, 'reset'), !D.gridEdited, null, 'Back to the grid it came with'),
+        b('↶', () => gridAsk(D, 'undo'), !D.gridUndo && !D.gridT, 'Undo grid change', 'Undo the last grid change')]),
       q, help);
     return g;
   }
@@ -744,6 +767,7 @@
   // pick). Fill only adds into empty pads, so it just goes (✓ and Undo); Replace takes the song's cues, so it asks.
   function smartRow(D) {
     const g = mk('div', { className: 'ceSmartRow' }); g.setAttribute('role', 'group'); g.setAttribute('aria-label', 'Smart cues on this song');
+    if (D.song && isUsb(D.song.file)) return g;  // (smart cues are for The Crate's songs)
     const b = (text, go, off, tip) => { const x = mk('button', { className: 'ceTool', textContent: text, disabled: !!off, title: tip }); x.onclick = go; return x; };
     const f = b('Fill empty pads', () => fill(D), !D.song || filling(D) || !D.pads.includes(null),
       D.song && !D.pads.includes(null) ? FULL : 'Smart cues go in its empty pads at the next update. Yours stay.');
@@ -758,7 +782,7 @@
   // No confirm: a Learn keeps new settings only when they get more of your cues right, and touches no cue.
   function drawLearn(D) {
     const r = D.learnRow; if (!r) return; r.textContent = '';
-    if (!D.song) return;
+    if (!D.song || isUsb(D.song.file)) return;
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, done = learning(D) && l.learnt && (l.from || []).includes(D.song.file);
     r.append(learnBtn(D));
     if (done) r.append(mk('span', { textContent: 'Smart cues learnt from it.' }));
@@ -905,10 +929,10 @@
   // meanwhile doesn't lose it); a newer save of the same song waiting its turn takes the place of an older one.
   function save(D) {
     if (!D.song) return;
-    const job = { s: D.song, sent: snapshot(D), base: D.saved, baseMem: D.savedMem };
+    const job = { s: D.song, sent: snapshot(D), base: D.saved, baseMem: D.savedMem, loaded: D.loaded || 0 };
     D.q = D.q || [];
     const last = D.q[D.q.length - 1];
-    if (last && last.s === job.s) D.q[D.q.length - 1] = { ...job, base: last.base, baseMem: last.baseMem }; else D.q.push(job);
+    if (last && last.s === job.s) D.q[D.q.length - 1] = { ...job, base: last.base, baseMem: last.baseMem, loaded: Math.min(last.loaded, job.loaded) }; else D.q.push(job);
     if (!D.sending) run(D);
   }
   async function run(D) {
@@ -919,7 +943,7 @@
     const s = job.s, sent = job.sent, ok = D.lastOk && D.lastOk.s === s ? D.lastOk : null;
     // base: what the last save of this song left (the queue keeps the first base while an edit waits; once the
     // decks took it, an undo back to the song as it loaded is still a change)
-    const body = { file: s.file, base: ok ? ok.pads : job.base, baseMem: ok ? ok.mem : job.baseMem, pads: sent.pads, mem: sent.mem, quantize: quant };
+    const body = { file: s.file, base: ok ? ok.pads : job.base, baseMem: ok ? ok.mem : job.baseMem, pads: sent.pads, mem: sent.mem, quantize: quant, loaded: job.loaded || 0 };
     D.saving++; say(D, 'Saving…', false, true);
     try {
       const r = await fetch('/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -929,7 +953,8 @@
       D.saving--; D.lastOk = { s, pads: sent.pads, mem: sent.mem };
       if (D.song === s) { D.saved = sent.pads; D.savedMem = sent.mem; }
       if (!decks.some(x => x.saving)) { const d = D.did && D.did.rev === D.rev && D.song === s;  // a menu's ✓ (and Undo) stays
-        if (!(d && tick(D, 'Your decks get it at the next update.'))) say(D, D.song === s ? '✓ Saved. Your decks get it at the next update.' : ''); }  // (no spinner left on)
+        const when = isUsb(s.file) ? 'Saved on the USB.' : 'Your decks get it at the next update.';
+        if (!(d && tick(D, when))) say(D, D.song === s ? '✓ ' + (isUsb(s.file) ? when : 'Saved. ' + when) : ''); }  // (no spinner left on)
     } catch (e) { D.saving--; say(D, e.message || 'Not saved: the app didn\'t answer.', true); }
   }
 

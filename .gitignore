@@ -218,3 +218,7 @@ dj-lists-written.json
 .lists.lock
 .usb-copied.lock
 swap-ask.json
+usb-songs.json
+usb-edits.json
+usb-edits.json.lock
+usb-clock.json

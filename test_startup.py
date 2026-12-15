@@ -78,6 +78,21 @@ class StartUp(unittest.TestCase):
                 self.assertEqual(got.replace(b'<script>window.crateBoot = "%s";</script>' % app.BOOT.encode(), b""), raw)
             self.assertIn(b"crateWait()", s.get("/loading")[3])  # kept by the service worker, always served
 
+    def test_a_page_asked_with_a_query_is_still_that_page(self):
+        """The main page's "Open in Cue Editor" goes to /dj?cue=<file>#cues: never a 404, starting or ready."""
+        with Server() as s:
+            self.assertIn(b"crateWait()", s.get("/dj?cue=a%20b.mp3")[3])
+            s.go.set()
+            for _ in range(100):
+                if app._ready.is_set():
+                    break
+                time.sleep(0.02)
+            for path, page in (("/dj?cue=Artist%20-%20Song.mp3", "dj.html"), ("/?x=1", "index.html")):
+                code, kind, _, body = s.get(path)
+                with open(os.path.join(HERE, page), "rb") as f:
+                    self.assertEqual((code, body), (200, app.booted(f.read())), path)
+            self.assertEqual(s.get("/djx?cue=a")[0], 404)
+
     def test_scripts_are_served_and_the_worker_is_versioned(self):
         with Server() as s:
             code, kind, _, body = s.get("/alive.js")

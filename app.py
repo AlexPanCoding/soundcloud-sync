@@ -8,7 +8,7 @@ import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, s
 import audio, freedl, ignore, links, playlists, safety, soulseek, tour
 import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, waiting
+import backup, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1296,6 +1296,10 @@ def rekordbox_closes():
     seen = {}
     while True:
         now = apps_open()
+        try:  # a Cue Editor edit of a USB song that waited for an app to close (usbedit.py)
+            usbedit.flush(DIR, bool(was - now))
+        except Exception as e:
+            dj.log(DIR, f"USB CUES PROBLEM: kept edits not written ({e!r})"[:300])
         if was - now:
             dj_run(5)
         elif "rekordbox" in now:
@@ -2639,9 +2643,9 @@ def dj_post(path, body):
     if path == "/api/dj/smart":  # smart cues: added to ticked songs, renamed, moved, taken off (smartedit.py)
         return smart_do(body)
     if path == "/api/dj/grid":  # the Cue Editor's GRID: your beat grid for a song, Undo, Reset (gridedit.py)
-        return grid_save(body)
+        return usbedit.grid(DIR, body) if usbedit.mine(body.get("file")) else grid_save(body)
     if path == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues as you left them (cueedit.py)
-        return pad_save(body)
+        return usbedit.save(DIR, body) if usbedit.mine(body.get("file")) else pad_save(body)
     if path == "/api/dj/show":  # a song's file in Finder (for a kind of file the browser can't play)
         p = song_path(body.get("file", ""))
         if not p:
@@ -2864,12 +2868,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Crate-Boot", BOOT)  # (alive.js: a new run means The Crate restarted)
         super().end_headers()
 
+    def page(self):
+        """The path without its query: a page asked with one (/dj?cue=<file>#cues, the main page's "Open in Cue
+        Editor") is still that page."""
+        return self.path.split("?", 1)[0]
+
     def starting(self):
         """While The Crate gets ready, its pages are the loading screen, which reloads itself when it's done. The
         screen itself, its service worker and whether it's ready are always answered."""
         if self.path == "/api/ready":
             return self.send(200, {"ready": _ready.is_set(), "boot": BOOT})
-        if self.path == "/loading" or (self.path in ("/", "/dj") and not _ready.is_set()):
+        if self.path == "/loading" or (self.page() in ("/", "/dj") and not _ready.is_set()):
             return self.send(200, loading_page(), "text/html; charset=utf-8")
         if self.path == "/alive.js":
             with open(os.path.join(DIR, "alive.js"), "rb") as f:
@@ -2905,7 +2914,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.phone_get()
         if self.starting() is not False:
             return
-        if self.path == "/":
+        if self.page() == "/":
             with open(os.path.join(DIR, "index.html"), "rb") as f:
                 return self.send(200, booted(f.read()), "text/html; charset=utf-8")
         if self.path in ("/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico"):
@@ -2925,7 +2934,7 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(DIR, f), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8" if f == "tour.js"
                                  else "text/html; charset=utf-8")
-        if self.path == "/dj":  # the DJ library page: genres, tempo, key, and the decks' libraries
+        if self.page() == "/dj":  # the DJ library page: genres, tempo, key, and the decks' libraries
             with open(os.path.join(DIR, "dj.html"), "rb") as f:
                 return self.send(200, booted(f.read()), "text/html; charset=utf-8")
         if self.path == "/api/dj":
@@ -2941,7 +2950,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.play()
         if self.path.split("?")[0] == "/wave":  # a song's waveform, for the player (this page only, as /play)
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            p = song_path((q.get("f") or [""])[0])
+            f = (q.get("f") or [""])[0]
+            p = usbedit.path(DIR, f) if usbedit.mine(f) else song_path(f)
             got = p and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none") and waveform.get(DIR, p, (q.get("fine") or [""])[0] == "1")
             return self.send(200, got) if got else self.send(404, {"error": "no waveform"})
         if self.path.split("?")[0] == "/art":  # a song's cover, small, for the Cue Editor's playlist rows (as /wave)
@@ -2964,13 +2974,23 @@ class Handler(BaseHTTPRequestHandler):
             g, lib = genres.load(DIR), dj.library(DIR, OUT)
             lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
             return self.send(200, {"lists": [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]})
+        if self.path == "/api/dj/usbsongs":  # the Cue Editor's picker: the USB's songs The Crate didn't download
+            if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+                return self.send(403, {"error": "wrong origin"})
+            return self.send(200, usbedit.songs(DIR))
         if self.path.split("?")[0] == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues and beat grid
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
+            if usbedit.mine(rel):  # a song on the USB The Crate didn't download (usbedit.py)
+                got = usbedit.cues(DIR, rel)
+                return self.send(200, got) if got else self.send(404, {"error": "not found"})
             return self.send(200, pad_cues(rel)) if song_path(rel) else self.send(404, {"error": "not found"})
         if self.path.split("?")[0] == "/api/dj/grid":  # the Cue Editor's GRID: a song's beat grid as it stands now
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
+            if usbedit.mine(rel):
+                got = usbedit.grid_now(DIR, rel)
+                return self.send(200, got) if got else self.send(404, {"error": "not found"})
             if not song_path(rel):
                 return self.send(404, {"error": "not found"})
             gr, edited = song_grid(rel, pad_shift(rel))
@@ -2996,7 +3016,8 @@ class Handler(BaseHTTPRequestHandler):
         """A song of the music folder, for the page's player: this page only, and in parts (Range), so a long WAV
         starts at once and can be skipped through."""
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        p = song_path((q.get("f") or [""])[0])
+        f = (q.get("f") or [""])[0]
+        p = usbedit.path(DIR, f) if usbedit.mine(f) else song_path(f)  # (or a USB song in the Cue Editor)
         if not p or self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
             return self.send(404, {"error": "not found"})
         size = os.path.getsize(p)
@@ -3014,7 +3035,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 return self.end_headers()
         self.send_response(206 if part else 200)
-        self.send_header("Content-Type", TYPES[os.path.splitext(p)[1].lower()])
+        self.send_header("Content-Type", TYPES.get(os.path.splitext(p)[1].lower(), "audio/mp4"))
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "no-store")
