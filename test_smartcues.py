@@ -769,6 +769,29 @@ class Upgrade(unittest.TestCase):
         song = smartcues.load(self.dir)["songs"]["a.mp3"]
         self.assertEqual((song["v"], "pst" in song), (smartcues.VERSION, False))
 
+    def test_given_up_goes_on_no_new_deck(self):
+        """Old points kept after giving up stay on the decks that have them; a newly plugged-in deck gets none."""
+        mac = self.placed(start=False)
+        data = smartcues.load(self.dir)
+        data["songs"]["a.mp3"].update(rb=True, tries=smartcues.TRIES - 1, pst="")
+        smartcues.save(self.dir, data)
+        smartcues.find(self.dir, self.src, ["a.mp3"], {})
+        self.assertTrue(smartcues.load(self.dir)["songs"]["a.mp3"].get("old"))
+        _, wanted = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 60)
+        self.assertNotIn("a.mp3", wanted)
+
+    def test_none_matched_counts_as_none_placed(self):
+        self.placed()
+        real = smartcues.points
+        smartcues.points = lambda *a, **k: {"points": [{"s": 99.0, "label": "Outro"}], "bar": self.BAR, "lead": 0,
+                                            "from": "sound"}
+        try:
+            smartcues.find(self.dir, self.src, ["a.mp3"], {})
+        finally:
+            smartcues.points = real
+        song = smartcues.load(self.dir)["songs"]["a.mp3"]
+        self.assertEqual((song.get("put") or [], song.get("placed", 0)), ([], 0))
+
     def test_grid_of_another_file_not_taken(self):
         """Same size but another time: not this file's grid (as tempo.grid_said)."""
         path = os.path.join(self.src, "a.mp3")

@@ -1444,7 +1444,7 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     grid = smartcues.grids(dir)  # (a song not cued yet whose grid moved, not worked out again this run: it waits, so
     # points from the old grid, or from before the downbeat fix, never go in)
     wanted -= {r for r in want if smartedit.waiting(data["songs"].get(r) or {}, grid.get(r), os.path.join(src, r))
-               or smartedit.upgrade(data["songs"].get(r) or {})}  # (a move not done this run: no deck gets the old ones)
+               or smartedit.upgrade(data["songs"].get(r) or {}) or (data["songs"].get(r) or {}).get("old")}  # (a move not done this run: no deck gets the old ones)
     return data, wanted
 
 

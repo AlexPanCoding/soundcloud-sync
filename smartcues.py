@@ -511,9 +511,12 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
             if got and got["points"]:
                 song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **remap(have, got)}
                 song["pst"], song["pgs"] = tag, gs
+                if not song.get("put") and song.get("placed"):  # (none of the old ones matched: none on a deck now)
+                    song["placed"] = 0
             else:  # (nothing found, or not now after TRIES runs: its cues stay as they were, not new work)
                 song = have
                 song.pop("pst", None), song.pop("pgs", None)  # (so a Replace or Learn works it out afresh: fresh() won't take these)
+                song["old"] = True  # (from before the fix: they stay where they are, no new deck gets them)
             song.pop("tries", None)
             song.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
             songs[rel] = song
