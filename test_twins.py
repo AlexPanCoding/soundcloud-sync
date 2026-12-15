@@ -61,6 +61,42 @@ class Find(unittest.TestCase):
         self.assertEqual(got, [("X - Song.wav", "Spotify Liked Songs/X - Song.wav", "sure")])
 
 
+    def test_an_instrumental_is_asked_never_merged_unasked(self):
+        f = {"a/X - Song.mp3": 1, "b/X - Song (Instrumental).mp3": 1}
+        got = self.pairs([song("a/X - Song.mp3", "X", "Song", 200.0), song("b/X - Song (Instrumental).mp3", "X", "Song (Instrumental)", 200.1)], f)
+        self.assertTrue(all(why != "sure" for _, _, why in got))
+        f = {"a/X - Song (Extended Mix).mp3": 1, "b/X - Song - Club Mix.mp3": 1}
+        got = self.pairs([song("a/X - Song (Extended Mix).mp3", "X", "Song (Extended Mix)", 200.0), song("b/X - Song - Club Mix.mp3", "X", "Song - Club Mix", 200.0)], f)
+        self.assertTrue(all(why != "sure" for _, _, why in got))
+
+    def test_original_mix_is_the_same_song(self):
+        f = {"a/X - Song.mp3": 1, "b/X - Song (Original Mix).flac": 1}
+        got = self.pairs([song("a/X - Song.mp3", "X", "Song", 200.0, bitrate=320), song("b/X - Song (Original Mix).flac", "X", "Song (Original Mix)", 200.2)], f)
+        self.assertEqual(got, [("b/X - Song (Original Mix).flac", "a/X - Song.mp3", "sure")])
+
+    def test_a_copy_with_your_cues_is_asked_before_it_goes(self):
+        f = {"X - Song.mp3": 1, "X - Song.flac": 1}
+        got = twins.find("", "", [song("X - Song.mp3", "X", "Song", 200.0, bitrate=320), song("X - Song.flac", "X", "Song", 200.2)], f, {"X - Song.mp3"})
+        self.assertEqual(got[0][2], "the one that would go has cues you set")
+
+    def test_a_file_not_fetched_is_never_merged_away_unasked_even_with_no_link(self):
+        # (while a sync runs SoundCloud's listing is empty, so the artist's own upload has no link for a moment)
+        got = self.pairs([song("X - Song.mp3", "X", "Song", 200.0, bitrate=320), song("Spotify Liked Songs/X - Song.flac", "X", "Song", 200.1)],
+                         {"Spotify Liked Songs/X - Song.flac": 1})
+        self.assertNotEqual(got[0][2], "sure")
+
+
+class Cued(unittest.TestCase):
+    def test_smart_cues_dont_count_yours_do(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "cues-state.json"), "w") as f:
+            json.dump({"tracks": {"a.mp3": {"engine@L": {"hot:A": {"ms": 1, "name": "1.1Bars"}, "hot:B": {"ms": 9, "name": "Drop 1 (9.1)"}}},
+                                  "b.mp3": {"rekordbox": {"hot:C": {"ms": 5, "name": ""}}},
+                                  "c.mp3": {"rekordbox": {"mem:1": {"ms": 5, "name": "vocal in"}}}}}, f)
+        self.assertEqual(twins.cued(d), {"b.mp3", "c.mp3"})
+
+
 class Merge(unittest.TestCase):
     """A SoundCloud song and a Spotify Liked Song that are the same: one file, on both lists, the other in the Trash."""
 

@@ -7,18 +7,20 @@ first (shown.py for rekordbox on this Mac and the USB's rekordbox library, engin
 row follows the song's name unless you typed that name there yourself:
 
   - it shows the song's name: nothing to do
-  - it shows what it showed after The Crate's last run, or nothing, or a name the song went by: it follows
+  - it shows what it showed after The Crate's last run, or nothing, a name the song went by, or a placeholder
+    artist ("Promo": the whole row was written from a file): it follows
   - it shows something else: you typed it (in rekordbox or Engine DJ), so it stays, and stays yours until you
-    type the song's own name there again
+    type the song's own name there again. A row The Crate has no record of yet (the first run) is treated the same
+    way: a name it can't tell apart from one you typed is kept
 
 names-shown.json keeps what each library showed after the last run ("seen") and the names you typed ("hand").
-The first run has no record, so every row follows; what each showed then is kept in names-sweep.json, and each
-library was backed up before it was written (dj-backups/). The older USB library (export.pdb) and Serato follow:
+What a row showed before its first follow is kept in names-sweep.json, and each library was backed up before it
+was written (dj-backups/). The older USB library (export.pdb) and Serato follow:
 export.pdb copies the USB's rekordbox library's names (rekordbox_pdb.py), Serato reads the USB copy's own tags.
 
 Standard library only (dj.py's Python). Libraries: "rekordbox" (this Mac), "usb:<USB>" (its rekordbox library),
 "engine:<USB>" (its Engine DJ library)."""
-import json, os, subprocess, unicodedata
+import json, os, re, subprocess, unicodedata
 
 FILE, SWEEP = "names-shown.json", "names-sweep.json"
 FIELDS = ("artist", "title")
@@ -102,6 +104,7 @@ def plan(d, songs, shown):
             if s is None:
                 continue
             went = s.get("named") or {}
+            placeholder = nobody(nfc(now[0]))  # (a row that says "Promo" was written from a file, never typed)
             for i, field in enumerate(FIELDS):
                 want, there = nfc(s.get(field)), nfc(now[i])
                 mine = hand.setdefault(rel, {})
@@ -110,17 +113,18 @@ def plan(d, songs, shown):
                         mine.pop(field)
                     continue
                 if field in mine and nfc(mine[field]) == there:
-                    out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": []})["hand"].append(field)
+                    out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(now)})["hand"].append(field)
                     continue
                 last = (seen or {}).get(rel)
-                if seen is None or last is None or not there or there == nfc(last[i]) or \
-                        there in {nfc(x) for x in went.get(field) or []}:
-                    out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": []})["follow"][field] = now[i]
-                    if seen is None:
+                if not there or there in {nfc(x) for x in went.get(field) or []} or \
+                        (last is not None and there == nfc(last[i])) or placeholder or \
+                        (last is None and ours(s, now)):
+                    out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(now)})["follow"][field] = now[i]
+                    if last is None:
                         first.setdefault(lib, {})[rel] = now
-                else:  # typed in that library: it stays
+                else:  # typed in that library (or there before The Crate kept a record, so maybe typed): it stays
                     mine[field] = now[i]
-                    out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": []})["hand"].append(field)
+                    out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(now)})["hand"].append(field)
             if rel in hand and not hand[rel]:
                 hand.pop(rel)
     rec["hand"] = {k: v for k, v in rec["hand"].items() if v}
@@ -135,6 +139,52 @@ def plan(d, songs, shown):
             old.setdefault(lib, {}).update({r: v for r, v in rows.items() if r not in old.get(lib, {})})
         save(d, old, SWEEP)
     return out
+
+
+def _words(*names):
+    return set(re.findall(r"\w+", unicodedata.normalize("NFKC", " ".join(str(n or "") for n in names)).casefold()))
+
+
+def ours(song, row):
+    """A row with no record yet that The Crate itself wrote from the file's older tags: every word it shows is in the
+    song's name, its file name or a name it went by ("Ariana Grande - Dangerous Woman (TrippingSax Remix)" by
+    "TrippingSax" for "Dangerous Woman (TrippingSax Remix)" by "Ariana Grande, TrippingSax"). A word the song never
+    had was typed by someone: that row stays, as does a row crediting the uploader the song's own artist has lost
+    (the row's "CHOU" over a file tagged "Good Things Fall Apart x Forever": the row is the nearer to SoundCloud)."""
+    import naming
+    who = _words(naming.split_name(song["rel"])[0])
+    if who and who <= _words(row[0]) and not who <= _words(song.get("artist")):
+        return False
+    went = song.get("named") or {}
+    have = _words(song.get("artist"), song.get("title"), os.path.splitext(os.path.basename(song["rel"]))[0],
+                  *[x for v in went.values() for x in (v or [])])
+    return bool(have) and _words(*row) <= have
+
+
+def nobody(name):
+    """A placeholder artist ("Promo", "Unknown Artist"): never one you typed."""
+    try:
+        from review import NOBODY
+    except Exception:
+        return False
+    return bool(NOBODY.match(name))
+
+
+def moved(d, was):
+    """{where it is: where it was}: what each library showed, and the names you typed, follow a renamed or converted
+    file (dj.follow), so a typed name stays yours after a FLAC becomes an AIFF."""
+    if not was:
+        return
+    rec = load(d)
+    changed = False
+    for part in ("seen", "hand"):
+        for rows in rec[part].values():
+            for new, old in was.items():
+                if isinstance(rows, dict) and old in rows and new not in rows:
+                    rows[new] = rows.pop(old)
+                    changed = True
+    if changed:
+        save(d, rec)
 
 
 def ahead(songs, todo):
@@ -152,8 +202,9 @@ def ahead(songs, todo):
         named = {f: list(v) for f, v in (s.get("named") or {}).items()}
         for f, v in t["follow"].items():
             named.setdefault(f, []).append(v)
-        for f in t["hand"]:
-            named[f] = [x for x in named.get(f) or [] if nfc(x) != nfc(s.get(f))]
+        for f in t["hand"]:  # (the name you typed there is never taken for one the song went by)
+            typed = nfc((t.get("was") or ["", ""])[FIELDS.index(f)])
+            named[f] = [x for x in named.get(f) or [] if nfc(x) != typed]
         out.append({**s, "named": named, **({"hand": sorted(t["hand"])} if t["hand"] else {})})
     return out
 

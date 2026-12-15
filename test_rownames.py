@@ -66,9 +66,41 @@ class Rows(unittest.TestCase):
         self.assertEqual(a["hand"], ["title"])  # engine.py's not-yet-analysed rows skip it
         rownames.remember(self.d, shown)
         todo = rownames.plan(self.d, [dict(s, title="Gold (Can’t Hold Me Down) [Edit]")], shown)  # still his
-        self.assertEqual(todo["engine:X"][REL], {"follow": {}, "hand": ["title"]})
+        self.assertEqual({k: v for k, v in todo["engine:X"][REL].items() if k != "was"}, {"follow": {}, "hand": ["title"]})
         rownames.plan(self.d, [s], {"engine:X": {REL: ["SoDown", "Gold (Can’t Hold Me Down)"]}})  # typed back
         self.assertEqual(rownames.load(self.d)["hand"], {})
+
+    def test_the_first_run_keeps_a_name_it_cant_tell_from_a_typed_one(self):
+        s = song(REL, "SoDown", "Gold (Can’t Hold Me Down)")  # no record yet: before this check existed
+        shown = {"rekordbox": {REL: ["SoDown", "Gold (my edit)"]}}
+        todo = rownames.plan(self.d, [s], shown)
+        self.assertEqual(self.follows(s, todo, "rekordbox", shown["rekordbox"][REL]), {})
+        self.assertEqual(todo["rekordbox"][REL]["hand"], ["title"])
+
+    def test_the_first_run_follows_a_row_the_crate_wrote_from_older_tags(self):
+        rel = "TrippingSax - Ariana Grande - Dangerous Woman (TrippingSax Remix).mp3"
+        s = song(rel, "Ariana Grande, TrippingSax", "Dangerous Woman (TrippingSax Remix)")
+        row = ["TrippingSax", "Ariana Grande - Dangerous Woman (TrippingSax Remix)"]
+        todo = rownames.plan(self.d, [s], {"rekordbox": {rel: row}})
+        self.assertEqual(self.follows(s, todo, "rekordbox", row), {"artist": s["artist"], "title": s["title"]})
+
+    def test_a_row_crediting_the_uploader_the_file_lost_stays(self):
+        rel = "CHOU - Good Things Fall Apart x Forever - Illenium (CHOU MASHUP).mp3"
+        s = song(rel, "Good Things Fall Apart x Forever", "Illenium (CHOU MASHUP)")
+        row = ["CHOU", "Good Things Fall Apart x Forever - Illenium (CHOU MASHUP)"]
+        todo = rownames.plan(self.d, [s], {"rekordbox": {rel: row}})
+        self.assertEqual(self.follows(s, todo, "rekordbox", row), {})
+
+    def test_a_typed_name_stays_yours_after_the_file_is_renamed(self):
+        aiff = REL[:-4] + ".aiff"
+        rownames.remember(self.d, {"engine:X": {REL: ["SoDown", "Gold (Can’t Hold Me Down)"]}})
+        rownames.plan(self.d, [song(REL, "SoDown", "Gold (Can’t Hold Me Down)")], {"engine:X": {REL: ["SoDown", "Gold - my edit"]}})
+        rownames.moved(self.d, {aiff: REL})  # (dj.follow: the FLAC became an AIFF)
+        s = song(aiff, "SoDown", "Gold (Can’t Hold Me Down)")
+        shown = {"engine:X": {aiff: ["SoDown", "Gold - my edit"]}}
+        todo = rownames.plan(self.d, [s], shown)
+        self.assertEqual(self.follows(s, todo, "engine:X", shown["engine:X"][aiff]), {})
+        self.assertEqual(rownames.ahead([s], todo["engine:X"])[0]["hand"], ["title"])
 
     def test_a_name_the_song_went_by_is_followed(self):
         s = song(REL, "SoDown", "Gold", named={"artist": ["Promo"]})

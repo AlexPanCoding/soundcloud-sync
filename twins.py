@@ -7,6 +7,9 @@ they name the same version ("X Remix" in either way of writing it), they share a
 within a second. Within 3 seconds, or when the one that would go is the artist's own upload, it is a question on the
 song's row ("Same song as ...? Make one / Keep both"), asked once.
 
+A pair whose names say different versions ("Instrumental", "Extended Mix"), or whose copy that would go has cues
+you set yourself, is a question too.
+
 The file kept is the best one: lossless first, then the higher bitrate, then the artist's own upload, then the one
 here longest (likely already cued on the decks). The other goes to the Trash (never deleted), off the USB
 (usb-thrown.tsv), and out of rekordbox on this Mac (dj.forget). Its record of where it came from stays, so it is
@@ -92,6 +95,34 @@ def _artists(s):
     return soulseek.words(a) | {soulseek.norm(p) for p in parts if soulseek.norm(p)}
 
 
+PLAIN = {soulseek.norm(x) for x in ("original mix", "original", "explicit", "")}  # (what a store adds to a name that says no other version)
+
+
+def _extras(s):
+    """What the name says beyond the song (guests left out): "Instrumental", "Extended Mix", "Clean", "Live"..."""
+    t = TAIL.sub(r" (\1)", GUESTS.sub("", str(s.get("title") or "").replace("{", "(").replace("}", ")")))
+    return {soulseek.norm(m.group(0)) for m in BRACKETS.finditer(t)} - PLAIN
+
+
+SMART = re.compile(r"^\s*(1\.1\s*bars|start|intro|build-?up|drop|breakdown|outro)\b", re.I)
+
+
+def cued(d):
+    """The songs with a cue you set yourself on any deck (cues-state.json; The Crate's smart cues don't count)."""
+    try:
+        with open(os.path.join(d, "cues-state.json")) as f:
+            tracks = json.load(f).get("tracks") or {}
+    except (OSError, ValueError, AttributeError):
+        return set()
+    out = set()
+    for rel, places in tracks.items():
+        for slots in (places.values() if isinstance(places, dict) else ()):
+            for c in (slots.values() if isinstance(slots, dict) else ()):
+                if isinstance(c, dict) and not SMART.match(str(c.get("name") or "")):
+                    out.add(rel)
+    return out
+
+
 def _named(s):
     """The file's name says the same version its tags do (a remix named as the original is the worse of two)."""
     stem = os.path.splitext(os.path.basename(s["rel"]))[0]
@@ -105,8 +136,9 @@ def grade(s):
 
 
 def _own(s, fetched):
-    """The artist's own upload: a SoundCloud playlist file that no other source fetched."""
-    return s["rel"] not in fetched and (s.get("url") or "").startswith("https://soundcloud.com/")
+    """The artist's own upload, or a file The Crate didn't fetch (put in by hand): none of Soulseek's or the free
+    downloads'. Not read from SoundCloud's listing, which is empty while a sync runs."""
+    return s["rel"] not in fetched
 
 
 def _same(a, b):
@@ -116,6 +148,8 @@ def _same(a, b):
     if _versions(a) != _versions(b) or not (_artists(a) & _artists(b)):
         return ""
     gap = abs(a["length"] - b["length"])
+    if _extras(a) != _extras(b):  # "Song" and "Song (Instrumental)", "(Extended Mix)" and "(Club Mix)"
+        return "the names say different versions" if gap <= NEAR else ""
     if not (_named(a) and _named(b)):  # its name says another version than its tags: maybe a wrong file, not a twin
         return "one file's name says another version than the song in it" if gap <= NEAR else ""
     if gap <= SURE:
@@ -123,8 +157,9 @@ def _same(a, b):
     return f"{gap:.1f} seconds apart" if gap <= NEAR else ""
 
 
-def find(d, src, songs, fetched):
-    """[(keep, gone, why)]: why is "sure" or a question's reason. Every song in at most one pair at a time."""
+def find(d, src, songs, fetched, mine=frozenset()):
+    """[(keep, gone, why)]: why is "sure" or a question's reason. Every song in at most one pair at a time. mine:
+    the songs with cues you set (cued()): the one that would go having them is a question, never done unasked."""
     groups = {}
     for s in songs:
         if s.get("friend") or not s.get("size"):
@@ -153,6 +188,8 @@ def find(d, src, songs, fetched):
                         keep, gone = gone, keep
                     else:
                         why = "the one that would go is the artist's own upload"
+                if why == "sure" and gone["rel"] in mine:
+                    why = "the one that would go has cues you set"
                 used |= {keep["rel"], gone["rel"]}
                 out.append((keep, gone, why))
                 break
@@ -205,7 +242,7 @@ def run(d, src, songs, say=print, dry=False):
     no = [pair_of(*p) for p in rec["no"] if len(p) == 2]
     yes = [pair_of(*p) for p in rec["yes"] if len(p) == 2]
     ask = []
-    for keep, gone, why in find(d, src, songs, fetched):
+    for keep, gone, why in find(d, src, songs, fetched, cued(d)):
         p = pair_of(keep["rel"], gone["rel"])
         if p in no:
             continue
