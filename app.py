@@ -1988,7 +1988,8 @@ def remove_songs(body):
 
 def unremove(ident):
     """Undo of a Remove or Delete everywhere: the whole press (its id), or one song ("rel:" + its place). Files come
-    back from the Trash, the song may be got again, and the USB gets its copy at the next copy. Error line or None."""
+    back from the Trash, the song may be got again, and the USB gets its copy back now when it is plugged in (else at
+    the next copy). Error line or None."""
     rows = removed.take(DIR, str(ident or ""))
     if not rows:
         return "That's already undone."
@@ -2029,7 +2030,15 @@ def unremove(ident):
         dj.unforget(DIR, to)
     if stuck:
         removed.add(DIR, stuck)  # still where they were: the Undo stays on the page
-    dj_run(0)
+    usb = read("usb.txt")
+    try:
+        if not (any(r["where"] != "mac" for r in rows) and usb
+                and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb))):
+            raise OSError
+        subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)  # back on the USB now; usb.sh updates the decks after its copy
+    except OSError:
+        dj_run(0)
     if stuck:
         return (f"{len(stuck)} couldn't come back: no longer in the Trash, or another file has that name now. "
                 "The Undo stays here.")
