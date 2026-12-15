@@ -508,6 +508,12 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             rep.bad("Deck libraries", f"{name}: fails its check ({bad})", f, "yours",
                     "Backup & repair below puts back the last good copy." if usb and f.startswith(usb) else
                     "rekordbox: File, Library, Restore library.")
+    try:  # rekordbox's rows on this Mac whose song is nowhere (rekordbox.py): his one Clear on the page
+        with open(os.path.join(dir, "rekordbox-dead.json")) as f:
+            gone_for_good = {nfc(r["path"]) for r in json.load(f) if isinstance(r, dict) and r.get("path")}
+    except (OSError, ValueError, TypeError):
+        gone_for_good = set()
+    ours = nfc(os.path.join(src, ""))
     for name, rows in rows_of.items():
         seen, listed = set(), {s for s, _ in rows}
         for song, a in rows:
@@ -518,7 +524,14 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 rep.tick("Library rows")
                 if usb and f.startswith(usb + "/"):
                     pointed.add(nfc(f).casefold())
-                if not os.path.exists(f) and kind == "song" and other_row(f, listed):
+                if not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and f in gone_for_good:
+                    rep.bad("Library rows", f"{name} lists a song you threw back or deleted", f, "yours",
+                            "Library Manager: Gone from your Mac, Clear.")
+                elif not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and \
+                        f.startswith(ours):
+                    rep.bad("Library rows", f"{name} lists the song where it was before it moved or became another "
+                                            f"kind of file", f, "fixable")
+                elif not os.path.exists(f) and kind == "song" and other_row(f, listed):
                     rep.bad("Library rows", f"{name} still lists the song as it was before it became "
                                             f"{os.path.splitext(other_row(f, listed))[1][1:].upper()}: the new file has "
                                             f"its own row", f, "yours",

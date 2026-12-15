@@ -884,6 +884,71 @@ def forgotten(dir):
         return []
 
 
+DEAD = "rekordbox-dead.json"  # rows in rekordbox on this Mac whose file is nowhere (rekordbox.py): the page's Clear
+RECORDS = ("soulseek-moved.tsv", "dj-moved.tsv", "dj-converted.tsv", "dj-replaced.tsv")
+
+
+def renamed(dir, src):
+    """Every move, rename and conversion on record, {where it was: where it went} as full paths: Soulseek's folder
+    flattened, a move or rename in Finder or by the page, a FLAC made AIFF or MP3, a damaged file swapped for a good
+    copy. rekordbox.py follows an old row along them to its song."""
+    out = {}
+    for name in RECORDS:
+        for line in read(dir, name).splitlines():
+            old, new = (line.split("\t") + [""])[:2]
+            if old and new and old != new:
+                out[os.path.join(src, old)] = os.path.join(src, new)  # (a full path stays as it is)
+    return out
+
+
+def coming(dir):
+    """Files thrown back on the page ("Wrong or bad file") whose song is on the to-get list again: their old
+    rekordbox rows wait for it rather than being listed for Clear. Full paths (usb-thrown.tsv: path, bytes;
+    soulseek-wrong.tsv: link, when, bytes, ...; to-buy.tsv: name, link, ...)."""
+    want = {(l.split("\t") + [""])[1] for l in read(dir, "to-buy.tsv").splitlines()}
+    sizes = {r[2] for r in (l.split("\t") for l in read(dir, "soulseek-wrong.tsv").splitlines())
+             if len(r) > 2 and r[0] in want and r[2]}
+    return sorted({r[0] for r in (l.split("\t") for l in read(dir, "usb-thrown.tsv").splitlines())
+                   if len(r) > 1 and r[0] and r[1] in sizes})
+
+
+def dead_rows(dir):
+    """rekordbox-dead.json as rekordbox.py last wrote it: [{"path", "title", "artist"}]."""
+    try:
+        with open(os.path.join(dir, DEAD)) as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if isinstance(r, dict) and r.get("path")] if isinstance(rows, list) else []
+
+
+def dead(dir):
+    """rekordbox's rows with no file anywhere, less those already queued to go."""
+    queued = set(forgotten(dir))
+    return [r for r in dead_rows(dir) if r["path"] not in queued and not os.path.exists(r["path"])]
+
+
+def cleared(dir):
+    """How many of the rows with no file Clear has queued and rekordbox.py hasn't taken out yet."""
+    queued = set(forgotten(dir))
+    return sum(1 for r in dead_rows(dir) if r["path"] in queued)
+
+
+def clear_dead(dir, undo=False):
+    """The page's Clear: every row with no file anywhere goes on the forget list (rekordbox.py takes them out once
+    rekordbox is closed, backed up first). Undo, before that: off the list again. Returns how many."""
+    if undo:
+        queued = set(forgotten(dir))
+        back = [r["path"] for r in dead_rows(dir) if r["path"] in queued]
+        for p in back:
+            unforget(dir, p)
+        return len(back)
+    rows = dead(dir)
+    for r in rows:
+        forget(dir, r["path"])
+    return len(rows)
+
+
 def rekordbox(dir, src, songs, lists, leftover=()):
     """rekordbox on this Mac, through the private Python (rekordbox.py needs pyrekordbox). Quietly nothing when
     either isn't there. True when it did, or tried, anything. left: rows that are only leftovers of a file that
@@ -910,7 +975,8 @@ def rekordbox(dir, src, songs, lists, leftover=()):
             hand.setdefault(l[0], l[1])
     leftover = [l[0] if isinstance(l, (list, tuple)) else l for l in leftover]
     job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked + list(leftover),
-           "handover": hand, "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
+           "handover": hand, "renamed": renamed(dir, src), "dead": os.path.join(dir, DEAD), "coming": coming(dir),
+           "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
            "dir": dir, "facts": os.path.join(dir, twins.FACTS), "sure": twins.sure(dir, src),
            "twins": [g for g in hand if g in twinned]}
     try:
