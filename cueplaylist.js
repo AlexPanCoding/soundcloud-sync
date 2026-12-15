@@ -187,7 +187,7 @@
     const im = mk('img', { alt: '', decoding: 'async' });
     im.onload = () => { covered.add(file); done(im); };
     im.onerror = () => { bare.add(file); im.remove(); done(im); };
-    if (covered.has(file)) im.src = '/art?f=' + f; else { im.dataset.src = '/art?f=' + f; coverQ.push(im); pumpCovers(); }
+    if (covered.has(file)) im.src = '/art?f=' + f; else { im.dataset.src = '/art?f=' + f; coverQ.push(im); }  // (pumped once it is on the page)
     return im;
   }
   const coverQ = [], loading = new Set();
@@ -221,7 +221,7 @@
     shown.forEach((el, i) => { const s = view[i].s;
       const cov = el.querySelector('.pCov'); if (!cov.firstChild && !bare.has(s.file)) cov.append(img(s.file, encodeURIComponent(s.file)));
       if (!waves.has(s.file)) queue.push(s.file); });
-    pump();
+    pumpCovers(); pump();
   }
   function pump() {
     while (going < 2 && queue.length) {

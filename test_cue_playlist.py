@@ -224,6 +224,33 @@ class Sort(unittest.TestCase):
         self.assertEqual([t for n, t in self.order(self.SONGS, "key")], ["c", "b2", "A2", "a10"])  # Camelot 1A, 8A, 8B
 
 
+class Covers(unittest.TestCase):
+    """cueplaylist.js's cover queue (img, done, pumpCovers), run in node with stand-in images: a cover is only
+    asked for once its row is on the page, two at a time, and every row on the page ends up with one."""
+
+    def test_every_row_gets_its_cover_two_at_a_time(self):
+        js = text("cueplaylist.js")
+        part = js[js.index("  function img(file, f)"):js.index("  function mark()")]
+        code = """
+const covered = new Set(), bare = new Set(); const asked = [], live = [];
+function mk(tag, a) { const im = { dataset: {}, isConnected: false, remove() { this.isConnected = false; } };
+  Object.defineProperty(im, 'src', { set(v) { this._src = v; asked.push(v); live.push(im); }, get() { return this._src; } });
+  return im; }
+""" + part + """
+const rows = ['a', 'b', 'c', 'd', 'e'].map(f => { const im = img(f, f); im.isConnected = true; return im; });
+pumpCovers();
+const first = asked.length;
+while (live.length) { const im = live.shift(); im.onload(); }
+console.log(JSON.stringify({ first, all: rows.every(im => im._src), n: asked.length }));
+"""
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        out = json.loads(r.stdout)
+        self.assertEqual(out["first"], 2)  # (two at a time)
+        self.assertTrue(out["all"])  # (none left without a picture)
+        self.assertEqual(out["n"], 5)
+
+
 class Page(unittest.TestCase):
     def test_wired_in(self):
         html = text("dj.html")
