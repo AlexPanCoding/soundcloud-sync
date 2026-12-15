@@ -97,11 +97,14 @@
     m.classList.toggle('cues', tabOf(s) === 'cues');
     try { return f(); } finally { m.classList.toggle('cues', was); }
   };
-  const seen = (s, e) => inTab(s, () => {
+  // The other tab is filled only when it comes up (the Cue Editor's Smart cues choice is empty until then), so a step
+  // there counts once its element is laid out, even with no width yet.
+  const seen = (s, e) => { const off = tabs() && painted() !== tabOf(s); return inTab(s, () => {
+    const ok = () => (off ? !!e && e.getClientRects().length > 0 && !folded(e) : shown(e));
     const d = s && s.open && s.open();
-    if (!d || d.open) return shown(e);
-    d.open = true; const ok = shown(e); d.open = false; return ok;
-  });
+    if (!d || d.open) return ok();
+    d.open = true; const r = ok(); d.open = false; return r;
+  }); };
   const unfold = s => { if (!onTab(s)) window.crateTab(tabOf(s)); const d = s && s.open && s.open(); if (d) d.open = true; };
   const asList = v => (Array.isArray(v) ? v : [v]).filter(Boolean);
   const now = s => (s.target ? asList(s.target()).filter(shown) : []);  // what a step points at, as the page is now

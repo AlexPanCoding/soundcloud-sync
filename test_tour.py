@@ -69,8 +69,8 @@ class El {
   getClientRects() { return this.painted() ? [this.getBoundingClientRect()] : []; }
   getBoundingClientRect() {
     if (!this.painted()) return { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 };
-    const top = this.y - scrollY;
-    return { top, left: 20, right: 620, bottom: top + 100, width: 600, height: 100 };
+    const top = this.y - scrollY, w = this.empty ? 0 : 600;  // an empty flex item: laid out, no width
+    return { top, left: 20, right: 20 + w, bottom: top + 100, width: w, height: 100 };
   }
 }
 const mk = (tag, opt, ...kids) => { const e = new El(tag, opt); e.append(...kids); return e; };
@@ -99,8 +99,10 @@ const doc = {
 
 // dj.html's tab switch (cueeditor.js show()), counted: a real switch stops the music and redraws.
 let tab = 'lib', switches = [];
-const crateTab = name => { if (name && name !== tab) { switches.push(name); tab = name; main.classList.toggle('cues', name === 'cues'); } return tab; };
+// The Smart cues choice (#ceSmart) is empty until the Cue Editor first comes up, as cueeditor.js's top() fills it.
+const crateTab = name => { if (name === 'cues') smart.empty = false; if (name && name !== tab) { switches.push(name); tab = name; main.classList.toggle('cues', name === 'cues'); } return tab; };
 
+const smart = doc.body.querySelector('#ceSmart'); smart.empty = true;
 const ctx = {
   document: doc, crateTab, innerWidth: WIDTH, innerHeight: 800, console,
   get scrollY() { return scrollY; },
@@ -144,7 +146,7 @@ const STEP_TAB = { 'Two decks': 'cues', 'Edit a cue': 'cues', 'Smart cues here':
   const out = { steps: [], switches: null, forced: null, held: [] };
   ctx.CrateTour.start(0); await sleep(60);
   for (let i = 0; i < 40; i++) {
-    out.steps.push(Object.assign({ title: title() }, check()));
+    out.steps.push(Object.assign({ title: title(), count: root().querySelector('.tour-count').textContent }, check()));
     const next = root().querySelector('.tour-next');
     if (title() === 'Edit a cue') {
       // The page goes to the Library under the step, as a tab click or the page itself would do it.
@@ -188,6 +190,8 @@ class TourTabs(unittest.TestCase):
         out = self.walk(width)
         titles = [s["title"] for s in out["steps"]]
         self.assertEqual(len(titles), 19, titles)  # every Library Manager step with something to point at
+        # The count is the same from the first step, before the Cue Editor has ever been opened.
+        self.assertEqual({s["count"].split(" of ")[1] for s in out["steps"]}, {"19"}, [s["count"] for s in out["steps"]])
         targets = {"Two decks": "ceDecks", "Edit a cue": "ceTools", "Smart cues here": "ceSmart", "USB folders": "folders",
                    "Club check": "club", "Update decks now": "run", "Find a song": "q"}
         self.assertEqual(len(out["held"]), 5, out["held"])
