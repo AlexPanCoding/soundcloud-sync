@@ -2509,9 +2509,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    PHONE_PATHS = ("/play", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico")
+
     def host_ok(self):
-        """This Mac (localhost), or your iPhone through Tailscale's own proxy (phone.py: the one tailnet name)."""
-        return self.headers.get("Host") in HOSTS or phone.allowed(DIR, self.headers)
+        """This Mac (localhost), every page; your iPhone through Tailscale's own proxy (phone.py: the one tailnet name
+        and its owner), only the phone page and what it uses."""
+        if self.headers.get("Host") in HOSTS:
+            return True
+        path = self.path.split("?")[0]
+        return (path == "/m" or path.startswith("/m/") or path in self.PHONE_PATHS) and phone.allowed(DIR, self.headers)
 
     def do_GET(self):
         if not self.host_ok():
@@ -2635,6 +2641,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in files:
             with open(os.path.join(DIR, files[path][0]), "rb") as f:
                 return self.send(200, f.read(), files[path][1])
+        if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
+            return self.send(403, {"error": "wrong origin"})
         if path == "/m/api/songs":
             return self.send(200, phone_songs())
         if path == "/m/api/pack":

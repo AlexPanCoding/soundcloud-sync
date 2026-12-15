@@ -116,7 +116,10 @@ const $ = s => document.querySelector(s), enc = encodeURIComponent, A = $('#audi
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const clone = v => JSON.parse(JSON.stringify(v == null ? null : v));
 const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-const LETTERS = 'ABCDEFGH', AUDIO = 'crate-audio', aacUrl = f => '/m/aac?f=' + enc(f);
+// the one place that says which server the phone talks to: this page's own (the Mac over Tailscale) unless
+// 'crate.api' is set, so a cloud copy can take over later with the same queue and the same sync rules
+const API = (() => { try { return (localStorage.getItem('crate.api') || '').replace(/\/$/, ''); } catch { return ''; } })();
+const LETTERS = 'ABCDEFGH', AUDIO = 'crate-audio', aacUrl = f => API + '/m/aac?f=' + enc(f);
 // rekordbox's hot cue colours by menu code (cueedit.py), for a pad's face
 const CODES = {1: '#ff1493', 2: '#ff0000', 3: '#ff8c00', 4: '#ffff00', 5: '#00ff00', 6: '#00ffff', 7: '#0000ff', 8: '#9400d3'};
 
@@ -137,10 +140,17 @@ const put = (st, v, k) => tx(st, 'readwrite', s => k === undefined ? s.put(v) : 
 const del = (st, k) => tx(st, 'readwrite', s => s.delete(k));
 const all = st => tx(st, 'readonly', s => s.getAll());
 const kv = async (k, d) => (await get('kv', k)) || d;
+// every queued edit read and changed in one transaction: a send and a new change never cross
+async function editTx(fn) {
+  const d = await db;
+  return new Promise((ok, no) => { const t = d.transaction('edits', 'readwrite'), s = t.objectStore('edits'); let out;
+    s.getAll().onsuccess = ev => { out = fn(s, ev.target.result); };
+    t.oncomplete = () => ok(out); t.onerror = t.onabort = () => no(t.error); });
+}
 const editsFor = async f => (await all('edits')).filter(e => e.f === f);
 
 async function api(path, body) {
-  const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+  const r = await fetch(API + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
   if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status); e.status = r.status; throw e; }
   return r.json();
 }
@@ -229,11 +239,10 @@ $('#take').onclick = async () => {
   if (bad) toast(`${bad} song${bad > 1 ? "s" : ""} couldn't be taken.`);
 };
 $('#drop').onclick = async () => {
-  if (!confirm('Remove the songs kept on this phone? Your cue edits stay and still go to the Mac.')) return;
-  await caches.delete(AUDIO);
-  const keep = new Set((await all('edits')).map(e => e.f));
-  for (const p of await all('packs')) if (!keep.has(p.f)) await del('packs', p.f);
-  taken = {}; await put('kv', taken, 'taken'); render();
+  if (!confirm('Remove the songs kept on this phone? Songs with cue edits not yet sent stay until the Mac has them.')) return;
+  const keep = new Set((await all('edits')).map(e => e.f)), c = await caches.open(AUDIO);  // a song with edits stays
+  for (const p of await all('packs')) if (!keep.has(p.f)) { await c.delete(aacUrl(p.f)); await del('packs', p.f); delete taken[p.f]; }
+  await put('kv', taken, 'taken'); render();
 };
 
 // ---- one song ------------------------------------------------------------------------------------------------------
@@ -252,7 +261,7 @@ async function openSong(i) {
   const hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
   if (url) URL.revokeObjectURL(url), url = null;
   if (hit) url = URL.createObjectURL(await hit.blob());
-  A.src = url || (isOn ? '/play?f=' + enc(s.f) : '');
+  A.src = url || (isOn ? API + '/play?f=' + enc(s.f) : '');
   $('#state').textContent = hit ? 'On this phone' : isOn ? '' : 'No sound on this phone';
   $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k].filter(Boolean).join(' · ');
   $('#ok').classList.toggle('go', !!s.ok);
@@ -340,10 +349,13 @@ $('#menu').onclick = e => {
 // Mac can tell your change from its own (newest edit wins per pad; the other is kept, with Swap).
 async function change(fn) {
   fn(); drawPads(); draw();
-  const f = cur.s.f, q = await editsFor(f), last = q[q.length - 1], t = Date.now() / 1000;
-  if (last && !last.sent) Object.assign(last, {id: rid(), t, pads: clone(cur.pads), mem: clone(cur.mem)}), await put('edits', last);
-  else await put('edits', {id: rid(), f, t, sent: false, pads: clone(cur.pads), mem: clone(cur.mem),
-    base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : {pads: clone(cur.cues.pads), mem: clone(cur.cues.mem || [])}});
+  const f = cur.s.f, t = Date.now() / 1000, pads = clone(cur.pads), mem = clone(cur.mem),
+    first = {pads: clone(cur.cues.pads), mem: clone(cur.cues.mem || [])};
+  await editTx((s, rows) => {
+    const q = rows.filter(e => e.f === f), last = q[q.length - 1];
+    if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem}));
+    else s.put({id: rid(), f, t, sent: false, pads, mem, base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
+  });
   refreshNet(); flush();
 }
 let flushing = false, again = false;
@@ -357,13 +369,12 @@ async function flush() {
       await api('/m/api/review', {f, ok}).catch(e => { if (e.status !== 404) throw e; });
       const now = await kv('reviews', {}); if (now[f] === ok) { delete now[f]; await put('kv', now, 'reviews'); }
     }
-    const q = await all('edits');
+    const q = await editTx((s, rows) => { for (const e of rows) if (!e.sent) { e.sent = true; s.put(e); } return rows; });
     if (Object.keys(rv).length || q.length) talked = true;
     if (q.length) {
-      for (const e of q) if (!e.sent) { e.sent = true; await put('edits', e); }
       const r = await api('/m/api/sync', {edits: q.map(({id, f, t, base, pads, mem}) => ({id, f, t, base, pads, mem}))});
       const gone = new Set([...r.done, ...r.bad]);
-      for (const e of q) if (gone.has(e.id)) await del('edits', e.n);
+      await editTx((s, rows) => { for (const e of rows) if (gone.has(e.id)) s.delete(e.n); });  // by id: never a newer one
       for (const [f, cues] of Object.entries(r.packs || {})) {
         const p = await get('packs', f); if (p) { p.cues = cues; await put('packs', p); }
         if (cur && cur.s.f === f) { cur.cues = cues; cur.pack.cues = cues;

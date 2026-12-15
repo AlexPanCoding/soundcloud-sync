@@ -11,7 +11,7 @@ the phone changed takes the phone's, one only the Mac changed keeps the Mac's, a
 edit (the phone's time against the Mac's last change of that slot: its waiting edit or the cue runs' history). The
 other value is never lost: it is in phone-sync.json, the page says so, and one press swaps it back. Undo takes a whole
 sync back. Everything then goes on through cueedit.queue like an edit on the Mac's Cue Editor."""
-import json, os, shutil, subprocess, sys, tempfile, time
+import fcntl, json, os, shutil, subprocess, sys, tempfile, time
 
 import cues, cueedit
 
@@ -65,7 +65,7 @@ def allowed(dir, headers):
     (a device shared into the tailnet by someone else is not let in)."""
     c, h = conf(dir), (headers.get("Host") or "").lower()
     who = (headers.get("Tailscale-User-Login") or "").lower()
-    return bool(c["host"]) and h in (c["host"], c["host"] + ":443") and bool(who) and who == (c["login"] or who)
+    return bool(c["host"] and c["login"]) and h in (c["host"], c["host"] + ":443") and who == c["login"]
 
 
 def origin_ok(dir, origin):
@@ -173,11 +173,43 @@ def mac_times(dir, rel):
         for ch in run.get("changes") or []:
             if ch.get("rel") == rel and ch.get("key"):
                 seen[ch["key"]] = max(seen.get(ch["key"], 0), t)
+    ours = {}  # what the phone itself last put in each slot: the waiting edit's time is then the phone's, not the Mac's
+    for x in _load(dir, SYNCS, []):
+        if x.get("f") == rel and isinstance(x.get("after"), dict) and isinstance(x.get("before"), dict):
+            ours.update({k: v for k, v in x["after"].items() if cues.clean(v) != cues.clean(x["before"].get(k))})
     e = cueedit.pending(dir).get(rel)
     if e:
         for k in cueedit.changed(e):
+            if k in ours and cues.clean((e.get("cues") or {}).get(k)) == cues.clean(ours[k]):
+                continue
             seen[k] = max(seen.get(k, 0), float(e.get("t") or 0))
     return lambda k: seen.get(k, 0)
+
+
+def _plock(dir):
+    """One sync, undo or swap at a time (two tabs on the phone, a resend while the first is still being merged)."""
+    f = open(os.path.join(dir, ".phone.lock"), "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
+
+def where(dir, rel):
+    """A song the Mac renamed or converted meanwhile (dj-moved.tsv, dj-converted.tsv: old, new): its name now."""
+    moves = {}
+    for name in ("dj-moved.tsv", "dj-converted.tsv"):
+        try:
+            with open(os.path.join(dir, name), encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    a = line.rstrip("\n").split("\t")
+                    if len(a) >= 2 and a[0] and a[1]:
+                        moves[a[0]] = a[1]
+        except OSError:
+            pass
+    for _ in range(10):
+        if rel not in moves:
+            break
+        rel = moves[rel]
+    return rel
 
 
 def _put(dir, rel, cur, want):
@@ -196,9 +228,15 @@ def sync(dir, edits, current, keyed, now=None):
     phone's pads as {key: cue} (None when they don't come through). Returns {"done": [ids], "bad": [ids],
     "conflicts": [...], "files": [songs changed], "undo": [ids that changed something], "songs": [songs merged]}. An id already merged is answered as done again and never merged twice
     (a resend after a lost answer)."""
+    with _plock(dir):
+        return _sync(dir, edits, current, keyed, now)
+
+
+def _sync(dir, edits, current, keyed, now):
     now = now or time.time()
     done, bad, conf, files, undo_ids, songs = [], [], [], [], [], []
     seen = {x.get("id") for x in _load(dir, SYNCS, [])}
+    times = {}  # the Mac's own times per song, taken before this sync's first change to it
     for e in edits if isinstance(edits, list) else []:
         if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not 0 < len(e["id"]) <= 64:
             continue
@@ -208,6 +246,10 @@ def sync(dir, edits, current, keyed, now=None):
         rel, b = str(e.get("f") or ""), e.get("base") if isinstance(e.get("base"), dict) else {}
         base, mine = keyed(rel, b.get("pads"), b.get("mem")), keyed(rel, e.get("pads"), e.get("mem"))
         cur = current(rel) if base is not None and mine is not None else None
+        if cur is None and where(dir, rel) != rel:  # renamed or made an AIFF on the Mac meanwhile
+            rel = where(dir, rel)
+            base, mine = keyed(rel, b.get("pads"), b.get("mem")), keyed(rel, e.get("pads"), e.get("mem"))
+            cur = current(rel) if base is not None and mine is not None else None
         if cur is None:
             bad.append(e["id"])
             continue
@@ -215,7 +257,9 @@ def sync(dir, edits, current, keyed, now=None):
             t = min(float(e.get("t") or now), now)  # (never later than now: a phone clock running ahead)
         except (TypeError, ValueError):
             t = now
-        want, c = merge(base, mine, cur, t, mac_times(dir, rel))
+        if rel not in times:
+            times[rel] = mac_times(dir, rel)
+        want, c = merge(base, mine, cur, t, times[rel])
         changed = _put(dir, rel, cur, want)
         for x in c:
             x["f"], x["id"] = rel, e["id"]
@@ -242,9 +286,12 @@ def _find(dir, id):
 
 def undo(dir, id, current):
     """A whole sync taken back: the slots it changed get what the Mac had before it. Returns the song, or None."""
-    rec = _find(dir, id)
-    if not rec or "before" not in rec:
-        return None
+    with _plock(dir):
+        rec = _find(dir, id)
+        return _undo(dir, rec, current) if rec and "before" in rec else None
+
+
+def _undo(dir, rec, current):
     before, after = rec["before"], rec["after"]
     back = {k: before.get(k) for k in set(before) | set(after) if cues.clean(after.get(k)) != cues.clean(before.get(k))}
     cur = current(rec["f"])
@@ -256,7 +303,11 @@ def undo(dir, id, current):
 
 def swap(dir, id, key, current):
     """One slot that both changed: the value that lost goes in after all. Returns the song, or None."""
-    rec = _find(dir, id)
+    with _plock(dir):
+        return _swap(dir, _find(dir, id), key, current)
+
+
+def _swap(dir, rec, key, current):
     x = rec and next((c for c in rec.get("conflicts") or [] if c.get("key") == key), None)
     cur = current(rec["f"]) if x else None
     if cur is None:

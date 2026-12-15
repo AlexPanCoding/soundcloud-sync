@@ -216,7 +216,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   move/rename/delete), ✓ looks good (`phone-reviewed.json`). "Take these" keeps a 128k AAC copy (ffmpeg, made on the
   fly, never kept on the Mac) and the song's cues, grid and waveform on the phone; offline edits wait there and go back
   through `phone.sync` (`phone-sync.json`, one record per edit id, never merged twice): per pad, newest edit wins and
-  the other is kept, with Swap and Undo, then `cueedit.queue` and on to every library as a Cue Editor save.
+  the other is kept, with Swap and Undo, then `cueedit.queue` and on to every library as a Cue Editor save. The page talks only to
+  one server address (`localStorage` `crate.api`, empty = the page's own), so the queue and `phone.merge` can later
+  point at another store; tailnet requests reach only `/m/*`, `/play` and the icons.
 - **Help on the pages:** every card has one plain line and a "?" (closed) with two to four lines: how it works,
   what it never touches, how to undo. Keep new features to that shape; no blocks of text.
 - **Copy from another USB (`friend.py`, the card on `/dj`):** lists a second plugged-in USB's rekordbox playlists

@@ -111,6 +111,27 @@ class Sync(unittest.TestCase):
         log = phone._load(self.dir, phone.SYNCS, [])
         self.assertEqual(log[-1]["conflicts"][0]["lost"], B)
 
+    def test_a_mac_edit_keeps_its_own_time_when_the_phone_queues_first(self):
+        D, now = {"ms": 7000}, time.time()
+        cueedit.queue(self.dir, "song.aiff", {"hot:A": A}, {"hot:A": A, "hot:B": C})  # the Mac sets B, 3 hours ago
+        data = cueedit._read(self.dir)
+        data["song.aiff"]["t"] = now - 3 * 3600
+        cueedit._write(self.dir, data)
+        got = phone.sync(self.dir, [self.edit("e1", pads(A=A, B=C), pads(A=B, B=C), t=now - 2 * 3600),
+                                    self.edit("e2", pads(A=B, B=C), pads(A=B, B=D), t=now - 2 * 3600 + 300)],
+                         self.current, keyed)
+        self.assertEqual(self.current("song.aiff")["hot:B"], D)  # the phone's B (10:05) is newer than the Mac's (9:00)
+        self.assertEqual([(c["key"], c["mine"]) for c in got["conflicts"]], [("hot:B", True)])
+
+    def test_a_song_renamed_on_the_mac_meanwhile_is_followed(self):
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write("old.flac\tmid.flac\n")
+        with open(os.path.join(self.dir, "dj-converted.tsv"), "w") as f:
+            f.write("mid.flac\tsong.aiff\t/trash/x.flac\t2026-12-01\n")
+        got = phone.sync(self.dir, [self.edit("e1", pads(A=A), pads(A=A, B=B), f="old.flac")], self.current, keyed)
+        self.assertEqual((got["done"], got["bad"], got["files"]), (["e1"], [], ["song.aiff"]))
+        self.assertEqual(self.current("song.aiff")["hot:B"], B)
+
     def test_a_phone_clock_ahead_counts_as_now(self):
         got = phone.sync(self.dir, [self.edit("e1", pads(A=A), pads(A=B), t=time.time() + 10 ** 6)], self.current, keyed)
         self.assertLessEqual(phone._load(self.dir, phone.SYNCS, [])[-1]["edit_t"], time.time())
@@ -142,6 +163,9 @@ class Hosts(unittest.TestCase):
     def test_not_set_up_lets_no_one_in(self):
         self.assertFalse(phone.allowed(self.dir, {"Host": "x.ts.net", "Tailscale-User-Login": "me@github"}))
         self.assertFalse(phone.origin_ok(self.dir, "https://x.ts.net"))
+        with open(os.path.join(self.dir, phone.CONF), "w") as f:  # a name but no owner: still no one
+            json.dump({"host": "x.ts.net"}, f)
+        self.assertFalse(phone.allowed(self.dir, {"Host": "x.ts.net", "Tailscale-User-Login": "me@github"}))
 
     def test_only_its_own_name_and_owner(self):
         with open(os.path.join(self.dir, phone.CONF), "w") as f:
