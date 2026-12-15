@@ -734,6 +734,12 @@ def once(dir, src, volumes):
         if sent or still:
             log(dir, f"Names: {sent} rows asked to show the song's own name; still another name (yours, or "
                      f"waiting for rekordbox to close): {still or 'none'}")
+    here = os.path.dirname(os.path.abspath(__file__))
+    if os.path.exists(PY) and os.path.realpath(dir) == os.path.realpath(here):  # the health check (health.py), on its
+        # own: it plays every new song through to the end. (Only for the app's own folder: never a test's scratch one)
+        subprocess.Popen([PY, os.path.join(here, "health.py"), dir, src],
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=open(os.path.join(dir, "dj.log"), "a"))
     if recognise.key(dir) and os.path.exists(PY):  # on its own: it asks the internet, and comes back here when it learns something
         subprocess.Popen([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "recognise.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

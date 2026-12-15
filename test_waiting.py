@@ -88,6 +88,97 @@ class Notice(unittest.TestCase):
         self.assertEqual(waiting.view(self.d, True)["songs"], 2)
 
 
+class Stale(unittest.TestCase):
+    """Analysis mended on the USB while rekordbox was open: it shows the old (blank) one until restarted, so the
+    banner says so and Restart rekordbox opens it again once the USB is finished."""
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.said, self.opened = [], []
+        self.say = lambda title, text: self.said.append((title, text))
+        self.open = lambda: self.opened.append(1)
+
+    def test_one_notice_and_the_banner_while_open(self):
+        waiting.swapped(self.d, 2, say=self.say)
+        waiting.swapped(self.d, 1, say=self.say)
+        self.assertEqual([t for t, _ in self.said], ["Restart rekordbox to see the mended waveforms"])
+        v = waiting.view(self.d, True)
+        self.assertEqual((v["songs"], v["stale"], v["restart"]), (3, 3, True))
+        self.assertIn("until it's restarted", v["text"])
+        self.assertEqual(waiting.view(self.d, False), {})  # (closed: it reads the mended files when it opens)
+
+    def test_with_songs_waiting_too_the_close_banner_says_both(self):
+        waiting.put(self.d, "usb", 4)
+        waiting.swapped(self.d, 1, say=self.say)
+        v = waiting.view(self.d, True)
+        self.assertEqual((v["songs"], v["stale"]), (4, 1))
+        self.assertNotIn("restart", v)
+        self.assertTrue(v["text"].startswith("4 songs waiting"))
+
+    def test_later_hides_it_until_more_are_mended(self):
+        waiting.swapped(self.d, 2, say=self.say)
+        waiting.later(self.d)
+        self.assertEqual(waiting.view(self.d, True), {})
+        waiting.swapped(self.d, 1, say=self.say)
+        self.assertEqual(waiting.view(self.d, True)["stale"], 3)
+
+    def test_restart_opens_rekordbox_again_only_after_the_run_with_it_closed(self):
+        waiting.swapped(self.d, 1, say=self.say)
+        waiting.again(self.d)
+        waiting.told(self.d, True, say=self.say, open_rb=self.open)  # (still quitting: nothing yet)
+        self.assertEqual(self.opened, [])
+        waiting.told(self.d, False, say=self.say, open_rb=self.open)  # (the run its closing started is done)
+        self.assertEqual(self.opened, [1])
+        self.assertEqual(waiting.view(self.d, True), {})
+        waiting.told(self.d, False, say=self.say, open_rb=self.open)
+        self.assertEqual(self.opened, [1])  # (once)
+
+    def test_a_restart_pressed_long_ago_never_opens_it(self):
+        waiting.swapped(self.d, 1, say=self.say)
+        waiting.again(self.d)
+        data = waiting.load(self.d)
+        data["again"] -= waiting.AGAIN + 1
+        waiting.save(self.d, data)
+        waiting.told(self.d, False, say=self.say, open_rb=self.open)
+        self.assertEqual(self.opened, [])
+
+    def test_usb_taken_out_with_rekordbox_closed_clears_it_too(self):
+        waiting.swapped(self.d, 3, say=self.say)
+        waiting.again(self.d)
+        waiting.told(self.d, False, plugged=False, say=self.say, open_rb=self.open)
+        self.assertEqual(waiting.view(self.d, True), {})
+
+    def test_a_quit_he_cancelled_never_opens_it_later(self):
+        waiting.swapped(self.d, 1, say=self.say)
+        waiting.again(self.d)
+        data = waiting.load(self.d)
+        data["again"] -= waiting.QUIT + 1
+        waiting.save(self.d, data)
+        waiting.still(self.d)  # (seen open two minutes after the press)
+        waiting.told(self.d, False, say=self.say, open_rb=self.open)  # (he quits by hand later)
+        self.assertEqual(self.opened, [])
+
+    def test_closed_by_hand_clears_it_and_opens_nothing(self):
+        waiting.swapped(self.d, 1, say=self.say)
+        waiting.told(self.d, False, say=self.say, open_rb=self.open)
+        self.assertEqual(self.opened, [])
+        self.assertEqual(waiting.load(self.d).get("stale"), None)
+
+    def test_the_mend_while_open_counts_and_closed_does_not(self):
+        import rekordbox_usb
+        job = {"usb": self.d, "dir": self.d, "backups": os.path.join(self.d, "b")}
+        run = lambda *a, **k: []
+        for is_open, want in ((False, None), (True, 2)):
+            def mended(usb, firsts, *a):  # (2 here, 2 outside: one old file each time, one rekordbox just wrote)
+                a[-1].add(firsts[0] if firsts else "x")
+                return 2, []
+            with mock.patch("cues.anlz_mend", mended), mock.patch("cues.anlz_lacking", return_value={}), \
+                    mock.patch("waiting.notify"):
+                rekordbox_usb.mend(job, run, {"/x.mp3": {"anlz": "/PIONEER/USBANLZ/x/ANLZ0000.DAT"}},
+                                   lambda: is_open)
+            self.assertEqual(waiting.load(self.d).get("stale"), want)
+
+
 class Watch(unittest.TestCase):
     """app.py: a DJ app closing runs the decks' update at once; while rekordbox is open with the USB in, the USB's
     analysis files are kept whole a minute after its library last changed."""
