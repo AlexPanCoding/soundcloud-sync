@@ -153,9 +153,10 @@ class Smart(unittest.TestCase):
         self.assertEqual(serato._entries(serato._blob(e)), e)
 
     def test_serato_usb_in_place(self):
-        """On a Serato USB only the copies there get the points, in their tag's spare room (same size, same time);
-        your own pads stay; a copy with no room is skipped; the Mac's file isn't touched; a second run adds nothing."""
-        import place, shutil
+        """On a Serato USB only the copies there get the points, in their tag's spare room, swapped in whole: same
+        size, its time moved on (so the backups see it) and still The Crate's own copy on record; your own pads stay;
+        a copy with no room is left exactly as it was; the Mac's file isn't touched; a second run adds nothing."""
+        import place, shutil, usbcopy
         d, src, usb = (os.path.join(self.tmp.name, n) for n in ("app", "lib", "usb"))
         for p in (d, src, os.path.join(usb, "_Serato_")):
             os.makedirs(p, exist_ok=True)
@@ -170,7 +171,10 @@ class Smart(unittest.TestCase):
         serato.add_cues(os.path.join(folder, "a.wav"), {})  # a tag with spare room, as Serato leaves one
         mine = {5: {"ms": 777, "name": "Mine", "color": "#000000"}}
         serato.add_cues(os.path.join(folder, "b.wav"), mine)
+        for n in ("a.wav", "b.wav", "c.wav"):
+            usbcopy.put(d, folder, os.path.join(folder, n), n)  # (The Crate's own copies)
         before = {n: os.stat(os.path.join(folder, n)) for n in ("a.wav", "b.wav", "c.wav")}
+        c = open(os.path.join(folder, "c.wav"), "rb").read()
         mac = open(os.path.join(src, "a.wav"), "rb").read()
         pts = {"points": [{"s": 1.0, "label": "Intro"}, {"s": 3.0, "label": "Drop"}], "bar": 1.0, "lead": 0}
         data = {"songs": {n: dict(pts) for n in ("a.wav", "b.wav", "c.wav")}}
@@ -184,7 +188,14 @@ class Smart(unittest.TestCase):
         self.assertEqual(serato.cues(os.path.join(folder, "c.wav")), {})  # no spare room: left as it was
         for n, st in before.items():
             now = os.stat(os.path.join(folder, n))
-            self.assertEqual((now.st_size, now.st_mtime_ns), (st.st_size, st.st_mtime_ns))
+            self.assertEqual(now.st_size, st.st_size)
+            if n == "c.wav":
+                self.assertEqual(now.st_mtime_ns, st.st_mtime_ns)
+            else:
+                self.assertGreaterEqual(now.st_mtime_ns, st.st_mtime_ns + 2 * 10 ** 9)  # (FAT keeps time to 2 s)
+            self.assertTrue(usbcopy.mine(d, folder, os.path.join(folder, n)), n)  # (still swapped, filed, taken off)
+        self.assertEqual(open(os.path.join(folder, "c.wav"), "rb").read(), c)
+        self.assertEqual(sorted(f for f in os.listdir(folder) if f.startswith(".")), [])  # (no copy, no ._ left)
         self.assertEqual(open(os.path.join(src, "a.wav"), "rb").read(), mac)
         self.assertEqual(sorted((m[0], m[2], m[3]) for m in marks), [("a.wav", 2, 0), ("b.wav", 1, 0),
                                                                      ("c.wav", 0, 2)])
