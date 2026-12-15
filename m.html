@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="The Crate">
+<meta name="theme-color" content="#0c0c12">
+<link rel="manifest" href="/m/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/icon.svg">
+<title>The Crate</title>
+<style>
+  :root { --bg: #0c0c12; --panel: #15151d; --line: #282834; --text: #f0eef8; --dim: #a4a2b6; --hot: #c8102e;
+          --ok: #9be36b; --warn: #ffc24a; color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+               font: 16px/1.35 -apple-system, "Helvetica Neue", sans-serif; overscroll-behavior: none; }
+  body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  button, select, input { font: inherit; color: inherit; }
+  button { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; min-height: 44px; }
+  button.go { background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 700; }
+  button:disabled { opacity: .4; }
+  input, select { background: #09090e; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-height: 44px; min-width: 0; }
+  .bar { display: flex; gap: 8px; align-items: center; padding: 10px 12px; }
+  .grow { flex: 1; min-width: 0; }
+  .dim { color: var(--dim); font-size: 13px; }
+  .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header h1 { margin: 0; font-size: 20px; }
+  header h1 span { color: var(--hot); }
+  #net { font-size: 12px; border-radius: 99px; padding: 3px 9px; border: 1px solid var(--line); color: var(--dim); }
+  #net.off { color: var(--warn); border-color: var(--warn); }
+  /* the song list */
+  #list { display: flex; flex-direction: column; height: 100%; }
+  #rows { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); min-height: 56px; }
+  .row:active { background: var(--panel); }
+  .row .tags { display: flex; gap: 4px; font-size: 12px; }
+  .tag { border-radius: 6px; padding: 1px 6px; background: var(--panel); color: var(--dim); }
+  .tag.ok { color: var(--ok); }
+  .tag.auto { color: var(--warn); }
+  footer { border-top: 1px solid var(--line); }
+  /* one song */
+  #song { display: none; flex-direction: column; height: 100%; }
+  body.song #song { display: flex; }
+  body.song #list { display: none; }
+  #wave { width: 100%; height: 150px; display: block; touch-action: none; background: #07070b; }
+  #over { width: 100%; height: 40px; display: block; touch-action: none; background: #07070b; border-top: 1px solid var(--line); }
+  #pos { font-variant-numeric: tabular-nums; }
+  #pads { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 10px 12px; }
+  .pad { min-height: 68px; border-radius: 12px; padding: 6px; display: flex; flex-direction: column; justify-content: space-between;
+         align-items: flex-start; text-align: left; font-size: 13px; position: relative; user-select: none; -webkit-user-select: none;
+         -webkit-touch-callout: none; overflow: hidden; }
+  .pad b { font-size: 16px; }
+  .pad.set { color: #111; border-color: transparent; }
+  .pad .n { max-width: 100%; }
+  .pad i { position: absolute; top: 5px; right: 6px; font-style: normal; font-size: 10px; opacity: .75; }
+  #notes { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+  .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
+  .note button { min-height: 34px; padding: 4px 10px; }
+  #toast { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); display: none; gap: 8px; align-items: center;
+           background: #222230; border: 1px solid var(--line); border-radius: 12px; padding: 8px 8px 8px 14px; z-index: 5; }
+  #toast.on { display: flex; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 8px; width: min(92vw, 360px); }
+  dialog::backdrop { background: #0009; }
+  dialog button { width: 100%; margin: 4px 0; }
+  .danger { color: #ff6b6b; }
+</style>
+</head>
+<body>
+<section id="list">
+  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><span id="net">…</span></header>
+  <div class="bar" style="padding-top:0">
+    <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
+    <select id="filter" style="max-width:46%"></select>
+  </div>
+  <div id="rows"></div>
+  <footer class="bar">
+    <div class="grow dim one" id="store">…</div>
+    <button id="take" class="go">Take these</button>
+    <button id="drop" hidden>Remove</button>
+  </footer>
+</section>
+
+<section id="song">
+  <header class="bar">
+    <button id="back" aria-label="Back to the list">‹</button>
+    <div class="grow"><div class="one" id="title"></div><div class="dim one" id="sub"></div></div>
+    <button id="ok" aria-label="Looks good">✓</button>
+  </header>
+  <canvas id="wave"></canvas>
+  <canvas id="over"></canvas>
+  <div class="bar">
+    <button id="prev" aria-label="Previous song">⏮</button>
+    <button id="jb" aria-label="Back 4 beats">−4</button>
+    <button id="play" class="go grow" aria-label="Play">▶</button>
+    <button id="jf" aria-label="On 4 beats">+4</button>
+    <button id="next" aria-label="Next song">⏭</button>
+  </div>
+  <div class="bar dim" style="padding-top:0"><span id="pos" class="grow"></span><span id="state"></span></div>
+  <div id="pads"></div>
+  <div id="notes"></div>
+  <audio id="audio" preload="auto" playsinline></audio>
+</section>
+
+<div id="toast"><span class="grow" id="toastText"></span><button id="toastBtn"></button></div>
+<dialog id="menu"><div class="dim" id="menuTitle" style="padding:6px 8px"></div>
+  <button data-a="here">Move to playhead</button><button data-a="name">Rename</button>
+  <button data-a="del" class="danger">Delete</button><button data-a="">Cancel</button></dialog>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s), enc = encodeURIComponent, A = $('#audio');
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const clone = v => JSON.parse(JSON.stringify(v == null ? null : v));
+const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+const LETTERS = 'ABCDEFGH', AUDIO = 'crate-audio', aacUrl = f => '/m/aac?f=' + enc(f);
+// rekordbox's hot cue colours by menu code (cueedit.py), for a pad's face
+const CODES = {1: '#ff1493', 2: '#ff0000', 3: '#ff8c00', 4: '#ffff00', 5: '#00ff00', 6: '#00ffff', 7: '#0000ff', 8: '#9400d3'};
+
+// ---- this phone's store: song list, packs (cues, grid, waveform), waiting edits; the sound in Cache Storage ------
+const db = new Promise((ok, no) => {
+  const r = indexedDB.open('crate', 1);
+  r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('packs', {keyPath: 'f'});
+    d.createObjectStore('edits', {keyPath: 'n', autoIncrement: true}); d.createObjectStore('kv'); };
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+});
+async function tx(store, mode, fn) {
+  const d = await db;
+  return new Promise((ok, no) => { const t = d.transaction(store, mode); let out; const r = fn(t.objectStore(store));
+    if (r) r.onsuccess = () => { out = r.result; }; t.oncomplete = () => ok(out); t.onerror = t.onabort = () => no(t.error); });
+}
+const get = (st, k) => tx(st, 'readonly', s => s.get(k));
+const put = (st, v, k) => tx(st, 'readwrite', s => k === undefined ? s.put(v) : s.put(v, k));
+const del = (st, k) => tx(st, 'readwrite', s => s.delete(k));
+const all = st => tx(st, 'readonly', s => s.getAll());
+const kv = async (k, d) => (await get('kv', k)) || d;
+const editsFor = async f => (await all('edits')).filter(e => e.f === f);
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+  if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status); e.status = r.status; throw e; }
+  return r.json();
+}
+let isOn = navigator.onLine;
+function online(on) { isOn = on; refreshNet(); }
+async function refreshNet() {
+  const n = new Set((await all('edits')).map(e => e.f)).size, el = $('#net');
+  el.className = isOn ? '' : 'off';
+  el.textContent = (isOn ? 'Online' : 'Offline') + (n ? ` · ${n} song${n > 1 ? 's' : ''} to send` : '');
+}
+
+// ---- the list ----------------------------------------------------------------------------------------------------
+let songs = [], view = [], likedName = 'Liked Songs', taken = {}, idx = -1, cur = null;
+const needs = s => s.smart && !s.ok;
+async function loadSongs() {
+  let d = null;
+  try { d = await api('/m/api/songs'); await put('kv', d, 'songs'); online(true); }
+  catch (e) { d = await kv('songs', null); online(false); }
+  songs = d ? d.songs : []; likedName = d ? d.liked : likedName;
+  const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
+  for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
+  taken = await kv('taken', {});
+  fillFilter(); render();
+}
+function fillFilter() {
+  const sel = $('#filter'), was = sel.value || localStorage.getItem('crate-filter') || 'review';
+  const pls = new Set(), gs = new Set();
+  for (const s of songs) { if (s.pl) pls.add('pl:' + s.pl); for (const l of s.lists || []) pls.add('pl:' + l); for (const g of s.g || []) gs.add(g); }
+  const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
+  sel.innerHTML = opt('review', 'Needs review') + opt('all', 'All songs') + opt('phone', 'On this phone') + opt('liked', likedName) +
+    (pls.size ? '<optgroup label="Playlists">' + [...pls].sort().map(p => opt(p, p.slice(3))).join('') + '</optgroup>' : '') +
+    (gs.size ? '<optgroup label="Genres">' + [...gs].sort().map(g => opt('g:' + g, g)).join('') + '</optgroup>' : '');
+  sel.value = [...sel.options].some(o => o.value === was) ? was : 'review';
+}
+function pick(f) {
+  if (f === 'review') return needs;
+  if (f === 'phone') return s => s.f in taken;
+  if (f === 'liked') return s => s.liked;
+  if (f.startsWith('pl:')) { const p = f.slice(3); return s => s.pl === p || (s.lists || []).includes(p); }
+  if (f.startsWith('g:')) { const g = f.slice(2); return s => (s.g || []).includes(g); }
+  return () => true;
+}
+function render() {
+  const f = $('#filter').value, q = $('#q').value.trim().toLowerCase(), keep = pick(f);
+  view = songs.filter(s => keep(s) && (!q || (s.t + ' ' + s.a).toLowerCase().includes(q)));
+  $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><div class="grow">
+      <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
+      <div class="tags">${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
+    : `<p class="dim" style="padding:16px">${f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
+  const left = view.filter(s => !(s.f in taken)).length;
+  $('#take').textContent = left ? `Take ${left}` : 'All here'; $('#take').disabled = !left || !isOn || taking;
+  storeLine();
+}
+async function storeLine() {
+  const n = Object.keys(taken).length;
+  let used = Object.values(taken).reduce((a, b) => a + b, 0);
+  try { const e = await navigator.storage.estimate(); if (e.usage) used = e.usage; } catch (e) {}
+  if (!taking) $('#store').textContent = n ? `On this phone: ${n} song${n > 1 ? 's' : ''} · ${(used / 1048576).toFixed(0)} MB` : 'Nothing on this phone yet';
+  $('#drop').hidden = !n || taking;
+}
+$('#filter').onchange = () => { localStorage.setItem('crate-filter', $('#filter').value); render(); };
+$('#q').oninput = render;
+$('#rows').onclick = e => { const r = e.target.closest('.row'); if (r) openSong(+r.dataset.i); };
+
+// ---- take with me --------------------------------------------------------------------------------------------------
+let taking = false;
+$('#take').onclick = async () => {
+  if (taking) { taking = false; return; }
+  const list = view.filter(s => !(s.f in taken));
+  if (!list.length) return;
+  try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
+  taking = true; $('#take').disabled = false; $('#take').textContent = 'Stop'; $('#drop').hidden = true;
+  const c = await caches.open(AUDIO); let n = 0, bad = 0;
+  for (const s of list) {
+    if (!taking) break;
+    $('#store').textContent = `Taking ${++n} of ${list.length}…`;
+    try {
+      const p = await api('/m/api/pack?f=' + enc(s.f));
+      const r = await fetch(aacUrl(s.f)); if (!r.ok) throw new Error('no copy');
+      const b = await r.blob();
+      await c.put(aacUrl(s.f), new Response(b, {headers: {'Content-Type': 'audio/mp4', 'Content-Length': String(b.size)}}));
+      await put('packs', p); taken[s.f] = b.size; await put('kv', taken, 'taken');
+    } catch (e) { bad++; if (!navigator.onLine) break; }
+  }
+  taking = false; render();
+  if (bad) toast(`${bad} song${bad > 1 ? "s" : ""} couldn't be taken.`);
+};
+$('#drop').onclick = async () => {
+  if (!confirm('Remove the songs kept on this phone? Your cue edits stay and still go to the Mac.')) return;
+  await caches.delete(AUDIO);
+  const keep = new Set((await all('edits')).map(e => e.f));
+  for (const p of await all('packs')) if (!keep.has(p.f)) await del('packs', p.f);
+  taken = {}; await put('kv', taken, 'taken'); render();
+};
+
+// ---- one song ------------------------------------------------------------------------------------------------------
+let url = null;
+async function openSong(i) {
+  const s = view[i]; if (!s) return;
+  let pack = null;
+  try { pack = await api('/m/api/pack?f=' + enc(s.f)); await put('packs', pack); online(true); }
+  catch (e) { pack = await get('packs', s.f); if (e.status !== 404) online(false); }
+  if (!pack) return toast("That song isn't on this phone.");
+  idx = i;
+  const q = await editsFor(s.f), last = q[q.length - 1];
+  cur = {s, pack, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: pack.cues.mem || [],
+         grid: pack.cues.grid, W: bandWave(pack.wave)};
+  if (last) cur.mem = clone(last.mem);
+  const hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
+  if (url) URL.revokeObjectURL(url), url = null;
+  if (hit) url = URL.createObjectURL(await hit.blob());
+  A.src = url || (isOn ? '/play?f=' + enc(s.f) : '');
+  $('#state').textContent = hit ? 'On this phone' : isOn ? '' : 'No sound on this phone';
+  $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k].filter(Boolean).join(' · ');
+  $('#ok').classList.toggle('go', !!s.ok);
+  $('#prev').disabled = i <= 0; $('#next').disabled = i >= view.length - 1;
+  document.body.classList.add('song'); history.replaceState(null, '', '#' + enc(s.f));
+  drawPads(); notes(); draw();
+}
+$('#back').onclick = () => { A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); render(); };
+$('#prev').onclick = () => { A.pause(); openSong(idx - 1); };
+$('#next').onclick = () => { A.pause(); openSong(idx + 1); };
+$('#ok').onclick = async () => {
+  const s = cur.s, on = !s.ok; s.ok = on ? Date.now() / 1000 : 0;
+  const rv = await kv('reviews', {}); rv[s.f] = on; await put('kv', rv, 'reviews');
+  $('#ok').classList.toggle('go', on); flush();
+  if (on && $('#filter').value === 'review' && idx < view.length - 1) { A.pause(); openSong(idx + 1); }
+};
+
+// ---- time and the grid (the Cue Editor's rules: cueeditor.js) ------------------------------------------------------
+const per = g => 60 / g.bpm;
+const firstDown = g => { const bar = 4 * per(g); let f = g.t0 + (((1 - g.b0) % 4 + 4) % 4) * per(g);
+  if (f - bar >= -0.02) f -= Math.floor((f + 0.02) / bar) * bar; return f; };
+const snap = (s, g) => { if (!g) return Math.round(Math.max(0, s) * 1000) / 1000;
+  const p = per(g); return Math.round((g.t0 + Math.max(0, Math.round((s - g.t0) / p)) * p) * 10000) / 10000; };
+function barBeat(s, g) {
+  if (!g || s < firstDown(g) - 0.02) return clock(s);
+  const r = Math.floor((s - firstDown(g)) / per(g) + 0.02);
+  return (Math.floor(r / 4) + 1) + '.' + (((r % 4) + 4) % 4 + 1);
+}
+const clock = s => { s = Math.max(0, s); return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
+const secs = () => (cur && cur.W && cur.W.secs) || A.duration || 0;
+function seek(t) { A.currentTime = Math.min(Math.max(0, t), Math.max(0, secs() - 0.05)); draw(); }
+function jump(n) { const g = cur && cur.grid, t = A.currentTime;
+  seek(g ? (A.paused ? snap(t + n * per(g), g) : t + n * per(g)) : t + n * 0.5); }
+$('#jb').onclick = () => jump(-4); $('#jf').onclick = () => jump(4);
+$('#play').onclick = () => { if (!A.src) return toast("This song's sound isn't on the phone."); A.paused ? A.play().catch(() => {}) : A.pause(); };
+A.onplay = () => { $('#play').textContent = '❚❚'; loop(); };
+A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
+A.onerror = () => { if (A.src) $('#state').textContent = "Can't play this here"; };
+function loop() { draw(); if (!A.paused) requestAnimationFrame(loop); }
+
+// ---- pads ----------------------------------------------------------------------------------------------------------
+const face = c => CODES[c.code] || c.color || '#28e214';
+function drawPads() {
+  $('#pads').innerHTML = cur.pads.map((c, i) => c
+    ? `<button class="pad set" data-i="${i}" style="background:${esc(face(c))}"><b>${LETTERS[i]}</b>${c.smart ? '<i>auto</i>' : ''}
+        <span class="n one">${esc(c.name || barBeat(c.s, cur.grid))}</span></button>`
+    : `<button class="pad" data-i="${i}"><b>${LETTERS[i]}</b><span class="dim">Set</span></button>`).join('');
+}
+let press = null;
+$('#pads').addEventListener('pointerdown', e => {
+  const b = e.target.closest('.pad'); if (!b) return;
+  const i = +b.dataset.i;
+  press = {i, long: false, timer: setTimeout(() => { press.long = true; if (cur.pads[i]) menu(i); }, 480)};
+});
+const endPress = () => { if (press) clearTimeout(press.timer); };
+$('#pads').addEventListener('pointerup', e => { endPress(); if (!press || press.long) return (press = null);
+  const i = press.i; press = null; tapPad(i); });
+$('#pads').addEventListener('pointercancel', () => { endPress(); press = null; });
+$('#pads').addEventListener('contextmenu', e => e.preventDefault());
+function cueAt(t) {  // a cue at a time on the player's clock, its rekordbox ms worked out here (as app.pad_keyed)
+  const s = snap(t, cur.grid);
+  return {s, ms: Math.max(0, Math.round((s + (cur.cues.shift || 0)) * 1000))};
+}
+function tapPad(i) {
+  const c = cur.pads[i];
+  if (c) return seek(c.s);
+  if (!A.src && !cur.W) return;
+  change(() => { cur.pads[i] = {...cueAt(A.currentTime), name: '', code: null}; });
+}
+let menuAt = -1;
+function menu(i) { menuAt = i; const c = cur.pads[i];
+  $('#menuTitle').textContent = `Pad ${LETTERS[i]} · ${c.name || barBeat(c.s, cur.grid)}`; $('#menu').showModal(); }
+$('#menu').onclick = e => {
+  const a = e.target.dataset && e.target.dataset.a; if (a === undefined) return;
+  $('#menu').close(); const i = menuAt, c = cur.pads[i]; if (!a || !c) return;
+  if (a === 'del') change(() => { cur.pads[i] = null; });
+  if (a === 'here') change(() => { const n = cueAt(A.currentTime);
+    if (c.end != null && c.ms != null) c.end += n.ms - c.ms;  // a loop moves whole
+    Object.assign(c, n); delete c.smart; });
+  if (a === 'name') { const n = prompt('Name for pad ' + LETTERS[i], c.name || ''); if (n !== null) change(() => { c.name = n.slice(0, 60); }); }
+};
+
+// ---- the edit queue: kept on the phone until the Mac has it (phone.py sync) ---------------------------------------
+// One entry per change made while the last one was already on its way; each starts from the one before it, so the
+// Mac can tell your change from its own (newest edit wins per pad; the other is kept, with Swap).
+async function change(fn) {
+  fn(); drawPads(); draw();
+  const f = cur.s.f, q = await editsFor(f), last = q[q.length - 1], t = Date.now() / 1000;
+  if (last && !last.sent) Object.assign(last, {id: rid(), t, pads: clone(cur.pads), mem: clone(cur.mem)}), await put('edits', last);
+  else await put('edits', {id: rid(), f, t, sent: false, pads: clone(cur.pads), mem: clone(cur.mem),
+    base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : {pads: clone(cur.cues.pads), mem: clone(cur.cues.mem || [])}});
+  refreshNet(); flush();
+}
+let flushing = false, again = false;
+async function flush() {
+  if (flushing) { again = true; return; }
+  flushing = true;
+  let talked = false;
+  try {
+    const rv = await kv('reviews', {});
+    for (const [f, ok] of Object.entries(rv)) {
+      await api('/m/api/review', {f, ok}).catch(e => { if (e.status !== 404) throw e; });
+      const now = await kv('reviews', {}); if (now[f] === ok) { delete now[f]; await put('kv', now, 'reviews'); }
+    }
+    const q = await all('edits');
+    if (Object.keys(rv).length || q.length) talked = true;
+    if (q.length) {
+      for (const e of q) if (!e.sent) { e.sent = true; await put('edits', e); }
+      const r = await api('/m/api/sync', {edits: q.map(({id, f, t, base, pads, mem}) => ({id, f, t, base, pads, mem}))});
+      const gone = new Set([...r.done, ...r.bad]);
+      for (const e of q) if (gone.has(e.id)) await del('edits', e.n);
+      for (const [f, cues] of Object.entries(r.packs || {})) {
+        const p = await get('packs', f); if (p) { p.cues = cues; await put('packs', p); }
+        if (cur && cur.s.f === f) { cur.cues = cues; cur.pack.cues = cues;
+          if (!(await editsFor(f)).length) { cur.pads = clone(cues.pads); cur.mem = clone(cues.mem || []); drawPads(); draw(); } }
+      }
+      const name = f => (songs.find(s => s.f === f) || {t: f}).t;
+      const ns = await kv('notices', []);
+      for (const c of r.conflicts) ns.push({id: c.id, key: c.key, f: c.f, mine: c.mine, t: name(c.f)});
+      for (const e of q) if (r.bad.includes(e.id)) ns.push({id: e.id, f: e.f, bad: true, t: name(e.f)});
+      await put('kv', ns, 'notices'); notes();
+      if (r.undo.length) toast('Cues sent to the Mac.', 'Undo', async () => {
+        try { for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); } toast('Put back.'); }
+        catch (e) { toast(e.message); } });
+    }
+    if (talked) online(true);
+  } catch (e) { if (!e.status) online(false); else toast(e.message); }
+  finally { flushing = false; refreshNet(); if (again) { again = false; flush(); } }
+}
+async function takePacks(packs) {
+  for (const [f, cues] of Object.entries(packs || {})) {
+    const p = await get('packs', f); if (p) { p.cues = cues; await put('packs', p); }
+    if (cur && cur.s.f === f && !(await editsFor(f)).length) { cur.cues = cues; cur.pads = clone(cues.pads); cur.mem = clone(cues.mem || []); drawPads(); draw(); }
+  }
+}
+async function notes() {
+  const ns = await kv('notices', []);
+  $('#notes').innerHTML = ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
+      ? `Cues on “${esc(n.t)}” couldn't reach the Mac (song gone?).`
+      : `${n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too: kept the ${n.mine ? "phone's" : "Mac's"} (newer).`}</span>
+      ${n.bad ? '' : `<button data-swap="${i}">Swap</button>`}<button data-x="${i}" aria-label="Dismiss">✕</button></div>`).join('');
+}
+$('#notes').onclick = async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const ns = await kv('notices', []), i = +(b.dataset.swap ?? b.dataset.x), n = ns[i]; if (!n) return;
+  if (b.dataset.swap !== undefined) {
+    try { const u = await api('/m/api/swap', {id: n.id, key: n.key}); await takePacks(u.packs); toast('Swapped.'); }
+    catch (err) { return toast(err.status ? err.message : 'Swap needs the Mac: try again online.'); }
+  }
+  ns.splice(i, 1); await put('kv', ns, 'notices'); notes();
+};
+
+let toastTimer = 0;
+function toast(text, btn, fn) {
+  $('#toastText').textContent = text; $('#toastBtn').hidden = !btn; $('#toastBtn').textContent = btn || '';
+  $('#toastBtn').onclick = () => { $('#toast').classList.remove('on'); fn && fn(); };
+  $('#toast').classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
+}
+
+// ---- waveforms: rekordbox's 3Band look (waveform.py bands(), as cueeditor.js draws it) -----------------------------
+const BANDS = [['low', '#2b6cff'], ['mid', '#f2a23a'], ['high', '#f7f3ea']];
+function bandWave(w) {
+  if (!w || !w.bands) return null;
+  const raw = Uint8Array.from(atob(w.bands), c => c.charCodeAt(0)), n = Math.floor(raw.length / 4), lv0 = {};
+  BANDS.forEach(([b], j) => { const a = lv0[b] = new Float32Array(n); for (let i = 0; i < n; i++) { const v = raw[i * 4 + j] / 255; a[i] = v * v; } });
+  const top = new Float32Array(n); for (let i = 0; i < n; i++) top[i] = Math.max(lv0.low[i], lv0.mid[i], lv0.high[i]);
+  const p99 = a => { const some = []; for (let i = 0; i < a.length; i += 4) some.push(a[i]); some.sort((x, y) => x - y);
+    return some[Math.floor(some.length * 0.99)] || 0; };
+  const big = p99(top) || 1, gain = {};
+  for (const [b, to] of [['low', 0.95], ['mid', 0.5], ['high', 0.3]]) gain[b] = to / Math.max(p99(lv0[b]), big / 4);
+  const lv = [lv0];
+  while (lv[lv.length - 1].low.length > 64) {
+    const p = lv[lv.length - 1], m = Math.ceil(p.low.length / 2), q = {};
+    for (const [b] of BANDS) { const a = q[b] = new Float32Array(m), f = p[b]; for (let i = 0; i < m; i++) a[i] = Math.max(f[2 * i], f[2 * i + 1] || 0); }
+    lv.push(q);
+  }
+  return {lv, gain, rate: w.rate, secs: w.secs};
+}
+function drawBands(x, W, a, b, X0, pps, cy, hh) {
+  let L = 0; while (L < W.lv.length - 1 && (1 << L) / W.rate * pps < 1) L++;
+  const step = (1 << L) / W.rate, lv = W.lv[L], n = lv.low.length;
+  const i0 = Math.max(0, Math.floor(a / step) - 1), i1 = Math.min(n - 1, Math.ceil(b / step) + 1);
+  if (i1 < i0) return;
+  for (const [band, color] of BANDS) {
+    const f = lv[band], g = W.gain[band]; x.fillStyle = color; x.beginPath(); x.moveTo(X0 + i0 * step * pps, cy);
+    for (let i = i0; i <= i1; i++) x.lineTo(X0 + (i + 0.5) * step * pps, cy - Math.min(1, f[i] * g) * hh);
+    x.lineTo(X0 + (i1 + 1) * step * pps, cy);
+    for (let i = i1; i >= i0; i--) x.lineTo(X0 + (i + 0.5) * step * pps, cy + Math.min(1, f[i] * g) * hh);
+    x.closePath(); x.fill();
+  }
+}
+function size(cv) {
+  const k = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * k) || cv.height !== Math.round(h * k)) { cv.width = Math.round(w * k); cv.height = Math.round(h * k); }
+  const x = cv.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, w, h); return [x, w, h];
+}
+const BEATS = 16;  // beats across the close-up, as a deck's default zoom
+const pps = w => w / (cur && cur.grid ? BEATS * per(cur.grid) : 8);
+function marks(x, from, X0, p, h, big) {  // the pads' cues (and memory cues) along a waveform
+  cur.mem.forEach(c => { const X = X0 + c.s * p; x.fillStyle = '#ff3b30'; x.beginPath(); x.moveTo(X - 5, h); x.lineTo(X + 5, h); x.lineTo(X, h - 7); x.fill(); });
+  cur.pads.forEach((c, i) => { if (!c) return; const X = X0 + c.s * p; x.fillStyle = face(c); x.fillRect(X - 1, 0, 2, h);
+    if (big) { x.fillRect(X, 0, 14, 14); x.fillStyle = '#111'; x.font = 'bold 11px -apple-system'; x.fillText(LETTERS[i], X + 3, 11); } });
+}
+function draw() {
+  if (!cur) return;
+  const t = A.currentTime;
+  { // the close-up: moves past a still playhead, as on a deck
+    const [x, w, h] = size($('#wave')), p = pps(w), X0 = w / 2 - t * p, a = t - w / 2 / p, b = t + w / 2 / p;
+    const g = cur.grid;
+    if (g) { const pb = per(g), f = firstDown(g);
+      for (let k = Math.ceil((a - f) / pb); f + k * pb <= b; k++) { const X = X0 + (f + k * pb) * p;
+        x.fillStyle = k % 4 ? '#ffffff22' : '#ffffff66'; x.fillRect(Math.round(X), 0, 1, h); } }
+    if (cur.W) drawBands(x, cur.W, a, b, X0, p, h / 2, h / 2 - 4);
+    marks(x, a, X0, p, h, true);
+    x.fillStyle = '#fff'; x.fillRect(Math.round(w / 2) - 1, 0, 2, h);
+  }
+  { // the whole song
+    const [x, w, h] = size($('#over')), S = secs() || 1, p = w / S;
+    if (cur.W) drawBands(x, cur.W, 0, S, 0, p, h / 2, h / 2 - 2);
+    marks(x, 0, 0, p, h, false);
+    x.fillStyle = '#ffffff33'; x.fillRect(0, 0, t * p, h); x.fillStyle = '#fff'; x.fillRect(t * p - 1, 0, 2, h);
+  }
+  $('#pos').textContent = `${barBeat(t, cur.grid)}  ·  ${clock(t)} / ${clock(secs())}`;
+}
+// drag the close-up to scrub (as a jog wheel), tap or drag the whole song to go there
+let drag = null;
+$('#wave').addEventListener('pointerdown', e => { if (!cur) return; $('#wave').setPointerCapture(e.pointerId);
+  drag = {x: e.clientX, t: A.currentTime, playing: !A.paused}; if (drag.playing) A.pause(); });
+$('#wave').addEventListener('pointermove', e => { if (!drag) return; seek(drag.t - (e.clientX - drag.x) / pps($('#wave').clientWidth)); });
+const dragEnd = () => { if (!drag) return; if (drag.playing) A.play().catch(() => {}); drag = null; };
+$('#wave').addEventListener('pointerup', dragEnd); $('#wave').addEventListener('pointercancel', dragEnd);
+const overSeek = e => seek((e.clientX - $('#over').getBoundingClientRect().left) / $('#over').clientWidth * secs());
+let overDown = false;
+$('#over').addEventListener('pointerdown', e => { overDown = true; $('#over').setPointerCapture(e.pointerId); overSeek(e); });
+$('#over').addEventListener('pointermove', e => { if (overDown) overSeek(e); });
+$('#over').addEventListener('pointerup', () => { overDown = false; });
+addEventListener('resize', draw);
+
+// ---- start ---------------------------------------------------------------------------------------------------------
+addEventListener('online', () => { online(true); flush(); });
+addEventListener('offline', () => online(false));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) flush(); });
+// the phone's Wi-Fi can be up while the Mac is away: what waits is tried again every half minute
+setInterval(async () => { if (!document.hidden && ((await all('edits')).length || Object.keys(await kv('reviews', {})).length)) flush(); }, 30000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {scope: '/m/'}).catch(() => {});
+(async () => {
+  await loadSongs(); refreshNet(); notes(); flush();
+  const f = decodeURIComponent(location.hash.slice(1));
+  if (f) { let i = view.findIndex(s => s.f === f);
+    if (i < 0) { $('#filter').value = 'all'; render(); i = view.findIndex(s => s.f === f); }
+    if (i >= 0) openSong(i); }
+})();
+</script>
+</body>
+</html>

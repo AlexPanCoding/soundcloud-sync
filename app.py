@@ -8,7 +8,7 @@ import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, thr
 import audio, freedl, ignore, links, playlists, safety, soulseek, tour
 import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cuelearn, cueedit, mp3tools, naming, owncloud, place, removed, smartedit, tempo
+import backup, cuelearn, cueedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1647,13 +1647,9 @@ def pad_cues(rel):
             "waiting": rel in cueedit.pending(DIR), "known": rel in (state.get("tracks") or {})}
 
 
-def pad_save(body):
-    """The Cue Editor's save: the pads as they were (base) and as you left them, kept until the next run takes them
-    to every library (cueedit.queue, cues.py). Times come as rekordbox's ms when a cue kept its time, else as
-    seconds on the player's clock; with quantize on, a cue you set or moved lands on the nearest beat."""
-    rel = str(body.get("file", ""))
-    if not song_path(rel):
-        return "That song isn't in your music folder."
+def pad_keyed(rel, pads, mem):
+    """A song's pads (8, A-H) and memory cues as the page sends them, as {key: cue} on rekordbox's clock (None when
+    they don't come through). A cue that kept its time comes as rekordbox's ms, else as seconds on the player's clock."""
     shift = pad_shift(rel)
 
     def cue(c):
@@ -1666,10 +1662,46 @@ def pad_save(body):
             out["end"] = c["end"]
         return out
 
-    def keys(pads, mem):
-        if not isinstance(pads, list) or len(pads) != 8:
-            return None
+    if not isinstance(pads, list) or len(pads) != 8:
+        return None
+    try:
         return cueedit.keys_of([cue(c) for c in pads], [cue(c) for c in (mem if isinstance(mem, list) else [])])
+    except (TypeError, ValueError):
+        return None
+
+
+def pad_current(rel):
+    """phone.sync's current(): the song's cues as the Cue Editor has them now, in the same form as the phone's."""
+    if not song_path(rel):
+        return None
+    got = pad_cues(rel)
+    return pad_keyed(rel, got["pads"], got["mem"])
+
+
+def pad_keyed_rel(rel, pads, mem):
+    return pad_keyed(rel, pads, mem) if song_path(rel) else None
+
+
+def phone_songs():
+    """The iPhone page's song list: only what its rows, filters and review need."""
+    sm = smartedit.view(DIR)
+    smart = {r for r, x in sm["songs"].items() if isinstance(x, dict) and x.get("points") and smartedit.placed(x)}
+    seen = phone.reviewed(DIR)
+    return {"songs": [{"f": s["rel"], "t": s["title"], "a": s["artist"], "bpm": s["bpm"], "k": s["musical_key"],
+                       "g": s["genres"], "pl": s["playlist"], "lists": s["lists"], "liked": "liked" in s,
+                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0)} for s in dj.library(DIR, OUT)],
+            "liked": liked.folder(DIR) or liked.DEFAULTS["folder"]}
+
+
+def pad_save(body):
+    """The Cue Editor's save: the pads as they were (base) and as you left them, kept until the next run takes them
+    to every library (cueedit.queue, cues.py). Times come as rekordbox's ms when a cue kept its time, else as
+    seconds on the player's clock; with quantize on, a cue you set or moved lands on the nearest beat."""
+    rel = str(body.get("file", ""))
+    if not song_path(rel):
+        return "That song isn't in your music folder."
+    shift = pad_shift(rel)
+    keys = lambda pads, mem: pad_keyed(rel, pads, mem)
 
     base, want = keys(body.get("base"), body.get("baseMem")), keys(body.get("pads"), body.get("mem"))
     if base is None or want is None:
@@ -2477,9 +2509,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def host_ok(self):
+        """This Mac (localhost), or your iPhone through Tailscale's own proxy (phone.py: the one tailnet name)."""
+        return self.headers.get("Host") in HOSTS or phone.allowed(DIR, self.headers)
+
     def do_GET(self):
-        if self.headers.get("Host") not in HOSTS:
+        if not self.host_ok():
             return self.send(403, {"error": "wrong host"})
+        if self.path == "/m" or self.path.startswith("/m/"):  # The Crate on the iPhone (phone.py)
+            return self.phone_get()
         if self.path == "/":
             with open(os.path.join(DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -2582,6 +2620,74 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:  # the player moved on (skipped, another song): nothing to do
             pass
 
+    def phone_get(self):
+        """The iPhone page and what it takes along offline: the page, its service worker and manifest, the song list,
+        a song's pack (cues, grid, waveforms) and a small AAC copy made now and never kept on the Mac."""
+        path, q = self.path.split("?")[0], urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        rel = (q.get("f") or [""])[0]
+        if path == "/m":
+            self.send_response(302)
+            self.send_header("Location", "/m/")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        files = {"/m/": ("m.html", "text/html; charset=utf-8"), "/m/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+                 "/m/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json")}
+        if path in files:
+            with open(os.path.join(DIR, files[path][0]), "rb") as f:
+                return self.send(200, f.read(), files[path][1])
+        if path == "/m/api/songs":
+            return self.send(200, phone_songs())
+        if path == "/m/api/pack":
+            p = song_path(rel)
+            if not p:
+                return self.send(404, {"error": "not found"})
+            return self.send(200, {"f": rel, "cues": pad_cues(rel), "wave": waveform.get(DIR, p, True)})
+        if path == "/m/aac":
+            p = song_path(rel)
+            got = p and phone.aac(p)
+            if not got:
+                return self.send(404, {"error": "no copy"})
+            tmp, out = got
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mp4")
+                self.send_header("Content-Length", str(os.path.getsize(out)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                with open(out, "rb") as f:
+                    shutil.copyfileobj(f, self.wfile, 262144)
+            except OSError:  # the phone stopped taking it
+                pass
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)  # (a copy made for the phone, never kept here)
+            return None
+        return self.send(404, {"error": "not found"})
+
+    def phone_post(self, body):
+        """The phone's cue edits merged in (phone.sync), a sync taken back or one slot swapped, and "looks good"."""
+        if not isinstance(body, dict):
+            return self.send(400, {"error": "bad request"})
+        if self.path == "/m/api/review":
+            rel = str(body.get("f", ""))
+            if not song_path(rel):
+                return self.send(404, {"error": "not found"})
+            phone.review(DIR, rel, bool(body.get("ok", True)))
+            return self.send(200, {"ok": True})
+        if self.path == "/m/api/sync":
+            got = phone.sync(DIR, body.get("edits"), pad_current, pad_keyed_rel)
+        elif self.path in ("/m/api/undo", "/m/api/swap"):
+            id = str(body.get("id", ""))
+            rel = phone.undo(DIR, id, pad_current) if self.path == "/m/api/undo" else \
+                phone.swap(DIR, id, str(body.get("key", "")), pad_current)
+            if not rel:
+                return self.send(400, {"error": "That can't be taken back any more."})
+            got = {"files": [rel], "songs": [rel]}
+        else:
+            return self.send(404, {"error": "not found"})
+        if got["files"]:
+            dj_run(8)  # on to every library, as a save in the Cue Editor
+        return self.send(200, {**got, "packs": {r: pad_cues(r) for r in got["songs"] if song_path(r)}})
+
     def liked(self, text):
         """Saves pasted Liked Songs and starts reading them (details, then EDM or not) in the background."""
         n = liked.paste(DIR, text)
@@ -2595,16 +2701,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         origin = self.headers.get("Origin", "")
-        if self.headers.get("Host") not in HOSTS or urllib.parse.urlparse(origin).netloc not in HOSTS:
+        if not self.host_ok() or (urllib.parse.urlparse(origin).netloc not in HOSTS and not phone.origin_ok(DIR, origin)):
             return self.send(403, {"error": "wrong origin"})
         try:
             # a pasted song list is ~55 bytes a song; the playlists and folders ticked to copy from another USB; a
             # song's cues as they were and as you left them (Cue Editor: memory cues can be many)
             cap = 600_000 if self.path in ("/api/spotify-songs", "/api/liked", "/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/review") else \
-                200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start", "/api/dj/padcues") else 4096
+                200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start", "/api/dj/padcues") else \
+                2_000_000 if self.path == "/m/api/sync" else 4096
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
         except ValueError:
             return self.send(400, {"error": "bad request"})
+        if self.path.startswith("/m/api/"):  # The Crate on the iPhone (phone.py)
+            return self.phone_post(body)
         if self.path == "/api/tour":  # the tour on one page was finished or skipped
             if not isinstance(body, dict) or not tour.mark(DIR, str(body.get("page", "")), *tour_facts()):
                 return self.send(400, {"error": "bad request"})

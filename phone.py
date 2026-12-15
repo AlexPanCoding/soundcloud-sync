@@ -1,0 +1,275 @@
+"""The Crate on the iPhone (/m): the page over Tailscale, songs taken along for offline, and the cue edits made away
+from the Mac merged back in. Standard library only (app.py imports it).
+
+Online: `python3 phone.py setup` has Tailscale serve this page over HTTPS to your own tailnet only (never Funnel,
+never another address than 127.0.0.1); the name it gets is kept in phone.json and app.py lets that one name in,
+only with the Tailscale-User-Login header Tailscale's own proxy adds.
+
+Offline: the phone keeps a small AAC copy of each song it takes (made here with ffmpeg on the fly, never kept on the
+Mac), its waveform, grid and cues. Its edits wait on the phone and come back through sync(): per cue slot, a slot only
+the phone changed takes the phone's, one only the Mac changed keeps the Mac's, and one both changed keeps the newest
+edit (the phone's time against the Mac's last change of that slot: its waiting edit or the cue runs' history). The
+other value is never lost: it is in phone-sync.json, the page says so, and one press swaps it back. Undo takes a whole
+sync back. Everything then goes on through cueedit.queue like an edit on the Mac's Cue Editor."""
+import json, os, shutil, subprocess, sys, tempfile, time
+
+import cues, cueedit
+
+CONF = "phone.json"            # {"host": the tailnet name, "login": the tailnet user it belongs to}
+SYNCS = "phone-sync.json"      # [{"id", "f", "t", "before", "after", "conflicts"}], newest last, KEEP of them
+REVIEWED = "phone-reviewed.json"  # {rel: when you pressed "looks good"}
+KEEP = 200
+TAILSCALE = os.environ.get("TAILSCALE_CLI", "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+AAC_KBPS = 128
+
+
+def _load(dir, name, empty):
+    try:
+        with open(os.path.join(dir, name)) as f:
+            got = json.load(f)
+        return got if isinstance(got, type(empty)) else empty
+    except (OSError, ValueError):
+        return empty
+
+
+def _save(dir, name, data):
+    tmp = os.path.join(dir, name + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(dir, name))
+
+
+# ---- who may open the page ---------------------------------------------------------------------------------------
+
+_conf = {"at": None, "host": "", "login": ""}
+
+
+def conf(dir):
+    """{"host": the tailnet name Tailscale serves this page under, "login": its owner} ("" when not set up)."""
+    try:
+        at = os.stat(os.path.join(dir, CONF)).st_mtime
+    except OSError:
+        return {"host": "", "login": ""}
+    if at != _conf["at"]:
+        got = _load(dir, CONF, {})
+        _conf.update(at=at, host=str(got.get("host") or "").lower(), login=str(got.get("login") or "").lower())
+    return _conf
+
+
+def host(dir):
+    return conf(dir)["host"]
+
+
+def allowed(dir, headers):
+    """A request through Tailscale's own proxy: its tailnet name, and the tailnet user it adds is this Mac's own
+    (a device shared into the tailnet by someone else is not let in)."""
+    c, h = conf(dir), (headers.get("Host") or "").lower()
+    who = (headers.get("Tailscale-User-Login") or "").lower()
+    return bool(c["host"]) and h in (c["host"], c["host"] + ":443") and bool(who) and who == (c["login"] or who)
+
+
+def origin_ok(dir, origin):
+    name = host(dir)
+    return bool(name) and (origin or "").lower() in ("https://" + name, "https://" + name + ":443")
+
+
+def setup(dir, port=4780):
+    """Tailscale serves http://127.0.0.1:<port> at https://<this Mac>.<tailnet>.ts.net, tailnet only, and the name is
+    kept. Returns the link, or raises with what's wrong."""
+    def ts(*a, wait=30):
+        return subprocess.run([TAILSCALE, *a], capture_output=True, text=True, timeout=wait)
+    st = json.loads(ts("status", "--json").stdout or "{}")
+    if st.get("BackendState") != "Running":
+        raise RuntimeError("Tailscale isn't on: open Tailscale on this Mac and sign in.")
+    name = ((st.get("Self") or {}).get("DNSName") or "").rstrip(".").lower()
+    if not name:
+        raise RuntimeError("Tailscale has no name for this Mac yet (MagicDNS off?).")
+    me = (st.get("User") or {}).get(str((st.get("Self") or {}).get("UserID")), {}).get("LoginName", "")
+    if not me:
+        raise RuntimeError("Tailscale didn't say who this Mac belongs to.")
+    got = ts("serve", "--bg", "--https=443", f"http://127.0.0.1:{port}", wait=60)
+    if got.returncode:
+        raise RuntimeError((got.stderr or got.stdout).strip() or "tailscale serve failed")
+    _save(dir, CONF, {"host": name, "login": me})
+    return f"https://{name}/m"
+
+
+# ---- the AAC copy -------------------------------------------------------------------------------------------------
+
+def ffmpeg():
+    for p in (shutil.which("ffmpeg"), "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg",
+              os.path.expanduser("~/.local/share/crate-mp3/ffmpeg")):
+        if p and os.access(p, os.X_OK):
+            return p
+    return ""
+
+
+def aac(path):
+    """A small AAC copy of a song (M4A, AAC_KBPS, 44.1 kHz stereo, no cover) in a temporary folder:
+    (the folder, the file); the caller removes the folder. None when ffmpeg isn't there or can't read it."""
+    exe = ffmpeg()
+    if not exe:
+        return None
+    tmp = tempfile.mkdtemp(prefix="crate-m-")
+    out = os.path.join(tmp, "a.m4a")
+    try:
+        r = subprocess.run([exe, "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-vn", "-ac", "2",
+                            "-ar", "44100", "-c:a", "aac", "-b:a", f"{AAC_KBPS}k", "-movflags", "+faststart",
+                            "-map_metadata", "-1", out], capture_output=True, timeout=600)
+    except (OSError, subprocess.SubprocessError):
+        r = None
+    if not r or r.returncode or not os.path.isfile(out):
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None
+    return tmp, out
+
+
+# ---- reviewed ----------------------------------------------------------------------------------------------------
+
+def reviewed(dir):
+    return _load(dir, REVIEWED, {})
+
+
+def review(dir, rel, ok=True, t=None):
+    with cueedit._lock(dir):
+        got = reviewed(dir)
+        if ok:
+            got[rel] = t or time.time()
+        else:
+            got.pop(rel, None)
+        _save(dir, REVIEWED, got)
+
+
+# ---- merging the phone's edits -----------------------------------------------------------------------------------
+
+def merge(base, mine, cur, mine_t, theirs_t):
+    """One song's cues ({key: cue or None}, all in the same clean form) as the phone started from (base), as the
+    phone left them (mine) and as the Mac has them now (cur). theirs_t(key): when the Mac last changed that slot (0
+    unknown). Returns (want, conflicts): want the merged slots; conflicts [{key, kept, lost, mine}] where both sides
+    changed one slot differently (mine: True when the phone's was kept)."""
+    want, out = {}, []
+    for k in sorted(set(base) | set(mine) | set(cur)):
+        b, m, c = (cues.clean(x.get(k)) for x in (base, mine, cur))
+        if m == b or m == c:
+            want[k] = c           # the phone didn't change it, or both made the same change
+        elif c == b:
+            want[k] = m           # only the phone changed it
+        else:
+            win = mine_t >= (theirs_t(k) or 0)
+            want[k] = m if win else c
+            out.append({"key": k, "kept": m if win else c, "lost": c if win else m, "mine": win})
+    return want, out
+
+
+def mac_times(dir, rel):
+    """theirs_t for merge(): when the Mac last changed each slot of a song (its waiting Cue Editor edit, the cue
+    runs' history)."""
+    seen = {}
+    for run in _load(dir, "cues-history.json", []):
+        try:
+            t = time.mktime(time.strptime(run.get("time", ""), "%Y-%m-%d %H:%M:%S"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        for ch in run.get("changes") or []:
+            if ch.get("rel") == rel and ch.get("key"):
+                seen[ch["key"]] = max(seen.get(ch["key"], 0), t)
+    e = cueedit.pending(dir).get(rel)
+    if e:
+        for k in cueedit.changed(e):
+            seen[k] = max(seen.get(k, 0), float(e.get("t") or 0))
+    return lambda k: seen.get(k, 0)
+
+
+def _put(dir, rel, cur, want):
+    """Hands the full set of slots to the Mac's waiting edits (cueedit.queue), the way the Cue Editor does."""
+    now = {k: cues.clean(v) for k, v in cur.items()}
+    full = {**{k: None for k in now}, **{k: cues.clean(v) for k, v in want.items()}}
+    if full != {**{k: None for k in full}, **now}:
+        cueedit.queue(dir, rel, now, full)
+        return True
+    return False
+
+
+def sync(dir, edits, current, keyed, now=None):
+    """The phone's waiting edits merged in. edits: [{"id", "f", "t", "base": {"pads","mem"}, "pads", "mem"}].
+    current(rel): the Mac's cues now ({key: cue}, clean; None when the song isn't there); keyed(rel, pads, mem): the
+    phone's pads as {key: cue} (None when they don't come through). Returns {"done": [ids], "bad": [ids],
+    "conflicts": [...], "files": [songs changed], "undo": [ids that changed something], "songs": [songs merged]}. An id already merged is answered as done again and never merged twice
+    (a resend after a lost answer)."""
+    now = now or time.time()
+    done, bad, conf, files, undo_ids, songs = [], [], [], [], [], []
+    seen = {x.get("id") for x in _load(dir, SYNCS, [])}
+    for e in edits if isinstance(edits, list) else []:
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not 0 < len(e["id"]) <= 64:
+            continue
+        if e["id"] in seen:
+            done.append(e["id"])
+            continue
+        rel, b = str(e.get("f") or ""), e.get("base") if isinstance(e.get("base"), dict) else {}
+        base, mine = keyed(rel, b.get("pads"), b.get("mem")), keyed(rel, e.get("pads"), e.get("mem"))
+        cur = current(rel) if base is not None and mine is not None else None
+        if cur is None:
+            bad.append(e["id"])
+            continue
+        try:
+            t = min(float(e.get("t") or now), now)  # (never later than now: a phone clock running ahead)
+        except (TypeError, ValueError):
+            t = now
+        want, c = merge(base, mine, cur, t, mac_times(dir, rel))
+        changed = _put(dir, rel, cur, want)
+        for x in c:
+            x["f"], x["id"] = rel, e["id"]
+        conf += c
+        rec = {"id": e["id"], "f": rel, "t": now, "edit_t": t, "conflicts": c}
+        if changed:
+            rec.update(before={k: cues.clean(v) for k, v in cur.items()}, after=want)
+            files.append(rel)
+            undo_ids.append(e["id"])
+        songs.append(rel)
+        with cueedit._lock(dir):
+            log = _load(dir, SYNCS, [])
+            log.append(rec)
+            _save(dir, SYNCS, log[-KEEP:])
+        seen.add(e["id"])
+        done.append(e["id"])
+    return {"done": done, "bad": bad, "conflicts": conf, "files": sorted(set(files)), "undo": undo_ids,
+            "songs": sorted(set(songs))}
+
+
+def _find(dir, id):
+    return next((x for x in reversed(_load(dir, SYNCS, [])) if x.get("id") == id), None)
+
+
+def undo(dir, id, current):
+    """A whole sync taken back: the slots it changed get what the Mac had before it. Returns the song, or None."""
+    rec = _find(dir, id)
+    if not rec or "before" not in rec:
+        return None
+    before, after = rec["before"], rec["after"]
+    back = {k: before.get(k) for k in set(before) | set(after) if cues.clean(after.get(k)) != cues.clean(before.get(k))}
+    cur = current(rec["f"])
+    if cur is None:
+        return None
+    _put(dir, rec["f"], cur, {**cur, **back})
+    return rec["f"]
+
+
+def swap(dir, id, key, current):
+    """One slot that both changed: the value that lost goes in after all. Returns the song, or None."""
+    rec = _find(dir, id)
+    x = rec and next((c for c in rec.get("conflicts") or [] if c.get("key") == key), None)
+    cur = current(rec["f"]) if x else None
+    if cur is None:
+        return None
+    _put(dir, rec["f"], cur, {**cur, key: x["lost"]})
+    return rec["f"]
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["setup"]:
+        try:
+            print(setup(os.path.dirname(os.path.abspath(__file__)), int(os.environ.get("CRATE_PORT", 4780))))
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as err:
+            sys.exit(f"PROBLEM: {err}")
+    else:
+        sys.exit("usage: phone.py setup")
