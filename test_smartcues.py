@@ -614,6 +614,10 @@ class Upgrade(unittest.TestCase):
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=False,
                          is_open=lambda: False, bars=True)
 
+    def usb(self):
+        """The USB plugged in (the move waits for it): its Engine library, no cues on it yet."""
+        return Fake("engine@X", "engine", {"a.mp3": {}, "b.mp3": {}})
+
     def placed(self, start=True, **extra):
         """Smart cues as an earlier version put them: the Intro on the grid's first beat, two beats before bar 1."""
         old = [{"s": 0.025, "label": "Intro"}, {"s": round(self.DOWN + 16 * self.BAR, 3), "label": "Drop"}]
@@ -649,7 +653,7 @@ class Upgrade(unittest.TestCase):
     def test_cued_songs_move_onto_bar_one_once(self):
         mac = self.placed()
         self.assertTrue(smartedit.upgrade(smartcues.load(self.dir)["songs"]["a.mp3"]))
-        self.run_sync([mac])
+        self.run_sync([mac, self.usb()])
         for r in ("a.mp3", "b.mp3"):
             got = sorted((v["ms"], v["name"]) for v in mac.cues(r).values())
             # (The Crate's Intro would land on your start cue: it comes off instead, never two cues at one time)
@@ -664,12 +668,12 @@ class Upgrade(unittest.TestCase):
         self.assertFalse(any(smartedit.upgrade(s) for s in data["songs"].values()))
         before = {r: dict(mac.cues(r)) for r in ("a.mp3", "b.mp3")}
         self.new = [{"s": 5.0, "label": "Drop"}]  # (worked out differently later: a cued song isn't touched again)
-        self.run_sync([mac])
+        self.run_sync([mac, self.usb()])
         self.assertEqual({r: dict(mac.cues(r)) for r in ("a.mp3", "b.mp3")}, before)
 
     def test_without_a_start_cue_the_intro_moves_onto_bar_one(self):
         mac = self.placed(start=False)
-        self.run_sync([mac])
+        self.run_sync([mac, self.usb()])
         self.assertEqual(sorted((v["ms"], v["name"]) for v in mac.cues("a.mp3").values()),
                          [(894, "Intro (1.1)"), (28720, "Drop (17.1)")])
 
@@ -752,7 +756,7 @@ class Upgrade(unittest.TestCase):
     def test_your_cue_kept_in_step_counts_too(self):
         """Cues kept in step: a cue of yours from a deck not plugged in now (the shared cues) counts as well."""
         mac = self.placed(start=False)
-        data, _ = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac], "all", 60,
+        data, _ = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 60,
                                    truth=lambda rel: {"hot:A": {"ms": 894, "name": "1.1Bars"}})
         self.assertEqual([p["label"] for p in data["songs"]["a.mp3"]["points"]], ["Drop"])
 
@@ -780,7 +784,7 @@ class Upgrade(unittest.TestCase):
         real = smartcues.save
         smartcues.save = lambda d, data: (saves.append(1), real(d, data))
         try:
-            cues.smart_start(self.dir, self.src, ["a.mp3"], [mac], "all", 60,
+            cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 60,
                              truth=lambda rel: {"hot:A": {"ms": 894, "name": "1.1Bars"}})
         finally:
             smartcues.save = real
@@ -795,11 +799,29 @@ class Upgrade(unittest.TestCase):
                          more=lambda rel: asked.append(rel) or [])
         self.assertEqual(asked, [])
 
+    def test_the_move_waits_for_the_usb(self):
+        """USB away: cues of yours only there can't be seen, so nothing moves till it's back."""
+        import dj
+        mac = self.placed(start=False)
+        mac.kind = "mac"
+        data, _ = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac], "all", 60)
+        self.assertTrue(smartedit.upgrade(data["songs"]["a.mp3"]))
+        songs = [{"rel": "a.mp3"}]
+        self.assertFalse(dj.smart_due(self.dir, self.src, songs, "off"))
+        self.assertTrue(dj.smart_due(self.dir, self.src, songs, "off", usb=True))
+
+    def test_a_grid_settled_later_works_an_uncued_song_out_again(self):
+        path = os.path.join(self.src, "a.mp3")
+        st = os.stat(path)
+        e = {"grid": {"first": 0.9, "bpm": 128}, "size": st.st_size, "mtime": int(st.st_mtime)}
+        self.assertEqual(smartcues.gridtag(None, path), "")
+        self.assertNotEqual(smartcues.gridtag(e, path), smartcues.gridtag({**e, "grid": {"first": 0.4, "bpm": 128}}, path))
+
     def test_your_serato_start_cue_counts_too(self):
         """A start cue only in the USB copy's Serato tag: The Crate's Intro doesn't move onto it either."""
         mac = self.placed(start=False)
         serato = {"a.mp3": [("serato", {"hot:A": {"ms": 894, "name": "1.1Bars"}})]}
-        data, _ = cues.smart_start(self.dir, self.src, ["a.mp3", "b.mp3"], [mac], "all", 60,
+        data, _ = cues.smart_start(self.dir, self.src, ["a.mp3", "b.mp3"], [mac, self.usb()], "all", 60,
                                    more=lambda rel: serato.get(rel, []))
         a, b = data["songs"]["a.mp3"], data["songs"]["b.mp3"]
         self.assertEqual([p["label"] for p in a["points"]], ["Drop"])

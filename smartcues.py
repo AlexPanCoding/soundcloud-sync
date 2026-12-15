@@ -310,6 +310,13 @@ def on(e, path=None):
     return {"grid": e["grid"]}
 
 
+def gridtag(e, path):
+    """The settled grid a song's points were worked out on, as text (find() works an uncued song out again when it
+    changes); "" for none."""
+    g = on(e, path).get("grid")
+    return json.dumps(g, sort_keys=True) if g else ""
+
+
 def grids(dir):
     """Each song's settled grid (dj-tempo.json, tempo.py): {rel: its entry} (on() takes the grid out)."""
     try:
@@ -450,7 +457,7 @@ def redo(dir, src, rel, pssi=None, data=None):
     if cued(have) and have.get("points"):
         got = remap(have, got)
         keep.update({k: have[k] for k in MOVE if k in have})
-    song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi),
+    song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi), "gs": gridtag(grids(dir).get(rel), path),
             "pst": json.dumps(step, sort_keys=True) if step else ""}  # (the settings these points were worked out with)
     if step:
         song["st"] = json.dumps(step, sort_keys=True)
@@ -502,12 +509,12 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
         except OSError:
             continue
         have = songs.get(rel) or {}
-        rb = bool(pssi.get(rel))
-        same = have.get("v") == VERSION and have.get("st", "") == tag
+        rb, gs = bool(pssi.get(rel)), gridtag(grid.get(rel), path)
+        same = have.get("v") == VERSION and have.get("st", "") == tag and have.get("gs", "") == gs
         if same and have.get("size") == st.st_size and have.get("rb", rb) == rb:
             continue
-        if cued(have) and not upgrade(have):  # its cues are in: a new version, settings or analysis changes nothing
-            have.update(v=VERSION, size=st.st_size, rb=rb, **({"st": tag} if tag else {}))
+        if cued(have) and not upgrade(have):  # its cues are in: a new version, settings, grid or analysis changes nothing
+            have.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
             changed = True
             continue
         if time.time() - t0 > budget:
@@ -534,7 +541,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 song = have
                 song.pop("pst", None)  # (so a Replace or Learn works it out afresh: fresh() won't take these)
             song.pop("tries", None)
-            song.update(v=VERSION, size=st.st_size, rb=rb, **({"st": tag} if tag else {}))
+            song.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
             songs[rel] = song
             changed = True
             continue
@@ -543,7 +550,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         keep = {k: v for k, v in have.items() if k in KEEP}
-        songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "pst": tag}
+        songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "gs": gs, "pst": tag}
         if tag:
             songs[rel]["st"] = tag
         changed = True

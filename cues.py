@@ -1427,6 +1427,11 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     want = [r for r in rels if smartedit.wanted(data, r, how, os.path.join(src, r))]
     wanted = set(want)
     up = [r for r in rels if smartedit.upgrade(data["songs"].get(r) or {})]
+    if not any(p.kind != "mac" for p in places):  # (the USB away: the move waits for it, as cues of yours only
+        # there can't be seen, and a USB's nameless cue is known by its time alone)
+        up = []
+        want = [r for r in want if not smartedit.upgrade(data["songs"].get(r) or {})]
+        wanted = set(want)
     # (songs cued before smartedit.FIX, whatever the choice now: the cues The Crate put go onto bar 1's downbeats)
     fix = [r for r in up if r not in wanted]
     own = {}  # (yours, read just before a song's cues move: only the songs this run gets to)
@@ -1457,6 +1462,8 @@ def smart_clear(data, own):
             continue
         song["gone"] = song.get("gone", []) + [list(w) for p in drop for w in p["was"]]
         song["points"] = [p for p in song["points"] if p not in drop]
+        if "put" in song:  # (what The Crate put: not these any more)
+            song["put"] = sorted(set(song["put"]) - {p["id"] for p in drop})
         song.pop("pst", None)  # (not what working it out gives any more: a Replace works it out afresh)
         song["rev"] = song.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
         changed = True

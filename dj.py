@@ -621,7 +621,7 @@ def once(dir, src, volumes):
         rekordbox_usb(dir, src, deck, deck_lists, stick, usb)
     o = options(dir)  # (each yours to switch off on the page)
     if (stick and (o["cues"] or o["smartCues"] != "off")) or smart_due(dir, src, songs, o["smartCues"], o["smartBars"],
-                                                                                 o["smartLook"]):
+                                                                                 o["smartLook"], bool(stick)):
         cues(dir, src, stick, usb, [s["rel"] for s in songs], smart=o["smartCues"], keep=o["cues"],
              bars=o["smartBars"], look=o["smartLook"])  # last: every
         # library has its songs by now. Without the USB, only while smart cues have songs or edits to do
@@ -758,7 +758,7 @@ def rekordbox_usb(dir, src, songs, lists, stick, usb):
             log(dir, said)
 
 
-def smart_due(dir, src, songs, how="all", bars=None, look=None):
+def smart_due(dir, src, songs, how="all", bars=None, look=None, usb=False):
     """Smart cues have something to do without the USB: your edits on the page, songs your choice (how) names not
     worked out yet, or ones waiting for rekordbox on this Mac (it was open last time, couldn't be read, or wasn't
     installed yet: only once its library is there). smart-cues.json, from cues.py."""
@@ -772,8 +772,9 @@ def smart_due(dir, src, songs, how="all", bars=None, look=None):
     lib = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
     if data.get("held") and os.path.isfile(lib):
         return True
-    if any(smartedit.upgrade(data["songs"].get(s["rel"]) or {}) and os.path.isfile(os.path.join(src, s["rel"]))
-           for s in songs):  # (cued before the downbeat fix; a song whose file is gone waits for it)
+    if usb and any(smartedit.upgrade(data["songs"].get(s["rel"]) or {}) and os.path.isfile(os.path.join(src, s["rel"]))
+                   for s in songs):  # (cued before the downbeat fix, with the USB in: cues.smart_start; a song whose
+        # file is gone waits for it)
         return True
     todo = [s for s in songs if "v" not in (data["songs"].get(s["rel"]) or {})]  # not worked out yet
     if any((data["songs"].get(s["rel"]) or {}).get("asked") for s in todo):  # asked for on the page, whatever the choice
