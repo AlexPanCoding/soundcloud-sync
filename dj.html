@@ -314,6 +314,17 @@
   .stat b { font-size: 22px; }
   .stat small { margin-top: 0; font-size: 14.5px; display: inline; }
   .stat .word { font-size: 15.5px; }
+  /* The decks fold into the strip: one slim line, opened by a click or by itself when something needs you. */
+  .decksFold > summary.strip { list-style: none; cursor: pointer; margin: 20px 0 14px; padding: 10px 16px; gap: 6px 22px; }
+  .decksFold > summary::-webkit-details-marker { display: none; }
+  .decksFold > summary:hover { border-color: var(--dim); }
+  .decksFold > summary .stat b { font-size: 18px; }
+  .decksFold > summary .stat small, .decksFold > summary .stat .word { font-size: 14px; }
+  .decksFold > summary .deckSay { flex: 1 1 18em; min-width: 0; flex-wrap: wrap; gap: 2px 8px; }
+  .decksFold > summary::after { content: '\203A'; margin-left: auto; color: var(--dim); font-size: 20px; line-height: 1; transition: transform .15s; }
+  .decksFold[open] > summary::after { transform: rotate(90deg); }
+  .decksFold[open] .decksIn { margin-bottom: 8px; }
+  .alert + .decksFold > summary.strip { margin-top: 14px; }
   details.fold { margin: 0 0 40px; }
   details.fold > summary { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; padding: 12px 18px; border: 1px solid var(--line); border-radius: 14px; cursor: pointer; list-style: none; color: var(--dim); font-size: 14.5px; }
   details.fold > summary::-webkit-details-marker { display: none; }
@@ -529,25 +540,14 @@
   </dialog>
 
   <div class="alert" id="alert" hidden></div>
-  <div class="strip">
+  <details class="decksFold" id="deckFold">
+  <summary class="strip" aria-label="Your decks: show each one">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
-    <div class="stat"><b class="skel" id="sSorted">&nbsp;</b><small>sorted into genres</small></div>
-    <div class="stat"><b class="skel" id="sNone">&nbsp;</b><small>with no genre yet</small></div>
-    <div class="stat"><b class="word" id="sDecks">&nbsp;</b><small id="sDecksNote">&nbsp;</small></div>
-  </div>
-  <section class="setup" id="setup" hidden aria-labelledby="setupHead">
-    <span class="badge">Set-up &middot; one step left</span>
-    <h2 id="setupHead">Turn on song recognition</h2>
-    <p>The Crate listens to each song and looks it up by its sound. That fills in missing genres and warns you when a Soulseek file is really another song. Free, about a minute, done once.</p>
-    <ol>
-      <li><span>Get your free key from AcoustID</span> <a class="ghost lib" href="https://acoustid.org/new-application" target="_blank" rel="noopener">Get the key &nearr;</a>
-        <small>Sign in there, type any name and version (like The Crate, 1), and copy the API key it shows you.</small></li>
-      <li><input id="recKey" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Paste the key here" aria-label="AcoustID API key">
-        <button id="recGo">Turn it on</button></li>
-    </ol>
-  </section>
-  <section class="setup" id="usbAsk" hidden aria-live="polite"></section>
-  <section class="setup" id="smartAsk" hidden aria-labelledby="smartAskHead"></section>
+    <div class="stat"><b class="skel" id="sSorted">&nbsp;</b><small>in genres</small></div>
+    <div class="stat"><b class="skel" id="sNone">&nbsp;</b><small>no genre</small></div>
+    <div class="stat deckSay"><b class="word" id="sDecks">&nbsp;</b><small id="sDecksNote">&nbsp;</small></div>
+  </summary>
+  <div class="decksIn">
   <div class="hd"><b>Your decks</b>
     <button class="q" data-help="hDecks" aria-expanded="false" aria-label="How your decks are updated">?</button></div>
   <div class="help" id="hDecks" hidden>
@@ -561,6 +561,21 @@
   </div>
   <div class="call" id="smBoth" hidden></div>
   <div class="decks" id="decks" aria-hidden="true"><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>
+  </div>
+  </details>
+  <section class="setup" id="setup" hidden aria-labelledby="setupHead">
+    <span class="badge">Set-up &middot; one step left</span>
+    <h2 id="setupHead">Turn on song recognition</h2>
+    <p>The Crate listens to each song and looks it up by its sound. That fills in missing genres and warns you when a Soulseek file is really another song. Free, about a minute, done once.</p>
+    <ol>
+      <li><span>Get your free key from AcoustID</span> <a class="ghost lib" href="https://acoustid.org/new-application" target="_blank" rel="noopener">Get the key &nearr;</a>
+        <small>Sign in there, type any name and version (like The Crate, 1), and copy the API key it shows you.</small></li>
+      <li><input id="recKey" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Paste the key here" aria-label="AcoustID API key">
+        <button id="recGo">Turn it on</button></li>
+    </ol>
+  </section>
+  <section class="setup" id="usbAsk" hidden aria-live="polite"></section>
+  <section class="setup" id="smartAsk" hidden aria-labelledby="smartAskHead"></section>
   <details class="fold" id="moreUsb">
   <summary><b>USB folders, checks &amp; backup</b></summary>
   <div class="hd"><b>USB folders</b>
@@ -687,6 +702,8 @@ const PFRICTION = 0.32;  // seconds for a glide to lose about two thirds of its 
 const P = { bands: null, grid: null, scrub: null, resume: false, glide: null, vt: null, vms: 0, raf: 0, dirty: false, letGo: 0 };
 let lay = null;               // the USB layout being looked at before it is picked: { mode, plan }
 let oneAsk = false;           // "Free … GB" tapped: its Go ahead question is open
+let deckShut = false;         // he closed the decks line himself: it isn't opened again by itself
+$('deckFold').querySelector('summary').addEventListener('click', () => { deckShut = $('deckFold').open; });
 let opened = false;           // the USB section was opened by itself once, for something to do in it
 let restOpen = false;         // the "which genres aren't EDM" picker is open
 let placeAt = null;
@@ -1341,7 +1358,13 @@ function draw() {
   d.textContent = '';
   if (S.busy) { d.append(el('span', { className: 'spin' }), 'Updating your decks'); dn.textContent = 'a minute or two when there are new songs'; }
   else if (S.waiting || saving) { d.append(el('span', { className: 'spin' }), 'Saved'); dn.textContent = 'your decks update in a few seconds'; }
-  else { d.append(el('span', { className: 'dot ' + (S.problem ? 'warn' : 'ok') }), S.problem ? 'Needs a look' : 'Decks up to date'); dn.textContent = 'updates by itself after every sync'; }
+  else {
+    // the slim line: how the decks stand, then only what's worth knowing (rekordbox waiting, the USB away, smart cues)
+    const rbOpen = /rekordbox is open/.test((S.lastRekordbox || '') + (S.lastRekordboxUsb || '') + ((S.fix || {}).lastCues || '')) || /waiting until rekordbox/.test((S.fix || {}).lastCues || '');
+    const how = { off: 'Off', new: 'New songs', all: 'All songs' }[(S.options || {}).smartCues || 'new'] || 'New songs';
+    d.append(el('span', { className: 'dot ' + (S.problem ? 'warn' : 'ok') }), S.problem ? 'Needs a look' : 'Decks up to date');
+    dn.textContent = [rbOpen ? 'rekordbox waits until it\'s closed' : '', S.usb && !S.usbIn ? 'USB not plugged in' : '', 'Smart cues: ' + how].filter(Boolean).join(' · ');
+  }
   $('run').disabled = S.busy;
   // One short line: no time stamp, no PROBLEM word; what's in brackets is on hover.
   const a = $('alert'), pr = S.problem ? S.problem.replace(/^\S+ \S+\s+/, '').replace(/PROBLEM:?\s*/, '') : '';
@@ -1352,9 +1375,9 @@ function draw() {
   const short = l => what(l).replace(/PROBLEM:?\s*/, '').split(/;| \(/)[0];  // the gist; the whole line is on hover
   const light = l => /PROBLEM/.test(l) ? ' warn' : /was left alone|leaves it alone/.test(l) ? '' : ' ok';
   const dk = $('decks'); dk.textContent = '';
-  const deck = (name, where, l, idle, dot, extra) => dk.append(el('div', { className: 'row' },
+  const deck = (name, where, l, idle, dot, extra) => { const r = el('div', { className: 'row' },
     el('span', { className: 'dot' + (l ? light(l) : dot || '') }), el('b', {}, name, el('small', { textContent: where })),
-    el('span', { className: 'say', title: l ? what(l) : '' }, l ? short(l) : idle, extra || ''), el('time', { textContent: l ? when(l) : '' })));
+    el('span', { className: 'say', title: l ? what(l) : '' }, l ? short(l) : idle, extra || ''), el('time', { textContent: l ? when(l) : '' })); dk.append(r); return r; };
   const stick = S.usb ? 'on "' + S.usb + '"' : 'on your USB';
   const away = !S.usb ? 'No USB chosen yet' : !S.usbIn ? 'Not plugged in' : '';
   if (!S.analyser) deck('Tempo and key', 'on this Mac', '', 'Not set up yet: the next sync does it', ' warn');
@@ -1376,7 +1399,7 @@ function draw() {
   smAll.onclick = () => { if (confirm('Take every smart cue off? Only the ones The Crate put in and you haven\'t changed on a deck. Yours stay.')) post('/api/dj/smart', { op: 'removeall' }).then(ok => ok && say('Smart cues come off at the next update.')); };
   deck('Smart cues', 'every deck', '', !smOn ? 'Switched off' : sm[0] ? sm[0].toLocaleString() + ' songs cued' +
     (sm[1] ? ' · ' + sm[1].toLocaleString() + ' had no room' : '') : 'Starting with the next update', smOn ? ' ok' : '',
-    el('span', {}, '  ', smartSeg(smHow, true), sm[0] ? ' ' : '', sm[0] ? smAll : ''));
+    el('span', {}, '  ', smartSeg(smHow, true), sm[0] ? ' ' : '', sm[0] ? smAll : '')).id = 'smartRow';
   // songs with cues of your own that got smart cues before they were kept off such songs: asked once
   drawSmartAsk();
   const both = (S.fix || {}).smartBoth || 0, sb = $('smBoth');
@@ -1397,6 +1420,8 @@ function draw() {
     off.onclick = () => { if (confirm('Stop recognising songs by their sound? What it already learned stays.')) post('/api/dj/recognise', { key: '' }); };
     deck('Song recognition', 'by sound', S.lastRecognise, 'On', ' ok', el('span', {}, '  ', off));
   } else deck('Song recognition', 'by sound', '', S.analyser ? 'Not set up yet' : 'Comes with tempo and key', S.analyser ? ' warn' : '');
+  const fold = $('deckFold');
+  if (!deckShut && !fold.open && (S.problem || !$('smBoth').hidden || dk.querySelector('.dot.warn'))) fold.open = true;
   // the club check (club.py): green is fine, amber would go wrong in a club, grey is worth knowing
   const cl = $('club'), checks = S.club || [], fix = checks.filter(r => r.ok === false).length;
   if (!opened && (fix || (S.oneCopy && S.layout.mode !== 'flat'))) { $('moreUsb').open = true; opened = true; }
