@@ -798,8 +798,9 @@ def better(dir, src):
                 except Exception as e:  # never silent; the swap goes on, its records and deck rows following
                     log(dir, f"COPY PROBLEM: {name}'s cues couldn't be carried over ({e!r})"[:300])
                 if not soulseek.trash(dir, was):
-                    left.append(row)  # (couldn't be moved: tried again next time)
+                    left.append(row)  # (couldn't be moved: tried again next time, his grid still kept)
                     continue
+                swap.done(dir, src, was, new)
                 with open(os.path.join(dir, soulseek.USB_THROWN), "a") as f:
                     f.write(f"{was}\t{size}\n")
             now = os.path.relpath(new, src)

@@ -348,6 +348,55 @@ def asked(d):
     return [r[:3] for r in alsos(d) if r[0] in known and (r[1].lower(), r[2].lower()) not in own] + rows
 
 
+ORIG_BAD = "originals-damaged.json"  # {original's path: [size, time, why]}: an artist's file that doesn't play
+# through beside a Soulseek copy that doesn't either: both kept, played again only when it changes
+
+
+def plays(d, original, copy):
+    """The artist's file may replace the Soulseek copy: it plays through to the end (health.decode). One that
+    doesn't never replaces a copy (a damaged file for a good one, and a loop of swaps): beside a copy that plays it
+    goes to the Trash; one that ran out of time is tried again next sync. Said in the sync's log."""
+    try:
+        st = os.stat(original)
+    except OSError:
+        return False
+    try:
+        with open(os.path.join(d, ORIG_BAD)) as f:
+            bad = json.load(f)
+    except (OSError, ValueError):
+        bad = {}
+    if not isinstance(bad, dict):
+        bad = {}
+    if bad.get(original, [None, None])[:2] == [st.st_size, int(st.st_mtime)]:
+        return False
+    import health
+    why = health.decode(original)
+    if not why:
+        if bad.pop(original, None) is not None:
+            _jsave(d, ORIG_BAD, bad)
+        return True
+    if health.slow(why):
+        return False
+    other = health.decode(copy)
+    if not other and trash(d, original, "damaged, the Soulseek copy kept"):
+        # (as the health check does with a copy that won't play beside its twin that does: one song, the good file)
+        print(f"the artist's file {os.path.basename(original)} doesn't play through ({why[:120]}): in the Trash, "
+              f"the Soulseek copy {os.path.basename(copy)} stays")
+        return False
+    if not health.slow(other):
+        bad[original] = [st.st_size, int(st.st_mtime), why[:200]]
+        _jsave(d, ORIG_BAD, bad)
+        print(f"the artist's file {os.path.basename(original)} doesn't play through ({why[:120]}): it doesn't replace "
+              f"the Soulseek copy {os.path.basename(copy)}")
+    return False
+
+
+def _jsave(d, name, data):
+    with open(os.path.join(d, name + ".tmp"), "w") as f:
+        json.dump(data, f, ensure_ascii=False, indent=0)
+    os.replace(os.path.join(d, name + ".tmp"), os.path.join(d, name))
+
+
 def prepare(d, slsk):
     flatten(d, slsk)  # files from the time Soulseek had a folder of its own join the rest, once
     follow(d, slsk)  # a got song the Library Manager moved (into the Liked Songs folder, say) keeps its record
@@ -361,16 +410,19 @@ def prepare(d, slsk):
     with locked(d):  # the page can throw a file back while a sync runs: one writer of soulseek.tsv at a time
         for link, name, path in load_got(d):
             # Got once, never fetched again: a copy moved or deleted by hand (it's on the USB) stays remembered.
-            if os.path.exists(path) and link not in wanted and norm(name) in originals:
-                # the artist's own file is here now; it replaces the Soulseek copy, which goes to the Trash. First
-                # (while both are here) the records and deck rows are told to follow, his cues and grid lined up
+            if os.path.exists(path) and link not in wanted and norm(name) in originals and \
+                    plays(d, originals[norm(name)], path):
+                # the artist's own file is here now and plays through; it replaces the Soulseek copy, which goes to
+                # the Trash. First (while both are here) the records and deck rows are told to follow, his cues and
+                # grid lined up
                 said = ""
+                import swap
                 try:
-                    import swap
                     said = swap.replace(d, slsk, path, originals[norm(name)])
                 except Exception as e:  # never silent: the copy is still replaced, the log says what wasn't carried
                     said = f"its cues weren't carried over ({e!r})"[:200]
                 if trash(d, path, "replaced by the original"):
+                    swap.done(d, slsk, path, originals[norm(name)])
                     print(f"replaced by the original: {os.path.basename(path)}" + (f"; its {said}" if said else ""))
                     continue
             kept.append([link, name, path])

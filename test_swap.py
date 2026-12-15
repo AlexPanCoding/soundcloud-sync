@@ -77,6 +77,8 @@ class Swap(unittest.TestCase):
     def test_his_own_grid_moves_to_the_new_file(self):
         gridedit.put(self.dir, "A - Song.wav", 121.0, 300.0, was=(120.0, 500.0))
         swap.replace(self.dir, self.src, self.old, self.new, measure=lambda a, b: -0.02)
+        self.assertIn("A - Song.wav", gridedit.load(self.dir))  # (kept until the swap is done: a retry finds it)
+        swap.done(self.dir, self.src, self.old, self.new)
         edits = gridedit.load(self.dir)
         self.assertNotIn("A - Song.wav", edits)
         self.assertAlmostEqual(edits["A - Song (1).wav"]["ms"] % (60000 / 121), 280.0 % (60000 / 121), delta=0.5)
@@ -294,6 +296,26 @@ class Damaged(unittest.TestCase):
         self.assertNotIn("A - Song.flac", cueedit.pending(self.dir))
         self.assertIn("A - Song.aiff", gridedit.load(self.dir))
 
+    def test_his_grid_survives_a_swap_tried_again_after_the_trash_said_no(self):
+        with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:  # (the analysed grid: never over his)
+            json.dump({"A - Song.mp3": {"grid": {"bpm": 124.0, "first": 0.2, "bar": 0, "lead": 0.0, "from": "x"}}}, f)
+        gridedit.put(self.dir, "A - Song.mp3", 125.0, 300.0)
+        new = self.arrive()
+        tries = []
+        with mock.patch.object(swap, "offset", lambda a, b: 0.05), mock.patch.object(health, "decode", lambda p: ""), \
+                mock.patch.object(soulseek, "trash", lambda d, path, why="": (tries.append(path), None)[1]
+                                  if len(tries) < 1 else self.trash(d, path, why)):
+            dj.better(self.dir, self.src)
+            self.assertEqual(len(friend.wanted(self.dir)), 1)  # (the Trash said no: tried again)
+            self.assertIn("A - Song.mp3", gridedit.load(self.dir))  # (his grid kept until the swap is done)
+            dj.better(self.dir, self.src)
+        self.assertEqual(self.trashed, [self.bad])
+        e = gridedit.load(self.dir)
+        shift = float(swap.rows(self.dir)[0][2])
+        self.assertEqual(e["A - Song (1).wav"]["bpm"], 125.0)
+        self.assertAlmostEqual(e["A - Song (1).wav"]["ms"], 300.0 + shift, places=1)
+        self.assertNotIn("A - Song.mp3", e)  # (done: the old file's edit goes)
+
     def test_a_copy_that_does_not_play_through_either_is_thrown_back_and_looked_for_again(self):
         new = self.arrive(good=False)
         dj.better(self.dir, self.src)
@@ -303,6 +325,59 @@ class Damaged(unittest.TestCase):
         self.assertNotIn("better:A - Song.mp3", {g[0] for g in soulseek.load_got(self.dir)})
         self.assertIn("better:A - Song.mp3", read(os.path.join(self.dir, soulseek.WRONG)))
         self.assertEqual(swap.rows(self.dir), [])
+
+
+class Original(unittest.TestCase):
+    """The artist's own file arrives where a Soulseek copy is (soulseek.prepare): it replaces the copy only when it
+    plays through itself."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+        self.dir, self.src = os.path.join(self.t, "app"), os.path.join(self.t, "music")
+        os.makedirs(self.dir), os.makedirs(self.src)
+        self.copy, self.orig = os.path.join(self.src, "A - Song (slsk).wav"), os.path.join(self.src, "A - Song.wav")
+        noise(self.copy), noise(self.orig)
+        with open(os.path.join(self.dir, "soulseek.tsv"), "w") as f:
+            f.write(f"https://soundcloud.com/a/song\tA - Song\t{self.copy}\n")
+        self.trashed = []
+        p = mock.patch.object(soulseek, "trash", self.trash)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def tearDown(self):
+        shutil.rmtree(self.t, ignore_errors=True)
+
+    def trash(self, d, path, why=""):
+        to = os.path.join(self.t, "Trash", os.path.basename(path))
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        shutil.move(path, to)
+        self.trashed.append(path)
+        return to
+
+    def prepare(self, bad=()):
+        with mock.patch.object(health, "decode", lambda p, tool=None: "error at 1:02" if p in bad else ""), \
+                mock.patch.object(swap, "offset", lambda a, b: 0.0):
+            soulseek.prepare(self.dir, self.src)
+
+    def test_a_good_original_replaces_the_soulseek_copy(self):
+        self.prepare()
+        self.assertEqual(self.trashed, [self.copy])
+        self.assertEqual(swap.rows(self.dir)[0][:2], ["A - Song (slsk).wav", "A - Song.wav"])
+
+    def test_a_damaged_original_never_replaces_a_good_copy(self):
+        self.prepare(bad=(self.orig,))
+        self.assertEqual(self.trashed, [self.orig])  # (one song, the file that plays: as the health check does)
+        self.assertTrue(os.path.exists(self.copy))
+        self.assertEqual(swap.rows(self.dir), [])
+        self.assertEqual([g[2] for g in soulseek.load_got(self.dir)], [self.copy])
+
+    def test_when_neither_plays_both_stay_and_the_original_is_not_played_again_until_it_changes(self):
+        self.prepare(bad=(self.orig, self.copy))
+        self.assertEqual(self.trashed, [])
+        self.assertEqual(swap.rows(self.dir), [])
+        with mock.patch.object(health, "decode", lambda p, tool=None: self.fail("played again")):
+            soulseek.prepare(self.dir, self.src)
+        self.assertTrue(os.path.exists(self.copy) and os.path.exists(self.orig))
 
 
 if __name__ == "__main__":

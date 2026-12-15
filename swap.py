@@ -204,16 +204,28 @@ def replace(dir, src, old, new, measure=measure):
     if g and (abs(move) > NEAR or abs(clock(dir, new_rel, new) - clock(dir, old_rel, old)) * 1000 > NEAR):
         import gridedit
         bpm, ms, base = g
-        edits = gridedit.load(dir)
-        if old_rel in edits:  # (his own grid: it moves to the new file, Reset going back to what it came with)
-            edits.pop(old_rel)
-            gridedit.save(dir, edits)
-        b = (base[0], base[1] + move) if base else (bpm, ms + move)
-        gridedit.put(dir, new_rel, bpm, ms + move, was=b, why="replaced by another copy")
+        # his own grid moves to the new file, Reset going back to what it came with. The old file's stays until
+        # the swap is done (done()): a swap tried again (the Trash said no) finds its grid already there and
+        # leaves it, never writing the analysed grid over his
+        if new_rel not in gridedit.load(dir):
+            b = (base[0], base[1] + move) if base else (bpm, ms + move)
+            gridedit.put(dir, new_rel, bpm, ms + move, was=b, why="replaced by another copy")
         said.append("the beat grid")
     how = "kept as they were (the two copies' sound couldn't be lined up)" if shift is None else \
         "kept (both copies start together)" if abs(shift) <= NEAR else f"moved {shift:+.0f} ms with the sound"
     return (" and ".join(said) + f" {how}") if said else ""
+
+
+def done(dir, src, old, new):
+    """The old file is in the Trash: the swap is finished, and its grid edit (now the new file's, replace()) goes.
+    One that wasn't moved (the copies start together) stays for dj.follow to carry over."""
+    import gridedit
+    old_rel, new_rel = os.path.relpath(old, src), os.path.relpath(new, src)
+    with gridedit._lock(dir):
+        edits = gridedit.load(dir)
+        if old_rel in edits and new_rel in edits and old_rel != new_rel:
+            edits.pop(old_rel)
+            gridedit.save(dir, edits)
 
 
 if __name__ == "__main__" and len(sys.argv) == 4 and sys.argv[1] == "offset":

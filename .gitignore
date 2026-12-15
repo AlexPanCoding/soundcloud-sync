@@ -14,6 +14,7 @@ soulseek.tsv
 soulseek.tsv.tmp
 free.tsv
 fetched.tsv
+originals-damaged.json
 library.tsv
 free-tried.txt
 buttons.tsv
