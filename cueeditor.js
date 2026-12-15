@@ -291,7 +291,7 @@
       if (D.song !== s || (still && !still())) return false;
       D.pads = c.pads; D.base = c.pads.map(x => x && { ...x }); D.mem = c.mem; D.baseMem = c.mem.map(x => ({ ...x }));
       D.saved = D.base.map(x => x && { ...x }); D.savedMem = D.baseMem.map(x => ({ ...x }));
-      if (!D.gridT) { D.grid = c.grid; D.gridEdited = !!c.gridEdited; D.gridUndo = !!c.gridUndo; }
+      if (!D.gridT && !D.gridBusy) { D.grid = c.grid; D.gridEdited = !!c.gridEdited; D.gridUndo = !!c.gridUndo; }
       D.shift = c.shift; D.notes = c.notes || [];
       D.ready = true; D.dirty = true; drawHead(D); drawPads(D); drawTools(D);
       return true;
@@ -638,7 +638,7 @@
     const P = 60 / g.bpm; let t = g.t0, b = g.b0;
     while (t - P >= 0) { t -= P; b = (b + 2) % 4 + 1; }
     while (t < 0) { t += P; b = b % 4 + 1; }
-    return { bpm: Math.round(g.bpm * 1000) / 1000, t0: Math.round(t * 10000) / 10000, b0: b };
+    return { bpm: Math.round(g.bpm * 100) / 100, t0: Math.round(t * 10000) / 10000, b0: b };
   }
   const BPM2 = n => Math.round(n * 100) / 100;
   // the grid with a new tempo, bar 1.1 where it was (rekordbox's widen/narrow, x2, /2, a tempo typed or tapped)
@@ -650,11 +650,16 @@
     clearTimeout(D.gridT); D.gridT = setTimeout(() => sendGrid(D), 700);
     if (why) say(D, why);
   }
-  async function sendGrid(D) {  // (also when Undo needs what's waiting sent first)
-    clearTimeout(D.gridT); D.gridT = 0;
-    const s = D.song, g = D.grid, rev = D.gridRev; if (!s || !g) return;
-    const r = await fetch('/api/dj/grid', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ file: s.file, bpm: g.bpm, t0: g.t0, b0: g.b0 }) }).catch(() => null);
+  function sendGrid(D) {  // (also when Undo needs what's waiting sent first); one at a time, in order
+    const waiting = D.gridT; clearTimeout(D.gridT); D.gridT = 0;
+    const s = D.song, g = D.grid, rev = D.gridRev; if (!waiting || !s || !g) return D.gridP || Promise.resolve();
+    const body = JSON.stringify({ file: s.file, bpm: g.bpm, t0: g.t0, b0: g.b0 });
+    D.gridBusy = (D.gridBusy || 0) + 1;
+    return D.gridP = (D.gridP || Promise.resolve()).then(() => postGrid(D, s, body, rev)).finally(() => { D.gridBusy--; });
+  }
+  async function postGrid(D, s, body, rev) {
+    const r = await fetch('/api/dj/grid', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true })
+      .catch(() => null);
     if (D.song !== s) return;
     if (!r || !r.ok) { const j = r ? await r.json().catch(() => ({})) : {}; return say(D, j.error || 'The app didn\'t answer. Try again in a moment.', true); }
     if (D.gridRev === rev) { D.gridUndo = true; drawGridRow(D); }
@@ -662,7 +667,7 @@
   }
   async function gridAsk(D, what) {  // Undo or Reset, then the grid as it stands
     const s = D.song; if (!s) return;
-    if (D.gridT) await sendGrid(D);
+    await sendGrid(D);  // (what's waiting, and any save still on its way, first)
     const r = await fetch('/api/dj/grid', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ file: s.file, [what]: true }) }).catch(() => null);
     if (D.song !== s) return;
@@ -697,6 +702,7 @@
     const bpm = 60 * (T.length - 1) / (T[T.length - 1] - T[0]);
     if (D.grid) setGrid(D, retempo(D.grid, bpm)); else setGrid(D, { bpm: BPM2(bpm), t0: at(D), b0: 1 });
   }
+  addEventListener('pagehide', () => decks.forEach(D => { if (D.gridT) sendGrid(D); }));  // (a change made just before leaving)
   function drawGridRow(D) { const r = D.tools && D.tools.querySelector('.ceGridRow'); if (r) r.replaceWith(gridRow(D)); }
   function gridRow(D) {
     const g = mk('div', { className: 'ceGridRow' }); g.setAttribute('role', 'group'); g.setAttribute('aria-label', 'Beat grid');

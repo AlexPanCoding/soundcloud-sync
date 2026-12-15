@@ -1732,7 +1732,7 @@ def grid_save(body):
         return "That song isn't in your music folder."
     shift = pad_shift(rel)
     if body.get("undo") or body.get("reset"):
-        if not (gridedit.undo(DIR, rel) if body.get("undo") else gridedit.reset(DIR, rel)):
+        if (gridedit.undo(DIR, rel) if body.get("undo") else gridedit.reset(DIR, rel)) is None:
             return "There's nothing to undo." if body.get("undo") else "This song's grid is the one it came with."
         dj_run(8)
         return None

@@ -19,7 +19,7 @@ tagged yet waits). rekordbox's second grid (PQT2, in the .EXT file) is taken out
 PQTZ is the one grid there.
 
 Standard library only at import (app.py uses put/undo/reset/page); run() uses the analyser's Python."""
-import json, os, sys, time
+import fcntl, json, os, sys, time
 
 EDITS = "grid-edits.json"
 HISTORY = "grid-history.json"
@@ -30,6 +30,13 @@ ENGINE_MP3 = 0.010  # beats.ENGINE_MP3
 
 
 # ---- the edits (standard library) --------------------------------------------------------------------------------
+
+def _lock(dir):
+    """Held around every read-change-write of the edits and their history (the page's saves, a run's end)."""
+    f = open(os.path.join(dir, ".grid-edits.lock"), "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
 
 def load(dir):
     try:
@@ -84,6 +91,11 @@ def put(dir, rel, bpm, ms, was=None, why="you"):
     bpm = float(bpm)
     if not 20 <= bpm <= 400 or ms != ms:
         raise ValueError("a tempo between 20 and 400")
+    with _lock(dir):
+        return _put(dir, rel, bpm, ms, was, why)
+
+
+def _put(dir, rel, bpm, ms, was, why):
     edits = load(dir)
     e = edits.get(rel) if isinstance(edits.get(rel), dict) else None
     new = norm(bpm, float(ms))
@@ -102,19 +114,20 @@ def put(dir, rel, bpm, ms, was=None, why="you"):
 
 def undo(dir, rel):
     """Your last grid for the song back (the one the last change replaced); None when there's nothing to undo."""
-    rows = history(dir)
-    for i in range(len(rows) - 1, -1, -1):
-        r = rows[i]
-        if r.get("rel") == rel and r.get("why") in ("you", "adopted"):
-            edits = load(dir)
-            e = edits.get(rel)
-            if not isinstance(e, dict):
-                return None
-            e.update(bpm=r["bpm"], ms=r["ms"], t=time.time())
-            save(dir, edits)
-            _keep(dir, rows[:i] + rows[i + 1:])
-            return e
-    return None
+    with _lock(dir):
+        rows = history(dir)
+        for i in range(len(rows) - 1, -1, -1):
+            r = rows[i]
+            if r.get("rel") == rel and r.get("why") in ("you", "adopted"):
+                edits = load(dir)
+                e = edits.get(rel)
+                if not isinstance(e, dict):
+                    return None
+                e.update(bpm=r["bpm"], ms=r["ms"], t=time.time())
+                save(dir, edits)
+                _keep(dir, rows[:i] + rows[i + 1:])
+                return e
+        return None
 
 
 def can_undo(dir, rel):
@@ -122,11 +135,18 @@ def can_undo(dir, rel):
 
 
 def reset(dir, rel):
-    """The grid the song had before you changed it, as a new change (Undo takes it back)."""
-    e = load(dir).get(rel)
-    if not isinstance(e, dict) or not e.get("base"):
-        return None
-    return put(dir, rel, e["base"][0], e["base"][1])
+    """The grid the song had before you changed it, as a new change (Undo takes it back). A song that had no grid
+    (one you tapped in): yours is let go, so each library's own grid counts again (tempo.py)."""
+    with _lock(dir):
+        edits = load(dir)
+        e = edits.get(rel)
+        if not isinstance(e, dict):
+            return None
+        if not e.get("base"):
+            del edits[rel]
+            save(dir, edits)
+            return {}
+        return _put(dir, rel, e["base"][0], e["base"][1], None, "you")
 
 
 def page(e, shift=0.0):
@@ -230,9 +250,15 @@ def rb_grid(e, own, secs):
 
 
 class Place:
-    """One library: {rel: (bpm, ms on rekordbox's clock, when it last changed)} and how to put a grid in."""
-    def __init__(self, name, have, write, open_=True):
-        self.name, self.have, self.write, self.open = name, have, write, open_
+    """One library: {rel: (bpm, ms on rekordbox's clock, when it last changed)} and how to put a grid in.
+    off: {rel: ms} its own clock is behind rekordbox's (an MP3 in Engine DJ, Serato), so what it holds is compared
+    with what The Crate last saw there (done) on its own clock: a clock measured anew isn't a deck's edit."""
+    def __init__(self, name, have, write, open_=True, off=None):
+        self.name, self.have, self.write, self.open, self.off = name, have, write, open_, off or {}
+
+    def own(self, rel, g):
+        """A grid (bpm, ms on rekordbox's clock) on this place's own clock."""
+        return [g[0], round(g[1] - self.off.get(rel, 0.0), 2)]
 
 
 def lead_of(song):
@@ -266,14 +292,15 @@ def mac_place(job, songs, problems, is_open):
     def write(grids, backups):
         import rekordbox
         from sqlalchemy import text
+        if is_open():  # (rekordbox opened since the run began: next run)
+            grids.clear()
+            return
         run = lambda sql, **p: db.session.execute(text(sql), p)
         run("PRAGMA wal_checkpoint(TRUNCATE)")
         rekordbox.backup(file, backups)
         files = [f for rel in grids for f in _parts(dats[rel])]
         if files:  # (copied under their place below the folder they share, never outside the backup)
             cues.anlz_backup(os.path.commonpath([os.path.dirname(f) for f in files]), files, backups, "grid-mac")
-        for rel, e in grids.items():
-            regrid_files(dats[rel], rb_grid(e, lead_of(songs[rel])[1], _secs(dats[rel])))
         try:
             usn = run("SELECT int_1 FROM agentRegistry WHERE registry_id = 'localUpdateCount'").scalar() or 0
             now = cues.stamp()
@@ -286,6 +313,19 @@ def mac_place(job, songs, problems, is_open):
             db.session.commit()
         except Exception:
             db.session.rollback()
+            raise
+        # the analysis files after the database took the tempo; any one that fails: all put back as they were
+        was = {}
+        try:
+            for f in files:
+                with open(f, "rb") as h:
+                    was[f] = h.read()
+            for rel, e in grids.items():
+                regrid_files(dats[rel], rb_grid(e, lead_of(songs[rel])[1], _secs(dats[rel])))
+        except Exception:
+            for f, data in was.items():
+                with open(f, "wb") as h:
+                    h.write(data)
             raise
     return Place("mac", held, write, not is_open()), (db, dats)
 
@@ -386,7 +426,7 @@ def engine_place(job, songs, problems, clock):
     at = layout.places(place.folder(usb), list(songs))
     want = {cues.nfc(f"../{music}/{at[r]}"): r for r in songs}
     mine = engine.marks(job["backups"])
-    held, rows, ours = {}, {}, set()
+    held, rows, ours, offs = {}, {}, set(), {}
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=20)
     try:
         for tid, path, edited, beat in con.execute(
@@ -399,6 +439,7 @@ def engine_place(job, songs, problems, clock):
             if not got:
                 continue
             off = engine_off(rel, lead_of(songs[rel])[0], clock)
+            offs[rel] = off * 1000
             held[rel] = (*norm(round(got[0], 2), (got[1] + off) * 1000), float(edited or 0))
             raw = zlib.decompress(beat[4:])
             rows[rel] = (tid, *struct.unpack(">dd", raw[:16]))
@@ -443,7 +484,7 @@ def engine_place(job, songs, problems, clock):
             os.remove(os.path.join(os.path.dirname(db), "._m.db"))
         except OSError:
             pass
-    p = Place("engine@" + os.path.basename(usb.rstrip("/")), held, write)
+    p = Place("engine@" + os.path.basename(usb.rstrip("/")), held, write, off=offs)
     p.ours = ours
     return p
 
@@ -486,7 +527,7 @@ def serato_place(job, songs, problems):
             problems.append(f"Serato: no spare room in the tag for the beat grid of {', '.join(sorted(full)[:5])}")
         for rel in full + later:
             grids.pop(rel, None)
-    return Place("serato@" + os.path.basename(usb.rstrip("/")), held, write)
+    return Place("serato@" + os.path.basename(usb.rstrip("/")), held, write, off={r: o * 1000 for r, o in off.items()})
 
 
 def clocks(dir, src, rels, dats):
@@ -534,20 +575,26 @@ def run(job):
             if p:
                 places.append(p)
     try:
-        rows, writes = [], {}
+        rows, writes, was, seen = [], {}, {}, {}
         for rel, e in sorted(edits.items()):
             if rel not in songs or not isinstance(e, dict):
                 continue
+            seen[rel] = e.get("t")
             done = e.setdefault("done", {})
             mine = (e["bpm"], e["ms"])
-            # a place that moved its grid since The Crate last saw it, after your edit: the newest one wins
-            moved = [(p.have[rel][2], p) for p in places if p.have.get(rel) and done.get(p.name)
-                     and not same(p.have[rel][:2], done[p.name]) and not same(p.have[rel][:2], mine)
-                     and p.have[rel][2] > e.get("t", 0)]
+            # a place whose grid moved since The Crate last put one there (each compared on its own clock): an edit
+            # there. Yours already there: it's the newer one. You changed it too since: the later of the two wins.
+            moved = []
+            for p in places:
+                g = p.have.get(rel)
+                if not g or not done.get(p.name) or same(p.own(rel, g), done[p.name]) or same(g[:2], mine):
+                    continue
+                if same(done[p.name], p.own(rel, mine)) or g[2] > e.get("t", 0):
+                    moved.append((g[2], p))
             if moved:
                 when, p = max(moved, key=lambda m: m[0])
                 rows.append({"rel": rel, "bpm": e["bpm"], "ms": e["ms"], "t": time.time(), "why": "adopted"})
-                e.update(bpm=p.have[rel][0], ms=p.have[rel][1], t=when, by=p.name)
+                e.update(bpm=p.have[rel][0], ms=p.have[rel][1], t=time.time(), by=p.name)
                 mine = (e["bpm"], e["ms"])
                 lines.append(f"grid: {rel} follows the grid moved in {p.name}")
             for p in places:
@@ -555,7 +602,7 @@ def run(job):
                     continue
                 g = p.have[rel]
                 if g and same(g[:2], mine):
-                    done[p.name] = list(mine)
+                    done[p.name] = p.own(rel, mine)
                     continue
                 if not p.open:
                     continue  # (rekordbox is open: next run)
@@ -563,7 +610,7 @@ def run(job):
                     continue  # (The Crate's own Engine row: engine.py writes the settled grid; seen next run)
                 writes.setdefault(p.name, {})[rel] = e
                 if g:
-                    rows.append({"rel": rel, "bpm": g[0], "ms": g[1], "t": time.time(), "why": p.name})
+                    was[(p.name, rel)] = {"rel": rel, "bpm": g[0], "ms": g[1], "t": time.time(), "why": p.name}
         for p in places:
             w = writes.get(p.name)
             if not w:
@@ -572,20 +619,32 @@ def run(job):
                 p.write(w, job["backups"])
                 if not w:
                     continue
-                for rel in w:
-                    edits[rel].setdefault("done", {})[p.name] = [edits[rel]["bpm"], edits[rel]["ms"]]
+                for rel in w:  # (only what it took: the grid it held goes to the history)
+                    edits[rel].setdefault("done", {})[p.name] = p.own(rel, (edits[rel]["bpm"], edits[rel]["ms"]))
+                    if (p.name, rel) in was:
+                        rows.append(was[(p.name, rel)])
                 lines.append(f"grid: {len(w)} song{'s' if len(w) != 1 else ''} set in {p.name}")
             except Exception as ex:
                 problems.append(f"{p.name} couldn't take the beat grid: {ex}"[:300])
-        for rel, e in edits.items():  # an MP3's measured start: Engine DJ's own rows go by it (tempo.py, engine.py)
-            if isinstance(e, dict):
-                if rel in clock:
-                    e["eng"] = clock[rel]
+        with _lock(dir):  # (the page may have saved meanwhile: its newer grid stays, and goes out next run)
+            now = load(dir)
+            for rel, e in edits.items():
+                n = now.get(rel)
+                if not isinstance(e, dict) or not isinstance(n, dict):
+                    continue
+                if rel in seen and n.get("t") == seen[rel]:
+                    for k in ("bpm", "ms", "t", "by"):
+                        if k in e:
+                            n[k] = e[k]
+                if rel in seen:
+                    n["done"] = e.get("done", {})
+                if rel in clock:  # an MP3's measured start: Engine DJ's own rows go by it (tempo.py, engine.py)
+                    n["eng"] = clock[rel]
                 else:
-                    e.pop("eng", None)
-        save(dir, edits)
-        if rows:
-            _keep(dir, history(dir) + rows)
+                    n.pop("eng", None)
+            save(dir, now)
+            if rows:
+                _keep(dir, history(dir) + rows)
     finally:
         for c in closers:
             try:

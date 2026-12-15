@@ -49,6 +49,11 @@ class Edits(unittest.TestCase):
         with self.assertRaises(ValueError):
             gridedit.put(self.d, "a.wav", 900, 0)
 
+    def test_reset_of_a_grid_tapped_in_lets_it_go(self):
+        gridedit.put(self.d, "a.wav", 128, 40)  # (the song had no grid)
+        self.assertEqual(gridedit.reset(self.d, "a.wav"), {})
+        self.assertNotIn("a.wav", gridedit.load(self.d))
+
     def test_a_bar_apart_is_the_same_grid(self):
         bar = 240000 / 128
         self.assertEqual(gridedit.norm(128, 500 + 3 * bar), (128.0, 500.0))
@@ -260,6 +265,50 @@ class Run(unittest.TestCase):
         self.assertEqual(self.mac["written"], [])
         self.assertNotIn("mac", gridedit.load(self.d)[self.rel].get("done", {}))
         self.assertTrue(gridedit.same(engine_grid(self.db)[0], (120.0, 140.0)))  # (the USB's Engine isn't rekordbox)
+
+    def test_a_grid_saved_while_a_run_writes_is_kept(self):
+        gridedit.put(self.d, self.rel, 120.0, 140.0)
+        real = gridedit.serato_place
+
+        def slow(*a):
+            gridedit.put(self.d, self.rel, 120.0, 300.0)  # the page saves mid-run
+            return real(*a)
+        with mock.patch.object(gridedit, "serato_place", slow):
+            self.go()
+        self.assertEqual(gridedit.load(self.d)[self.rel]["ms"], 300.0)
+        self.go()  # and the next run carries it
+        self.assertTrue(gridedit.same(engine_grid(self.db)[0], (120.0, 300.0)))
+
+    def test_an_mp3_start_measured_later_is_not_a_deck_edit(self):
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE Track SET lastEditTime = ?", (int(time.time()) + 1000,))
+        con.commit(), con.close()
+        gridedit.put(self.d, self.rel, 120.0, 140.0)
+        with mock.patch.object(gridedit, "clocks", lambda *a: {}):
+            self.go()
+        with mock.patch.object(gridedit, "clocks", lambda *a: {self.rel: 0.020}):
+            said = self.go()
+        self.assertFalse([l for l in said if "follows" in l], said)
+        e = gridedit.load(self.d)[self.rel]
+        self.assertEqual((e["bpm"], e["ms"]), (120.0, 140.0))
+
+    def test_a_deck_edit_after_yours_wins_whatever_its_clock(self):
+        gridedit.put(self.d, self.rel, 120.0, 140.0)
+        self.go()
+        con = sqlite3.connect(self.db)  # a deck moves it, its clock an hour behind the Mac's
+        moved = dict(G, first=0.145 - beats.LATE + 0.005)
+        con.execute("UPDATE PerformanceData SET beatData = ? WHERE trackId = 1",
+                    (engine.pack(engine.beat_blob(moved, 44100, 20 * 44100)[0]),))
+        con.execute("UPDATE Track SET lastEditTime = ?", (int(time.time()) - 3600,))
+        con.commit(), con.close()
+        said = self.go()
+        self.assertTrue(any("follows the grid moved in engine@USB" in l for l in said), said)
+
+    def test_serato_history_only_for_what_it_took(self):
+        wav(self.song, secs=20)  # (no tag: Serato waits)
+        gridedit.put(self.d, self.rel, 120.0, 140.0)
+        self.go(), self.go()
+        self.assertNotIn("serato@USB", {r["why"] for r in gridedit.history(self.d)})
 
     def test_the_crates_own_engine_rows_are_left_to_engine_py(self):
         blob = engine.pack(engine.beat_blob(G, 44100, 20 * 44100)[0])
