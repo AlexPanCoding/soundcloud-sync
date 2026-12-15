@@ -760,7 +760,8 @@
     const r = D.learnRow; if (!r) return; r.textContent = '';
     if (!D.song) return;
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, done = learning(D) && l.learnt && (l.from || []).includes(D.song.file);
-    r.append(learnBtn(D), mk('span', { textContent: done ? 'Smart cues learnt from it.' : 'Cued your way? Songs with no cues follow it.' }));
+    r.append(learnBtn(D));
+    if (done) r.append(mk('span', { textContent: 'Smart cues learnt from it.' }));
   }
   function learnBtn(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, on = learning(D);
