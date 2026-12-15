@@ -3,6 +3,8 @@
 # right away instead of at the next sync. Only the Soulseek step and what follows it in sync.sh; SoundCloud isn't
 # read again. One at a time with a sync (.running): the page starts this once a running sync or search is done.
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# The Mac app for sale never downloads from SoundCloud or Soulseek (edition.json, see edition.py).
+[ -e "${0:A:h}/edition.json" ] && ! grep -Eq '"downloads"[[:space:]]*:[[:space:]]*true' "${0:A:h}/edition.json" && exit 0
 DIR="${0:A:h}"
 OUT="$HOME/Music/SoundCloud Sync"
 kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && exit 0

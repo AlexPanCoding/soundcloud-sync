@@ -488,7 +488,7 @@
         </div>
       </details>
     </div>
-    <div class="field">
+    <div class="field" id="slskField">
       <div class="lab"><label for="slskUser"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8"/></svg>Soulseek</label>
         <button class="q" data-help="hSlsk" aria-expanded="false" aria-label="How Soulseek is used">?</button></div>
       <div class="help" id="hSlsk" hidden>
@@ -653,6 +653,7 @@ let version = '', updateAsked = false;
 function render(s) {
   if (window.crateFetch) s.buy = crateFetch.keepFree(s.buy, freeSeen, s.running);
   if (window.crateRbWait) crateRbWait(s.rbWait);
+  $('slskField').hidden = !!s.edition && !s.edition.downloads;  // the Mac app for sale doesn't use Soulseek
   if (version && s.version && s.version !== version) return location.reload();  // updated: the new page
   version = s.version || version;
   const up = $('update'); up.hidden = !s.update && !s.updating && !(updateAsked && !s.updateSaid);

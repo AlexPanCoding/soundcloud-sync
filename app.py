@@ -8,10 +8,11 @@ import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, s
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
 import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
+import backup, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
+EDITION = edition.load(DIR)  # the Mac app for sale: no SoundCloud or Soulseek downloads, updates through the app
 SLSK = OUT  # soulseek.sh's downloads land in the music folder, with everything else
 PORT = int(os.environ.get("CRATE_PORT", 4780))  # another port only for trying a copy side by side
 HOSTS = {f"localhost:{PORT}", f"127.0.0.1:{PORT}"}
@@ -591,7 +592,7 @@ VERSION = subprocess.run(["git", "-C", DIR, "rev-parse", "--short", "HEAD"], cap
 def update_check():
     """How many steps The Crate is behind GitHub's main, looked up at most once an hour while the page is open (in
     the background: the page never waits on it). 0 when this copy isn't on main or can't step forward cleanly."""
-    if _upd["busy"] or time.time() - _upd["at"] < 3600:
+    if EDITION["app"] or _upd["busy"] or time.time() - _upd["at"] < 3600:  # (the app: Sparkle looks)
         return
     _upd.update(busy=True, at=time.time())
 
@@ -1284,6 +1285,7 @@ def state():
                     if isinstance(v, dict) and time.time() - v.get("at", 0) < freedl.JUST_SECS],
         "soulseekReady": soulseek_ready(), "soulseekUser": _slsk["user"],
         # the last run's sign-in was turned down (soulseek.sh logs "Soulseek PROBLEM" with the reason)
+        "edition": EDITION,
         "soulseekBad": bool(slsklog) and bool(re.search(r"PROBLEM.*(login|pass)", slsklog[-1], re.I)),
         "lastSoulseek": slsklog[-1] if slsklog else "",
         "lastRun": history[-1] if history else "", "lastUsb": usblog[-1] if usblog else "",
@@ -3612,6 +3614,8 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 return self.send(400, {"error": err})
         elif self.path == "/api/soulseek":
+            if not EDITION["downloads"]:
+                return self.send(400, {"error": "This version of The Crate doesn't use Soulseek."})
             err = soulseek_login(str(body.get("user", "")).strip(), str(body.get("pass", "")))
             if err:
                 return self.send(400, {"error": err})
@@ -3752,13 +3756,16 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(t + "\n")
             apply_sync_time()
         elif self.path == "/api/sync":
-            if not read("playlist.txt"):
+            if not read("playlist.txt") and EDITION["downloads"]:
                 return self.send(400, {"error": "Add your playlist link first."})
             # its own session: restarting the page (an update) never stops a sync or a copy halfway
             subprocess.Popen([os.path.join(DIR, "sync.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
             time.sleep(0.4)
         elif self.path == "/api/update":  # Update: the newest version (update.sh), on its own as it restarts the page
+            if EDITION["app"]:  # the app's own Check for Updates (Sparkle) does it
+                subprocess.run(["open", "thecrate://update"], capture_output=True)
+                return self.send(200, {"ok": True})
             if sync_running() or usb_copy() or dj.busy(DIR):
                 return self.send(409, {"error": "Busy right now. Update again once it's done."})
             if not updating():
