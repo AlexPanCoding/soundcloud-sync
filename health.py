@@ -25,7 +25,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 AUDIO = (".mp3", ".flac", ".aif", ".aiff", ".wav", ".m4a", ".mp4", ".aac", ".alac", ".ogg")
 ANLZ = (".DAT", ".EXT", ".2EX")
-NOISE = ("id3", "bom", "tag", "png", "mjpeg", "jpeg", "picture", "cover", "estimating duration")
+NOISE = ("id3", "bom", "tag", "png", "mjpeg", "jpeg", "webp", "exif", "picture", "cover", "estimating duration")
+TRAILERS = (b"APETAGEX", b"LYRICS200", b"LYRICSEND")  # (tags some MP3s carry after the sound; ID3v1 is "TAG" at -128)
 SKIP = (".Trashes", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", "Thrown back by The Crate")
 MASTER = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
 WHERE = {}
@@ -60,7 +61,37 @@ def decode(path, tool=None):
     said = [l.strip() for l in r.stderr.splitlines() if l.strip() and not any(w in l.lower() for w in NOISE)]
     if r.returncode != 0:
         return (said[-1] if said else "ffmpeg couldn't read it")[:200]
+    if said and trailer(path) and clean_until_end(tool, path):
+        return ""  # (ffmpeg read the tag after the sound as sound: the song itself plays through whole)
     return said[0][:200] if said else ""
+
+
+def trailer(path):
+    """An MP3 that ends in a tag (APE, Lyrics3, ID3v1) rather than sound."""
+    if not path.lower().endswith(".mp3"):
+        return False
+    try:
+        with open(path, "rb") as f:
+            f.seek(-min(os.path.getsize(path), 8192), 2)
+            end = f.read()
+    except OSError:
+        return False
+    return end[-128:-125] == b"TAG" or any(t in end for t in TRAILERS)
+
+
+def clean_until_end(tool, path, last=3):
+    """Every complaint is in the song's last seconds: decoded again up to `last` s before its end, it's clean."""
+    try:
+        r = subprocess.run([tool.replace("ffmpeg", "ffprobe"), "-v", "error", "-show_entries", "format=duration",
+                            "-of", "csv=p=0", path], capture_output=True, text=True, timeout=120)
+        length = float(r.stdout.strip())
+        r = subprocess.run([tool, "-nostdin", "-hide_banner", "-v", "error", "-i", path, "-map", "0:a:0", "-t",
+                            f"{max(length - last, 0):.3f}", "-f", "null", "-"], capture_output=True, text=True,
+                           errors="replace", timeout=900)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    return length > last * 2 and r.returncode == 0 and not [
+        l for l in r.stderr.splitlines() if l.strip() and not any(w in l.lower() for w in NOISE)]
 
 
 def sha(path):
@@ -380,8 +411,9 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
 
     # 2. every rekordbox analysis file reads: on the USB, and rekordbox's own on this Mac
     share = os.path.join(os.path.dirname(master_db or MASTER), "share", "PIONEER", "USBANLZ")
-    anlz = (files(os.path.join(usb, "PIONEER", "USBANLZ"), ANLZ) if usb else []) + \
-        (files(share, ANLZ) if os.path.isdir(share) else [])
+    anlz = [p for p in (files(os.path.join(usb, "PIONEER", "USBANLZ"), ANLZ) if usb else []) +
+            (files(share, ANLZ) if os.path.isdir(share) else [])
+            if os.path.basename(p).upper().startswith("ANLZ")]  # (not USBMNG.DAT: rekordbox's own list of the USB)
     broken_anlz = {}
     for p in anlz:
         why_not = cache.get(p, "anlz", anlz_check)
