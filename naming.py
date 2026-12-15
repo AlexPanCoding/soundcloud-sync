@@ -348,6 +348,8 @@ def apply(d, src, song, way, how="", seen=None):
     """Writes this name into the song's file. The name it had is kept for the undo. seen: what the record held when
     a job looked at the song (_mark): if you acted on the song since (a pick, Undo, "It's fine"), yours stays."""
     rel, path = song["rel"], os.path.join(src, song["rel"])
+    import credit
+    way = credit.keep(d, rel, way, src)  # a song credited to its maker keeps that credit in any name written later
     with locked(d):
         rec = load(d)
         if seen is not None and _mark(rec, rel) != seen:
@@ -362,6 +364,7 @@ def apply(d, src, song, way, how="", seen=None):
                                  "artist": [(old.get("artist") or [before.get("artist")])[0], way["artist"]] if "artist" in before or "artist" in old else None,
                                  "shown": old.get("shown") or shown, "at": int(time.time())}
             _went(rec, rel, title=[song.get("title"), before.get("title")], artist=[song.get("artist"), before.get("artist")])
+            credit.wrote(d, rel, way)
         save(d, rec)
     if not before:
         return False
@@ -402,14 +405,17 @@ def fine(d, rel, artist, title):
 def moved(d, old, new=None):
     """The song goes by another file name now (its FLAC became an AIFF, or came back; it moved into another folder):
     its record follows, so the name stays fixed and can still be put back. old: one name, or {new: old} for several."""
+    pairs = old if isinstance(old, dict) else {new: old}
     with locked(d):
         rec, hit = load(d), False
-        for new, old in (old if isinstance(old, dict) else {new: old}).items():
+        for new, old in pairs.items():
             for k in rec:
                 if old in rec[k]:
                     rec[k][new], hit = rec[k].pop(old), True
         if hit:
             save(d, rec)
+    import credit
+    credit.moved(d, pairs)  # the maker's credit follows the file too
 
 
 # ---------- the jobs ----------
