@@ -659,11 +659,28 @@ def anlz_write(usb, have, full, backups):
 SMART_PLACES = ("mac", "usbdb", "usbanlz")  # rekordbox's: they also take the points with no free pad, as memory cues
 
 
+RANK = ("1.1 Bars", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Outro", "Breakdown", "Hit")  # (his order)
+
+
+def importance(p):
+    """Where a smart point comes when free pads are short (RANK; a plain "Drop" is "Drop 1", any "... Hit" is Hit;
+    the rest after, in time order)."""
+    label = " ".join(str(p.get("label") or "").split())
+    if label in ("Start", "1.1 Bars"):
+        return 0
+    if label.endswith("Hit"):
+        return RANK.index("Hit")
+    if label in ("Drop", "Build-up"):
+        label += " 1"
+    return RANK.index(label) if label in RANK else len(RANK)
+
+
 def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.get("name") or p["label"],
                colored=None):
     """The smart points a place (or every place, as one) can take: ({key: cue} to add, how many found no free pad).
     have: the cues it holds, as [(key, cue)]. A point within a bar of a hot cue already there is left out (that part
-    has its cue); the others go to the empty pads in time order. With no pad left: a memory cue where memory is
+    has its cue); the others go to the empty pads in time order, or, when some pads already hold cues, in order of
+    importance (RANK). With no pad left: a memory cue where memory is
     True and no cue is within a bar, else nothing. Nothing that's there is moved, renamed or replaced. put: gets the
     ids of the points that went in. named: a point's cue name (smartedit.shown)."""
     import smartcues
@@ -672,6 +689,8 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.
     every = [v["ms"] for _, v in have]
     free = [f"hot:{x}" for x in LETTERS if f"hot:{x}" not in taken]
     add, left = {}, 0
+    if len(free) < len(LETTERS):  # (some pads already hold cues: the free ones go to the parts that matter most)
+        points = sorted(points, key=lambda p: (importance(p), p["s"]))
     for p in points:
         ms = to_ms(p["s"])
         if ms < 0 or any(abs(ms - h) < bar_ms for h in hot):

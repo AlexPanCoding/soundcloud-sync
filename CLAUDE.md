@@ -206,7 +206,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
 - **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** Intro, Build-up, Drop, Breakdown,
   Outro (never Chorus/Verse) from rekordbox's PSSI phrases, else the song's energy on its downbeats; results in
-  `smart-cues.json`. Only empty hot pads, skipped within a bar of his cue; full pads → rekordbox memory cues.
+  `smart-cues.json`. Only empty hot pads (in time order; when some pads are his, by importance: `cues.RANK`), skipped within a bar of his cue; full pads → rekordbox memory cues.
   Serato: only each Serato USB's copy, in its tag's spare room (same size and time, so `usb_tidy` never swaps
   it), noted per USB (`serato@<USB>`); the Mac's file is never changed.
 - **Help on the pages:** every card has one plain line and a "?" (closed) with two to four lines: how it works,

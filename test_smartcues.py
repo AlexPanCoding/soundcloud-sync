@@ -108,6 +108,23 @@ class Smart(unittest.TestCase):
         self.assertEqual(left, 0)
         self.assertEqual(add["hot:B"]["ms"], 30000)  # the first empty pad, in time order
 
+    def test_free_pads_go_to_what_matters_most(self):
+        """With some pads his, the free ones go by importance (cues.RANK), not by time."""
+        pts = [{"s": 0.0, "label": "Start"}, {"s": 20.0, "label": "Intro"}, {"s": 40.0, "label": "Build-up 1"},
+               {"s": 60.0, "label": "Drop 1"}, {"s": 90.0, "label": "Breakdown"}, {"s": 120.0, "label": "Build-up 2"},
+               {"s": 140.0, "label": "Drop 2"}, {"s": 150.0, "label": "Drop 2 Hit"}, {"s": 200.0, "label": "Outro"}]
+        mine = [(f"hot:{x}", {"ms": 300000 + i * 5000}) for i, x in enumerate(cues.LETTERS[:4])]  # 4 pads his
+        add, left = cues.smart_fill(pts, mine, lambda s: int(s * 1000), 1875, memory=True)
+        hot = {k: v["ms"] for k, v in add.items() if k.startswith("hot:")}
+        self.assertEqual(list(hot.values()), [0, 60000, 40000, 140000])  # 1.1 Bars, Drop 1, Build-up 1, Drop 2
+        self.assertEqual(left, 5)
+        self.assertEqual(sorted(k for k in add if k.startswith("mem:")),
+                         sorted(f"mem:{ms}" for ms in (20000, 90000, 120000, 150000, 200000)))
+        self.assertEqual([cues.importance({"label": x}) for x in ("Drop", "Build-up", "Drop 1 Hit", "Intro")],
+                         [1, 2, 7, 8])
+        add, _ = cues.smart_fill(pts, [], lambda s: int(s * 1000), 1875, memory=True)
+        self.assertEqual([v["ms"] for v in add.values()][:3], [0, 20000, 40000])  # no pad his: time order
+
     def test_full_pads(self):
         pts = [{"s": 10.0, "label": "Drop"}, {"s": 60.0, "label": "Outro"}]
         full = [(f"hot:{x}", {"ms": 100000 + i * 5000}) for i, x in enumerate(cues.LETTERS)]
