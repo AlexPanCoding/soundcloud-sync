@@ -753,7 +753,7 @@ def write_engine(s, writes, grid, backups):
 def write_serato(s, writes, grid, backups):
     """Serato's cue and grid tags in the song file, in the tag's spare room only (the file's size kept); the file
     is copied to the backups first."""
-    import serato
+    import serato, seratoswap
     off = s.serato_off()
     mine = placed(s.places["serato"], writes, "serato", s.key)
     pads = {cues.LETTERS.index(k[4:]): (None if v is None else {"ms": max(0, int(round(v["ms"] - off * 1000))),
@@ -772,27 +772,12 @@ def write_serato(s, writes, grid, backups):
     mine_b = sorted(f for f in os.listdir(backups) if f.startswith(f"serato-file-{stick(s.usb)}-"))
     for old in mine_b[:-20]:
         shutil.rmtree(os.path.join(backups, old), ignore_errors=True)
-    st = os.stat(s.path)
-    folder, name = os.path.split(s.path)
-    tmp = os.path.join(folder, ".crate-edit-" + name)  # (the same drive: swapped in whole, never half-written)
-    try:
-        shutil.copy2(s.path, tmp)
+    def change(tmp):
         if pads:
             serato.add_cues(tmp, pads, same_size=True, replace=True)
         if grid:
             serato.set_grid(tmp, grid[0], grid[1] / 1000.0 - off, same_size=True)
-        if os.path.getsize(tmp) != st.st_size:
-            raise RuntimeError("Serato's tag would have changed the file's size; nothing written")
-        # (its time now, so the backups and the health check see it changed: same size, another time)
-        t = time.time_ns()
-        os.utime(tmp, ns=(st.st_atime_ns, t if abs(t - st.st_mtime_ns) >= 2 * 10 ** 9 else st.st_mtime_ns + 2 * 10 ** 9))
-        os.replace(tmp, s.path)
-    finally:
-        for f in (tmp, os.path.join(folder, "._" + os.path.basename(tmp)), os.path.join(folder, "._" + name)):
-            try:
-                os.remove(f)  # (only the copy made here, and macOS's own AppleDouble leftovers)
-            except OSError:
-                pass
+    seratoswap.write(s.path, change)  # (a copy swapped in whole: its size kept, its time moved on)
 
 
 WRITERS = (("usbdb", write_rekordbox_usb), ("mac", write_mac), ("engine", write_engine), ("serato", write_serato))

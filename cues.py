@@ -1303,14 +1303,15 @@ def smart_place(rel, song, places, truth, writes, marks, keep, more=lambda: ()):
 
 def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, more: [], want=None):
     """Serato keeps cues in the song file itself: on a USB Serato has used (its _Serato_/database V2), the USB's copy
-    of each song gets the smart points in its empty Serato pads, in place and only in its tag's spare room, so the
-    file keeps its size and time (usb_tidy.py never takes it for an older copy). The Mac's file isn't touched. Each
+    of each song gets the smart points in its empty Serato pads, only in its tag's spare room, written on a copy
+    swapped in (seratoswap.py): the file keeps its size (usb_tidy.py never takes it for an older copy) and its time
+    moves on, so the backups see it. The Mac's file isn't touched. Each
     USB is noted on its own ("serato@<USB>"), so a cue you take out in Serato isn't put back. Only a song with none
     of your own cues (mine(rel, Serato's): the rest, in seconds), unless you asked; your edits on the page reach the
     copies that have them. want: the songs that get smart cues (all with points when None)."""
     if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
         return
-    import layout, place, serato, smartedit
+    import layout, place, serato, seratoswap, smartedit
     name = "serato@" + os.path.basename(usb.rstrip("/"))
     folder = place.folder(usb, dir)
     there = layout.places(folder, rels)
@@ -1329,17 +1330,15 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
             if have is None:  # a kind of file Serato's cues can't be put in
                 continue
             pads = {f"hot:{LETTERS[i]}": v for i, v in have.items() if i < 8}
-            st = os.stat(copy)
             if edit:
                 fix = {LETTERS.index(k[4:]): v for k, v in smart_fix(song, "serato", rel, pads).items()}
                 try:
                     if fix:
-                        serato.add_cues(copy, fix, same_size=True, replace=True)
+                        seratoswap.write(copy, lambda f: serato.add_cues(f, fix, same_size=True, replace=True),
+                                         dir, folder)
                     song.setdefault("srev", {})[name] = song.get("rev", 0)
                 except serato.NoRoom:
                     problems.append(f"Serato's cues on {rel} couldn't be changed: no room in its tag")
-                finally:
-                    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
                 continue
             if not song.get("asked") and not smartedit.none_own(mine(rel, [("serato", pads)]), song["points"],
                                                                        song.get("down")):
@@ -1351,11 +1350,10 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
                                    lambda p: smartedit.shown(song, p), lambda p: smartedit.color(p, song.get("look")))
             if add:
                 try:
-                    serato.add_cues(copy, {LETTERS.index(k[4:]): v for k, v in add.items()}, same_size=True)
+                    seratoswap.write(copy, lambda f: serato.add_cues(
+                        f, {LETTERS.index(k[4:]): v for k, v in add.items()}, same_size=True), dir, folder)
                 except serato.NoRoom:
                     add, left, put = {}, len(song["points"]), []
-                finally:
-                    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
             marks.append((rel, name, len(add), left, put))
         except Exception as e:
             problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
@@ -1520,7 +1518,7 @@ def smart_pending(rel, song, truth):
 
 def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=None, later=None, hold=None):
     """Serato keeps cues in the song file itself: on a USB Serato has used, the USB's copy of each song gets your hot
-    cues A-H, in place and only in its tag's spare room (the file keeps its size and time, as smart_serato does).
+    cues A-H, only in its tag's spare room, swapped in whole (its size kept, its time moved on: seratoswap.py).
     A pad set in Serato itself is left as it is, unless it's a smart cue of The Crate's or you set that pad in the
     Cue Editor (force: {rel: {key}}). What each copy was given is kept as "serato@<USB>" in the song's state, so a
     copy is read only when there's something new for it. Returns the number of copies changed. failed: gets the
@@ -1545,7 +1543,7 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
             rels = list(dict.fromkeys(list(rels) + list(extra)))
     if not here:
         return 0
-    import layout, place, serato
+    import layout, place, serato, seratoswap
     name = here
     folder = place.folder(usb, dir)
     there = None
@@ -1598,16 +1596,14 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
                             and cur.get("name", "") == last.get("name", ""))):
                     fix[i] = new
             if fix:
-                st = os.stat(copy)
                 try:
-                    serato.add_cues(copy, fix, same_size=True, replace=True)
+                    seratoswap.write(copy, lambda f: serato.add_cues(f, fix, same_size=True, replace=True),
+                                     dir, folder)
                     n += 1
                 except serato.NoRoom:
                     problems.append(f"Serato's cues on {rel} couldn't be changed: no room in its tag")
                     failed.add(rel)
                     continue
-                finally:
-                    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
             t[name] = want
         except Exception as e:
             problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
