@@ -25,7 +25,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   a file, so every file is checked again once it's here: its real length against the playlist's, the song named
   inside it, a remix by someone else, the same size as a file thrown back before. A wrong one is thrown back: into
   the Trash (never deleted), back on the to-get list, remembered in `soulseek-wrong.tsv` so that file and that
-  person are never taken again (`--banned-users`); three wrong files in a row and the track rests 30 days. The page
+  person are never taken again (`--banned-users`); a file it threw back that had reached the USB leaves it too, and
+  a Soulseek leftover under a to-get track's name (its MP3 copy, say) is checked the same way each run (`strays`; never a purchase, free download, friend's song or original); three wrong files in a row and the track rests 30 days. The page
   has "Wrong or bad file" under every song on the Mac, wherever it came from (`soulseek.py` `bad`), for what the
   check can't hear (a bad copy); a file he marks is looked for again at once (`.soulseek-again`, `soulseek-now.sh`:
   the Soulseek step alone, one at a time with a sync) and leaves the USB too (`usb-thrown.tsv`, below).
@@ -199,16 +200,30 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
 - **Cues in step (`cues.py`, last step of `dj.once()`, only with the chosen USB plugged in and allowed):** hot
   cues, memory cues and loops across Engine DJ on the USB, rekordbox on the Mac and the USB's rekordbox library
   (its `cue` table and analysis files). `cues-state.json` keeps what each place held after the last run, so a
-  difference is an edit there; the newest edit wins per slot; a missing cue is sent, never deleted; replaced
+  difference is an edit there; the newest edit wins per slot (an MP3's first run in step with Engine: rekordbox's cue wins a pad both hold, Engine's goes to Undo); a missing cue is sent, never deleted; replaced
   values go to `cues-history.json` and the page's Undo (`dj.py --cues-back`) puts the last run's back. rekordbox's
-  files are written only while it is closed (`app.py` runs `dj.py` when it closes). Not carried, and said on the
-  page (`cues-unmapped.txt`): MP3/M4A cues to or from Engine, memory cues to Engine, beat grids. Tests must set
-  `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
-- **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** Intro, Build-up, Drop, Breakdown,
-  Outro (never Chorus/Verse) from rekordbox's PSSI phrases, else the song's energy on its downbeats; results in
-  `smart-cues.json`. Only empty hot pads, skipped within a bar of his cue; full pads → rekordbox memory cues.
+  files are written only while it is closed (`app.py` runs `dj.py` when it closes). An MP3 starts at a different
+  sample in Engine (ffmpeg's gapless trim) and rekordbox, so `mp3clock.py` times each file once (rekordbox's PWV3
+  waveform against ffmpeg's, snapped to a start the decoders can have, within 1 ms; `mp3-clock.json`, by its sound, so a tag edit keeps it; timed again when rekordbox re-analyses it) and `cues.CLOCK` shifts Engine's side by it; an MP3 it can't time, and M4A, stays apart from
+  Engine, named on the page. Not carried, and said on the page (`cues-unmapped.txt`): memory cues to Engine, beat
+  grids. Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
+- **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** as he cues (`phrased()`, step
+  `grid: "phrase"`; `"free"` is the older setter): A is 1.1 Bars, every cue on the 8-bar lines from 1.1, Build-up N
+  before Drop N (a drop is where the bass is full: `full` dB), Drop N Hit for a fake-out, Breakdown, Outro; at most
+  8, kept 1.1 → Drop 1 → Build-up 1 → Drop 2 → Build-up 2 → Outro → Breakdown → Hit (`FIRST`). Lines from
+  rekordbox's PSSI phrases, else the song's energy on its downbeats; results in `smart-cues.json`. Only empty hot pads (in time order; when some pads are his, by importance: `cues.IMPORTANCE`), skipped within a bar of his cue; full pads → rekordbox memory cues.
   Serato: only each Serato USB's copy, in its tag's spare room (same size and time, so `usb_tidy` never swaps
   it), noted per USB (`serato@<USB>`); the Mac's file is never changed.
+- **The Crate on the iPhone (`phone.py`, `m.html` at `/m/`, `sw.js`, `manifest.webmanifest`):** reached only over
+  Tailscale (`python3 phone.py setup`: `tailscale serve` HTTPS to 127.0.0.1, tailnet only; never Funnel, never
+  0.0.0.0); the page lets in only its tailnet name (`phone.json`) with Tailscale's own login header, the owner's.
+  Add to Home Screen; song list (Needs review = smart cues not yet ✓), waveform, 8 pads (tap: set/jump, hold:
+  move/rename/delete), ✓ looks good (`phone-reviewed.json`). "Take these" keeps a 128k AAC copy (ffmpeg, made on the
+  fly, never kept on the Mac) and the song's cues, grid and waveform on the phone; offline edits wait there and go back
+  through `phone.sync` (`phone-sync.json`, one record per edit id, never merged twice): per pad, newest edit wins and
+  the other is kept, with Swap and Undo, then `cueedit.queue` and on to every library as a Cue Editor save. The page talks only to
+  one server address (`localStorage` `crate.api`, empty = the page's own), so the queue and `phone.merge` can later
+  point at another store; tailnet requests reach only `/m/*`, `/play` and the icons.
 - **Help on the pages:** every card has one plain line and a "?" (closed) with two to four lines: how it works,
   what it never touches, how to undo. Keep new features to that shape; no blocks of text.
 - **Copy from another USB (`friend.py`, the card on `/dj`):** lists a second plugged-in USB's rekordbox playlists

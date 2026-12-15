@@ -190,3 +190,8 @@ removed.json.tmp
 rekordbox-forget.txt
 rekordbox-forget.txt.tmp
 .covers/
+phone.json
+phone-sync.json
+phone-reviewed.json
+.quality-cache.json
+.quality-cache.json.*.tmp
