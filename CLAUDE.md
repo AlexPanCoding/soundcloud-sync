@@ -178,6 +178,25 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   after a dash) or iTunes/MusicBrainz confirms ONE reading, and never from the file's name alone; else the ways wait
   for a pick (`names.json`: fixed with its undo, ask, fine, and the names each song went by). A deck's row follows
   only where it still shows a name the song went by (`naming.follows`): a name typed on a deck stays.
+- **A fetched file takes its source's name (`review.py auto`, `dj.fetched_names`, each deck run):** a Soulseek or
+  free-download file is written with the SoundCloud (or Spotify) name it was fetched for, once `review.doubt` finds
+  it is that song (a placeholder artist like "Promo" counts as empty, `NOBODY`); the artist's own file keeps its
+  title (credit.py). Deck rows written before the fix follow (`rownames.py`: what each library shows, from
+  `shown.py` and `engine.names_there`, joins `named`); a row follows only where it shows a name the song went by, what The Crate last wrote there, or (artist only) a placeholder; anything else, a name typed or trimmed on a deck, is kept (`hand`, `names-shown.json`, per stick by `usbcopy.ident` as the other hand-edit records).
+- **The same song twice (`twins.py`, `twins.json`; in `dj.once()` after the names):** one from SoundCloud and one
+  from Spotify Liked Songs (or two fetches) that are the same song (the title and version by `freedl.title_parts`/`version_of`, the rule `freedl.have` uses, a
+  whole artist name shared ("Lil Baby" is not "Lil Durk"), within 1 s) become one file: the best (lossless, then 320, the artist's own upload, the name that
+  fits, the older) stays and sits on both lists; the other goes to the Trash, off the USB and out of rekordbox on
+  the Mac; its link stays on record so it is never fetched again. 1 to 3 s apart, or a name that says another
+  version: one line on the song's row (Listen to the other, Yes, make one / No, keep both). As good copies: the one with his cues or grid stays, then SoundCloud's; the kept file takes the SoundCloud name (`review.sources`). A copy whose rekordbox row on the Mac holds his own beat grid (not the other copy's, nor
+  a fresh count's, within 0.05 BPM and 20 ms) or a hot cue bank-list place is asked, never merged (`twins.apart`, from
+  `rekordbox-facts.json` that `rekordbox.py` writes each run); one found only at the write keeps its row (`held`) and
+  `twins.unheld` brings its file back as the question; on his Yes (`sure`) its bank-list places move to the kept row. An artist in front of a SoundCloud title ("X - Song") is left out when matching. The artist's own upload is never thrown out unasked.
+  Before a copy's row leaves a deck library, its playlist places (his own lists too), rating, colour and My Tag pass to
+  the kept copy's row (same spot; the ledger reads it as the same song, `ledger.plan(swap=)`), and a row waits while
+  the kept copy has none; a USB row is matched by name and size (`twins.handed`); a link merged twice passes on to
+  the file that finally stays (`twins.passes`).
+  Undo in the ⋯ menu brings the copy back and never asks again.
 - **Don't get this song (`ignore.py`, `ignored.json`; ⋯ menu on both pages; Options on `/dj`, "Deleted songs", Restore):** a song he never
   wants, keyed by its SoundCloud or Spotify link (or its name when no link is known). The file goes to the Trash and
   leaves the USB (`usb-thrown.tsv`) and rekordbox on the Mac (`rekordbox-forget.txt`, taken out by `rekordbox.py`

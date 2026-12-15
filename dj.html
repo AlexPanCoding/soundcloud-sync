@@ -1428,6 +1428,7 @@ function menu(song) {
     song.deep && { label: 'Make a 24-bit copy', hint: 'No difference you can hear. The original goes to the Trash; Undo brings it back.', yes: 'Make it',
       ask: 'Its 32-bit file goes to the Trash once the 24-bit AIFF is checked. Undo in this menu brings the original back.',
       run: () => post('/api/dj/aiff', { files: [song.file], deep: true }).then(ok => ok && say('Making a 24-bit copy. The original goes to the Trash; Undo is in the ⋯ menu.')) },
+    song.merged && undo('Made one', 'The other copy (' + song.merged.split('/').pop() + ') comes back from the Trash', '/api/dj/twins', { undo: song.merged }),
     song.back && undo('Now AIFF', 'The original comes back from the Trash', '/api/dj/aiff', { undo: [song.file] }),
     song.mp3back && undo('Now 320 MP3', 'The lossless original comes back from iCloud', '/api/dj/mp3', { undo: [song.file] }),
     song.name && song.name.from !== undefined && undo('Renamed', 'It was "' + song.name.from + '"', '/api/dj/naming', { undo: song.file }),
@@ -1479,6 +1480,13 @@ function row(song) {
   }
   if (song.left && !song.deep) li.append(el('div', { className: 'fix' }, 'Not converted: ' + song.left));
   if (song.name) li.append(nameLine(song));
+  if (song.twin) {  // the same song twice, not sure enough to make one by itself (twins.py)
+    const t = song.twin, ans = one => () => post('/api/dj/twins', { a: song.file, b: t.other, one });
+    li.append(el('div', { className: 'fix', title: t.why + '. Yes, make one: ' + (t.keep ? 'this copy' : 'the other copy') + ' stays, on both lists; the other goes to the Trash (Undo in its ⋯ menu).' },
+      'Same song as ' + t.other.split('/').pop().replace(/\.[^.]+$/, '') + '?',
+      link(playing === t.other ? 'Stop the other' : 'Listen to the other', () => listen({ file: t.other, title: t.other.split('/').pop().replace(/\.[^.]+$/, ''), artist: '' })),
+      link('Yes, make one', ans(true)), link('No, keep both', ans(false))));
+  }
   if (song.ask) {
     const on = look.has(song.file);
     li.append(el('div', { className: 'fix' }, 'Cover: pick one',

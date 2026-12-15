@@ -14,6 +14,8 @@
     python3 review.py asis DIR SRC REL          "Keep this name": off Names to tidy
     python3 review.py undo DIR SRC REL          the name and file name it had before
     python3 review.py renames DIR SRC           the file names still waiting for a quiet moment (run by the sync)
+    python3 review.py auto DIR SRC              every song fetched from elsewhere takes the playlist's name inside
+                                                its file (run by dj.py each time; its file name stays for Tidy)
 
 The playlist's name is the truth, exactly as the playlist shows it:
     SoundCloud   the artist the upload credits (else whoever uploaded it) and the title, less promo words ("[FREE
@@ -27,6 +29,11 @@ the undo, and the decks and the USB follow). A song from Soulseek also gets the 
 record follows by the file's place (dj-moved.tsv, aiff.follow), and its copy on the USB is renamed, not copied twice.
 A song SoundCloud handed over itself (the artist's own file, or a free download) keeps its file name: The Crate knows
 it by that name. A file name waits while a conversion or a deck run is at work, and is done on the next sync.
+
+A song fetched from elsewhere (Soulseek, a free download link) takes the playlist's name inside its file by itself
+(auto, each deck run): the file someone else shared is often tagged "Promo" or another song's name, and a file's own
+tags never decide what the decks show. Not the artist's own file (its title stays as SoundCloud handed it over, its
+maker credited: credit.py), not one on Maybe the wrong file, not one you kept as it is; Undo stays on the page.
 
 Record in DIR: review.json {"keep": {link: the file's size you said is right}, "asis": {link: "artist<TAB>title"
 you kept}, "done": {link: {"was": its file name before, "at": time, "rename": true while its file name waits}}}.
@@ -118,11 +125,17 @@ def truth(d):
 
 
 def sources(d, src):
-    """{rel: (link, how)}: "soulseek" (renamed with its record) or "free" (known by its file name)."""
+    """{rel: (link, how)}: "soulseek" (renamed with its record) or "free" (known by its file name); a file kept for
+    the same song from SoundCloud and Spotify (twins.py) by its SoundCloud link."""
     root, out = os.path.realpath(src), {}
     for how, rows in (("free", soulseek.rows_of(d, "free.tsv", 3)), ("soulseek", soulseek.load_got(d))):
         for link, _, path in rows:
             out[os.path.relpath(os.path.realpath(path), root)] = (link, how)
+    import twins  # the same song come in twice is one file: named from SoundCloud, his main source, when either was
+    for rel, links in twins.kept(d).items():
+        sc = [x for x in links if "soundcloud.com/" in x]
+        if rel in out and sc and "soundcloud.com/" not in out[rel][0]:
+            out[rel] = (sc[-1], out[rel][1])
     return out
 
 
@@ -207,10 +220,18 @@ def cuts(title, *names):
 ORIGINAL = re.compile(r"\boriginal (?:mix|version|edit)\b|[(\[]\s*original\s*[)\]]", re.I)
 
 
+# An artist a shared file is tagged with that names nobody: a promo copy's "Promo", a ripper's "Unknown Artist"
+NOBODY = re.compile(r"^(promo|promo only|promotional( copy| use only)?|unknown( artist)?|artist|various( artists)?|va|"
+                    r"no artist|none|n/?a|untitled|www\..*|.*\.(com|net|org|ru)|-+|\?+)$", re.I)
+
+
 def doubt(artist, title, song, rel, cur, peer=""):
     """Why this file may be another song than the playlist's ("" when its name agrees). cur: (artist, title) inside
     the file. What's inside it and the name it came with are read together: either may be the one that says it. A
-    Soulseek file's own name was made from the search, so for it the peer's name stands in (peer)."""
+    Soulseek file's own name was made from the search, so for it the peer's name stands in (peer). An artist that
+    names nobody ("Promo") counts as none: the file's name and the peer's then say whose it is."""
+    if NOBODY.match(text(cur[0])):
+        cur = ("", cur[1])
     stem = peer or os.path.splitext(os.path.basename(rel))[0]
     named = {w for w in soulseek.words(cur[1]) if not w.isdigit()} - {"track", "untitled", "unknown", "audio"}
     if named:  # what's written inside the file says it best; its name only when inside it says nothing
@@ -220,7 +241,15 @@ def doubt(artist, title, song, rel, cur, peer=""):
     people = soulseek.words(artist) | soulseek.words(cur[0])  # (a name in the title isn't the song's name)
     main = ((soulseek.words(base) or soulseek.words(title)) - soulseek.EDITS - people) or \
         (soulseek.words(base) - soulseek.EDITS)
-    if main and len(main & (have | soulseek.words(cur[0]))) * 2 < len(main):
+    # (a song known by two names, "Gold (Can't Hold Me Down)": its other name in brackets is its name too, never a
+    # version's brackets)
+    alt = []
+    for b in re.findall(r"[\(\[\{]([^\)\]\}]*)[\)\]\}]", title):
+        w = soulseek.words(b) - people
+        if w and not (soulseek.words(b) & soulseek.EDITS or soulseek.version_words(b) or soulseek.VERSION.search(b)):
+            alt.append(w)
+    if main and len(main & (have | soulseek.words(cur[0]))) * 2 < len(main) and \
+            not any(a and len(a & have) * 4 >= len(a) * 3 for a in alt):
         return f'its name has little of "{title}" in it'
     said = f"{cur[0]} {cur[1]} {stem}" + ("" if cur[0] else f" {peer}")  # (no artist inside: the peer's name says it)
     if not credited(artist, title, said, cur[0]):
@@ -307,8 +336,9 @@ def lists(d, src, lib=None):
             "done": sorted(done, key=lambda x: -x["at"])[:50]}
 
 
-def tidy(d, src, rels=()):
-    """The playlist's name for these songs (none: every song on Names to tidy). Returns how many changed."""
+def tidy(d, src, rels=(), rename=True):
+    """The playlist's name for these songs (none: every song on Names to tidy). Returns how many changed. rename
+    False: inside the file only, its file name stays on Names to tidy (auto)."""
     lib = songs(d, src)
     todo = {t["file"]: t for t in lists(d, src, lib)["tidy"]}
     n = 0
@@ -337,13 +367,28 @@ def tidy(d, src, rels=()):
                                       **({"tags": old["tags"], "fixed": old.get("fixed")} if old.get("tags") else
                                          {"tags": snap or {}, "fixed": prior}),  # {}: only its file name was tidied
                                       "to": [way["artist"], way["title"]],
-                                      **({"rename": True} if t["rename"] else {})}
+                                      **({"rename": True} if t["rename"] and rename else {})}
             rec["asis"].pop(t["link"], None)
             _still_kept(rec, t["link"], os.path.join(src, rel))
             save(d, rec)
         n += 1
     renames(d, src)
     return n
+
+
+def auto(d, src):
+    """Every song fetched from elsewhere (Soulseek, a free download) whose name inside its file isn't the playlist's
+    takes it (credit.keep: a maker credited stays credited). Returns how many changed."""
+    import credit
+    lib = songs(d, src)
+    rels = []
+    for t in lists(d, src, lib)["tidy"]:
+        if t["from"] not in ("soulseek", "free"):
+            continue
+        way = credit.keep(d, t["file"], t["want"], src)
+        if (text(t["artist"]), text(t["title"])) != (text(way.get("artist")), text(way.get("title"))):
+            rels.append(t["file"])
+    return tidy(d, src, rels, rename=False) if rels else 0
 
 
 @contextlib.contextmanager
@@ -519,6 +564,8 @@ if __name__ == "__main__":
             print(r, file=sys.stderr)
         print(json.dumps({"ok": r is True}))
         sys.exit(0 if r is True else 1)
+    elif len(a) == 3 and a[0] == "auto":
+        print(json.dumps({"tidied": auto(a[1], a[2])}))
     elif len(a) == 3 and a[0] == "renames":
         for old, new in renames(a[1], a[2]):
             print(f'renamed "{old}" to "{new}"')

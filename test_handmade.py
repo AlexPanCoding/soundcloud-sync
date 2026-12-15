@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 os.environ.setdefault("REKORDBOX_DB", os.path.join(tempfile.gettempdir(), "crate-test-no-such", "master.db"))
 
-import engine, ledger, layout, usb_tidy, usbcopy  # noqa: E402
+import engine, ledger, layout, twins, usb_tidy, usbcopy  # noqa: E402
 
 ENGINE = """
 CREATE TABLE Information (id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT, schemaVersionMajor INTEGER,
@@ -57,6 +57,32 @@ INSERT INTO Information (uuid, schemaVersionMajor, schemaVersionMinor) VALUES ('
 
 def song(rel, *genres):
     return {"rel": rel, "title": os.path.splitext(rel)[0], "artist": "X", "genres": list(genres)}
+
+
+def his_lists(d):
+    """The lists the ledger now holds as his (dj-lists-written.json)."""
+    try:
+        with open(os.path.join(d, "dj-lists-written.json")) as f:
+            data = json.load(f)
+    except OSError:
+        return set()
+    out = set()
+    def walk(x):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if isinstance(v, dict) and v.get("his") is True:
+                    out.add(k)
+                walk(v)
+    walk(data)
+    return out
+
+
+def ours(d, name):
+    """The songs the ledger holds as The Crate's own in the list of that name, in any library."""
+    with open(os.path.join(d, "dj-lists-written.json")) as f:
+        data = json.load(f)
+    return {k for lib in data.values() if isinstance(lib, dict)
+            for k in ((lib.get("lists") or {}).get(name) or {}).get("ours", [])}
 
 
 class Base(unittest.TestCase):
@@ -201,6 +227,76 @@ class EngineHand(Base):
         self.assertEqual(self.q("SELECT path FROM Track WHERE id=?", a)[0][0], "../SoundCloud Sync/my a.mp3")
         self.assertFalse(self.q("SELECT 1 FROM Track WHERE filename='c.mp3'"))
 
+    def test_the_copy_that_stays_takes_his_playlist_places(self):
+        # the same song twice (twins.py): b went, d stays; b's place in his list passes to d, same spot
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.his("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
+                 "isExplicitlyExported) VALUES ('Mine', 0, 1, 0, 0, 1)")
+        for r in ("a.mp3", "b.mp3", "c.mp3"):
+            self.add("Mine", r, parent=0)
+        self.his("UPDATE Track SET rating=80 WHERE filename='b.mp3'")
+        twins.save(self.dir, {"merged": [{"keep": "d.mp3", "gone": "b.mp3", "link": ""}], "ask": [], "no": [],
+                              "yes": []})
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "b.mp3"), self.dir)
+        self.write(["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("Mine", parent=0), ["a.mp3", "d.mp3", "c.mp3"])
+        self.assertEqual(self.q("SELECT rating FROM Track WHERE filename='d.mp3'"), [(80,)])
+        self.assertFalse(self.q("SELECT 1 FROM Track WHERE filename='b.mp3'"))
+
+    def test_a_list_in_the_crates_folder_keeps_the_copy_that_stays_at_its_spot(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        top = self.q("SELECT id FROM Playlist WHERE title=? AND parentListId=0", engine.FOLDER)[0][0]
+        last = self.q("SELECT id FROM Playlist WHERE parentListId=? AND nextListId=0", top)[0][0]
+        self.his("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
+                 "isExplicitlyExported) VALUES ('Warm up', ?, 1, 0, 0, 1)", top)
+        warm = self.q("SELECT id FROM Playlist WHERE title='Warm up'")[0][0]
+        self.his("UPDATE Playlist SET nextListId=? WHERE id=?", warm, last)
+        for r in ("a.mp3", "b.mp3", "c.mp3"):
+            self.add("Warm up", r)
+        twins.save(self.dir, {"merged": [{"keep": "d.mp3", "gone": "b.mp3", "link": ""}], "ask": [], "no": [],
+                              "yes": []})
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "b.mp3"), self.dir)
+        self.write(["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("Warm up"), ["a.mp3", "d.mp3", "c.mp3"])
+        self.assertEqual(self.members("JL"), ["a.mp3", "d.mp3"])
+        self.assertEqual(his_lists(self.dir), set())  # the handover is no edit of his
+        self.assertIn(str(self.tid("d.mp3")), ours(self.dir, "JL"))  # and the copy that stays is The Crate's there
+
+    def test_a_copy_waits_for_the_copy_that_stays(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.his("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
+                 "isExplicitlyExported) VALUES ('Mine', 0, 1, 0, 0, 1)")
+        for r in ("a.mp3", "b.mp3", "c.mp3"):
+            self.add("Mine", r, parent=0)
+        twins.save(self.dir, {"merged": [{"keep": "d.mp3", "gone": "b.mp3", "link": ""}], "ask": [], "no": [],
+                              "yes": []})
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "b.mp3"), self.dir)
+        d = os.path.join(self.crate, "d.mp3")
+        shutil.move(d, d + ".away")
+        self.write(["a.mp3", "c.mp3", "d.mp3"])  # d isn't copied to the USB yet: b's row keeps its place
+        self.assertEqual(self.members("Mine", parent=0), ["a.mp3", "b.mp3", "c.mp3"])
+        shutil.move(d + ".away", d)
+        self.write(["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("Mine", parent=0), ["a.mp3", "d.mp3", "c.mp3"])
+        self.assertFalse(self.q("SELECT 1 FROM Track WHERE filename='b.mp3'"))
+
+    def test_a_copy_whose_kept_copy_left_the_library_does_not_wait_for_ever(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        twins.save(self.dir, {"merged": [{"keep": "d.mp3", "gone": "b.mp3", "link": ""}], "ask": [], "no": [],
+                              "yes": []})
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "b.mp3"), self.dir)
+        self.write(["a.mp3", "c.mp3"])  # d was deleted on the page since: nothing will come to take b's places
+        self.assertFalse(self.q("SELECT 1 FROM Track WHERE filename='b.mp3'"))
+
+    def test_both_copies_in_one_list_is_no_edit_of_his(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])  # b before d in All songs and JL
+        twins.save(self.dir, {"merged": [{"keep": "d.mp3", "gone": "b.mp3", "link": ""}], "ask": [], "no": [],
+                              "yes": []})
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "b.mp3"), self.dir)
+        self.write(["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(his_lists(self.dir), set())
+        self.assertEqual(self.members("JL"), ["a.mp3", "d.mp3"])
+
 
 def analyser():
     try:
@@ -325,6 +421,72 @@ class RekordboxUsbHand(Base):
         usb_tidy.trash(self.crate, os.path.join(self.crate, "c.mp3"), self.dir)  # The Crate took it off
         self.write(["a.mp3", "b.mp3"], at={"a.mp3": "my a.mp3"})
         self.assertFalse(self.sql("SELECT 1 FROM content WHERE fileName = 'c.mp3'"))
+
+    def test_the_copy_that_stays_takes_his_playlist_places(self):
+        # the same song twice (twins.py): b went, d stays; b's place in his list passes to d, same spot
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        mine = self.sql("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                        "VALUES (9, 'Mine', 0, 0, 0) RETURNING playlist_id")[0][0]
+        for r in ("a.mp3", "b.mp3", "c.mp3"):
+            self.add("Mine", r, parent=0)
+        self.sql("UPDATE content SET rating = 4, color_id = 2 WHERE fileName = 'b.mp3'")
+        twins.save(self.dir, {"merged": [{"keep": "d.mp3", "gone": "b.mp3", "link": ""}], "ask": [], "no": [],
+                              "yes": []})
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "b.mp3"), self.dir)
+        self.write(["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("Mine", parent=0), ["a.mp3", "d.mp3", "c.mp3"])
+        self.assertEqual(self.sql("SELECT rating, color_id FROM content WHERE fileName = 'd.mp3'"), [(4, 2)])
+        self.assertTrue(mine)
+
+    def test_a_list_in_the_crates_folder_keeps_the_copy_that_stays_at_its_spot(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.sql("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                 "VALUES (99, 'Warm up', 0, 0, :t)", t=self.top())
+        for r in ("a.mp3", "b.mp3", "c.mp3"):
+            self.add("Warm up", r)
+        twins.save(self.dir, {"merged": [{"keep": "d.mp3", "gone": "b.mp3", "link": ""}], "ask": [], "no": [],
+                              "yes": []})
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "b.mp3"), self.dir)
+        self.write(["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("Warm up"), ["a.mp3", "d.mp3", "c.mp3"])
+        self.assertEqual(self.members("JL"), ["a.mp3", "d.mp3"])
+        self.assertEqual(his_lists(self.dir), set())  # the handover is no edit of his
+        self.assertIn(str(self.cid("d.mp3")), ours(self.dir, "JL"))  # and the copy that stays is The Crate's there
+
+    def test_a_copy_waits_for_the_copy_that_stays(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.sql("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                 "VALUES (9, 'Mine', 0, 0, 0)")
+        for r in ("a.mp3", "b.mp3", "c.mp3"):
+            self.add("Mine", r, parent=0)
+        twins.save(self.dir, {"merged": [{"keep": "d.mp3", "gone": "b.mp3", "link": ""}], "ask": [], "no": [],
+                              "yes": []})
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "b.mp3"), self.dir)
+        d = os.path.join(self.crate, "d.mp3")
+        shutil.move(d, d + ".away")
+        self.write(["a.mp3", "c.mp3", "d.mp3"])  # d isn't copied to the USB yet: b's row keeps its place
+        self.assertEqual(self.members("Mine", parent=0), ["a.mp3", "b.mp3", "c.mp3"])
+        shutil.move(d + ".away", d)
+        self.write(["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("Mine", parent=0), ["a.mp3", "d.mp3", "c.mp3"])
+        self.assertFalse(self.sql("SELECT 1 FROM content WHERE fileName = 'b.mp3'"))
+
+    def test_a_copy_whose_kept_copy_left_the_library_does_not_wait_for_ever(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        twins.save(self.dir, {"merged": [{"keep": "d.mp3", "gone": "b.mp3", "link": ""}], "ask": [], "no": [],
+                              "yes": []})
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "b.mp3"), self.dir)
+        self.write(["a.mp3", "c.mp3"])  # d was deleted on the page since: nothing will come to take b's places
+        self.assertFalse(self.sql("SELECT 1 FROM content WHERE fileName = 'b.mp3'"))
+
+    def test_both_copies_in_one_list_is_no_edit_of_his(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])  # b before d in All songs and JL
+        twins.save(self.dir, {"merged": [{"keep": "d.mp3", "gone": "b.mp3", "link": ""}], "ask": [], "no": [],
+                              "yes": []})
+        usb_tidy.trash(self.crate, os.path.join(self.crate, "b.mp3"), self.dir)
+        self.write(["a.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(his_lists(self.dir), set())
+        self.assertEqual(self.members("JL"), ["a.mp3", "d.mp3"])
 
 
 class SeratoHand(Base):
@@ -620,6 +782,153 @@ class RekordboxMacHand(Base):
         self.assertEqual(self.members("All songs"), ["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
         self.assertEqual(self.titles(), before)
         self.assertEqual(self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"]), "")  # in step: nothing to do
+
+    def test_the_copy_that_stays_takes_his_playlist_places_and_marks(self):
+        # the same song twice (twins.py): b.mp3 went, d.mp3 stays; b's places in his lists, at the same position,
+        # and its rating, colour and My Tag pass to d before b's row goes
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        mine = self.db.create_playlist("Mine")
+        for r in ("a.mp3", "b.mp3", "c.mp3"):
+            self.db.add_to_playlist(mine, self.cid(r))
+        b = self.db.get_content(ID=self.cid("b.mp3"))
+        b.Rating, b.ColorID = 5, "3"
+        tag = self.models.DjmdMyTag.create(ID="77", Seq=1, Name="Peak", Attribute=0, ParentID="root",
+                                            UUID="u-77")
+        self.db.add(tag)
+        self.db.add(self.models.DjmdSongMyTag.create(ID="78", MyTagID="77", ContentID=str(b.ID), TrackNo=1,
+                                                      UUID="u-78"))
+        self.db.commit()
+        gone, keep = os.path.join(self.src, "b.mp3"), os.path.join(self.src, "d.mp3")
+        shutil.move(gone, os.path.join(self.tmp, "b-in-the-trash.mp3"))
+        rels = ["a.mp3", "c.mp3", "d.mp3"]
+        job = {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"), "forget": [gone],
+               "handover": {gone: keep}, "songs": [song(r, self.g[r]) for r in rels],
+               "lists": [["All songs", rels], ["JL", ["a.mp3", "d.mp3"]]]}
+        self.rb.sync(self.db, job, self.models, lambda: 0, self.file)
+        self.db.session.expire_all()
+        self.assertEqual(self.members("Mine", "root"), ["a.mp3", "d.mp3", "c.mp3"])
+        self.assertEqual(self.members("JL"), ["a.mp3", "d.mp3"])
+        d = self.db.get_content(ID=self.cid("d.mp3"))
+        self.assertEqual((d.Rating, str(d.ColorID)), (5, "3"))
+        self.assertEqual([t.ContentID for t in self.db.query(self.models.DjmdSongMyTag).all()], [str(d.ID)])
+        self.assertIsNone(self.db.get_content(FolderPath=gone).first())
+
+    def test_a_list_in_the_crates_folder_keeps_the_copy_that_stays_at_its_spot(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        warm = self.db.create_playlist("Warm up", parent=self.top())
+        for r in ("a.mp3", "b.mp3", "c.mp3"):
+            self.db.add_to_playlist(warm, self.cid(r))
+        self.db.commit()
+        gone, keep = os.path.join(self.src, "b.mp3"), os.path.join(self.src, "d.mp3")
+        shutil.move(gone, os.path.join(self.tmp, "b-in-the-trash.mp3"))
+        rels = ["a.mp3", "c.mp3", "d.mp3"]
+        job = {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"), "forget": [gone],
+               "handover": {gone: keep}, "songs": [song(r, self.g[r]) for r in rels],
+               "lists": [["All songs", rels], ["JL", ["a.mp3", "d.mp3"]], ["House", ["a.mp3", "d.mp3"]],
+                         ["Techno", ["c.mp3"]]]}
+        self.rb.sync(self.db, job, self.models, lambda: 0, self.file)
+        self.db.session.expire_all()
+        self.assertEqual(self.members("Warm up"), ["a.mp3", "d.mp3", "c.mp3"])
+        self.assertEqual(self.members("JL"), ["a.mp3", "d.mp3"])
+        self.assertEqual(his_lists(self.dir), set())  # the handover is no edit of his
+        self.assertIn(str(self.cid("d.mp3")), ours(self.dir, "JL"))  # and the copy that stays is The Crate's there
+
+    def test_a_copy_whose_kept_copy_has_no_row_stays(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        mine = self.db.create_playlist("Mine")
+        for r in ("a.mp3", "b.mp3", "c.mp3"):
+            self.db.add_to_playlist(mine, self.cid(r))
+        self.db.commit()
+        gone = os.path.join(self.src, "b.mp3")
+        shutil.move(gone, os.path.join(self.tmp, "b-in-the-trash.mp3"))
+        keep = self.put("d.ogg", 9, where=self.src)  # a kind of file rekordbox doesn't take: no row for it
+        rels = ["a.mp3", "c.mp3"]
+        job = {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"), "forget": [gone],
+               "handover": {gone: keep}, "songs": [song(r, self.g[r]) for r in rels] + [song("d.ogg", "House")],
+               "lists": [["All songs", rels + ["d.ogg"]]]}
+        said = self.rb.sync(self.db, job, self.models, lambda: 0, self.file)
+        self.db.session.expire_all()
+        self.assertIn("PROBLEM", said)
+        self.assertEqual(self.members("Mine", "root"), ["a.mp3", "b.mp3", "c.mp3"])
+
+    def twins_job(self, rels, gone, keep, sure=()):
+        return {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"), "forget": [gone],
+                "handover": {gone: keep}, "songs": [song(r, self.g[r]) for r in rels],
+                "lists": [["All songs", rels]], "dir": self.dir, "facts": os.path.join(self.dir, "facts.json"),
+                "sure": list(sure), "twins": [gone]}
+
+    def bank(self, name):
+        m = self.models
+        b = m.DjmdHotCueBanklist(ID=self.db.generate_unused_id(m.DjmdHotCueBanklist), Name="Set", Attribute=0,
+                                 ParentID="root", Seq=1)
+        self.db.add(b)
+        self.db.add(m.DjmdSongHotCueBanklist(ID=self.db.generate_unused_id(m.DjmdSongHotCueBanklist),
+                                             HotCueBanklistID=b.ID, ContentID=self.cid(name), TrackNo=1, InMsec=1000))
+        self.db.commit()
+
+    def banked(self):
+        return {os.path.basename(r.Content.FolderPath) for r in self.db.query(self.models.DjmdSongHotCueBanklist).all()}
+
+    def test_a_copy_in_a_bank_list_stays_until_his_yes_then_its_place_moves(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.put("d.mp3", 9, where=self.src)
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.bank("b.mp3")
+        gone, keep = os.path.join(self.src, "b.mp3"), os.path.join(self.src, "d.mp3")
+        shutil.move(gone, os.path.join(self.tmp, "b-in-the-trash.mp3"))
+        rels = ["a.mp3", "c.mp3", "d.mp3"]
+        said = self.rb.sync(self.db, self.twins_job(rels, gone, keep), self.models, lambda: 0, self.file)
+        self.db.session.expire_all()
+        self.assertIn("asked on the page", said)
+        self.assertEqual(self.banked(), {"b.mp3"})  # the row and its bank-list place stay
+        with open(os.path.join(self.dir, "facts.json")) as f:
+            got = json.load(f)
+        self.assertEqual(got["held"], {"b.mp3": twins.BANK})
+        self.assertEqual(got["songs"]["b.mp3"], {"bank": 1})
+        # his Yes: the row goes, its place in the bank list now the copy that stays
+        self.rb.sync(self.db, self.twins_job(rels, gone, keep, [gone]), self.models, lambda: 0, self.file)
+        self.db.session.expire_all()
+        self.assertEqual(self.banked(), {"d.mp3"})
+        self.assertIsNone(self.db.get_content(FolderPath=gone).first())
+
+    def test_a_leftover_row_of_a_file_that_became_another_is_never_held(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.put("d.mp3", 9, where=self.src)
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.bank("b.mp3")
+        gone, keep = os.path.join(self.src, "b.mp3"), os.path.join(self.src, "d.mp3")
+        shutil.move(gone, os.path.join(self.tmp, "b-in-the-trash.mp3"))
+        job = dict(self.twins_job(["a.mp3", "c.mp3", "d.mp3"], gone, keep), twins=[])  # (shown.left, not twins)
+        self.rb.sync(self.db, job, self.models, lambda: 0, self.file)
+        self.db.session.expire_all()
+        self.assertIsNone(self.db.get_content(FolderPath=gone).first())
+        self.assertEqual(self.banked(), {"d.mp3"})
+
+    def test_a_copy_with_his_own_grid_keeps_its_row(self):
+        import numpy as np, anlz
+        self.write(["a.mp3", "b.mp3"])
+        self.put("d.mp3", 9, where=self.src)
+        self.write(["a.mp3", "b.mp3", "d.mp3"])
+        share = os.path.join(self.tmp, "share")
+        env = mock.patch.dict(os.environ, {"REKORDBOX_SHARE": share})
+        env.start()
+        self.addCleanup(env.stop)
+        G = {"bpm": 120.0, "first": 0.1, "bar": 0, "lead": 0.0, "secs": 20.0, "samples": 20 * 44100, "rate": 44100}
+        for name, first in (("b.mp3", 0.1), ("d.mp3", 0.3)):  # 200 ms apart: not the same grid
+            dat, _ = anlz.files(dict(G, first=first), np.zeros((3000, 5), np.float32), "/x/" + name)
+            os.makedirs(os.path.join(share, name), exist_ok=True)
+            with open(os.path.join(share, name, "ANLZ0000.DAT"), "wb") as f:
+                f.write(dat)
+            c = self.db.get_content(FolderPath=os.path.join(self.src, name)).one()
+            c.AnalysisDataPath = "/" + name + "/ANLZ0000.DAT"
+        self.db.commit()
+        gone, keep = os.path.join(self.src, "b.mp3"), os.path.join(self.src, "d.mp3")
+        shutil.move(gone, os.path.join(self.tmp, "b-in-the-trash.mp3"))
+        self.rb.sync(self.db, self.twins_job(["a.mp3", "d.mp3"], gone, keep), self.models, lambda: 0, self.file)
+        self.db.session.expire_all()
+        self.assertIsNotNone(self.db.get_content(FolderPath=gone).first())
+        with open(os.path.join(self.dir, "facts.json")) as f:
+            self.assertEqual(json.load(f)["held"], {"b.mp3": twins.GRID})
 
     def test_a_library_made_anew_gets_the_folder_again(self):
         self.write(["a.mp3", "b.mp3"])
