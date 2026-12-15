@@ -1611,7 +1611,13 @@ function draw() {
     hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (left ? ' warn' : ' ok') }),
       el('div', {}, left ? 'Some things need a look' : 'Everything plays and reads', el('small', { textContent: 'Last looked ' + when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + (H.readOnly ? ' (look only: ' + H.readOnly + ')' : '') }))));
     (H.items || []).slice(0, 8).forEach(i => hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (i.fix === 'fixable' ? '' : ' warn') }),
-      el('div', {}, i.where.split('/').pop() + ': ' + i.what, el('small', { textContent: i.fix === 'fixable' ? 'The Crate puts this right on its next run.' : i.do || '' })))));
+      el('div', {}, i.where.split('/').pop() + ': ' + i.what, el('small', { textContent: i.fix === 'fixable' ? 'The Crate puts this right on its next run.' : i.do || '' }),
+        // a song of his (bought, placed by hand, edited) that doesn't play through: a good copy only on his word
+        i.fix === 'ask' && i.file ? el('div', { className: 'fix' }, link('Get a good copy', () => post('/api/dj/health-get', { file: i.file })
+          .then(ok => ok && say('Looking for a good copy. Your file stays until it is in.')))) : '',
+        // a new copy that couldn't be lined up surely with a song that has cues: swapped only on his word
+        i.fix === 'ask' && i.swap ? el('div', { className: 'fix' }, link('Use it anyway', () => post('/api/dj/swap-ok', { file: i.swap })
+          .then(ok => ok && say('Swapping it in on the next run. Check its cues once.')))) : ''))));
     const more = (H.items || []).length - 8 + (H.more || 0);
     if (more > 0) hc.append(el('small', { textContent: 'And ' + num(more) + ' more, listed in health.json beside the app.' }));
   }
