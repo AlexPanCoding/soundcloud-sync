@@ -844,7 +844,7 @@ def smart_seen(rel, song, places, truth):
     return out
 
 
-def smart_find(dir, src, rels, places, budget, data=None):
+def smart_find(dir, src, rels, places, budget, data=None, before=None):
     """Each song's parts (smart-cues.json), with rekordbox's own phrases where it analysed the song."""
     import smartcues
     mac = next((p for p in places if p.kind == "mac"), None)
@@ -857,7 +857,7 @@ def smart_find(dir, src, rels, places, budget, data=None):
             if h.get("anlz"):
                 dat = share + h["anlz"] if h["anlz"].startswith("/") else os.path.join(share, h["anlz"])
                 pssi[rel] = (dat[:-4] + ".EXT", dat)
-    return smartcues.find(dir, src, rels, pssi, budget, data)
+    return smartcues.find(dir, src, rels, pssi, budget, data, before)
 
 
 def smart_place(rel, song, places, truth, writes, marks, keep, more=lambda: ()):
@@ -1427,9 +1427,8 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     fix = [r for r in up if r not in wanted]
     own = {r: smart_own(r, data["songs"][r], places, truth(r), more(r)) for r in up}  # (yours, before anything moves)
     if want or fix:
-        data = stamp(smart_find(dir, src, want + fix, places, budget, data))  # (a song worked out just now too)
-    if own and smart_clear(data, own):
-        smartcues.save(dir, data)
+        data = stamp(smart_find(dir, src, want + fix, places, budget, data,  # (a song worked out just now too)
+                                before=lambda d: smart_clear(d, own)))  # (one save with the move)
     return data, wanted
 
 

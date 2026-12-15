@@ -131,7 +131,7 @@ class Again(unittest.TestCase):
             open(os.path.join(self.src, n), "wb").close()
         self.old = cues.gather, cues.apply, cues.smart_find, smartcues.points
         cues.apply = fake_apply
-        cues.smart_find = lambda dir, src, rels, places, budget, data=None: data
+        cues.smart_find = lambda dir, src, rels, places, budget, data=None, **k: data
 
     def tearDown(self):
         cues.gather, cues.apply, cues.smart_find, smartcues.points = self.old

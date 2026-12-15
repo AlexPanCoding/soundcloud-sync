@@ -295,11 +295,15 @@ def points(path, pssi=None, step=None, grid=None):
 
 
 def on(e, path=None):
-    """points()'s grid= when the song has a settled grid (dj-tempo.json's entry, for this very file: same size)."""
+    """points()'s grid= when the song has a settled grid (dj-tempo.json's entry, for this very file: same size and
+    time, as tempo.grid_said() asks)."""
     if not isinstance(e, dict) or not isinstance(e.get("grid"), dict):
         return {}
     try:
-        if path and e.get("size") is not None and e["size"] != os.path.getsize(path):
+        st = os.stat(path) if path else None
+        if st and e.get("size") is not None and e["size"] != st.st_size:
+            return {}
+        if st and e.get("mtime") is not None and e["mtime"] != int(st.st_mtime):
             return {}
     except OSError:
         return {}
@@ -472,12 +476,13 @@ def fresh(dir, src, rel):
     return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step, **on(grids(dir).get(rel), os.path.join(src, rel)))
 
 
-def find(dir, src, rels, pssi, budget=240.0, data=None):
+def find(dir, src, rels, pssi, budget=240.0, data=None, before=None):
     """Works out the parts of the songs not cued yet (or changed since, or worked out with other settings than the
     ones learnt since), for up to budget seconds; the rest next run. A song whose cues are in is never worked out
     again here, whatever changed (redo() does that, when you ask for it), except once after the fix (upgrade()): then,
     as in redo(), only the cues still as The Crate put them move and are renamed; yours are never touched. pssi:
-    {rel: (ext, dat)} where rekordbox has analysed the song. Returns the data (saved)."""
+    {rel: (ext, dat)} where rekordbox has analysed the song. before(data): run on the data just before it is saved
+    (cues.smart_clear: the move and what it takes off land together). Returns the data (saved)."""
     data = data or load(dir)
     songs = data["songs"]
     first = set(data.get("both") or [])  # (the songs the page asks about: worked out first)
@@ -538,6 +543,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
         songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "pst": tag}
         if tag:
             songs[rel]["st"] = tag
+        changed = True
+    if before is not None and before(data):
         changed = True
     if changed:
         save(dir, data)

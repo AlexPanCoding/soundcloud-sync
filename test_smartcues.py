@@ -206,7 +206,7 @@ class Aim(unittest.TestCase):
             open(os.path.join(self.src, n), "wb").close()
         self.old = cues.gather, cues.apply, cues.smart_find
         cues.apply = fake_apply
-        cues.smart_find = lambda dir, src, rels, places, budget, data=None: data
+        cues.smart_find = lambda dir, src, rels, places, budget, data=None, **k: data
 
     def tearDown(self):
         cues.gather, cues.apply, cues.smart_find = self.old
@@ -517,7 +517,7 @@ class Aim(unittest.TestCase):
         self.assertEqual(cueedit.code(got["mem:45000"]["color"]), cueedit.code(want["color"]))
 
     def test_a_song_worked_out_for_the_first_time_gets_the_bar_and_your_names(self):
-        def find(dir, src, rels, places, budget, data=None):  # (like smartcues.find: records made afresh)
+        def find(dir, src, rels, places, budget, data=None, **k):  # (like smartcues.find: records made afresh)
             for r in rels:
                 data["songs"][r] = {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0}
             return data
@@ -764,6 +764,28 @@ class Upgrade(unittest.TestCase):
         smartcues.find(self.dir, self.src, ["a.mp3"], {})
         song = smartcues.load(self.dir)["songs"]["a.mp3"]
         self.assertEqual((song["v"], "pst" in song), (smartcues.VERSION, False))
+
+    def test_grid_of_another_file_not_taken(self):
+        """Same size but another time: not this file's grid (as tempo.grid_said)."""
+        path = os.path.join(self.src, "a.mp3")
+        st = os.stat(path)
+        e = {"grid": {"first": 0.9, "bpm": 128}, "size": st.st_size, "mtime": int(st.st_mtime)}
+        self.assertEqual(smartcues.on(e, path), {"grid": e["grid"]})
+        self.assertEqual(smartcues.on({**e, "mtime": int(st.st_mtime) - 60}, path), {})
+
+    def test_moved_and_taken_off_saved_together(self):
+        """The move and the cue it takes off beside yours are in one save: a stop between can't lose the check."""
+        mac = self.placed(start=False)
+        saves = []
+        real = smartcues.save
+        smartcues.save = lambda d, data: (saves.append(1), real(d, data))
+        try:
+            cues.smart_start(self.dir, self.src, ["a.mp3"], [mac], "all", 60,
+                             truth=lambda rel: {"hot:A": {"ms": 894, "name": "1.1Bars"}})
+        finally:
+            smartcues.save = real
+        self.assertEqual([p["label"] for p in smartcues.load(self.dir)["songs"]["a.mp3"]["points"]], ["Drop"])
+        self.assertEqual(len(saves), 1)
 
     def test_your_serato_start_cue_counts_too(self):
         """A start cue only in the USB copy's Serato tag: The Crate's Intro doesn't move onto it either."""
