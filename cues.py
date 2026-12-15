@@ -663,15 +663,14 @@ RANK = ("1.1 Bars", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Outro", "Br
 
 
 def importance(p):
-    """Where a smart point comes when free pads are short (RANK; a plain "Drop" is "Drop 1", any "... Hit" is Hit;
-    the rest after, in time order)."""
+    """Where a smart point comes when free pads are short (RANK; a first one counts with or without its number, as
+    "Drop" for "Drop 1" or "Breakdown 1" for "Breakdown"; any "... Hit" is Hit; the rest after, in time order)."""
     label = " ".join(str(p.get("label") or "").split())
-    if label in ("Start", "1.1 Bars"):
-        return 0
     if label.endswith("Hit"):
         return RANK.index("Hit")
-    if label in ("Drop", "Build-up"):
-        label += " 1"
+    one = {"Start": "1.1 Bars", **{x[:-2]: x for x in RANK if x.endswith(" 1")}}
+    label = label[:-2] if label.endswith(" 1") and label[:-2] not in one else label
+    label = one.get(label, label)
     return RANK.index(label) if label in RANK else len(RANK)
 
 
@@ -689,8 +688,10 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.
     every = [v["ms"] for _, v in have]
     free = [f"hot:{x}" for x in LETTERS if f"hot:{x}" not in taken]
     add, left = {}, 0
-    if len(free) < len(LETTERS):  # (some pads already hold cues: the free ones go to the parts that matter most)
+    ranked = len(free) < len(LETTERS)  # (some pads hold cues: the free ones go to the parts that matter most)
+    if ranked:
         points = sorted(points, key=lambda p: (importance(p), p["s"]))
+    ids = []
     for p in points:
         ms = to_ms(p["s"])
         if ms < 0 or any(abs(ms - h) < bar_ms for h in hot):
@@ -707,8 +708,15 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.
                 continue
             add[f"mem:{ms}"] = cue
             every.append(ms)
-        if put is not None and "id" in p:
-            put.append(p["id"])
+        ids.append(p.get("id"))
+    if ranked:  # (the chosen ones still sit on the pads in time order)
+        got = list(zip(add.items(), ids))
+        hot = sorted((g for g in got if g[0][0].startswith("hot:")), key=lambda g: g[0][1]["ms"])
+        keys = iter(k for (k, _), _ in got if k.startswith("hot:"))
+        got = [((next(keys), c), i) for (_, c), i in hot] + [g for g in got if not g[0][0].startswith("hot:")]
+        add, ids = {k: c for (k, c), _ in got}, [i for _, i in got]
+    if put is not None:
+        put.extend(i for i in ids if i is not None)
     return add, left
 
 

@@ -116,12 +116,18 @@ class Smart(unittest.TestCase):
         mine = [(f"hot:{x}", {"ms": 300000 + i * 5000}) for i, x in enumerate(cues.LETTERS[:4])]  # 4 pads his
         add, left = cues.smart_fill(pts, mine, lambda s: int(s * 1000), 1875, memory=True)
         hot = {k: v["ms"] for k, v in add.items() if k.startswith("hot:")}
-        self.assertEqual(list(hot.values()), [0, 60000, 40000, 140000])  # 1.1 Bars, Drop 1, Build-up 1, Drop 2
+        self.assertEqual(hot, {"hot:E": 0, "hot:F": 40000, "hot:G": 60000, "hot:H": 140000})  # 1.1 Bars, Drop 1,
+        # Build-up 1, Drop 2 chosen, on the pads in time order
         self.assertEqual(left, 5)
         self.assertEqual(sorted(k for k in add if k.startswith("mem:")),
                          sorted(f"mem:{ms}" for ms in (20000, 90000, 120000, 150000, 200000)))
-        self.assertEqual([cues.importance({"label": x}) for x in ("Drop", "Build-up", "Drop 1 Hit", "Intro")],
-                         [1, 2, 7, 8])
+        self.assertEqual([cues.importance({"label": x}) for x in ("Drop", "Build-up", "Drop 1 Hit", "Intro",
+                                                                  "Breakdown 1", "Start", "Drop 1", "Drop 2", None)],
+                         [1, 2, 7, 8, 6, 0, 1, 3, 8])
+        put = []
+        ided = [dict(p, id=f"p{n}") for n, p in enumerate(pts)]
+        add, _ = cues.smart_fill(ided, mine, lambda s: int(s * 1000), 1875, memory=True, put=put)
+        self.assertEqual([v["ms"] for v in add.values()], [int(ided[int(i[1:])]["s"] * 1000) for i in put])
         add, _ = cues.smart_fill(pts, [], lambda s: int(s * 1000), 1875, memory=True)
         self.assertEqual([v["ms"] for v in add.values()][:3], [0, 20000, 40000])  # no pad his: time order
 
