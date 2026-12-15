@@ -80,13 +80,56 @@ class Replace(unittest.TestCase):
     def test_replace_runs_only_from_the_dialogs_button(self):
         import re
         self.assertEqual(len(re.findall(r"(?<!function )\breplace\(D\)", self.js)), 1)
-        self.assertIn("yes.onclick = async () => { yes.disabled = true; yes.replaceChildren(mk('span', { className: 'spin' }), 'Working out its parts…'); await replace(D)", self.js)
-        self.assertIn("if (v === 'replace') askReplace(D)", self.js)
+        self.assertIn("yes: 'Replace', working: 'Working out its parts…', go: () => replace(D) });", self.js)
 
     def test_cancel_is_the_default_and_enter_does_not_replace(self):
-        self.assertIn("textContent: 'Cancel', autofocus: true", self.js)
-        self.assertIn("dlg.showModal(); no.focus();", self.js)
-        self.assertIn("if (e.key === 'Enter' && document.activeElement !== no) { e.preventDefault();", self.js)
+        html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        ask = html[html.index("function askFirst("):]
+        ask = ask[:ask.index("\n}\n")]
+        self.assertIn("no = el('button', { className: 'ghost', textContent: 'Cancel' })", ask)
+        self.assertIn("dlg.showModal(); no.focus();", ask)  # (Cancel is the default)
+        self.assertIn("if (e.key === 'Enter' && document.activeElement !== no && document.activeElement !== ok) e.preventDefault();", ask)
+
+
+class AskFirst(unittest.TestCase):
+    """Michael, Dec 14: "maybe a confirmation too if it does any writing or overwriting": what overwrites or takes off
+    something he has asks first; adding into empty space doesn't (a ✓ and Undo). Nothing starts from a pick alone."""
+    js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+    html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+
+    def test_overwrites_and_removes_ask_first(self):
+        for s in ("title: 'Delete cue ' + cueName(D, i) + '?'", "title: 'Move ' + cueName(D, i) + ' to ' + LET[j] + '?'"):
+            self.assertIn(s, self.js)
+        for s in ("title: 'Delete the smart cue \"' + p.name + '\"?'", "title: 'Convert ' + num(toAiff.length)",
+                  "title: 'Fix ' + num(toName.length)", "title: 'Put the last cue changes back?'",
+                  "title: 'Delete the genre \"' + g + '\"?'", "title: 'Stop recognising songs by their sound?'"):
+            self.assertIn(s, self.html)
+        self.assertNotIn("confirm(", self.html)  # (one small confirm style, not the browser's)
+
+    def test_no_pick_starts_anything(self):
+        self.assertIn("m.onchange = () => { go.disabled = m.value === ''; };", self.js)
+        self.assertNotIn("moveTo(D, D.sel, +m.value)", self.js)
+
+    def test_every_action_shows_it_is_going_then_done_or_why_not(self):
+        post = self.html[self.html.index("async function post("):]
+        post = post[:post.index("\n}\n")]
+        for s in ("className: 'spin'", "b.disabled = true", "toast(", "The app didn\\'t answer"):
+            self.assertIn(s, post)
+        self.assertIn('id="toast" role="status"', self.html)
+        self.assertIn(".ceSaid.bad", self.html)
+
+    def test_the_tick_never_repeats_an_old_line_and_enter_never_cancels(self):
+        post = self.html[self.html.index("async function post("):]
+        post = post[:post.index("\n}\n")]
+        self.assertIn("Date.now() - saidAt < 1000 && !n0.classList.contains('bad')", post)  # not an old line or an error
+        self.assertIn("if (!r.ok || !j) throw", post)  # a reply that isn't JSON is said, never drawn
+        self.assertIn("load failed", post)  # Safari's word for no answer
+        self.assertIn("if (e.key === 'Enter') { e.preventDefault(); renameGenre(); }", self.html)
+        ask = self.html[self.html.index("function askFirst("):]
+        ask = ask[:ask.index("\n}\n")]
+        self.assertIn("Date.now() - shown > 200", ask)  # the key that opened it can't press Cancel
+        self.assertIn("catch (e) { close(false);", ask)  # a failed go() says why, never "yes"
+        self.assertIn("if (!busy) close(false)", ask)  # Esc while it works leaves it working
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -211,7 +254,7 @@ global.fetch = async (u, o) => ({ ok: true, json: async () => (u.startsWith('/ap
 """ % part
         r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
-        self.assertEqual(json.loads(r.stdout), [None, [{"n": "A"}, {"n": "Drop (17.1)"}], 0, False, "Smart cues are in its empty pads."])
+        self.assertEqual(json.loads(r.stdout), [None, [{"n": "A"}, {"n": "Drop (17.1)"}], 0, False, "✓ Smart cues are in its empty pads. Undo (↶) takes them off."])
         self.assertIn("decks.forEach(filled)", js)
 
 
@@ -259,7 +302,7 @@ class Busy(unittest.TestCase):
         code = """
 const els = {}; const $ = id => els[id] || (els[id] = { kids: [], dataset: {}, classList: { toggle() {} },
   set textContent(t) { this.kids = t ? [t] : []; }, prepend(k) { this.kids.unshift(k); } });
-const mk = (tag, o) => ({ tag, ...(o || {}) }); let S = null; const decks = [{}, {}];
+const mk = (tag, o) => ({ tag, ...(o || {}) }); let S = null; const decks = [{}, {}]; function drawLearn() {} function smartRow() {}
 %s
 %s
 console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
@@ -293,16 +336,22 @@ console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
     def test_learn_is_a_button_on_each_deck(self):
         """Michael, Dec 14: "if there learn right there it should be like a button": one press marks the song and
         learns (op teach, app.learn_go); no trip to Options, no Learn hidden in the Smart cues list."""
-        self.assertIn("smartSel(D), learnBtn(D));", self.js)
+        self.assertIn("r.append(learnBtn(D), mk('span'", self.js)  # (Michael, Dec 14: Learn sits with the song, apart from Smart cues)
+        self.assertIn("D.title, D.meta, D.learnRow, D.note", self.js)
         self.assertIn("op: 'teach'", self.js)
         self.assertIn("on && l.learnt && (l.from || []).includes(D.song.file)", self.js)  # (learnt from THIS song)
-        self.assertIn("done ? 'Learnt ✓' : 'Learn'", self.js)
-        self.assertIn("k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => D.taught || 0)]", self.js)  # (Reset redraws it too)
+        self.assertIn("done && !wait ? 'Learnt ✓' : 'Learn from my cues'", self.js)
+        self.assertIn("k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => [D.taught || 0, filling(D)])]", self.js)  # (Reset redraws it too)
         self.assertIn("const wait = D.taught === 1 || (on && l.busy);", self.js)  # (spinner the moment it's pressed, not 3 s later)
         self.assertNotIn("'unmark'", self.js)  # (taking a song off: the × in Options)
-        self.assertIn("b.append(mk('span', { className: 'spin' }), 'Learning…')", self.js)
+        self.assertIn("if (wait) b.prepend(mk('span', { className: 'spin' }));", self.js)  # (spinner on the button, label kept)
         self.assertNotIn("Learn from this song", self.js)
         self.assertNotIn("Learn in Options", self.js)
+        self.assertNotIn("function smartSel", self.js)  # (Michael, Dec 14: a select that acted on pick read like a filter)
+        self.assertNotIn("ceBtn ceLearn", self.js)  # (Learn is not the red button beside it, which read as its Go)
+        self.assertNotIn("smartMenu", self.js)  # (Michael, Dec 14: Smart cues are their own buttons, nothing from a pick)
+        self.assertIn("mk('b', { textContent: 'Smart cues' }), f,", self.js)
+        self.assertIn("b('Replace all cues…', () => askReplace(D)", self.js)
 
     def test_saving_spins_and_saved_doesnt(self):
         got = self.run_js("say(null, 'Saving…', false, true); const a = $('ceSaid').kids.slice(); say(null, 'Saved.');",
