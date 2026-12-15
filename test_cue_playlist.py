@@ -189,6 +189,24 @@ class Routes(unittest.TestCase):
         self.assertEqual(got["reply"], {"lists": [{"name": "All songs", "files": ["a.mp3", "b.mp3"]},
                                                   {"name": "Dubstep", "files": ["b.mp3"]}]})
         self.assertIs(pl.call_args[0][0], lib)
+        with mock.patch.object(app.dj, "library", return_value=lib), mock.patch.object(app.dj, "playlists", return_value=[]):
+            self.assertEqual(self.get("/api/dj/playlists", **{"Sec-Fetch-Site": "cross-site"})["code"], 403)
+
+    def test_the_phone_reaches_the_lists_and_covers_only(self):
+        with open(os.path.join(self.tmp, app.phone.CONF), "w") as f:
+            json.dump({"host": "mac.tail1.ts.net", "login": "me@github"}, f)
+        ts = {"Host": "mac.tail1.ts.net", "Tailscale-User-Login": "me@github"}
+        lib = [{"rel": "a.mp3"}]
+        with mock.patch.object(app.dj, "library", return_value=lib), \
+                mock.patch.object(app.dj, "playlists", return_value=[("All songs", lib)]), \
+                mock.patch.object(covers, "thumb", return_value=""):
+            self.assertEqual(self.get("/api/dj/playlists", **ts)["code"], 200)
+            self.assertEqual(self.get("/art?f=a.mp3", **ts)["code"], 404)  # (through: no cover here)
+            for other in ("/api/dj", "/api/state", "/api/dj/padcues?f=a.mp3", "/wave?f=a.mp3", "/dj", "/"):
+                self.assertEqual(self.get(other, **ts)["reply"], {"error": "wrong host"}, other)
+            # someone else on the tailnet, or not through Tailscale's proxy: nothing
+            for bad in ({**ts, "Tailscale-User-Login": "friend@github"}, {**ts, "Tailscale-User-Login": ""}):
+                self.assertEqual(self.get("/api/dj/playlists", **bad)["reply"], {"error": "wrong host"})
 
 
 @unittest.skipUnless(NODE, "needs node")
