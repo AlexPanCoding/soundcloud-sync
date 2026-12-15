@@ -1,0 +1,601 @@
+"""Beat grids you set in the Cue Editor (GRID), written exactly into every DJ library The Crate keeps, so rekordbox,
+Engine DJ and Serato play the song on the same beat.
+
+A grid is kept as (tempo, a downbeat's time in ms on rekordbox's clock): grid-edits.json, one per song you set,
+{rel: {"bpm", "ms", "t": when, "base": the grid it had before your first change (Reset), "done": {place: the grid
+that place was last seen holding, as written or read}}}. Every grid replaced (yours, or a library's) goes to
+grid-history.json; Undo puts your last one back.
+
+Each run (dj.py, before the tempo is settled, so tempo.py, Engine DJ's own rows and the smart cues follow):
+  - a place already on your grid: nothing;
+  - a place that changed its grid since The Crate last saw it, later than your edit (a grid moved in rekordbox or
+    on a deck): its grid becomes yours (newest edit wins), and goes everywhere else;
+  - else your grid is written there, what it held goes to the history.
+Places: rekordbox on this Mac (the analysis file's PQTZ, master.db's BPM; never while rekordbox is open, backed up
+first), the USB's rekordbox library (the same in USBANLZ and exportLibrary.db), Engine DJ on the USB (beatData, only
+rows the deck analysed itself: The Crate's own rows follow the settled grid in engine.py) and Serato (the "Serato
+BeatGrid" tag in each Serato USB's copy, in the tag's spare room, its size and time kept; a copy Serato hasn't
+tagged yet waits). rekordbox's second grid (PQT2, in the .EXT file) is taken out where the grid is written, so the
+PQTZ is the one grid there.
+
+Standard library only at import (app.py uses put/undo/reset/page); run() uses the analyser's Python."""
+import json, os, sys, time
+
+EDITS = "grid-edits.json"
+HISTORY = "grid-history.json"
+KEEP = 500  # history rows kept
+NEAR = 2.0  # ms: two grids whose downbeats are this close (and tempo the same to 0.01) are the same grid
+LATE = 0.031  # beats.LATE (kept here so app.py needn't import numpy's module)
+ENGINE_MP3 = 0.010  # beats.ENGINE_MP3
+
+
+# ---- the edits (standard library) --------------------------------------------------------------------------------
+
+def load(dir):
+    try:
+        with open(os.path.join(dir, EDITS)) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save(dir, edits):
+    tmp = os.path.join(dir, EDITS + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(edits, f, ensure_ascii=False, indent=0, sort_keys=True)
+    os.replace(tmp, os.path.join(dir, EDITS))
+
+
+def history(dir):
+    try:
+        with open(os.path.join(dir, HISTORY)) as f:
+            got = json.load(f)
+        return got if isinstance(got, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _keep(dir, rows):
+    tmp = os.path.join(dir, HISTORY + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(rows[-KEEP:], f, ensure_ascii=False, indent=0)
+    os.replace(tmp, os.path.join(dir, HISTORY))
+
+
+def norm(bpm, ms):
+    """The same grid with its downbeat the first one at or after 0."""
+    bar = 240000.0 / bpm
+    return round(float(bpm), 2), round(ms % bar, 2)
+
+
+def same(a, b):
+    """Two grids ((bpm, ms)) the same: tempo to 0.01, downbeats within NEAR ms (a bar apart counts as the same)."""
+    if not a or not b or abs(a[0] - b[0]) > 0.005:
+        return False
+    bar = 240000.0 / a[0]
+    d = (a[1] - b[1]) % bar
+    return min(d, bar - d) <= NEAR
+
+
+def put(dir, rel, bpm, ms, was=None, why="you"):
+    """Your grid for a song (tempo, a downbeat in ms on rekordbox's clock); was: the grid it had (bpm, ms) before
+    your first change, for Reset. The grid it replaces goes to the history. Returns the song's entry."""
+    bpm = float(bpm)
+    if not 20 <= bpm <= 400 or ms != ms:
+        raise ValueError("a tempo between 20 and 400")
+    edits = load(dir)
+    e = edits.get(rel) if isinstance(edits.get(rel), dict) else None
+    new = norm(bpm, float(ms))
+    old = (e["bpm"], e["ms"]) if e else tuple(was) if was else None
+    if e and same(old, new) and abs(old[0] - new[0]) < 0.0001 and abs(old[1] - new[1]) < 0.01:
+        return e
+    if old:
+        _keep(dir, history(dir) + [{"rel": rel, "bpm": old[0], "ms": old[1], "t": time.time(), "why": why}])
+    e = dict(e or {}, bpm=new[0], ms=new[1], t=time.time())
+    if "base" not in e:
+        e["base"] = list(norm(*was)) if was else None
+    edits[rel] = e
+    save(dir, edits)
+    return e
+
+
+def undo(dir, rel):
+    """Your last grid for the song back (the one the last change replaced); None when there's nothing to undo."""
+    rows = history(dir)
+    for i in range(len(rows) - 1, -1, -1):
+        r = rows[i]
+        if r.get("rel") == rel and r.get("why") in ("you", "adopted"):
+            edits = load(dir)
+            e = edits.get(rel)
+            if not isinstance(e, dict):
+                return None
+            e.update(bpm=r["bpm"], ms=r["ms"], t=time.time())
+            save(dir, edits)
+            _keep(dir, rows[:i] + rows[i + 1:])
+            return e
+    return None
+
+
+def can_undo(dir, rel):
+    return any(r.get("rel") == rel and r.get("why") in ("you", "adopted") for r in history(dir))
+
+
+def reset(dir, rel):
+    """The grid the song had before you changed it, as a new change (Undo takes it back)."""
+    e = load(dir).get(rel)
+    if not isinstance(e, dict) or not e.get("base"):
+        return None
+    return put(dir, rel, e["base"][0], e["base"][1])
+
+
+def page(e, shift=0.0):
+    """A song's grid on the player's clock (rekordbox's, less shift), as cueedit.grid gives it:
+    {"bpm", "t0": the first beat at or after 0, "b0": its beat in the bar}."""
+    P = 60.0 / e["bpm"]
+    t = e["ms"] / 1000.0 - shift
+    k = 0
+    while t - P >= 0:
+        t, k = t - P, k - 1
+    while t < 0:
+        t, k = t + P, k + 1
+    return {"bpm": e["bpm"], "t0": round(t, 4), "b0": k % 4 + 1}
+
+
+def from_page(bpm, t0, b0, shift=0.0):
+    """(bpm, a downbeat in ms on rekordbox's clock) from a grid on the player's clock."""
+    return float(bpm), (float(t0) + shift - (int(b0) - 1) * 60.0 / float(bpm)) * 1000.0
+
+
+def crate(e, own=None, eng=None):
+    """Your grid as The Crate keeps a grid (beats.py), for tempo.py: own, The Crate's analysis of the song (its
+    lead, length, rate); eng: an MP3's measured start in Engine (mp3clock.py)."""
+    own = dict(own or {})
+    lead = float(own.get("lead") or 0)
+    g = {**own, "bpm": e["bpm"], "first": round(e["ms"] / 1000.0 - LATE - lead, 6), "bar": 0, "lead": lead,
+         "from": "you"}
+    g.setdefault("secs", 60 * 4 / e["bpm"] + 1)
+    if eng is not None:
+        g["eng"] = eng
+    else:
+        g.pop("eng", None)
+    return g
+
+
+# ---- each library (the analyser's Python) ------------------------------------------------------------------------
+
+def pqtz_of(data):
+    """(bpm, a downbeat's ms) from an analysis file's PQTZ; None for none or a tempo that changes along the song."""
+    import struct
+    if data[:4] != b"PMAI":
+        return None
+    o = struct.unpack(">I", data[4:8])[0]
+    while 12 <= o and o + 12 <= len(data):
+        four, head, size = data[o:o + 4], *struct.unpack(">II", data[o + 4:o + 12])
+        if four == b"PQTZ" and head >= 24:
+            n = struct.unpack(">I", data[o + 20:o + 24])[0]
+            n = min(n, max(0, (len(data) - o - head) // 8))
+            q = [struct.unpack(">HHI", data[o + head + 8 * i:o + head + 8 * i + 8]) for i in range(n)]
+            if len(q) < 2 or len({b for _, b, _ in q}) != 1 or not q[0][1]:
+                return None
+            bpm = q[0][1] / 100
+            P = 60000.0 / bpm
+            t0 = sum(ms - i * P for i, (_, _, ms) in enumerate(q)) / len(q)  # (each beat is kept to the ms)
+            return norm(bpm, t0 - (q[0][0] - 1) * P)
+        if size < 12:
+            break
+        o += size
+    return None
+
+
+def regrid_files(dat, g):
+    """The song's analysis files with your grid as their PQTZ, rekordbox's second grid (PQT2) taken out; written
+    beside and swapped in once all are made."""
+    import rekordbox_usb, anlz
+    new = []
+    for p in ("DAT", "EXT", "2EX"):
+        f = dat[:-3] + p
+        if not os.path.isfile(f):
+            continue
+        with open(f, "rb") as fh:
+            data = fh.read()
+        out = data
+        if rekordbox_usb.part(out, b"PQTZ"):
+            out = rekordbox_usb.swap(out, b"PQTZ", anlz.pqtz(g))
+        if rekordbox_usb.part(out, b"PQT2"):
+            out = rekordbox_usb.swap(out, b"PQT2")
+        if out != data:
+            new.append((f + ".grid", f, out))
+    try:
+        for tmp, _, out in new:
+            with open(tmp, "wb") as fh:
+                fh.write(out)
+        for tmp, f, _ in new:
+            os.replace(tmp, f)
+    finally:
+        for tmp, _, _ in new:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    try:  # macOS leaves a "._" note beside a file it wrote on a USB
+        for _, f, _ in new:
+            os.remove(os.path.join(os.path.dirname(f), "._" + os.path.basename(f)))
+    except OSError:
+        pass
+    return [f for _, f, _ in new]
+
+
+def rb_grid(e, own, secs):
+    """Your grid as beats.times wants it on rekordbox's clock, its beats to the song's end."""
+    g = crate(e, own)
+    g["secs"] = max(float(g.get("secs") or 0), secs)
+    return g
+
+
+class Place:
+    """One library: {rel: (bpm, ms on rekordbox's clock, when it last changed)} and how to put a grid in."""
+    def __init__(self, name, have, write, open_=True):
+        self.name, self.have, self.write, self.open = name, have, write, open_
+
+
+def lead_of(song):
+    own = song.get("own_grid") if isinstance(song.get("own_grid"), dict) else {}
+    return float(own.get("lead") or 0), own
+
+
+def mac_place(job, songs, problems, is_open):
+    """rekordbox on this Mac: its analysis file's grid, and master.db's BPM."""
+    import cues
+    try:
+        db = cues.mac_open(job.get("master"))
+    except Exception as e:
+        if not isinstance(e, (FileNotFoundError, ImportError)) and "not found" not in str(e).lower():
+            problems.append(f"rekordbox on this Mac couldn't be read: {e}")
+        return None, None
+    file = cues.mac_file(db, job.get("master"))
+    have = cues.mac_read(db, job["src"], list(songs))
+    mac = type("M", (), {"file": file, "have": have})
+    dats = cues.analyses(mac)
+    held = {}
+    for rel, dat in dats.items():
+        try:
+            with open(dat, "rb") as f:
+                g = pqtz_of(f.read())
+            if g:
+                held[rel] = (*g, os.path.getmtime(dat))
+        except OSError:
+            pass
+
+    def write(grids, backups):
+        import rekordbox
+        from sqlalchemy import text
+        run = lambda sql, **p: db.session.execute(text(sql), p)
+        run("PRAGMA wal_checkpoint(TRUNCATE)")
+        rekordbox.backup(file, backups)
+        files = [f for rel in grids for f in _parts(dats[rel])]
+        if files:  # (copied under their place below the folder they share, never outside the backup)
+            cues.anlz_backup(os.path.commonpath([os.path.dirname(f) for f in files]), files, backups, "grid-mac")
+        for rel, e in grids.items():
+            regrid_files(dats[rel], rb_grid(e, lead_of(songs[rel])[1], _secs(dats[rel])))
+        try:
+            usn = run("SELECT int_1 FROM agentRegistry WHERE registry_id = 'localUpdateCount'").scalar() or 0
+            now = cues.stamp()
+            for rel, e in grids.items():
+                usn += 1
+                run("UPDATE djmdContent SET BPM = :b, updated_at = :t, rb_local_usn = :u WHERE ID = :i",
+                    b=int(round(e["bpm"] * 100)), t=now, u=usn, i=have[rel]["id"])
+            run("UPDATE agentRegistry SET int_1 = :u, updated_at = :t WHERE registry_id = 'localUpdateCount'",
+                u=usn, t=now)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
+    return Place("mac", held, write, not is_open()), (db, dats)
+
+
+def _parts(dat):
+    return [dat[:-3] + p for p in ("DAT", "EXT", "2EX") if os.path.isfile(dat[:-3] + p)]
+
+
+def _secs(dat):
+    """The song's length as far as its beat grid goes (the last beat's time plus one), else 0."""
+    import struct
+    try:
+        with open(dat, "rb") as f:
+            data = f.read()
+        import rekordbox_usb
+        q = rekordbox_usb.part(data, b"PQTZ")
+        if len(q) >= 32:
+            return struct.unpack(">I", q[-4:])[0] / 1000.0 + 1
+    except (OSError, ValueError, struct.error):
+        pass
+    return 0.0
+
+
+def usb_place(job, songs, problems, is_open):
+    """The USB's rekordbox library: each song's analysis files in USBANLZ, and exportLibrary.db's BPM."""
+    import cues, layout, place, rekordbox_usb
+    usb = job["usb"]
+    db_file = cues.usb_db(usb)
+    if not os.path.isfile(db_file):
+        return None
+    try:
+        lib = rekordbox_usb.opened(db_file)
+        have = cues.usbdb_read(lib, list(songs), layout.places(place.folder(usb), list(songs)), place.web(usb))
+    except Exception as e:
+        problems.append(f"the USB's rekordbox library couldn't be read: {e}")
+        return None
+    held = {}
+    for rel, h in have.items():
+        dat = usb + h["anlz"] if h.get("anlz") else ""
+        try:
+            with open(dat, "rb") as f:
+                g = pqtz_of(f.read())
+            if g:
+                held[rel] = (*g, os.path.getmtime(dat))
+        except OSError:
+            pass
+
+    def write(grids, backups):
+        from sqlalchemy import text
+        label = os.path.basename(usb.rstrip("/"))
+        dats = {rel: usb + have[rel]["anlz"] for rel in grids}
+        cues.anlz_backup(usb, [f for d in dats.values() for f in _parts(d)], backups, "grid")
+        saved = rekordbox_usb.backup(db_file, backups, label)
+        made, seen = rekordbox_usb.copies(job)
+        was_c = [dict(made), dict(seen)]
+        mk = rekordbox_usb.marks(job)
+        was_m = set(mk)
+        try:
+            for rel, e in grids.items():
+                regrid_files(dats[rel], rb_grid(e, lead_of(songs[rel])[1], _secs(dats[rel])))
+                with open(dats[rel], "rb") as f:
+                    data = f.read()
+                rekordbox_usb.keep_grid(mk, rekordbox_usb.grid_mark(usb, have[rel]["anlz"], data))
+                made[dats[rel]] = rekordbox_usb.print_files(dats[rel], seen)  # (The Crate's, not a deck's edit)
+                lib.session.execute(text("UPDATE content SET bpmx100 = :b WHERE content_id = :i"),
+                                    {"b": int(round(e["bpm"] * 100)), "i": have[rel]["id"]})
+            lib.session.commit()
+            lib.session.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
+            if lib.session.execute(text("PRAGMA integrity_check")).scalar() != "ok":
+                raise RuntimeError("the USB's library didn't pass its check after the change")
+        except Exception:
+            lib.session.rollback()
+            lib.close()
+            rekordbox_usb.restore(saved, db_file)
+            raise
+        finally:
+            rekordbox_usb.keep_marks(job, mk, was_m)
+            rekordbox_usb.keep_copies(job, made, seen, was_c)
+    return Place("usb@" + os.path.basename(usb.rstrip("/")), held, write, not is_open()), lib
+
+
+def engine_off(rel, lead, clock):
+    """Seconds Engine DJ's clock runs behind rekordbox's for this song (cues.CLOCK, else as engine.py places it)."""
+    if rel in clock:
+        return clock[rel]
+    return lead - ENGINE_MP3 if lead else 0.0
+
+
+def engine_place(job, songs, problems, clock):
+    """Engine DJ on the USB: each song's beatData. Only rows the deck analysed itself are written: The Crate's own
+    follow the settled grid (engine.py), as every run."""
+    import sqlite3, struct, zlib, engine, cues, layout, place
+    usb = job["usb"]
+    db = cues.engine_db(usb)
+    if not os.path.isfile(db):
+        return None
+    music = place.web(usb)
+    at = layout.places(place.folder(usb), list(songs))
+    want = {cues.nfc(f"../{music}/{at[r]}"): r for r in songs}
+    mine = engine.marks(job["backups"])
+    held, rows, ours = {}, {}, set()
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=20)
+    try:
+        for tid, path, edited, beat in con.execute(
+                "SELECT t.id, t.path, t.lastEditTime, p.beatData FROM Track t LEFT JOIN PerformanceData p "
+                "ON p.trackId = t.id WHERE substr(t.path, 1, ?) = ?", (len(music) + 4, f"../{music}/")):
+            rel = want.get(cues.nfc(path))
+            if rel is None or not beat:
+                continue
+            got = engine.beat_read(beat)
+            if not got:
+                continue
+            off = engine_off(rel, lead_of(songs[rel])[0], clock)
+            held[rel] = (*norm(round(got[0], 2), (got[1] + off) * 1000), float(edited or 0))
+            raw = zlib.decompress(beat[4:])
+            rows[rel] = (tid, *struct.unpack(">dd", raw[:16]))
+            if engine.print_of(beat) in mine:
+                ours.add(rel)
+    except sqlite3.Error as e:
+        problems.append(f"Engine on the USB couldn't be read: {e}")
+        return None
+    finally:
+        con.close()
+
+    def write(grids, backups):
+        deck = {rel: e for rel, e in grids.items() if rel not in ours}
+        if not deck:
+            return
+        saved = engine.backup(db, backups, os.path.basename(usb.rstrip("/")))
+        c = sqlite3.connect(db, timeout=20, isolation_level=None)
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                for rel, e in deck.items():
+                    tid, rate, samples = rows[rel]
+                    off = engine_off(rel, lead_of(songs[rel])[0], clock)
+                    g = {"bpm": e["bpm"], "first": e["ms"] / 1000.0 - off - LATE, "bar": 0, "lead": 0.0,
+                         "secs": samples / rate}
+                    blob = engine.pack(engine.beat_blob(g, rate, samples)[0])
+                    c.execute("UPDATE PerformanceData SET beatData = ? WHERE trackId = ?", (blob, tid))
+                    c.execute("UPDATE Track SET bpm = ?, bpmAnalyzed = ? WHERE id = ?",
+                              (int(round(e["bpm"])), float(e["bpm"]), tid))
+            except Exception:
+                c.execute("ROLLBACK")
+                raise
+            c.execute("COMMIT")
+            ok = c.execute("PRAGMA integrity_check").fetchone()[0]
+        finally:
+            c.close()
+        if ok != "ok":
+            import shutil
+            shutil.copy2(saved, db)
+            raise RuntimeError("the Engine library didn't pass its check after the change; put back as it was")
+        try:
+            os.remove(os.path.join(os.path.dirname(db), "._m.db"))
+        except OSError:
+            pass
+    p = Place("engine@" + os.path.basename(usb.rstrip("/")), held, write)
+    p.ours = ours
+    return p
+
+
+def serato_place(job, songs, problems):
+    """Serato: the "Serato BeatGrid" tag in the USB's copy of each song (MP3, AIFF, WAV), on a USB Serato has used,
+    in the tag's spare room only (the file's size kept, and its time, so it isn't copied or swapped again)."""
+    import serato, layout, place
+    usb = job["usb"]
+    if not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
+        return None
+    at = layout.places(place.folder(usb), list(songs))
+    files = {rel: os.path.join(place.folder(usb), at[rel]) for rel in songs}
+    files = {rel: f for rel, f in files.items() if os.path.isfile(f) and serato._id3(f) is not None}
+    off = {rel: (lambda lead: lead - ENGINE_MP3 if lead else 0.0)(lead_of(songs[rel])[0]) for rel in files}
+    held = {}
+    for rel, f in files.items():
+        try:
+            g = serato.grid(f)
+        except Exception:
+            g = None
+        if g:
+            held[rel] = (*norm(round(g[0], 2), (g[1] + off[rel]) * 1000), os.path.getmtime(f))
+        else:
+            held[rel] = None
+
+    def write(grids, backups):
+        full, later = [], []
+        for rel, e in grids.items():
+            f = files[rel]
+            st = os.stat(f)
+            try:
+                serato.set_grid(f, e["bpm"], e["ms"] / 1000.0 - off[rel], same_size=True)
+            except serato.NoRoom:
+                # a copy Serato hasn't read yet has no tag to put it in (it would grow): it waits, quietly
+                (later if not serato.tagged(f) else full).append(rel)
+                continue
+            os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        if full:
+            problems.append(f"Serato: no spare room in the tag for the beat grid of {', '.join(sorted(full)[:5])}")
+        for rel in full + later:
+            grids.pop(rel, None)
+    return Place("serato@" + os.path.basename(usb.rstrip("/")), held, write)
+
+
+def clocks(dir, src, rels, dats):
+    """{rel: an MP3's measured start in Engine} as cues.py keeps them (mp3-clock.json), none measured here."""
+    try:
+        import mp3clock
+        got, _ = mp3clock.clocks(dir, src, {r: (dats.get(r, "")[:-3] + "EXT") if dats.get(r) else "" for r in rels},
+                                 budget=0.0)
+        return got
+    except Exception:
+        return {}
+
+
+def run(job):
+    """Puts every grid you set into every library there; returns lines for the log (PROBLEM for a failure)."""
+    import cues
+    dir, src = job["dir"], job["src"]
+    job.setdefault("backups", os.path.join(dir, "dj-backups"))
+    usb = (job.get("usb") or "").rstrip("/")
+    job["usb"] = usb
+    edits = load(dir)
+    songs = {s["rel"]: s for s in job.get("songs") or [] if s.get("rel") in edits}
+    if not songs:
+        return []
+    problems, lines, closers = [], [], []
+    is_open = job.get("is_open") or cues.running
+    places, dats = [], {}
+    mp, extra = mac_place(job, songs, problems, is_open)
+    if mp:
+        places.append(mp)
+        closers.append(extra[0].close)
+        dats = extra[1]
+    clock = clocks(dir, src, list(songs), dats)
+    if usb and os.path.isdir(usb):
+        up = usb_place(job, songs, problems, is_open)
+        if up:
+            places.append(up[0])
+            closers.append(up[1].close)
+        for make in (lambda: engine_place(job, songs, problems, clock), lambda: serato_place(job, songs, problems)):
+            try:
+                p = make()
+            except Exception as e:
+                problems.append(f"a library on the USB couldn't be read for beat grids: {e}"[:300])
+                p = None
+            if p:
+                places.append(p)
+    try:
+        rows, writes = [], {}
+        for rel, e in sorted(edits.items()):
+            if rel not in songs or not isinstance(e, dict):
+                continue
+            done = e.setdefault("done", {})
+            mine = (e["bpm"], e["ms"])
+            # a place that moved its grid since The Crate last saw it, after your edit: the newest one wins
+            moved = [(p.have[rel][2], p) for p in places if p.have.get(rel) and done.get(p.name)
+                     and not same(p.have[rel][:2], done[p.name]) and not same(p.have[rel][:2], mine)
+                     and p.have[rel][2] > e.get("t", 0)]
+            if moved:
+                when, p = max(moved, key=lambda m: m[0])
+                rows.append({"rel": rel, "bpm": e["bpm"], "ms": e["ms"], "t": time.time(), "why": "adopted"})
+                e.update(bpm=p.have[rel][0], ms=p.have[rel][1], t=when, by=p.name)
+                mine = (e["bpm"], e["ms"])
+                lines.append(f"grid: {rel} follows the grid moved in {p.name}")
+            for p in places:
+                if rel not in p.have:
+                    continue
+                g = p.have[rel]
+                if g and same(g[:2], mine):
+                    done[p.name] = list(mine)
+                    continue
+                if not p.open:
+                    continue  # (rekordbox is open: next run)
+                if getattr(p, "ours", None) is not None and rel in p.ours:
+                    continue  # (The Crate's own Engine row: engine.py writes the settled grid; seen next run)
+                writes.setdefault(p.name, {})[rel] = e
+                if g:
+                    rows.append({"rel": rel, "bpm": g[0], "ms": g[1], "t": time.time(), "why": p.name})
+        for p in places:
+            w = writes.get(p.name)
+            if not w:
+                continue
+            try:
+                p.write(w, job["backups"])
+                if not w:
+                    continue
+                for rel in w:
+                    edits[rel].setdefault("done", {})[p.name] = [edits[rel]["bpm"], edits[rel]["ms"]]
+                lines.append(f"grid: {len(w)} song{'s' if len(w) != 1 else ''} set in {p.name}")
+            except Exception as ex:
+                problems.append(f"{p.name} couldn't take the beat grid: {ex}"[:300])
+        for rel, e in edits.items():  # an MP3's measured start: Engine DJ's own rows go by it (tempo.py, engine.py)
+            if isinstance(e, dict):
+                if rel in clock:
+                    e["eng"] = clock[rel]
+                else:
+                    e.pop("eng", None)
+        save(dir, edits)
+        if rows:
+            _keep(dir, history(dir) + rows)
+    finally:
+        for c in closers:
+            try:
+                c()
+            except Exception:
+                pass
+    return lines + [f"PROBLEM: {p}" for p in problems]
+
+
+if __name__ == "__main__":
+    print("\n".join(run(json.load(sys.stdin))))

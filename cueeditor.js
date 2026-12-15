@@ -269,8 +269,9 @@
     D.gone = null;
     if (D.audio) D.audio.close();
     clearTimeout(D.letGo);
+    if (D.gridT) sendGrid(D);  // (a grid change still waiting goes out for the song it was made on)
     Object.assign(D, { song: s, wave: null, ovKey: '', scrub: null, glide: null, resume: false, vt: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [], saved: Array(8).fill(null), savedMem: [],
-      sel: -1, undo: [], notes: [], naming: -1, dirty: true, ready: false });  // ready: its cues have come (no edits before)
+      sel: -1, undo: [], notes: [], naming: -1, dirty: true, ready: false, gridEdited: false, gridUndo: false, taps: null });  // ready: its cues have come (no edits before)
     const a = D.audio = deckAudio('/play?f=' + encodeURIComponent(s.file));
     a.onplay = a.onpause = a.onended = () => { drawTrans(D); loop(); };
     a.onloadedmetadata = () => { D.dirty = true; drawTrans(D); };
@@ -290,7 +291,8 @@
       if (D.song !== s || (still && !still())) return false;
       D.pads = c.pads; D.base = c.pads.map(x => x && { ...x }); D.mem = c.mem; D.baseMem = c.mem.map(x => ({ ...x }));
       D.saved = D.base.map(x => x && { ...x }); D.savedMem = D.baseMem.map(x => ({ ...x }));
-      D.grid = c.grid; D.shift = c.shift; D.notes = c.notes || [];
+      if (!D.gridT) { D.grid = c.grid; D.gridEdited = !!c.gridEdited; D.gridUndo = !!c.gridUndo; }
+      D.shift = c.shift; D.notes = c.notes || [];
       D.ready = true; D.dirty = true; drawHead(D); drawPads(D); drawTools(D);
       return true;
     } catch (e) { say(D, 'The app didn\'t answer. Try again in a moment.', true); }
@@ -329,6 +331,7 @@
     else if (!D.song && D.gone) { const s = onMac(D.gone.file); if (s) { D.gone = null; load(D, s); say(D, 'Back on deck ' + (D.n + 1) + '.'); } }
   }
   function unload(D) {
+    if (D.gridT) sendGrid(D);
     if (D.audio) D.audio.close();
     clearTimeout(D.letGo);
     Object.assign(D, { song: null, audio: null, wave: null, ovKey: '', grid: null, scrub: null, glide: null, resume: false, vt: null, pads: Array(8).fill(null),
@@ -615,7 +618,121 @@
       ...moveSel(D, c, btn),
       btn('Delete', () => del(D), !c),
       btn('↶', () => undo(D), !D.undo.length, 'Undo'),
+      gridBtn(D),
+      ...(D.gridOn && D.song ? [gridRow(D)] : []),
       smartRow(D));
+  }
+  // ---- GRID: the beat grid edited as in rekordbox's GRID EDIT ------------------------------------------------------
+  // 1.1 at the playhead, the grid moved a millisecond at a time, widened or narrowed (its tempo, from bar 1.1), x2,
+  // /2, TAP, onto a cue, Reset and Undo. Each change shows at once and goes to the app after a quiet moment (a few
+  // nudges in a row are one change, one Undo); the next update writes it into rekordbox, Engine DJ and Serato
+  // (gridedit.py). The pads don't move: a cue keeps its time.
+  function gridBtn(D) {
+    const b = mk('button', { className: 'ceTool ceGridBtn' + (D.gridOn ? ' on' : ''), textContent: 'Grid', disabled: !D.song,
+      title: 'Edit the beat grid (as in rekordbox: GRID)' });
+    b.setAttribute('aria-pressed', !!D.gridOn); b.onclick = () => { D.gridOn = !D.gridOn; D.dirty = true; drawTools(D); };
+    return b;
+  }
+  // a grid as the page keeps it: t0 the first beat at or after 0, b0 its beat in the bar (1-4)
+  function gnorm(g) {
+    const P = 60 / g.bpm; let t = g.t0, b = g.b0;
+    while (t - P >= 0) { t -= P; b = (b + 2) % 4 + 1; }
+    while (t < 0) { t += P; b = b % 4 + 1; }
+    return { bpm: Math.round(g.bpm * 1000) / 1000, t0: Math.round(t * 10000) / 10000, b0: b };
+  }
+  const BPM2 = n => Math.round(n * 100) / 100;
+  // the grid with a new tempo, bar 1.1 where it was (rekordbox's widen/narrow, x2, /2, a tempo typed or tapped)
+  const retempo = (g, bpm) => gnorm({ bpm: BPM2(bpm), t0: firstDown(g), b0: 1 });
+  function setGrid(D, g, why) {
+    if (!D.song || !g || !(g.bpm >= 20 && g.bpm <= 400)) return say(D, 'A tempo between 20 and 400 BPM.', true);
+    D.grid = gnorm(g); D.gridEdited = true; D.gridRev = (D.gridRev || 0) + 1; D.dirty = true;
+    drawHead(D); drawGridRow(D);
+    clearTimeout(D.gridT); D.gridT = setTimeout(() => sendGrid(D), 700);
+    if (why) say(D, why);
+  }
+  async function sendGrid(D) {  // (also when Undo needs what's waiting sent first)
+    clearTimeout(D.gridT); D.gridT = 0;
+    const s = D.song, g = D.grid, rev = D.gridRev; if (!s || !g) return;
+    const r = await fetch('/api/dj/grid', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: s.file, bpm: g.bpm, t0: g.t0, b0: g.b0 }) }).catch(() => null);
+    if (D.song !== s) return;
+    if (!r || !r.ok) { const j = r ? await r.json().catch(() => ({})) : {}; return say(D, j.error || 'The app didn\'t answer. Try again in a moment.', true); }
+    if (D.gridRev === rev) { D.gridUndo = true; drawGridRow(D); }
+    say(D, 'Grid kept: the next update puts it on your decks.');
+  }
+  async function gridAsk(D, what) {  // Undo or Reset, then the grid as it stands
+    const s = D.song; if (!s) return;
+    if (D.gridT) await sendGrid(D);
+    const r = await fetch('/api/dj/grid', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: s.file, [what]: true }) }).catch(() => null);
+    if (D.song !== s) return;
+    if (!r || !r.ok) { const j = r ? await r.json().catch(() => ({})) : {}; return say(D, j.error || 'The app didn\'t answer. Try again in a moment.', true); }
+    await gridLoad(D);
+    say(D, what === 'reset' ? 'Back to the grid it came with.' : 'Grid change undone.');
+  }
+  async function gridLoad(D) {
+    const s = D.song, rev = D.gridRev;
+    const c = await fetch('/api/dj/grid?f=' + encodeURIComponent(s.file)).then(r => r.ok ? r.json() : null).catch(() => null);
+    if (!c || D.song !== s || D.gridRev !== rev) return;
+    D.grid = c.grid; D.gridEdited = c.gridEdited; D.gridUndo = c.gridUndo; D.dirty = true; drawHead(D); drawGridRow(D);
+  }
+  const nudge = (D, ms) => D.grid && setGrid(D, { ...D.grid, t0: D.grid.t0 + ms / 1000 });
+  const widen = (D, by) => D.grid && setGrid(D, retempo(D.grid, D.grid.bpm + by));
+  function downHere(D) {  // 1.1 at the playhead (the tempo kept; a song with no grid yet takes its analysed tempo)
+    const bpm = (D.grid && D.grid.bpm) || D.song.bpm; if (!bpm) return say(D, 'Type its tempo first (BPM).', true);
+    setGrid(D, { bpm, t0: at(D), b0: 1 }, 'Bar 1.1 is at the playhead.');
+  }
+  function toCue(D) {  // the grid's nearest beat onto the picked cue (none picked: the cue nearest the playhead)
+    const g = D.grid; if (!g) return;
+    const all = [...D.pads.filter(Boolean), ...D.mem], t = at(D);
+    const c = D.sel >= 0 && D.pads[D.sel] ? D.pads[D.sel] : all.sort((a, b) => Math.abs(a.s - t) - Math.abs(b.s - t))[0];
+    if (!c) return say(D, 'Set a cue on the beat first.', true);
+    const P = per(g), off = c.s - (g.t0 + Math.round((c.s - g.t0) / P) * P);
+    setGrid(D, { ...g, t0: g.t0 + off }, 'The grid is on ' + (c.name || 'the cue') + '.');
+  }
+  function tap(D) {  // TAP: the tempo of your last taps (4 or more; a pause of 2 s starts again)
+    const t = performance.now() / 1000, T = D.taps = (D.taps && t - D.taps[D.taps.length - 1] < 2) ? D.taps : [];
+    T.push(t); if (T.length > 9) T.shift();
+    if (T.length < 4) return say(D, 'Keep tapping: ' + (4 - T.length) + ' more.');
+    const bpm = 60 * (T.length - 1) / (T[T.length - 1] - T[0]);
+    if (D.grid) setGrid(D, retempo(D.grid, bpm)); else setGrid(D, { bpm: BPM2(bpm), t0: at(D), b0: 1 });
+  }
+  function drawGridRow(D) { const r = D.tools && D.tools.querySelector('.ceGridRow'); if (r) r.replaceWith(gridRow(D)); }
+  function gridRow(D) {
+    const g = mk('div', { className: 'ceGridRow' }); g.setAttribute('role', 'group'); g.setAttribute('aria-label', 'Beat grid');
+    const none = !D.grid;
+    const b = (text, go, off, label, tip) => { const x = mk('button', { className: 'ceTool', textContent: text, disabled: !!off, title: tip || '' });
+      if (label) x.setAttribute('aria-label', label); x.onclick = go; return x; };
+    const seg = (label, ...xs) => { const s = mk('span', { className: 'ceSeg' }, ...xs); s.setAttribute('role', 'group'); s.setAttribute('aria-label', label); return s; };
+    const bpm = mk('input', { type: 'number', min: 20, max: 400, step: 0.01, className: 'ceBpm', value: D.grid ? D.grid.bpm : (D.song.bpm || '') });
+    bpm.setAttribute('aria-label', 'Tempo (BPM)');
+    const typed = () => { const v = parseFloat(bpm.value); if (!(v >= 20 && v <= 400)) return say(D, 'A tempo between 20 and 400 BPM.', true);
+      if (D.grid && Math.abs(v - D.grid.bpm) < 0.001) return; D.grid ? setGrid(D, retempo(D.grid, v)) : setGrid(D, { bpm: BPM2(v), t0: at(D), b0: 1 }); };
+    bpm.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); typed(); } };
+    bpm.onchange = typed;
+    const help = mk('div', { className: 'help ceGridHelp', hidden: !D.gridHelp },
+      mk('p', { textContent: 'Set 1.1 on the first beat of a bar, then Widen or Narrow until the lines sit on the beats near the end. ◀ ▶ move it 1 ms (with Shift, 10 ms); ⌥ keys as in rekordbox.' }),
+      mk('p', { textContent: 'The next update writes it into rekordbox (once it is closed), Engine DJ and Serato on the USB, so they all play on the same beat. Your cues keep their times.' }),
+      mk('p', { textContent: 'Never: a grid you changed on a deck since; that one wins and shows here. Undo goes back a step, Reset to the grid it came with.' }));
+    const q = mk('button', { className: 'q', textContent: '?' }); q.setAttribute('aria-label', 'How grid edit works'); q.setAttribute('aria-expanded', !!D.gridHelp);
+    q.onclick = () => { D.gridHelp = !D.gridHelp; drawGridRow(D); };
+    const step = e => e && e.shiftKey ? 10 : 1;
+    g.append(mk('b', { textContent: 'Grid' }),
+      ...(D.gridEdited ? [mk('span', { className: 'ceGridMine', textContent: 'yours' })] : []),
+      b('1.1 here', () => downHere(D), false, 'Set bar 1.1 at the playhead', 'Bar 1.1 at the playhead (rekordbox: set the first beat)'),
+      seg('Move the grid', b('◀', e => nudge(D, -step(e)), none, 'Move the grid 1 millisecond earlier', 'Earlier by 1 ms (Shift: 10 ms) ⌥2'),
+        b('▶', e => nudge(D, step(e)), none, 'Move the grid 1 millisecond later', 'Later by 1 ms (Shift: 10 ms) ⌥4')),
+      seg('Grid spacing', b('Narrow', e => widen(D, 0.01 * step(e)), none, null, 'Beats closer: tempo up 0.01 (Shift: 0.1) ⌥W'),
+        b('Widen', e => widen(D, -0.01 * step(e)), none, null, 'Beats further apart: tempo down 0.01 (Shift: 0.1) ⌥E')),
+      seg('Double or halve', b('×2', () => D.grid && setGrid(D, retempo(D.grid, D.grid.bpm * 2)), none, 'Double the tempo', 'Twice the beats ⌥↑'),
+        b('÷2', () => D.grid && setGrid(D, retempo(D.grid, D.grid.bpm / 2)), none, 'Halve the tempo', 'Half the beats ⌥↓')),
+      mk('label', { className: 'ceBpmBox' }, bpm, mk('span', { className: 'ceDim', textContent: 'BPM' })),
+      b('TAP', () => tap(D), false, 'Tap the tempo', 'Tap along: the tempo of your last taps'),
+      b('To cue', () => toCue(D), none || !(D.pads.some(Boolean) || D.mem.length), 'Grid onto the cue', 'The nearest beat onto the picked cue (none picked: the cue nearest the playhead)'),
+      b('Reset', () => gridAsk(D, 'reset'), !D.gridEdited, null, 'Back to the grid it came with'),
+      b('↶', () => gridAsk(D, 'undo'), !D.gridUndo && !D.gridT, 'Undo grid change', 'Undo the last grid change'),
+      q, help);
+    return g;
   }
   // Smart cues on this song: their own row and label under the cue edits, two plain buttons (nothing starts from a
   // pick). Fill only adds into empty pads, so it just goes (✓ and Undo); Replace takes the song's cues, so it asks.
@@ -876,7 +993,8 @@
   // The beat grid as rekordbox draws it: a line on every beat, the bar's first beat stronger (every 16th bar the
   // strongest), each beat named bar.beat (5.1, 5.2...) on the waveform (at `ly`), the way the pads count bars.
   // Further out only the bars' first beats are named, then every 4th, 8th or 16th bar, so names never run together.
-  function drawGrid(x, g, t, mid, pps, top, wh, k, ly = top + wh - 12) {
+  function drawGrid(x, g, t, mid, pps, top, wh, k, ly = top + wh - 12, look = {}) {
+    const line = look.mine ? '120,180,255' : '255,255,255';  // (a grid you set: blue, as rekordbox shows an edited grid)
     const p = per(g), f = firstDown(g), a = t - mid / pps, b = t + mid / pps, bw = p * pps;
     const px = v => Math.round(v * k) / k, every = bw >= 36 ? 0 : [1, 4, 8, 16].find(n => n * 4 * bw > 44) || 32;
     x.font = '10px ui-monospace, Menlo, monospace'; x.textBaseline = 'top';
@@ -885,8 +1003,9 @@
       const rel = Math.round((s - f) / p), beat = ((rel % 4) + 4) % 4, down = beat === 0, bar = Math.floor(rel / 4) + 1;
       const phrase = down && (bar - 1) % 16 === 0, lw = down ? 1.5 : 1, X = px(mid + (s - t) * pps - lw / 2);
       if (down || bw >= 4) {  // beat lines only where they don't blur together
-        x.fillStyle = phrase ? 'rgba(255,255,255,.7)' : down ? 'rgba(255,255,255,.42)' : 'rgba(255,255,255,.14)';
+        x.fillStyle = 'rgba(' + line + (phrase ? ',.75)' : down ? ',.5)' : look.edit ? ',.28)' : ',.14)');
         x.fillRect(X, top, lw, wh);
+        if (look.edit && down) { x.fillStyle = '#e62828'; x.fillRect(X - 2, top, lw + 4, 6); }  // (grid edit: each bar's mark, red on top)
       }
       if (bar < 1 || (every ? !down || (bar - 1) % every : false)) continue;
       const name = bar + '.' + (beat + 1), tw = x.measureText(name).width;
@@ -904,7 +1023,7 @@
       drawBands(x, W, t - mid / pps, t + mid / pps, mid - t * pps, pps, cy, wh / 2);
       x.fillStyle = 'rgba(7,7,11,.5)'; x.fillRect(0, top, mid, wh);  // what has played, dimmed
     }
-    if (D.grid) drawGrid(x, D.grid, t, mid, pps, top, wh, k);
+    if (D.grid) drawGrid(x, D.grid, t, mid, pps, top, wh, k, undefined, { mine: D.gridEdited, edit: D.gridOn });
     for (const m of D.mem) { const X = mid + (m.s - t) * pps; if (X < -8 || X > w + 8) continue;
       x.fillStyle = '#e62828'; x.beginPath(); x.moveTo(X - 5, h); x.lineTo(X + 5, h); x.lineTo(X, h - 7); x.fill(); }
     D.pads.forEach((c, i) => {  // the hot cues: a line, and a flag with the letter
@@ -1033,6 +1152,7 @@
 
   // ---- keys: Space plays the deck you last touched; ← → beat jump; Enter renames the picked pad; Delete; ⌘Z ------
   function keys(e) {
+    if (tab === 'cues' && e.altKey && !e.metaKey && !e.ctrlKey) return gridKeys(e);
     if (tab !== 'cues' || e.altKey) return;
     const D = decks[active], field = e.target.closest('input, select, textarea, [contenteditable], dialog, .songmenu');
     // Space plays / pauses from a menu or the bar box too (it would only open the menu); a name being typed keeps it
@@ -1042,6 +1162,16 @@
     else if (e.key === 'Enter' && D.sel >= 0 && D.pads[D.sel] && !e.target.closest('button')) { e.preventDefault(); D.naming = D.sel; drawPads(D); }
     else if ((e.key === 'Backspace' || e.key === 'Delete') && D.sel >= 0 && D.pads[D.sel]) { e.preventDefault(); del(D); }
     else if (e.key === 'z' && (e.metaKey || e.ctrlKey) && !e.shiftKey) { e.preventDefault(); undo(D); }
+  }
+
+  // rekordbox's GRID EDIT keys (⌥ with the key's place on the keyboard, so a Mac's ⌥ letters don't get in the way)
+  function gridKeys(e) {
+    const D = decks[active]; if (!D.gridOn || !D.grid || e.target.closest('input, select, textarea, [contenteditable], dialog')) return;
+    const n = e.shiftKey ? 10 : 1, go = {
+      Digit2: () => nudge(D, -n), Digit7: () => nudge(D, -n), Digit4: () => nudge(D, n), Digit9: () => nudge(D, n),
+      KeyE: () => widen(D, -0.01 * n), KeyI: () => widen(D, -0.01 * n), KeyW: () => widen(D, 0.01 * n), KeyU: () => widen(D, 0.01 * n),
+      ArrowUp: () => setGrid(D, retempo(D.grid, D.grid.bpm * 2)), ArrowDown: () => setGrid(D, retempo(D.grid, D.grid.bpm / 2)) }[e.code];
+    if (go) { e.preventDefault(); go(); }
   }
 
   // ---- the tabs --------------------------------------------------------------------------------------------------

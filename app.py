@@ -8,7 +8,7 @@ import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, thr
 import audio, freedl, ignore, links, playlists, safety, soulseek, tour
 import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cuelearn, cueedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo
+import backup, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1688,7 +1688,7 @@ def pad_cues(rel):
     shift = pad_shift(rel)
     show = lambda c: c and {**c, "s": round(c["ms"] / 1000 - shift, 4), "code": cueedit.code(c.get("color")),
                             "color": cueedit.color(cueedit.code(c.get("color"))) or c.get("color")}
-    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    gr, edited = song_grid(rel, shift)
     notes = []
     if rb_running():
         notes.append("rekordbox is open: it gets these once you close it.")
@@ -1708,8 +1708,51 @@ def pad_cues(rel):
             c["smart"] = True
     return {"pads": pads,
             "mem": sorted((show(c) for k, c in truth.items() if k.startswith("mem:") and c), key=lambda c: c["ms"]),
-            "grid": cueedit.grid(g, shift) if g else None, "shift": shift, "notes": notes,
+            "grid": gr, "gridEdited": edited, "gridUndo": gridedit.can_undo(DIR, rel),
+            "shift": shift, "notes": notes,
             "waiting": rel in cueedit.pending(DIR), "known": rel in (state.get("tracks") or {})}
+
+
+def song_grid(rel, shift):
+    """(A song's beat grid on the player's clock, as cueedit.grid gives it, or None; True when it's one you set):
+    your grid (gridedit.py) the moment you set it, else the settled one (dj-tempo.json)."""
+    e = gridedit.load(DIR).get(rel)
+    if isinstance(e, dict) and e.get("bpm"):
+        return gridedit.page(e, shift), True
+    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    return (cueedit.grid(g, shift) if g else None), False
+
+
+def grid_save(body):
+    """The Cue Editor's GRID: your beat grid for a song (tempo, its first beat and that beat's place in the bar, on
+    the player's clock), or Undo / Reset; kept in grid-edits.json until the next run writes it into every library
+    (gridedit.py). The grid it had before your first change is kept for Reset."""
+    rel = str(body.get("file", ""))
+    if not song_path(rel):
+        return "That song isn't in your music folder."
+    shift = pad_shift(rel)
+    if body.get("undo") or body.get("reset"):
+        if not (gridedit.undo(DIR, rel) if body.get("undo") else gridedit.reset(DIR, rel)):
+            return "There's nothing to undo." if body.get("undo") else "This song's grid is the one it came with."
+        dj_run(8)
+        return None
+    try:
+        bpm, t0, b0 = float(body["bpm"]), float(body["t0"]), int(body.get("b0") or 1)
+        if not (20 <= bpm <= 400 and 0 <= t0 < 36000 and 1 <= b0 <= 4):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return "That grid didn't come through. Load the song again."
+    was = None
+    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    if g and g.get("bpm"):
+        p = cueedit.grid(g, 0)
+        was = gridedit.from_page(p["bpm"], p["t0"], p["b0"]) if p else None
+    try:
+        gridedit.put(DIR, rel, *gridedit.from_page(bpm, t0, b0, shift), was=was)
+    except ValueError as e:
+        return str(e)
+    dj_run(8)  # (each change waits again: a few nudges in a row go out in one run)
+    return None
 
 
 def pad_keyed(rel, pads, mem):
@@ -1772,12 +1815,12 @@ def pad_save(body):
     if base is None or want is None:
         return "Those cues didn't come through. Load the song again."
     if body.get("quantize"):
-        g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+        g = song_grid(rel, shift)[0]
         if g:
             sent = [c for c in (body.get("pads") or []) + (body.get("mem") if isinstance(body.get("mem"), list) else [])
                     if isinstance(c, dict)]
             kept = {c["ms"] for c in sent if isinstance(c.get("ms"), int) and not isinstance(c.get("ms"), bool)}
-            want = cueedit.quantize(base, want, cueedit.grid(g, shift), shift, kept)
+            want = cueedit.quantize(base, want, g, shift, kept)
     cueedit.queue(DIR, rel, base, want)
     dj_run(8)  # (each save waits again: a few edits in a row go out in one run)
     return None
@@ -2459,6 +2502,8 @@ def dj_post(path, body):
         return said if (ignore.remove(DIR, k) or back) else "That song isn't on the list any more."
     if path == "/api/dj/smart":  # smart cues: added to ticked songs, renamed, moved, taken off (smartedit.py)
         return smart_do(body)
+    if path == "/api/dj/grid":  # the Cue Editor's GRID: your beat grid for a song, Undo, Reset (gridedit.py)
+        return grid_save(body)
     if path == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues as you left them (cueedit.py)
         return pad_save(body)
     if path == "/api/dj/show":  # a song's file in Finder (for a kind of file the browser can't play)
@@ -2659,6 +2704,13 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
             return self.send(200, pad_cues(rel)) if song_path(rel) else self.send(404, {"error": "not found"})
+        if self.path.split("?")[0] == "/api/dj/grid":  # the Cue Editor's GRID: a song's beat grid as it stands now
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            rel = (q.get("f") or [""])[0]
+            if not song_path(rel):
+                return self.send(404, {"error": "not found"})
+            gr, edited = song_grid(rel, pad_shift(rel))
+            return self.send(200, {"grid": gr, "gridEdited": edited, "gridUndo": gridedit.can_undo(DIR, rel)})
         if self.path.split("?")[0] == "/api/dj/smartfor":  # the Cue Editor's Replace: the song's smart cues, A-H
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
