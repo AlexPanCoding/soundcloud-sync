@@ -97,6 +97,38 @@ class Grid(unittest.TestCase):
         self.assertEqual(got["hot:C"]["ms"], int(round((0.0045 + 26 * 60 / 154 + 0.048) * 1000)))
 
 
+    def test_a_cue_brought_back_by_undo_keeps_its_exact_time(self):
+        # Delete H, save, Undo: H isn't in what was saved last, but it comes back with its own rekordbox ms
+        # (kept): it lands exactly where it was, not on the nearest beat (it was 1 ms off; an off-beat cue more)
+        g = cueedit.grid(self.G, shift=0.048)
+        base = {"hot:A": {"ms": 53}, "hot:H": None}
+        want = {"hot:A": {"ms": 53}, "hot:H": {"ms": 146138}, "hot:G": {"ms": 10000}}
+        got = cueedit.quantize(base, want, g, 0.048, kept={53, 146138})
+        self.assertEqual(got["hot:H"]["ms"], 146138)
+        self.assertEqual(got["hot:G"]["ms"], int(round((0.0045 + 26 * 60 / 154 + 0.048) * 1000)))  # new: on the beat
+        self.assertNotEqual(cueedit.quantize(base, want, g, 0.048)["hot:H"]["ms"], 146138)  # (what it did before)
+
+    def test_the_page_undoing_a_delete_saves_the_cue_exactly_where_it_was(self):
+        # end to end through app.pad_save, quantize on: what the page sends after Delete H, then Undo
+        import json
+        from unittest import mock
+        import app
+        with tempfile.TemporaryDirectory() as d:
+            music = os.path.join(d, "music")
+            os.makedirs(music)
+            open(os.path.join(music, "song.mp3"), "wb").close()
+            with open(os.path.join(d, "dj-tempo.json"), "w") as f:
+                json.dump({"song.mp3": {"grid": self.G}}, f)
+            h = {"ms": 146138, "s": 146.09, "name": "", "code": 1}
+            new = {"s": 26 * 60 / 154 + 0.0045 + 0.004, "name": "New", "code": 1}  # set on the page: off the beat
+            with mock.patch.object(app, "DIR", d), mock.patch.object(app, "OUT", music), \
+                    mock.patch.object(app, "dj_run", lambda wait=0: None), mock.patch.object(app, "pad_shift", lambda r: 0.048):
+                self.assertIsNone(app.pad_save({"file": "song.mp3", "base": [None] * 8, "baseMem": [], "quantize": True,
+                                                "pads": [new] + [None] * 6 + [h], "mem": []}))
+            got = cueedit._read(d)["song.mp3"]["cues"]
+        self.assertEqual(got["hot:H"]["ms"], 146138)  # brought back by Undo: exactly
+        self.assertEqual(got["hot:A"]["ms"], int(round((0.0045 + 26 * 60 / 154 + 0.048) * 1000)))  # new: on the beat
+
 class Queue(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

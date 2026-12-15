@@ -135,11 +135,12 @@ def bar(n, gr):
     return round(first + (int(n) - 1) * 4 * p, 4)
 
 
-def quantize(base, want, gr, shift=0.0):
+def quantize(base, want, gr, shift=0.0, kept=()):
     """Every cue you set or moved (its time not what it was in base) on the nearest beat. Times are rekordbox's
-    milliseconds; gr is on the player's clock (rekordbox's less shift)."""
+    milliseconds; gr is on the player's clock (rekordbox's less shift). kept: the times the page sent as they were
+    (a cue loaded, renamed or brought back by Undo): never moved, so an undone delete comes back exactly."""
     out = {}
-    was = {c["ms"] for c in base.values() if c}
+    was = {c["ms"] for c in base.values() if c} | set(kept)
     for k, c in want.items():
         if c and c["ms"] not in was:
             c = {**c, "ms": int(round((snap(c["ms"] / 1000 - shift, gr) + shift) * 1000))}
