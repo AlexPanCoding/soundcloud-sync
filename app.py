@@ -1519,6 +1519,16 @@ def health_state():
         {"items": left[:30], "more": max(0, n - min(len(left), 30))}
 
 
+def rb_dead():
+    """Rows in rekordbox on this Mac whose song is gone for good (rekordbox.py's list, dj.dead()): the first 30 by
+    name, how many in all, and how many the page's Clear has queued to go (Undo takes them back until then)."""
+    rows, queued = dj.dead(DIR), dj.cleared(DIR)
+    if not rows and not queued:
+        return None
+    return {"rows": [{"title": r.get("title") or os.path.splitext(os.path.basename(r["path"]))[0],
+                      "artist": r.get("artist") or ""} for r in rows[:30]], "n": len(rows), "queued": queued}
+
+
 def dj_state():
     """Everything the DJ library page shows: each track with its tempo, key and genres, the genre list, and where
     the decks' libraries stand."""
@@ -1608,7 +1618,7 @@ def dj_state():
             "lastSerato": last("Serato on", "SERATO PROBLEM"),
             # another USB with songs on it: the page asks what's on each (/api/dj/usbs) only when this list changes
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
-            "health": health_state(),
+            "health": health_state(), "rbDead": rb_dead(),
             "others": friend.volumes(), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "problem": dj_problem(log[-6:])}
 
@@ -2586,6 +2596,13 @@ def dj_post(path, body):
         if not err and set(body) - {"gates", "comment", "commentText", "commentAsked"}:  # those are the free run's
             dj_run(0)
         return err
+    if path == "/api/dj/dead-clear":  # Clear: rekordbox's rows whose song is gone for good leave it once it's closed
+        n = dj.clear_dead(DIR, undo=bool(body.get("undo")))
+        if not n:
+            return "Nothing to clear." if not body.get("undo") else "They've already left rekordbox."
+        if not body.get("undo"):
+            dj_run(0)
+        return None
     if path == "/api/dj/rekordbox-later":  # the banner's Later: hidden until more songs wait (waiting.py)
         waiting.later(DIR)
         return None

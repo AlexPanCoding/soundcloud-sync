@@ -81,8 +81,13 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   only its own; written from Serato's published layout, not yet tried in Serato itself). A song can have several
   genres: the first is the decks' Genre column, and it sits in every one of its genre playlists. Both libraries get
   one folder, "The Crate" (All songs, Newest 50, the SoundCloud playlist, one list per genre); nothing outside that
-  folder is read or changed (one exception: a song deleted on the page leaves rekordbox on the Mac, `forget()`, after
-  the backup), no track is ever deleted, the decks' own analysis and grids are never touched, and
+  folder is read or changed (exceptions, rekordbox on the Mac only, after the backup: a song deleted on the page
+  leaves it, `forget()`; a row whose file moved, was renamed or became another kind of file (`left_behind()`: the
+  records `dj.renamed()` reads, else the one same-name file of its size, else the one same-named song of another kind
+  within 2 s) is pointed at the file, or, when that file has its own row, joined into it (`merge()`: list places,
+  cues it lacks (not smart cues), rating, colour, comment, plays) and taken out; a row whose file is nowhere is
+  listed in `rekordbox-dead.json`, shown on `/dj` ("Gone from your Mac"), and leaves only on its Clear, with Undo
+  until rekordbox is closed), no track is ever deleted, the decks' own analysis and grids are never touched, and
   the library file is copied to `dj-backups/` before every change (last 20 kept). Music files change only through
   `aiff.py` and `details.py`, cues only through `cues.py` (all below).
   New rows are "not analysed", so the deck draws its own grid and waveform on first load. rekordbox rows get the
