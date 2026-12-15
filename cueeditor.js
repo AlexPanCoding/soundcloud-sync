@@ -328,7 +328,7 @@
   function learnBtn(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, on = learning(D);
     const done = on && l.learnt && (l.from || []).includes(D.song.file);  // (learnt from THIS song)
-    const wait = on && (l.busy || D.taught === 1);  // (pressed: the page waits 3 s for more presses before it starts)
+    const wait = D.taught === 1 || (on && l.busy);  // (pressed: spins before the page has even answered)
     const b = mk('button', { className: 'ceBtn ceLearn' + (done && !wait ? ' ghost' : ''), disabled: !D.song || wait });
     if (wait) b.append(mk('span', { className: 'spin' }), 'Learning…');
     else b.textContent = done ? 'Learnt ✓' : 'Learn';
@@ -342,12 +342,12 @@
   }
   async function learnMark(D) {
     const file = D.song && D.song.file; if (!file) return;
+    D.taught = 1; D.taughtAt = Date.now(); busy();  // (the spinner at once, before the page answers; its line once done)
     const r = await fetch('/api/dj/learn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'teach', f: file }) }).catch(() => null);
     const j = r && await r.json().catch(() => null);
-    if (!(r && r.ok && j)) return say(D, 'That didn\'t work. Try again.', true);
+    if (!(r && r.ok && j)) { D.taught = 0; busy(); return say(D, 'That didn\'t work. Try again.', true); }
     if (typeof S !== 'undefined') S = j;
-    D.taught = 1; D.taughtAt = Date.now();  // (its line says what changed once it's done: busy)
-    busy();  // (its Learn button, the spinner)
+    busy();
   }
   async function fill(D) {
     if (!D.song) return;
