@@ -941,6 +941,15 @@ class Upgrade(unittest.TestCase):
         self.assertTrue(got and all(n.endswith(".1)") for n in got), got)
         self.assertEqual(got, sorted(v["name"] for v in mac.cues("a.mp3").values()))
 
+    def test_a_held_smart_cue_changed_still_reaches_decks_that_have_it(self):
+        """Held (still to be redone): a deck without the cue gets none, but one with it follows a change (a rename)."""
+        old, now = {"ms": 25, "name": "Intro (1.1)"}, {"ms": 25, "name": "Start"}
+        has = Fake("mac", "mac", {"a.mp3": {"hot:A": old}})
+        new = Fake("usbdb", "usbdb", {"a.mp3": {}})
+        bases = {"mac": {"hot:A": old}}
+        w, _ = cues.merge("a.mp3", [has, new], {"hot:A": now}, bases, [], None, {"hot:A": now})
+        self.assertEqual(w, {"mac": {"hot:A": cues.project("mac", "hot:A", now, "a.mp3")}})
+
     def test_your_serato_start_cue_counts_too(self):
         """A start cue only in the USB copy's Serato tag: The Crate's Intro doesn't move onto it either."""
         mac = self.placed(start=False)

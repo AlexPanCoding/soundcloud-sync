@@ -1177,11 +1177,11 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
         to = smart_clock("serato", rel, lead_of(dir, rel, songs))
         want = {}
         base = t.get(name)
-        keep = {k for k, v in (hold.get(rel) or {}).items() if truth.get(k) == v and k not in force.get(rel, ())}
+        keep = {f"hot:{x}" for i, x in enumerate(LETTERS) if not (base or {}).get(str(i))
+                and (hold.get(rel) or {}).get(f"hot:{x}") == truth.get(f"hot:{x}") is not None
+                and f"hot:{x}" not in force.get(rel, ())}  # (a copy never given it gets none; one given it follows)
         for i, x in enumerate(LETTERS):
-            if f"hot:{x}" in keep:  # (what the copy was given stays as it was: none, if it never had it)
-                if (base or {}).get(str(i)):
-                    want[str(i)] = base[str(i)]
+            if f"hot:{x}" in keep:
                 continue
             c = clean(truth.get(f"hot:{x}"))
             if c:
@@ -1319,7 +1319,8 @@ def gather(src, usb, rels, mac_db, is_open, problems):
 def merge(rel, places, truth, bases, hist, held=None, hold=None):
     """One song: works out the newest value of every cue slot and what each place must get. Returns
     ({place name: {key: cue}} to write, {place name: number of slots it brought in}). hold ({key: cue},
-    smart_pending): old smart cues of a song still to be worked out again; a place without them gets none."""
+    smart_pending): old smart cues of a song still to be worked out again; a place without them gets none (one
+    that has them still follows a change to them)."""
     hold = hold or {}
     writes, brought = {}, {}
     there = [p for p in places if p.cues(rel) is not None]
@@ -1347,7 +1348,7 @@ def merge(rel, places, truth, bases, hist, held=None, hold=None):
         for p in there:
             want = project(p.kind, key, now, rel) if now else None
             v = p.cues(rel).get(key)
-            if want is None or (v != want and now is not None and hold.get(key) == now):
+            if want is None or (v is None and now is not None and hold.get(key) == now):
                 continue
             if v != want and p.writable:
                 writes.setdefault(p.name, {})[key] = want
@@ -1597,7 +1598,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 if pad_apply(rel, pads[rel], places, truth, bases, writes, hist, held, t):
                     taken[rel] = pads[rel].get("t")
                 force[rel] = set(cueedit.changed(pads[rel]))
-            holds[rel] = smart_pending(rel, song, truth)
+            holds[rel] = {k: v for k, v in smart_pending(rel, song, truth).items() if k not in force.get(rel, ())}
             w, b = merge(rel, places, truth, bases, hist, held, holds[rel])
             if truth != before:
                 old_truth[rel] = before
