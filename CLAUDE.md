@@ -212,6 +212,16 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   rekordbox's PSSI phrases, else the song's energy on its downbeats; results in `smart-cues.json`. Only empty hot pads, skipped within a bar of his cue; full pads → rekordbox memory cues.
   Serato: only each Serato USB's copy, in its tag's spare room (same size and time, so `usb_tidy` never swaps
   it), noted per USB (`serato@<USB>`); the Mac's file is never changed.
+- **The Crate on the iPhone (`phone.py`, `m.html` at `/m/`, `sw.js`, `manifest.webmanifest`):** reached only over
+  Tailscale (`python3 phone.py setup`: `tailscale serve` HTTPS to 127.0.0.1, tailnet only; never Funnel, never
+  0.0.0.0); the page lets in only its tailnet name (`phone.json`) with Tailscale's own login header, the owner's.
+  Add to Home Screen; song list (Needs review = smart cues not yet ✓), waveform, 8 pads (tap: set/jump, hold:
+  move/rename/delete), ✓ looks good (`phone-reviewed.json`). "Take these" keeps a 128k AAC copy (ffmpeg, made on the
+  fly, never kept on the Mac) and the song's cues, grid and waveform on the phone; offline edits wait there and go back
+  through `phone.sync` (`phone-sync.json`, one record per edit id, never merged twice): per pad, newest edit wins and
+  the other is kept, with Swap and Undo, then `cueedit.queue` and on to every library as a Cue Editor save. The page talks only to
+  one server address (`localStorage` `crate.api`, empty = the page's own), so the queue and `phone.merge` can later
+  point at another store; tailnet requests reach only `/m/*`, `/play` and the icons.
 - **Help on the pages:** every card has one plain line and a "?" (closed) with two to four lines: how it works,
   what it never touches, how to undo. Keep new features to that shape; no blocks of text.
 - **Copy from another USB (`friend.py`, the card on `/dj`):** lists a second plugged-in USB's rekordbox playlists
