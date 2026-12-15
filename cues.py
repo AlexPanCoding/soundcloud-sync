@@ -8,9 +8,7 @@ How it decides, per song and per cue slot (hot cue A..H, or a memory cue/loop at
   - one edit: it wins. Edits in several places: the newest wins (the places' own edit times where they keep them);
   - a cue missing in a place is never taken as "deleted": it is simply sent there. Nothing is ever deleted;
   - every value that gets replaced is kept in DIR/cues-history.json, and undo() puts the last run's back.
-What can't be carried is listed in plain words. A memory cue goes to Engine (and to Serato's copy) as a saved-loop
-marker: a 40 ms loop at its time with its name and colour, so it shows on the waveform without taking a pad; never
-over a loop of yours, earliest first, and what doesn't fit the 8 loops is said;
+What can't be carried is listed in plain words: memory cues (not loops) have no place in Engine; Engine has 8 loops;
 MP3 and M4A cues are kept between rekordbox and the USB only, never sent to or from Engine, because Engine and
 rekordbox start MP3/AAC time at different points (an offset of 0-52 ms that depends on the file's encoder, with no
 published rule); beat grids are not carried (each app keeps its own).
@@ -111,7 +109,9 @@ def project(place, key, v, rel):
                 v.pop("name")
             if v.get("color") == ENGINE_DEFAULT[i]:
                 v.pop("color")
-        return v  # (a memory cue: a marker loop, MARK_MS long)
+        elif "end" not in v:
+            return None
+        return v
     if v.get("color"):
         if hot and place != "usbanlz":  # the analysis files keep the exact colour beside the code
             v["color"] = HOT[nearest(v["color"], {k: HOT[k] for k in MENU})]
@@ -122,12 +122,11 @@ def project(place, key, v, rel):
     return v
 
 
-MARK_MS = 40  # a memory cue as a saved loop (Engine, Serato): this long, so it reads back as a memory cue
-
-
-def marker(s, e, rate=1000):
-    """Is the loop from s to e (in samples at rate; ms by default) one of The Crate's memory-cue markers?"""
-    return abs((e - s) - MARK_MS * rate / 1000) < max(0.5, rate / 2000)
+def why_not(place, key, v, rel):
+    """Plain words for a cue a place can't hold."""
+    if place == "engine" and os.path.splitext(rel)[1].lower() in NOT_ENGINE:
+        return ""  # said once per song, not per cue
+    return f"{rel}: the memory cue at {when(v['ms'])} has no place on the Prime 4 (Engine keeps hot cues and loops)"
 
 
 # ---- Engine (the Prime 4's library on the USB) -----------------------------------------------------------------
@@ -201,20 +200,17 @@ def engine_cues(qc, lp, rate):
                 continue
             ms = round(s * 1000 / rate)
             c = "#" + color[1:].hex() if color[0] else None
-            end = None if marker(s, e, rate) else round(e * 1000 / rate)  # (a marker: the memory cue it stands for)
-            out[f"mem:{ms}"] = clean({"ms": ms, "end": end, "name": label, "color": c})
+            out[f"mem:{ms}"] = clean({"ms": ms, "end": round(e * 1000 / rate), "name": label, "color": c})
     return out
 
 
 def engine_apply(qc, lp, rate, want):
     """The blobs with the given cues ({key: cue}) put in; the rest byte for byte as it was. Also the keys that had
-    no free place (Engine has 8 loops). Hot cues, then loops, then memory cues as markers, each earliest first; a
-    marker goes only on an empty loop or on a marker, never over a loop of yours."""
+    no free place (Engine has 8 loops)."""
     cues, tail = quick_parse(qc) if qc else ([["", -1.0, bytes(4)] for _ in range(8)], EMPTY_TAIL)
     loops = loops_parse(lp) if lp else [["", -1.0, -1.0, 0, 0, bytes(4)] for _ in range(8)]
     full = []
-    order = lambda kv: (0, kv[0]) if kv[0].startswith("hot:") else (1 + ("end" not in (kv[1] or {"end": 0})), int(kv[0][4:]))
-    for key, v in sorted(want.items(), key=order):
+    for key, v in sorted(want.items()):
         if v is None:  # taken off: the pad or loop is empty again
             if key.startswith("hot:"):
                 cues[letter(key)] = ["", -1.0, bytes(4)]
@@ -229,17 +225,13 @@ def engine_apply(qc, lp, rate, want):
             color = v.get("color") or ENGINE_DEFAULT[i]
             cues[i] = [v.get("name") or f"Cue {i + 1}", v["ms"] * rate / 1000, b"\xff" + bytes(rgb(color))]
             continue
-        mark = "end" not in v
-        at = [j for j, l in enumerate(loops) if l[3] and l[4] and round(l[1] * 1000 / rate) == v["ms"]
-              and (not mark or marker(l[1], l[2], rate))]
+        at = [j for j, l in enumerate(loops) if l[3] and l[4] and round(l[1] * 1000 / rate) == v["ms"]]
         at = at or [j for j, l in enumerate(loops) if not (l[3] and l[4])]
-        at = at or [j for j, l in enumerate(loops) if not mark and marker(l[1], l[2], rate)][-1:]  # a loop over a marker
         if not at:
             full.append(key)
             continue
         color = b"\xff" + bytes(rgb(v["color"])) if v.get("color") else bytes(4)
-        end = v["ms"] + MARK_MS if mark else v["end"]
-        loops[at[0]] = [v.get("name") or "", v["ms"] * rate / 1000, end * rate / 1000, 1, 1, color]
+        loops[at[0]] = [v.get("name") or "", v["ms"] * rate / 1000, v["end"] * rate / 1000, 1, 1, color]
     new_qc = quick_build(cues, tail) if any(k.startswith("hot:") for k in want) else qc
     new_lp = loops_build(loops) if any(k.startswith("mem:") for k in want) else lp
     return new_qc, new_lp, full
@@ -1145,8 +1137,7 @@ def smart_pending(rel, song, truth):
     return {k: truth[k] for k in smart_ours(song, "mac", rel, truth) if truth.get(k)}
 
 
-def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=None, later=None, hold=None,
-               unfit=None):
+def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=None, later=None, hold=None):
     """Serato keeps cues in the song file itself: on a USB Serato has used, the USB's copy of each song gets your hot
     cues A-H, in place and only in its tag's spare room (the file keeps its size and time, as smart_serato does).
     A pad set in Serato itself is left as it is, unless it's a smart cue of The Crate's or you set that pad in the
@@ -1154,9 +1145,7 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
     copy is read only when there's something new for it. Returns the number of copies changed. failed: gets the
     songs whose copy couldn't be changed (their Cue Editor edit stays, to be tried again). later: {"serato@<USB>":
     {rel: [keys]}}, the pads you set while a USB Serato has used was out; they go to its copies when it's back.
-    hold: {rel: {key: cue}} (smart_pending): old smart cues not to be put on a copy that hasn't got them.
-    Memory cues go on as saved-loop markers (MARK_MS long), earliest first, only in empty slots or ones The Crate
-    filled ("slots" in the state): a loop of yours stays. unfit: gets a line for each song with markers left over."""
+    hold: {rel: {key: cue}} (smart_pending): old smart cues not to be put on a copy that hasn't got them."""
     failed = set() if failed is None else failed
     hold = hold or {}
     here = ("serato@" + os.path.basename(usb.rstrip("/"))
@@ -1199,12 +1188,7 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
                 c.pop("end", None)
                 c["ms"] = to(c["ms"] / 1000)
                 want[str(i)] = c
-        mems = sorted((dict(clean(v), ms=to(v["ms"] / 1000)) for k, v in truth.items()
-                       if k.startswith("mem:") and clean(v) and "end" not in v), key=lambda v: v["ms"])
-        if mems:
-            want["mem"] = [{**{f: m[f] for f in ("name", "color") if m.get(f)}, "ms": m["ms"], "end": m["ms"] + MARK_MS}
-                           for m in mems]
-        if base is not None and {k: v for k, v in base.items() if k != "slots"} == want and not force.get(rel):
+        if base == want and not force.get(rel):
             continue
         if there is None:
             there = layout.places(folder, rels)
@@ -1232,31 +1216,10 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
                         or (base is not None and cur and last and abs(cur["ms"] - last["ms"]) <= 1
                             and cur.get("name", "") == last.get("name", ""))):
                     fix[i] = new
-            near = lambda a, b: bool(a and b) and abs(a["ms"] - b["ms"]) <= 1 and abs(a["end"] - b["end"]) <= 1 \
-                and a.get("name", "") == b.get("name", "")
-            given = (base or {}).get("slots") or {}
-            lhave = serato.loops(copy) or {} if want.get("mem") or given else {}
-            mine = {i for i, cur in lhave.items() if near(cur, given.get(str(i)))}
-            free = [i for i in range(8) if i not in lhave or i in mine]
-            put = dict(zip(free, want.get("mem", [])))
-            lfix = {i: m for i, m in put.items() if not near(lhave.get(i), m)}
-            lfix.update({i: None for i in mine if i not in put})
-            if len(want.get("mem", [])) > len(put) and unfit is not None:
-                n_out = len(want["mem"]) - len(put)
-                unfit.append(f"{rel}: {n_out} memory cue{'s' * (n_out != 1)} didn't fit Serato's 8 saved loops (the "
-                             "earliest went in)")
-            if fix or lfix:
+            if fix:
                 st = os.stat(copy)
                 try:
-                    try:
-                        serato.add_cues(copy, fix, same_size=True, replace=True, **({"loops": lfix} if lfix else {}))
-                    except serato.NoRoom:
-                        if not lfix or not fix:
-                            raise
-                        serato.add_cues(copy, fix, same_size=True, replace=True)  # the pads first; markers wait
-                        put = {}
-                        if unfit is not None:
-                            unfit.append(f"{rel}: no room in its Serato tag for the memory-cue markers")
+                    serato.add_cues(copy, fix, same_size=True, replace=True)
                     n += 1
                 except serato.NoRoom:
                     problems.append(f"Serato's cues on {rel} couldn't be changed: no room in its tag")
@@ -1264,7 +1227,7 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
                     continue
                 finally:
                     os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
-            t[name] = {**want, "slots": {str(i): m for i, m in put.items()}} if put else want
+            t[name] = want
         except Exception as e:
             problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
             failed.add(rel)
@@ -1410,14 +1373,9 @@ def apply(places, usb, writes, backups, problems, is_open):
             continue
         try:
             if p.kind == "engine":
-                marks = {}
                 for rel, key in engine_write(usb, {**p.have, **getattr(p, "mp3", {})}, w, backups):
-                    if "end" not in (w[rel].pop(key, None) or {"end": 0}):  # a memory cue: said once per song
-                        marks[rel] = marks.get(rel, 0) + 1
-                        continue
+                    w[rel].pop(key, None)
                     problems.append(f"{rel}: no free loop on the Prime 4 for the loop at {when(int(key[4:]))}")
-                p.unfit = [f"{rel}: {n} memory cue{'s' * (n != 1)} didn't fit the Prime 4's 8 saved loops (the "
-                           f"earliest went in)" for rel, n in marks.items()]
             elif p.kind == "mac":
                 import rekordbox
                 p.db.session.execute(__import__("sqlalchemy").text("PRAGMA wal_checkpoint(TRUNCATE)"))
@@ -1583,7 +1541,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     problems = []
     places, closers, waiting = gather(src, usb, rels, mac_db, is_open, problems)
     try:
-        writes, brought, hist, unmapped, saved_bases, held = {}, {}, [], [], {}, set()
+        writes, brought, hist, unmapped, saved_bases, memory, held = {}, {}, [], [], {}, [], set()
         old_truth, marks, edits, holds = {}, [], set(), {}
         pads, taken, force = cueedit.pending(dir), {}, {}  # the Cue Editor tab's edits
         serato_of = serato_reader(dir, usb, rels)
@@ -1652,20 +1610,29 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             seen[rel] = smart_seen(rel, song, places, truth)
             if smart_both(data, rel, song, places, truth):
                 both.append(rel)
+            for p in places:
+                if p.cues(rel) is None:
+                    continue
+                for key, v in truth.items():
+                    if project(p.kind, key, v, rel) is None and why_not(p.kind, key, v, rel):
+                        memory.append(why_not(p.kind, key, v, rel))
+        memory = list(dict.fromkeys(memory))
+        if len(memory) > 3:  # one line, not one per cue (rekordbox sets memory cues by itself on many songs)
+            memory = [f"{len(memory)} memory cues stay on rekordbox's side: the Prime 4 keeps hot cues and loops"]
+        unmapped += memory
         skipped_mp3 = [r for r in rels if os.path.splitext(r)[1].lower() in NOT_ENGINE and
                        any(p.kind == "engine" for p in places) and state["tracks"][r]["truth"]]
         if skipped_mp3:
             unmapped.append(f"{len(skipped_mp3)} MP3/M4A song{'s' * (len(skipped_mp3) != 1)}: cues stay between "
                             "rekordbox and the USB, not Engine (the two start MP3 time at different points)")
         done = apply(places, usb, writes, backups, problems, is_open)
-        unmapped += [u for p in places for u in getattr(p, "unfit", [])]
         smart_serato(dir, src, usb, rels, data, marks, problems,
                      lambda rel, more: smart_own(rel, songs.get(rel) or {}, places,
                                                  state["tracks"].get(rel, {}).get("truth", {}), more), want)
         done |= {m[1] for m in marks if m[1].startswith("serato@")}
         sfail = set()
         pad_serato(dir, usb, rels, state["tracks"], lambda rel: state["tracks"].get(rel, {}).get("truth") or {},
-                   force, songs, problems, sfail, state.setdefault("seratoLater", {}), holds, unmapped)
+                   force, songs, problems, sfail, state.setdefault("seratoLater", {}), holds)
         if not state["seratoLater"]:
             state.pop("seratoLater")
         smart_mark(data, marks, done | {"truth"}, places, writes)

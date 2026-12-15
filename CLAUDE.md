@@ -203,9 +203,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   difference is an edit there; the newest edit wins per slot; a missing cue is sent, never deleted; replaced
   values go to `cues-history.json` and the page's Undo (`dj.py --cues-back`) puts the last run's back. rekordbox's
   files are written only while it is closed (`app.py` runs `dj.py` when it closes). Not carried, and said on the
-  page (`cues-unmapped.txt`): MP3/M4A cues to or from Engine, beat grids. A memory cue goes to Engine and to the
-  USB's Serato copies as a 40 ms saved-loop marker (`MARK_MS`) with its name and colour, earliest first, only in an
-  empty loop slot or one of its own markers (never over his loop); how many didn't fit the 8 slots is said. Tests must set
+  page (`cues-unmapped.txt`): MP3/M4A cues to or from Engine, memory cues to Engine, beat grids. Tests must set
   `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
 - **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** Intro, Build-up, Drop, Breakdown,
   Outro (never Chorus/Verse) from rekordbox's PSSI phrases, else the song's energy on its downbeats; results in

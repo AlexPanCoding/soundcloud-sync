@@ -20,13 +20,10 @@ Serato keeps a song's cues in the song file, in its "Serato Markers2" tag (an ID
 WAV): "\x01\x01", then base64 (a line break every 72 letters, no "=" at the end, zeros to 470 bytes at least) of
 "\x01\x01" and entries (a name, a zero, its length in 4 bytes big end first, its data) ending in a zero. A hot cue
 is a "CUE" entry: 0, its pad (0-7), its time in ms (4 bytes), 0, its colour (RGB), 0 0, its name, 0. Every other
-entry stays as it is. A saved loop is a "LOOP" entry: 0, its slot (0-7), start and end in ms (4 bytes each), ff ff ff ff,
-its colour (0 then RGB), 0, locked (1 byte), its name, 0. (Same source; also github.com/Holzhaus/serato-tags.) Needs
-mutagen (cues.py's Python).
+entry stays as it is. (Same source; also github.com/Holzhaus/serato-tags.) Needs mutagen (cues.py's Python).
 
   cues(path)                  {pad: {"ms", "name", "color"}}, or None for a file Serato's cues can't go in
-  loops(path)                 {slot: {"ms", "end", "name"?, "color"}}, or None, as cues()
-  add_cues(path, {pad: cue}, loops={slot: loop})  puts them in, beside the ones there"""
+  add_cues(path, {pad: cue})  puts them in, beside the ones there"""
 import base64, os, struct, unicodedata
 
 import place
@@ -185,21 +182,6 @@ def cues(path):
     return out
 
 
-def loops(path):
-    """The song's Serato saved loops: {slot: {"ms", "end", "name"?, "color"}}; None for a file they can't be put in."""
-    tags = _id3(path)
-    if tags is None:
-        return None
-    frames = [f for f in tags.getall("GEOB") if f.desc == MARKERS]
-    out = {}
-    for name, data in _entries(frames[0].data if frames else b""):
-        if name == "LOOP" and len(data) >= 21:
-            s, e = struct.unpack(">II", data[2:10])
-            label = data[20:].split(b"\x00")[0].decode("utf-8", "replace")
-            out[data[1]] = {"ms": s, "end": e, **({"name": label} if label else {}), "color": "#" + data[15:18].hex()}
-    return out
-
-
 def saved(path):
     """Everything Serato keeps in the song file (cues, loops, grid, overview...), to compare two copies; None for a
     file it can't be in."""
@@ -214,11 +196,10 @@ class NoRoom(Exception):
     """The tag has no spare room for the cues: the file would grow."""
 
 
-def add_cues(path, new, same_size=False, replace=False, loops=None):
+def add_cues(path, new, same_size=False, replace=False):
     """Puts the hot cues in ({pad: {"ms", "name", "color"}}) on pads that are empty; everything else in the tag,
     and the rest of the file's tags, stay as they are. same_size: only in the tag's spare room, the file's size kept
-    (else NoRoom, nothing written). replace: the given pads are set as given instead (None: the pad emptied).
-    loops: {slot: {"ms", "end", "name", "color"} or None}: those saved-loop slots set as given (None: emptied)."""
+    (else NoRoom, nothing written). replace: the given pads are set as given instead (None: the pad emptied)."""
     from mutagen.id3 import GEOB
     tags = _id3(path)
     frames = [f for f in tags.getall("GEOB") if f.desc == MARKERS]
@@ -227,13 +208,6 @@ def add_cues(path, new, same_size=False, replace=False, loops=None):
         entries = [("COLOR", b"\x00\xff\xff\xff"), ("BPMLOCK", b"\x00")]
     if replace:
         entries = [(n, d) for n, d in entries if not (n == "CUE" and len(d) >= 2 and d[1] in new)]
-    if loops:
-        entries = [(n, d) for n, d in entries if not (n == "LOOP" and len(d) >= 2 and d[1] in loops)]
-        for slot, v in sorted(loops.items()):
-            if v is not None and 0 <= slot < 8:
-                rgb = bytes.fromhex(v.get("color", "#27aae1")[1:7])
-                entries.append(("LOOP", b"\x00" + bytes([slot]) + struct.pack(">II", int(v["ms"]), int(v["end"])) +
-                                b"\xff\xff\xff\xff\x00" + rgb + b"\x00\x00" + (v.get("name") or "").encode("utf-8") + b"\x00"))
     used = {d[1] for n, d in entries if n == "CUE" and len(d) >= 2}
     for pad, v in sorted(new.items()):
         if v is None or pad in used or not 0 <= pad < 8:
