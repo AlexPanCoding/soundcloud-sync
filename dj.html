@@ -193,7 +193,9 @@
   .other .foot button { padding: 11px 22px; }
   .other .foot button.more { background: none; border: 0; border-bottom: 1px dotted var(--dim); border-radius: 0; padding: 0; color: var(--dim); font-weight: 600; font-size: 14.5px; }
   .other p { margin: 0; padding: 0 0 14px; color: var(--dim); font-size: 14.5px; }
-  .other progress { width: 100%; height: 6px; accent-color: var(--hot); margin: 0 0 14px; }
+  .other progress, .opt progress { width: 100%; height: 6px; accent-color: var(--hot); margin: 0 0 14px; }
+  .opt > div:first-child:has(progress) { flex: 1; }
+  .opt progress { display: block; margin: 6px 0 0; }
   /* Listening, and what is below gig quality. */
   button.play { background: transparent; border: 1px solid var(--line); color: var(--text); width: 36px; height: 36px; padding: 0; flex: none; font-size: 12px; line-height: 1; }
   button.play.on { background: var(--hot); border-color: var(--hot); }
@@ -333,6 +335,9 @@
   #cueEditor .ceTog { background: transparent; color: var(--dim); border: 1px solid var(--line); }
   #cueEditor .ceTog[aria-pressed="true"] { background: #1d3b10; border-color: #4f9a2a; color: #b6f58c; }
   .ceSaid { color: var(--dim); font-size: 13px; margin-left: auto; }
+  .ceBusy { color: var(--dim); font-size: 13px; margin-left: auto; white-space: nowrap; }
+  .ceBusy:empty { display: none; }
+  .ceBusy:not(:empty) + .ceSaid { margin-left: 0; }
   .ceSaid.bad { color: var(--warn); }
   .ceWaves { background: #07070b; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   .ceWave { position: relative; display: grid; grid-template-rows: 112px 28px; border-bottom: 1px solid var(--line); }
@@ -1530,11 +1535,16 @@ function drawOpts() {
   line('Smart cues', 'Only songs with no cues of their own. Fix any in the Cue Editor.', smartSeg(o.smartCues || 'new'));
   sw('Bar number in cue names', phrase('Drop').name + ' (17.1): the bar each smart cue starts on. Cues you named stay as they are.', o.smartBars !== false,
     () => setOpt({ smartBars: o.smartBars === false }, o.smartBars === false ? 'Smart cues get their bar number at the next update.' : 'Smart cues lose their bar number at the next update.'));
-  // smart cues learnt from songs you cued your way (cuelearn.py): marked in the Cue Editor, Learn here
+  // smart cues learnt from songs you cued your way (cuelearn.py): Learn in the Cue Editor, or here for them all
   const l = S.learn || { songs: [] }, asSong = f => { const x = (S.songs || []).find(s => s.file === f); return x ? asName(x) : f.split('/').pop(); };
   const learnB = el('button', { className: 'ghost mini', textContent: l.busy ? 'Learning…' : 'Learn', disabled: l.busy || !l.songs.length });
-  learnB.onclick = () => setOpt({ op: 'learn' }, 'Learning from your ' + l.songs.length + ' songs. Only songs with no cues get it.', '/api/dj/learn');
-  line('Learn from your cues', l.busy ? 'Learning from your ' + l.songs.length + ' songs…' : l.line || 'Mark songs you cued your way: Cue Editor, Smart cues › Learn from this song.', learnB);
+  learnB.onclick = () => setOpt({ op: 'learn' }, 'Learning from your ' + l.songs.length + ' songs.', '/api/dj/learn');
+  line('Learn from your cues', l.busy ? '' : l.line || 'In the Cue Editor, press Learn on songs you cued your way.', learnB);
+  if (l.busy) {  // a spinner, how far it has got (cuelearn.how_far) and a thin bar
+    const p = l.progress || {}, at = box.lastChild.querySelector('small');
+    at.append(el('span', { className: 'spin' }), p.total ? p.step + ': ' + num(p.done) + ' of ' + num(p.total) : 'Learning from your ' + l.songs.length + ' songs…');
+    at.after(p.total ? el('progress', { max: p.total, value: p.done }) : el('progress'));
+  }
   if (l.songs.length) box.append(el('ul', { className: 'learnList' }, ...l.songs.map(f => {
     const x = el('button', { className: 'x', textContent: '×', title: 'Don\'t learn from this song' }); x.setAttribute('aria-label', 'Don\'t learn from ' + asSong(f));
     x.onclick = () => setOpt({ op: 'unmark', f }, 'Not learning from that song now.', '/api/dj/learn');
@@ -1543,7 +1553,7 @@ function drawOpts() {
   if (l.learnt) {
     const rs = el('button', { className: 'ghost mini', textContent: 'Reset to default', disabled: l.busy });
     rs.onclick = () => setOpt({ op: 'reset' }, 'Smart cues are back to the built-in settings. Your marked songs stay marked.', '/api/dj/learn');
-    line('Learnt settings', 'In use for songs with no cues. Songs with cues never change.', rs);
+    line('Learnt settings', 'Next update with your USB in: smart cues on songs not cued yet follow it. Cued songs stay; Replace all cues redoes one.', rs);
   }
   const cust = el('button', { className: 'ghost mini', textContent: lookOpen ? 'Done' : 'Customize', 'aria-expanded': lookOpen });
   cust.onclick = () => { lookOpen = !lookOpen; drawOpts(); };

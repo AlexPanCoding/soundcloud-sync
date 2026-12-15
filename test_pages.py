@@ -80,7 +80,7 @@ class Replace(unittest.TestCase):
     def test_replace_runs_only_from_the_dialogs_button(self):
         import re
         self.assertEqual(len(re.findall(r"(?<!function )\breplace\(D\)", self.js)), 1)
-        self.assertIn("yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working out its parts…'; await replace(D)", self.js)
+        self.assertIn("yes.onclick = async () => { yes.disabled = true; yes.replaceChildren(mk('span', { className: 'spin' }), 'Working out its parts…'); await replace(D)", self.js)
         self.assertIn("if (v === 'replace') askReplace(D)", self.js)
 
     def test_cancel_is_the_default_and_enter_does_not_replace(self):
@@ -139,7 +139,7 @@ class Fill(unittest.TestCase):
             js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")]
         code = """
 let S = { running: false, lastRun: 'run 1' }; const said = []; let pads = [{ n: 'A' }, null];
-function drawHead() {} function drawPads() {} function drawTools() {} function say(D, t) { said.push(t); }
+function drawHead() {} function drawPads() {} function drawTools() {} function busy() {} function say(D, t) { said.push(t); }
 global.fetch = async (u, o) => ({ ok: true, json: async () => (u.startsWith('/api/dj/padcues') ? { pads, mem: [], grid: null, shift: 0 } : {}) });
 %s
 (async () => {
@@ -166,7 +166,7 @@ global.fetch = async (u, o) => ({ ok: true, json: async () => (u.startsWith('/ap
             js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")]
         code = """
 let S = { running: false, lastRun: 'run 1' }; let pads = [{ n: 'A' }, { n: 'Drop (17.1)' }]; let hold = null;
-function drawHead() {} function drawPads() {} function drawTools() {} function say() {}
+function drawHead() {} function drawPads() {} function drawTools() {} function busy() {} function say() {}
 global.fetch = async (u, o) => {
   if (u.startsWith('/api/dj/padcues')) { const got = pads.slice(); if (hold) await new Promise(r => { hold = r; });
     return { ok: true, json: async () => ({ pads: got, mem: [], grid: null, shift: 0 }) }; }
@@ -190,6 +190,79 @@ global.fetch = async (u, o) => {
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         self.assertEqual(json.loads(r.stdout), ["Mine", True, [{"n": "Mine"}, {"n": "Drop (17.1)"}], False])
         self.assertIn("D.rev = (D.rev || 0) + 1", js[js.index("  function change(D, f)"):js.index("  function undo(D)")])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class Busy(unittest.TestCase):
+    """A spinner wherever something is still going: a Learn (how far it has got), a Fill waiting for its update,
+    a save (Michael, Dec 14: "spinners or something so i know its running? progress bar too")."""
+    js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+
+    def run_js(self, setup, expr):
+        part = self.js[self.js.index("  function say(D, text, bad, spin)"):self.js.index("  // ---- saving")]
+        code = """
+const els = {}; const $ = id => els[id] || (els[id] = { kids: [], dataset: {}, classList: { toggle() {} },
+  set textContent(t) { this.kids = t ? [t] : []; }, prepend(k) { this.kids.unshift(k); } });
+const mk = (tag, o) => ({ tag, ...(o || {}) }); let S = null; const decks = [{}, {}];
+%s
+%s
+console.log(JSON.stringify(%s)); process.exit(0);""" % (part, setup, expr)
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        return json.loads(r.stdout)
+
+    def test_learning_shows_how_far_with_a_spinner(self):
+        got = self.run_js("S = { learn: { busy: true, progress: { step: 'Reading your songs', done: 2, total: 5 } } }; busy();",
+                          "$('ceBusy').kids")
+        self.assertEqual(got, [{"tag": "span", "className": "spin"}, "Learning from your cues: 2 of 5"])
+        got = self.run_js("S = { learn: { busy: true, progress: null } }; busy();", "$('ceBusy').kids")
+        self.assertEqual(got[1], "Learning from your cues…")
+
+    def test_a_fill_waiting_shows_until_it_is_in_and_then_nothing(self):
+        got = self.run_js("const s = { file: 'a.mp3' }; decks[1].song = s; decks[1].fill = { s }; busy(); const was = $('ceBusy').kids.slice();"
+                          " decks[1].fill = null; busy();", "[was, $('ceBusy').kids]")
+        self.assertEqual(got, [[{"tag": "span", "className": "spin"}, "Filling empty pads…"], []])
+
+    def test_learn_says_what_changed_once_it_is_done(self):
+        got = self.run_js("S = { learn: { busy: true, songs: ['a.mp3'] } }; decks[0].taught = 1; busy();"
+                          " S = { learn: { busy: false, songs: ['a.mp3'], line: 'Learnt from 1 songs: 2 → 5 of your 6 cues right.' } }; busy();",
+                          "[$('ceSaid').kids, decks[0].taught, $('ceBusy').kids]")
+        self.assertEqual(got, [["Learnt from 1 songs: 2 → 5 of your 6 cues right."], 0, []])
+
+    def test_learn_is_a_button_on_each_deck(self):
+        """Michael, Dec 14: "if there learn right there it should be like a button": one press marks the song and
+        learns (op teach, app.learn_go); no trip to Options, no Learn hidden in the Smart cues list."""
+        self.assertIn("smartSel(D), learnBtn(D));", self.js)
+        self.assertIn("op: on ? 'teach' : 'unmark'", self.js)
+        self.assertIn("b.append(mk('span', { className: 'spin' }), 'Learning…')", self.js)
+        self.assertNotIn("Learn from this song", self.js)
+        self.assertNotIn("Learn in Options", self.js)
+
+    def test_saving_spins_and_saved_doesnt(self):
+        got = self.run_js("say(null, 'Saving…', false, true); const a = $('ceSaid').kids.slice(); say(null, 'Saved.');",
+                          "[a, $('ceSaid').kids]")
+        self.assertEqual(got, [[{"tag": "span", "className": "spin"}, "Saving…"], ["Saved."]])
+        self.assertIn("say(D, 'Saving…', false, true)", self.js)
+        self.assertIn("busy(); return r;", self.js)  # (each background update)
+
+
+class LearnOptions(unittest.TestCase):
+    """Options › Smart cues while it learns: a spinner, "Reading your songs: 2 of 5" and a thin bar; after, the line."""
+    html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+
+    def test_spinner_and_bar_while_learning(self):
+        body = self.html[self.html.index("const learnB = "):self.html.index("if (l.songs.length) box.append")]
+        self.assertIn("el('span', { className: 'spin' })", body)
+        self.assertIn("p.step + ': ' + num(p.done) + ' of ' + num(p.total)", body)
+        self.assertIn("el('progress', { max: p.total, value: p.done })", body)
+        self.assertIn("l.busy ? '' : l.line", body)  # (after: what changed)
+        self.assertIn(".other progress, .opt progress", self.html)
+
+    def test_how_to_apply_says_what_really_happens(self):
+        """After Learn, dj_run(0); cues.py (smartcues.find) works out again only songs not cued yet, and only when it
+        runs: with the USB in (or new songs to do). Cued songs never change; Replace all cues uses it on one."""
+        self.assertIn("Next update with your USB in: smart cues on songs not cued yet follow it. Cued songs stay; "
+                      "Replace all cues redoes one.", self.html)
 
 
 class Customize(unittest.TestCase):
