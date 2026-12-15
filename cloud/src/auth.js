@@ -48,7 +48,7 @@ export async function signOut(req, env) {
 
 /** Where to go after signing in: only the phone page or a Mac's /link, never another site. */
 export function safeNext(n) {
-  return typeof n === 'string' && (n === '/m/' || /^\/link\?code=[A-Z0-9-]{1,12}$/.test(n)) ? n : '/m/';
+  return typeof n === 'string' && (n === '/m/' || n === '/link' || /^\/link\?code=[A-Z0-9-]{1,12}$/.test(n)) ? n : '/m/';
 }
 
 /** The account a provider's verified identity belongs to: the same sign-in, else the same verified email, else new. */
@@ -107,11 +107,15 @@ async function sendMail(env, email, link) {
 }
 
 /** The link from the email opens a page with one button, so a mail scanner opening links never uses it up. */
-export async function emailLinkPage(req) {
+export async function emailLinkPage(req, env) {
   const t = new URL(req.url).searchParams.get('t') || '';
   if (!/^[A-Za-z0-9_-]{20,64}$/.test(t)) return page('Sign in', '<p>That link isn\'t complete. <a href="/signin">Sign in again</a></p>', 400);
-  return page('Sign in', `<form method="post" action="/auth/link"><input type="hidden" name="t" value="${esc(t)}">
-    <button>Sign in to The Crate</button></form>`);
+  const row = await env.DB.prepare('SELECT email FROM email_tokens WHERE hash = ? AND used = 0 AND expires > ?').bind(await sha256(t), now()).first();
+  if (!row) return page('Sign in', '<p>That link has been used or has run out. <a href="/signin">Sign in again</a></p>', 400);
+  // (the address is shown, so a link someone else sent can't quietly sign you into their account)
+  return page('Sign in', `<p>Sign in as <b>${esc(row.email)}</b>?</p><form method="post" action="/auth/link">
+    <input type="hidden" name="t" value="${esc(t)}"><button>Sign in to The Crate</button></form>
+    <p class="small">Not your address? Close this page.</p>`);
 }
 
 export async function emailLinkUse(req, env) {
@@ -187,7 +191,10 @@ export async function oidcBack(req, env, name) {
     return bad('That sign-in didn\'t work.');
   }
   const verified = claims.email_verified === true || claims.email_verified === 'true';
-  const user = await account(env, name, String(claims.sub), verified ? claims.email : null);
+  // Google vouches for an address only on Gmail or a Workspace domain (hd); any other is kept off the account, so a
+  // Google account on an address that changed hands never opens the email-link account of the same address
+  const trusted = verified && (name === 'apple' || /@gmail\.com$/i.test(String(claims.email || '')) || !!claims.hd);
+  const user = await account(env, name, String(claims.sub), trusted ? claims.email : null);
   const res = await signedIn(req, env, user, st.next);
   res.headers.append('Set-Cookie', cookie('oidc', '', 0, name === 'apple' ? 'None' : 'Lax'));
   return res;
@@ -258,10 +265,13 @@ const normCode = c => {
 export async function deviceStart(req, env) {
   const b = (await body(req, 4096)) || {}, t = now(), device = random(32), code = userCode(), origin = new URL(req.url).origin;
   await env.DB.prepare('DELETE FROM device_codes WHERE expires < ?').bind(t - 3600).run();
-  await env.DB.prepare('INSERT INTO device_codes (hash, user_code, label, created, expires) VALUES (?, ?, ?, ?, ?)')
-    .bind(await sha256(device), code, String(b.label || 'Mac').slice(0, 60), t, t + DEVICE_MIN * 60).run();
+  const ip = await clientIp(req);
+  if ((await env.DB.prepare('SELECT count(*) n FROM device_codes WHERE ip = ? AND created > ?').bind(ip, t - 3600).first()).n >= 20)
+    return fail(429, 'Too many tries. Wait an hour.');
+  await env.DB.prepare('INSERT INTO device_codes (hash, user_code, label, created, expires, ip) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(await sha256(device), code, String(b.label || 'Mac').slice(0, 60), t, t + DEVICE_MIN * 60, ip).run();
   return json({device_code: device, user_code: code, verification_uri: `${origin}/link`,
-    verification_uri_complete: `${origin}/link?code=${code}`, expires_in: DEVICE_MIN * 60, interval: 5});
+    verification_uri_complete: `${origin}/link`, expires_in: DEVICE_MIN * 60, interval: 5});
 }
 
 export async function deviceToken(req, env) {
@@ -278,17 +288,19 @@ export async function deviceToken(req, env) {
   return json({token: await newSession(env, got.user_id, 'mac', got.label)});
 }
 
+// The code is typed, never filled in from the link: a link someone sends can't connect their computer to your account.
+// Only a signed-in browser connects a Mac (a Mac's own token never approves another).
 export async function linkPage(req, env, user) {
-  const code = normCode(new URL(req.url).searchParams.get('code'));
-  if (!user) return new Response(null, {status: 302, headers: {Location: `/signin?next=${encodeURIComponent(code ? `/link?code=${code}` : '/m/')}`}});
+  if (!user || user.kind !== 'web') return new Response(null, {status: 302, headers: {Location: '/signin?next=/link'}});
   return page('Connect a Mac', `<p>Signed in as <b>${esc(user.email || 'you')}</b>.</p>
-    <form method="post" action="/link"><label>The code your Mac shows<br>
-    <input name="code" value="${esc(code)}" autocomplete="off" autocapitalize="characters" required></label>
-    <button>Connect this Mac</button></form><p class="small">Only connect a Mac you're using right now.</p>`);
+    <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
+    <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
+    <button>Connect this Mac</button></form>
+    <p class="small">Only connect a Mac you're using right now. Someone who sends you a code is asking for your music.</p>`);
 }
 
 export async function linkAllow(req, env, user) {
-  if (!user) return page('Connect a Mac', '<p>Sign in first.</p>', 401);
+  if (!user || user.kind !== 'web') return page('Connect a Mac', '<p>Sign in first.</p>', 401);
   const t = now();
   const tries = await env.DB.prepare("SELECT count(*) n FROM email_tokens WHERE email = ? AND created > ?").bind(`link-fail:${user.id}`, t - 3600).first();
   if (tries.n >= 10) return page('Connect a Mac', '<p>Too many wrong codes. Try again in an hour.</p>', 429);

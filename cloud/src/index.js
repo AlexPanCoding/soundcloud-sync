@@ -39,7 +39,7 @@ async function route(req, env) {
   if (path.startsWith('/media/') && m === 'GET') return serve(req, env);
   if ((m === 'POST' || m === 'DELETE' || m === 'PUT') && foreign(req)) return fail(403, 'wrong origin');
   if (path === '/auth/email' && m === 'POST') return auth.emailStart(req, env);
-  if (path === '/auth/link' && m === 'GET') return auth.emailLinkPage(req);
+  if (path === '/auth/link' && m === 'GET') return auth.emailLinkPage(req, env);
   if (path === '/auth/link' && m === 'POST') return auth.emailLinkUse(req, env);
   const o = path.match(/^\/auth\/(google|apple)(\/callback)?$/);
   if (o && m === 'GET') return o[2] ? auth.oidcBack(req, env, o[1]) : auth.oidcStart(req, env, o[1]);

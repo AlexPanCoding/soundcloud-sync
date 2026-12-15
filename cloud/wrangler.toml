@@ -23,3 +23,9 @@ bucket_name = "crate-media"
 
 [vars]
 # GOOGLE_CLIENT_ID, APPLE_CLIENT_ID, APPLE_TEAM_ID, APPLE_KEY_ID, MAIL_MODE ("resend"), MAIL_FROM, PLANS go here at deploy
+
+# Phone syncs per account, beside the server's own cap on waiting edits (library.js MAX_KEPT). Turn on at deploy:
+# [[ratelimits]]
+# name = "LIMIT"
+# namespace_id = "1001"
+# simple = { limit = 60, period = 60 }

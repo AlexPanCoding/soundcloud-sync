@@ -1779,7 +1779,7 @@ function drawOpts() {
   const cl = el('span', { style: 'display:flex;gap:6px;flex-shrink:0' });
   const cb = (t, body, done) => { const b = el('button', { className: 'ghost mini', textContent: t }); b.onclick = () => setOpt(body, done, '/api/dj/cloud'); cl.append(b); return b; };
   if (!C.connected) {
-    if (C.code) { const a = el('a', { href: C.url + '/link?code=' + encodeURIComponent(C.code), target: '_blank', rel: 'noopener', textContent: 'Open' }); cl.append(a); }
+    if (C.code) { const a = el('a', { href: C.url + '/link', target: '_blank', rel: 'noopener', textContent: 'Open' }); cl.append(a); }
     else cb('Connect', { op: 'connect' }, 'Type the code on the cloud\'s page to connect this Mac.');
   } else {
     const b = cb(C.on ? 'On' : 'Off', { op: C.on ? 'off' : 'on' }, C.on ? 'The cloud is off. Your phone keeps what it has.' : 'The cloud is on.');

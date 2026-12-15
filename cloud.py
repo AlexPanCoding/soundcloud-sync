@@ -6,6 +6,7 @@ had sent them here), then sends what changed: each song's details, cues, grid, s
 AAC copy (phone.aac). Only changed songs are sent; a song's audio only when its file changed. Standard library only.
 """
 import hashlib
+import contextlib
 import json
 import os
 import shutil
@@ -24,7 +25,9 @@ CONF = "cloud.json"   # {"on", "url", "email", "plan", "bytes", "quota", "seq", 
 TOKEN = "cloud-token"
 URL = os.environ.get("CRATE_CLOUD", "http://localhost:8787")  # (the cloud's own address once it is live)
 BATCH = 20
-_lock = threading.Lock()
+_lock = threading.Lock()   # one run at a time
+_conf = threading.RLock()  # cloud.json: every read-change-write under this (the run, the page and a connect)
+SKIP_DAYS = 1              # a song the cloud refused (too large, the plan's song limit) is tried again after this
 
 
 class CloudError(Exception):
@@ -47,10 +50,25 @@ def load(dir):
 
 
 def save(dir, c):
-    tmp = _path(dir, CONF + ".tmp")
-    with open(tmp, "w") as f:
-        json.dump(c, f)
-    os.replace(tmp, _path(dir, CONF))
+    with _conf:
+        fd, tmp = tempfile.mkstemp(prefix=".cloud-", dir=dir)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(c, f)
+            os.replace(tmp, _path(dir, CONF))
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            raise
+
+
+@contextlib.contextmanager
+def change(dir):
+    """cloud.json read, changed in the with-block and written back, with no other thread in between."""
+    with _conf:
+        c = load(dir)
+        yield c
+        save(dir, c)
 
 
 def token(dir):
@@ -76,10 +94,25 @@ def _drop_token(dir):
         pass
 
 
+def _address_ok(url):
+    u = urllib.parse.urlparse(url)
+    return (u.scheme == "https" and bool(u.hostname)) or (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1"))
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):  # a redirect is an error: the token never follows one to another address
+        return None
+
+
+_open = urllib.request.build_opener(_NoRedirect).open
+
+
 def api(dir, method, path, body=None, raw=None, url=None, auth=True, timeout=60):
     """One call to the cloud; its JSON answer, or CloudError with what the cloud said."""
-    c = load(dir)
-    req = urllib.request.Request((url or c.get("url") or URL).rstrip("/") + path, method=method)
+    base = (url or load(dir).get("url") or URL).rstrip("/")
+    if not _address_ok(base):
+        raise CloudError(400, "That isn't a cloud address.")
+    req = urllib.request.Request(base + path, method=method)
     data = raw
     if body is not None:
         data = json.dumps(body).encode()
@@ -87,9 +120,12 @@ def api(dir, method, path, body=None, raw=None, url=None, auth=True, timeout=60)
     if data is not None:
         req.add_header("Content-Length", str(len(data)))
     if auth:
-        req.add_header("Authorization", "Bearer " + token(dir))
+        tok = token(dir)
+        if not tok:
+            raise CloudError(401, "This Mac isn't connected.")
+        req.add_unredirected_header("Authorization", "Bearer " + tok)
     try:
-        with urllib.request.urlopen(req, data=data, timeout=timeout) as r:
+        with _open(req, data=data, timeout=timeout) as r:
             return json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
@@ -106,14 +142,18 @@ def api(dir, method, path, body=None, raw=None, url=None, auth=True, timeout=60)
 def connect_start(dir, url=None, label=None):
     """A code to type on the cloud's page: {code, link}. The Mac then collects its token (connect_wait)."""
     url = (url or load(dir).get("url") or URL).rstrip("/")
-    u = urllib.parse.urlparse(url)
-    if not (u.scheme == "https" and u.hostname) and not (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1")):
+    if not _address_ok(url):
         raise CloudError(400, "That isn't a cloud address.")
     got = api(dir, "POST", "/auth/device", {"label": label or os.uname().nodename[:60]}, url=url, auth=False)
-    c = load(dir)
-    c.update(url=url, pending={"device": got["device_code"], "code": got["user_code"], "until": time.time() + 600})
-    save(dir, c)
-    return {"code": got["user_code"], "link": f"{url}/link?code={got['user_code']}"}
+    with change(dir) as c:
+        c.update(url=url, pending={"device": got["device_code"], "code": got["user_code"], "until": time.time() + 600})
+    return {"code": got["user_code"], "link": f"{url}/link"}  # (the code is typed there, never carried in the link)
+
+
+def waiting(dir):
+    """True while a connect's code is still good (app.py picks the wait up again after a restart)."""
+    p = load(dir).get("pending") or {}
+    return bool(p) and time.time() < p.get("until", 0) and not token(dir)
 
 
 def connect_wait(dir, every=5):
@@ -126,17 +166,24 @@ def connect_wait(dir, every=5):
             got = api(dir, "POST", "/auth/device/token", {"device_code": p["device"]}, auth=False)
         except CloudError as e:
             if e.status == 400 and str(e) not in ("pending", "slow_down"):  # expired or used
-                c = load(dir)
-                c.pop("pending", None)
-                save(dir, c)
+                with change(dir) as c:
+                    c.pop("pending", None)
                 return False
             got = {"error": str(e)}
         if got.get("token"):
             _keep_token(dir, got["token"])
-            c = load(dir)
-            c.pop("pending", None)
-            c.update(on=True, error="", sent={}, seq=0)
-            save(dir, c)
+            try:
+                who = api(dir, "GET", "/api/mac/state").get("email", "")
+            except CloudError:
+                who = None
+            with change(dir) as c:
+                c.pop("pending", None)
+                c.update(on=True, error="")
+                # the same account again keeps where it was in the phone's edits (none taken twice); another starts over
+                if who is None or who != c.get("account"):
+                    c.update(sent={}, media={}, seq=0, skip={})
+                if who:
+                    c["account"] = who
             return True
         time.sleep(every * (2 if got.get("error") == "slow_down" else 1))
 
@@ -148,10 +195,9 @@ def disconnect(dir):
     except CloudError:
         pass
     _drop_token(dir)
-    c = load(dir)
-    for k in ("on", "pending", "email", "sent", "media", "seq"):
-        c.pop(k, None)
-    save(dir, c)
+    with change(dir) as c:  # (seq and account stay: connecting this account again takes no edit twice)
+        for k in ("on", "pending", "email", "sent", "media", "skip"):
+            c.pop(k, None)
 
 
 def status(dir):
@@ -214,14 +260,17 @@ def run(dir, songs, current, keyed, extra):
             return False
         try:
             changed = _run(dir, songs, current, keyed, extra)
-            c = load(dir)
-            c.update(error="", last=time.time())
-            save(dir, c)
+            with change(dir) as c:
+                c.update(error=c.get("error") if c.get("error", "").startswith("Your cloud space") else "", last=time.time())
             return changed
         except CloudError as e:
-            c = load(dir)
-            c["error"] = "This Mac was signed out of the cloud. Connect it again." if e.status == 401 else str(e)
-            save(dir, c)
+            with change(dir) as c:
+                c["error"] = "This Mac was signed out of the cloud. Connect it again." if e.status == 401 else str(e)
+            return False
+        except Exception as e:  # never silent: on the page and in cloud.log
+            _log(dir, f"CLOUD PROBLEM: the run stopped ({e!r})")
+            with change(dir) as c:
+                c["error"] = "Something went wrong sending to the cloud. It's in cloud.log."
             return False
     finally:
         _lock.release()
@@ -237,13 +286,16 @@ def _log(dir, line):
 
 def _run(dir, songs, current, keyed, extra):
     st = api(dir, "GET", "/api/mac/state")
-    c = load(dir)
-    c.update(email=st.get("email", ""), plan=st.get("plan", ""), planName=st.get("planName", ""),
-             bytes=st.get("bytes", 0), quota=st.get("quota", 0))
-    save(dir, c)
+    with change(dir) as c:
+        if not token(dir):  # (Leave pressed while this ran: nothing more is written)
+            return False
+        c.update(email=st.get("email", ""), plan=st.get("plan", ""), planName=st.get("planName", ""),
+                 bytes=st.get("bytes", 0), quota=st.get("quota", 0))
+        if st.get("email"):
+            c["account"] = st["email"]
 
     # 1. the phone's edits made in the cloud, merged here as phone.sync does for the phone itself
-    seq, changed = int(c.get("seq") or 0), False
+    seq, changed = int(load(dir).get("seq") or 0), False
     while True:
         got = api(dir, "GET", f"/api/mac/edits?since={seq}")
         edits = got.get("edits") or []
@@ -260,13 +312,19 @@ def _run(dir, songs, current, keyed, extra):
                         _log(dir, f"CLOUD PROBLEM: a phone edit to {e.get('f')!r} could not be read ({err!r}); passed over")
             changed = changed or bool(res.get("files"))
             seq = max(e["seq"] for e in edits)
-            c = load(dir)
-            c["seq"] = seq
-            save(dir, c)
+            with change(dir) as c:
+                if not token(dir):
+                    return changed
+                c["seq"] = seq
+        # reviews: the newer of the two wins (a taken-back review comes as minus its time)
         seen = phone.reviewed(dir)
         for rel, t in (got.get("reviews") or {}).items():
-            if t and not seen.get(rel):
+            if not isinstance(t, (int, float)) or not t:
+                continue
+            if t > 0 and t > (seen.get(rel) or 0):
                 phone.review(dir, rel, True, t)
+            elif t < 0 and seen.get(rel) and -t > seen[rel]:
+                phone.review(dir, rel, False)
         if len(edits) < 500:
             break
 
@@ -274,76 +332,119 @@ def _run(dir, songs, current, keyed, extra):
     have, server = set(st.get("blobs") or []), st.get("songs") or {}
     listing = songs()
     rows = listing.get("songs") or []
-    sent, media = dict(c.get("sent") or {}), dict(c.get("media") or {})
-    full, todo = False, []
-    for row in rows:
-        rel = row["f"]
-        x = extra(rel)
-        if not x:
-            continue
-        meta = {k: v for k, v in row.items() if k not in ("f", "ok")}
-        body = {"f": rel, "meta": meta, "cues": current(rel) or {}, "shift": x.get("shift") or 0,
-                "grid": x.get("grid"), "smart": x.get("smart") or [], "ok": row.get("ok") or 0}
-        m = media.get(rel) or {}
-        try:
-            sig = _sig(x["path"])
-        except OSError:
-            continue
-        h = _sha(json.dumps([body, sig], sort_keys=True).encode())
-        if sent.get(rel) == h and server.get(rel) == h and all(v in have for k, v in m.items() if k in ("aac", "wave", "cover")):
-            continue
-        todo.append((rel, x, body, sig, h))
-
-    for i in range(0, len(todo), BATCH):
-        batch = []
-        for rel, x, body, sig, h in todo[i:i + BATCH]:
-            m = dict(media.get(rel) or {})
-            if m.get("sig") != sig or m.get("aac") not in have:
-                m = {"sig": sig}
-                try:
-                    w = x["wave"]() if callable(x.get("wave")) else None
-                    if w is not None:
-                        m["wave"] = _upload(dir, have, json.dumps(w).encode(), "wave")
-                    pic = _cover(x["path"])
-                    if pic and len(pic) < 4 << 20:
-                        m["cover"] = _upload(dir, have, pic, "cover")
-                    if not full:
-                        got = phone.aac(x["path"])
-                        if got:
-                            tmp, out = got
-                            try:
-                                with open(out, "rb") as f:
-                                    m["aac"] = _upload(dir, have, f.read(), "aac")
-                            finally:
-                                shutil.rmtree(tmp, ignore_errors=True)
-                except CloudError as e:
-                    if e.status != 413:
-                        raise
-                    full = True  # (the songs' details still go up: only their audio waits for room)
-                media[rel] = m
-            batch.append({**body, "hash": h, "aac": m.get("aac"), "wave": m.get("wave"), "cover": m.get("cover")})
-        res = api(dir, "POST", "/api/mac/songs", {"songs": batch, "ack": load(dir).get("seq", 0),
-                                                   "liked": str(listing.get("liked") or "")[:200]})
-        bad = {b.get("f") for b in res.get("bad") or []}
-        for s in batch:
-            if s["f"] not in bad and (s.get("aac") or not full):
-                sent[s["f"]] = s["hash"]
-        c = load(dir)
-        c.update(sent=sent, media=media)
-        save(dir, c)
-
-    gone = [rel for rel in server if rel not in {r["f"] for r in rows}]
-    if gone:
+    c = load(dir)
+    sent, media, skip = dict(c.get("sent") or {}), dict(c.get("media") or {}), dict(c.get("skip") or {})
+    here = {r["f"] for r in rows}
+    gone = [rel for rel in server if rel not in here]
+    if gone:  # (first: their places count toward the plan's songs)
         api(dir, "POST", "/api/mac/remove", {"files": gone})
         for rel in gone:
             sent.pop(rel, None)
             media.pop(rel, None)
+            server.pop(rel, None)
+    room = int(st["maxSongs"]) - len(server) if st.get("maxSongs") else None
+    full, todo, waits = False, [], 0
+    for row in rows:
+        rel = row["f"]
+        try:
+            x = extra(rel)
+            if not x:
+                continue
+            meta = {k: v for k, v in row.items() if k not in ("f", "ok")}
+            body = {"f": rel, "meta": meta, "cues": current(rel) or {}, "shift": x.get("shift") or 0,
+                    "grid": x.get("grid"), "smart": x.get("smart") or [], "ok": row.get("ok") or 0}
+            m = media.get(rel) or {}
+            sig = _sig(x["path"])
+            h = _sha(json.dumps([body, sig], sort_keys=True).encode())
+        except Exception as e:  # one song that can't be read never stops the others
+            _log(dir, f"CLOUD PROBLEM: {rel!r} could not be read ({e!r}); passed over")
+            continue
+        if sent.get(rel) == h and server.get(rel) == h and not m.get("stale") \
+                and all(v in have for k, v in m.items() if k in ("aac", "wave", "cover")) and (m.get("aac") or m.get("big") == sig):
+            continue
+        k = skip.get(rel) or []
+        if len(k) == 2 and k[0] == h and time.time() < k[1]:
+            continue  # refused for this very version a little while ago
+        if rel not in server and room is not None:
+            if room <= 0:
+                waits += 1
+                continue  # (over the plan's songs: not even encoded)
+            room -= 1
+        todo.append((rel, x, body, sig, h))
+    if waits:
+        _log(dir, f"cloud: {waits} songs wait: the plan holds {st.get('maxSongs')}")
+
+    for i in range(0, len(todo), BATCH):
+        batch = []
+        for rel, x, body, sig, h in todo[i:i + BATCH]:
+            try:
+                m, prev = dict(media.get(rel) or {}), media.get(rel) or {}
+                if m.get("sig") != sig or m.get("stale") or (m.get("aac") not in have and m.get("big") != sig):
+                    m = {"sig": sig}
+                    try:
+                        w = x["wave"]() if callable(x.get("wave")) else None
+                        if w is not None:
+                            m["wave"] = _upload(dir, have, json.dumps(w).encode(), "wave")
+                        pic = _cover(x["path"])
+                        if pic and len(pic) < 4 << 20:
+                            m["cover"] = _upload(dir, have, pic, "cover")
+                        if not full and not (prev.get("big") == sig):
+                            got = phone.aac(x["path"])
+                            if got:
+                                tmp, out = got
+                                try:
+                                    with open(out, "rb") as f:
+                                        m["aac"] = _upload(dir, have, f.read(), "aac")
+                                finally:
+                                    shutil.rmtree(tmp, ignore_errors=True)
+                    except CloudError as e:
+                        if e.status != 413:
+                            raise
+                        if str(e) == "too large":
+                            m["big"] = sig  # (this one file is over the cloud's size: not tried again until it changes)
+                            _log(dir, f"cloud: {rel!r} is too large for the cloud; it goes up without its sound")
+                        else:
+                            full = True  # (the songs' details still go up: only their audio waits for room)
+                    if "aac" not in m and prev.get("aac") in have and not m.get("big"):
+                        m.update(aac=prev["aac"], stale=True)  # (the sound already up stays until there's room for the new)
+                    media[rel] = m
+                item = {**body, "hash": h, "aac": m.get("aac"), "wave": m.get("wave"), "cover": m.get("cover")}
+                try:
+                    when = phone.mac_times(dir, rel)  # (when the Mac really changed each slot: the cloud dates them so)
+                    item["times"] = {k: when(k) for k in body["cues"] if when(k)}
+                except Exception as e:
+                    _log(dir, f"CLOUD PROBLEM: {rel!r}: the Mac's cue times could not be read ({e!r})")
+                    item["times"] = {}
+                batch.append(item)
+            except CloudError:
+                raise
+            except Exception as e:
+                _log(dir, f"CLOUD PROBLEM: {rel!r} could not be sent ({e!r}); passed over")
+        if not batch:
+            continue
+        res = api(dir, "POST", "/api/mac/songs", {"songs": batch, "ack": load(dir).get("seq", 0),
+                                                   "liked": str(listing.get("liked") or "")[:200]})
+        bad = {b.get("f"): b.get("error") for b in res.get("bad") or []}
+        for s in batch:
+            m = media.get(s["f"]) or {}
+            if s["f"] in bad:
+                skip[s["f"]] = [s["hash"], time.time() + SKIP_DAYS * 86400]
+                _log(dir, f"cloud: {s['f']!r} refused ({bad[s['f']]})")
+            elif not m.get("stale") and (s.get("aac") or not full or m.get("big")):
+                sent[s["f"]] = s["hash"]
+                skip.pop(s["f"], None)
+        with change(dir) as c:
+            if not token(dir):
+                return changed
+            c.update(sent=sent, media=media, skip=skip)
+
     api(dir, "POST", "/api/mac/gc", {})
     st = api(dir, "GET", "/api/mac/state")
-    c = load(dir)
-    c.update(sent=sent, media=media, bytes=st.get("bytes", 0), quota=st.get("quota", 0),
-             error="Your cloud space is full: songs without room go up without their sound." if full else "")
-    save(dir, c)
+    with change(dir) as c:
+        if not token(dir):
+            return changed
+        c.update(sent=sent, media=media, bytes=st.get("bytes", 0), quota=st.get("quota", 0),
+                 error="Your cloud space is full: songs without room go up without their sound." if full else "")
     return changed
 
 

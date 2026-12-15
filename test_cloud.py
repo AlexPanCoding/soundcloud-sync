@@ -13,6 +13,7 @@ class Fake:
     def __init__(self):
         self.songs, self.blobs, self.edits, self.reviews = {}, {}, [], {}
         self.calls, self.token, self.approved, self.polls = [], "tok-" + "x" * 40, False, 0
+        self.email, self.full, self.big, self.max, self.redirect = "dj@example.test", False, False, 0, False
 
     def handler(fake):
         class H(BaseHTTPRequestHandler):
@@ -40,12 +41,20 @@ class Fake:
                 if self.headers.get("Authorization") != "Bearer " + fake.token:
                     return self.reply(401, {"error": "signed out"})
                 q = urllib.parse.parse_qs(u.query)
+                if fake.redirect and u.path == "/api/mac/edits":
+                    self.send_response(302)
+                    self.send_header("Location", "/leak")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if u.path == "/api/mac/state":
-                    return self.reply(200, {"email": "dj@example.test", "plan": "free", "planName": "Free",
+                    return self.reply(200, {"email": fake.email, "plan": "free", "planName": "Free", "maxSongs": fake.max,
                                             "bytes": sum(map(len, fake.blobs.values())), "quota": 2e9,
                                             "songs": {f: s["hash"] for f, s in fake.songs.items()},
                                             "blobs": list(fake.blobs)})
                 if u.path == "/api/mac/blob":
+                    if q["kind"][0] == "aac" and (fake.full or fake.big):
+                        return self.reply(413, {"error": "too large" if fake.big else "Your cloud space is full."})
                     fake.blobs[q["sha"][0]] = raw
                     return self.reply(200, {"ok": True})
                 if u.path == "/api/mac/songs":
@@ -219,6 +228,67 @@ class Cloud(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.dir, cloud.TOKEN)))
         self.assertFalse(cloud.status(self.dir)["connected"])
         self.assertIn(("POST", "/api/mac/signout"), self.fake.calls)
+
+    def test_the_same_account_again_takes_no_edit_twice(self):
+        self.connect()
+        self.fake.edits = [{"seq": 7, "id": "e1", "f": "song.aiff", "t": time.time(),
+                            "base": {"pads": pads(A=A), "mem": []}, "pads": pads(A=A, B=B), "mem": []}]
+        self.run_once()
+        cloud.disconnect(self.dir)
+        self.connect()
+        self.assertEqual(cloud.load(self.dir)["seq"], 7)
+        cloud.disconnect(self.dir)
+        self.fake.email = "someone-else@example.test"
+        self.connect()
+        self.assertEqual(cloud.load(self.dir)["seq"], 0)
+
+    def test_too_large_is_not_tried_again_and_full_keeps_the_sound_already_up(self):
+        self.connect()
+        self.fake.big = True
+        self.run_once()
+        aac_puts = lambda: sum(1 for c in self.fake.calls if c[0] == "PUT") - len(self.fake.blobs)
+        tries = aac_puts()
+        self.run_once()
+        self.assertEqual(aac_puts(), tries)
+        self.assertEqual(cloud.status(self.dir)["error"], "")
+        # a full cloud: a changed file keeps the sound already up
+        self.fake.big = False
+        p = os.path.join(self.dir, "two.aiff")
+        os.utime(p, (time.time() + 5, time.time() + 5))
+        self.run_once()
+        old = self.fake.songs["two.aiff"]["aac"]
+        self.assertTrue(old)
+        with open(p, "wb") as f:
+            f.write(b"another file")
+        os.utime(p, (time.time() + 9, time.time() + 9))
+        self.fake.full = True
+        self.run_once()
+        self.assertEqual(self.fake.songs["two.aiff"]["aac"], old)
+        self.assertIn("full", cloud.status(self.dir)["error"])
+
+    def test_over_the_plans_songs_nothing_is_encoded(self):
+        self.connect()
+        self.fake.max = 1
+        made = []
+        with mock.patch.object(phone, "aac", lambda p: made.append(p) or self.fake_aac(p)):
+            self.run_once()
+        self.assertEqual(len(self.fake.songs), 1)
+        self.assertEqual(len(made), 1)
+
+    def test_reviews_follow_the_newer_side_and_times_go_up(self):
+        self.connect()
+        phone.review(self.dir, "two.aiff", True, time.time() - 60)
+        self.fake.reviews = {"two.aiff": -time.time()}
+        self.run_once()
+        self.assertFalse(phone.reviewed(self.dir).get("two.aiff"))
+        self.assertIn("times", self.fake.songs["song.aiff"])
+
+    def test_the_token_never_follows_a_redirect(self):
+        self.connect()
+        self.fake.redirect = True
+        self.assertFalse(self.run_once())
+        self.assertNotIn(("GET", "/leak"), self.fake.calls)
+        self.assertTrue(cloud.status(self.dir)["error"])
 
 
 if __name__ == "__main__":

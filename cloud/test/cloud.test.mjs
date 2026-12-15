@@ -54,11 +54,14 @@ test('Google sign-in: state, nonce and audience are checked', async () => {
   assert.equal((await go({aud: 'someone-else'})).status, 400);
   assert.equal((await go({}, {state: 'forged'})).status, 400);
   assert.equal((await go({iss: 'https://evil.test'})).status, 400);
-  // a verified Google email signs in the account that email already has
-  const a = await signIn(env, 'g@example.com');
-  const ids = await env.db.prepare("SELECT count(*) n FROM users WHERE email = 'g@example.com'").first();
+  // Google vouches only for Gmail and Workspace (hd) addresses: any other is kept off the account
+  const other = await env.db.prepare("SELECT count(*) n FROM users WHERE email = 'g@example.com'").first();
+  assert.equal(other.n, 0);
+  assert.equal((await go({sub: 'g-2', email: 'w@corp.test', hd: 'corp.test'})).status, 303);
+  const a = await signIn(env, 'w@corp.test');
+  const ids = await env.db.prepare("SELECT count(*) n FROM users WHERE email = 'w@corp.test'").first();
   assert.equal(ids.n, 1);
-  assert.equal((await a('/api/me')).data.email, 'g@example.com');
+  assert.equal((await a('/api/me')).data.email, 'w@corp.test');
 });
 
 test('a token is only for the Mac and a cookie only for the phone', async () => {
@@ -193,4 +196,50 @@ test('deleting an account takes every row and file with it', async () => {
   for (const t of ['songs', 'blobs', 'sessions', 'edits'])
     assert.equal((await env.db.prepare(`SELECT count(*) n FROM ${t} WHERE user_id = ?`).bind(id).first()).n, 0);
   assert.equal((await mac('/api/mac/state')).status, 401);
+});
+
+test('connecting a Mac: the code is typed, never filled in; a Mac token cannot approve; one address is limited', async () => {
+  const {web, mac} = await user('link@example.com');
+  const page = await web('/link?code=WXYZ-KLMN');
+  assert.equal(page.status, 200);
+  assert.ok(!page.data.includes('WXYZ-KLMN'));
+  assert.equal((await mac('/link', {method: 'POST', form: {code: 'WXYZ-KLMN'}})).status, 401);
+  // the email link page shows which address it signs into
+  const c = env.client();
+  await c('/auth/email', {method: 'POST', form: {email: 'shown@example.com'}});
+  const {link} = await env.db.prepare("SELECT link FROM outbox WHERE email = 'shown@example.com'").first();
+  assert.match((await c(new URL(link).pathname + new URL(link).search)).data, /shown@example\.com/);
+  // more than 20 codes an hour from one address: refused
+  const d = env.client();
+  let last;
+  for (let i = 0; i < 21; i++) last = await d('/auth/device', {method: 'POST', json: {}, headers: {Origin: undefined}});
+  assert.equal(last.status, 429);
+  await env.db.prepare("UPDATE device_codes SET ip = 'elsewhere'").run();  // (the other tests share this address)
+});
+
+test('cloud edits: no-op edits are not sent to the Mac; taken-back reviews reach it; Mac times date its slots; old taken edits pruned', async () => {
+  const {web, mac} = await user('more@example.com');
+  const t0 = Math.floor(Date.now() / 1000);
+  await mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'T.mp3', hash: 'h', cues: {'hot:A': pad(1000, 'A')}}]}});
+  const base = {pads: pads8(pad(1000, 'A')), mem: []};
+  await web('/m/api/sync', {method: 'POST', json: {edits: [{id: 'n1', f: 'T.mp3', t: t0, base, pads: base.pads, mem: [],
+    junk: 'x'.repeat(1000)}]}});
+  assert.equal((await mac('/api/mac/edits?since=0')).data.edits.length, 0);
+  // the Mac says when it changed pad A: an older phone edit made after that upload still loses only if older than that
+  await mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'T.mp3', hash: 'h2', cues: {'hot:A': pad(1500, 'A')},
+    times: {'hot:A': t0 - 100}}]}});
+  const r = await web('/m/api/sync', {method: 'POST', json: {edits: [{id: 'n2', f: 'T.mp3', t: t0 - 50, base,
+    pads: pads8(pad(3000, 'A')), mem: []}]}});
+  assert.equal(r.data.packs['T.mp3'].pads[0].ms, 3000);
+  // review, then take it back: the Mac sees the taking back as a negative time
+  await web('/m/api/review', {method: 'POST', json: {f: 'T.mp3', ok: true}});
+  await web('/m/api/review', {method: 'POST', json: {f: 'T.mp3', ok: false}});
+  assert.ok((await mac('/api/mac/edits?since=0')).data.reviews['T.mp3'] < 0);
+  assert.equal((await web('/m/api/songs')).data.songs[0].ok, 0);
+  // edits the Mac took, over 30 days old, go
+  await env.db.prepare('UPDATE edits SET t = t - 40 * 86400').run();
+  const seq = (await mac('/api/mac/state')).data.last;
+  await mac('/api/mac/songs', {method: 'POST', json: {ack: seq, songs: []}});
+  const id = (await env.db.prepare("SELECT id FROM users WHERE email = 'more@example.com'").first()).id;
+  assert.equal((await env.db.prepare('SELECT count(*) n FROM edits WHERE user_id = ?').bind(id).first()).n, 0);
 });

@@ -52,8 +52,10 @@ CREATE TABLE device_codes (
   user_id TEXT,                           -- set when allowed
   created INTEGER NOT NULL,
   expires INTEGER NOT NULL,
-  polled INTEGER
+  polled INTEGER,
+  ip TEXT                                 -- hashed, for the per-address limit
 );
+CREATE INDEX device_codes_ip ON device_codes(ip, created);
 
 -- one row per song in a user's library, as the Mac sent it; cues = what the phone sees (the Mac's + phone edits)
 CREATE TABLE songs (
@@ -82,7 +84,7 @@ CREATE TABLE edits (
   source TEXT NOT NULL,                   -- phone, undo, swap
   t REAL NOT NULL,                        -- when it arrived
   edit_t REAL NOT NULL,                   -- when it was made
-  raw TEXT NOT NULL,                      -- {base: {pads, mem}, pads, mem} as the phone sent it
+  raw TEXT,                               -- {base: {pads, mem}, pads, mem} as the phone sent it (fields the Mac reads); null: changed nothing
   before TEXT, after TEXT,                -- the slots as they were and became (only when it changed something)
   conflicts TEXT NOT NULL DEFAULT '[]',
   UNIQUE (user_id, id)

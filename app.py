@@ -3131,9 +3131,8 @@ def cloud_post(body):
             cloud.connect_start(DIR, body.get("url") or None)
             threading.Thread(target=lambda: cloud.connect_wait(DIR) and _cloud_now.set(), daemon=True).start()
         elif op in ("on", "off"):
-            c = cloud.load(DIR)
-            c["on"] = op == "on"
-            cloud.save(DIR, c)
+            with cloud.change(DIR) as c:
+                c["on"] = op == "on"
             if op == "on":
                 _cloud_now.set()
         elif op == "now":
@@ -3160,6 +3159,8 @@ if __name__ == "__main__":
     threading.Thread(target=watch_downloads, daemon=True).start()
     threading.Thread(target=rekordbox_closes, daemon=True).start()
     threading.Thread(target=cloud_loop, daemon=True).start()  # (does nothing until a Mac is connected)
+    if cloud.waiting(DIR):  # (a Connect started before a restart: its code is still good, so its wait goes on)
+        threading.Thread(target=lambda: cloud.connect_wait(DIR) and _cloud_now.set(), daemon=True).start()
     # Soulseek files kept before the right-song check existed are looked at once (the page marks the odd ones).
     threading.Thread(target=soulseek.check_all, args=(DIR, SLSK), daemon=True).start()
     if os.path.exists(dj.PY) and not os.path.exists(os.path.join(DIR, tempo.NOTE)):

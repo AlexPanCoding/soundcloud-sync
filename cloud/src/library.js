@@ -5,7 +5,20 @@ import {tidy, keyed, unkeyed, view, merge, changed, clean} from './cues.js';
 import {plan} from './plans.js';
 import {signedUrl} from './media.js';
 
-const MAX_SONGS = 200, MAX_EDITS = 200;
+const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
+
+/** A phone cue with only the fields the Mac reads (phone.sync), so nothing else is ever stored. */
+const slim = c => {
+  if (!c || typeof c !== 'object') return null;
+  const out = {}, num = v => typeof v === 'number' && Number.isFinite(v);
+  if (num(c.s)) out.s = c.s;
+  for (const k of ['ms', 'end', 'code']) if (Number.isInteger(c[k])) out[k] = c[k];
+  if (typeof c.name === 'string') out.name = c.name.slice(0, 60);
+  if (typeof c.color === 'string' && c.color.length <= 16) out.color = c.color;
+  return out;
+};
+const slimAll = (pads, mem) => ({pads: Array.isArray(pads) ? pads.slice(0, 8).map(slim) : null,
+  mem: Array.isArray(mem) ? mem.slice(0, 64).map(slim).filter(Boolean) : []});
 const parse = (s, d) => { try { return s == null ? d : JSON.parse(s); } catch { return d; } };
 const okPath = f => typeof f === 'string' && f.length > 0 && f.length <= 1024 && !/[\u0000-\u001f]/.test(f);
 const SHA = /^[0-9a-f]{64}$/;
@@ -19,7 +32,7 @@ const packView = s => view(parse(s.cues, {}), {shift: s.shift, grid: parse(s.gri
 // ---- the phone ---------------------------------------------------------------------------------------------------
 
 export async function songs(env, user) {
-  const {results} = await env.DB.prepare('SELECT f, meta, ok FROM songs WHERE user_id = ? ORDER BY f').bind(user.id).all();
+  const {results} = await env.DB.prepare('SELECT f, meta, max(ok, 0) ok FROM songs WHERE user_id = ? ORDER BY f').bind(user.id).all();
   return json({songs: results.map(r => ({...parse(r.meta, {}), f: r.f, ok: r.ok || 0})), liked: user.liked || 'Liked Songs'});
 }
 
@@ -47,7 +60,7 @@ export async function review(req, env, user) {
   const b = await body(req, 4096);
   if (!b || !okPath(b.f)) return fail(400, 'bad request');
   const r = await env.DB.prepare('UPDATE songs SET ok = ? WHERE user_id = ? AND f = ?')
-    .bind(b.ok === false ? 0 : now(), user.id, b.f).run();
+    .bind(b.ok === false ? -now() : now(), user.id, b.f).run();  // (taken back: minus its time, so the Mac follows)
   return r.meta.changes ? json({ok: true}) : fail(404, 'not found');
 }
 
@@ -62,11 +75,14 @@ async function put(env, user, s, want, times) {
 export async function sync(req, env, user) {
   const b = await body(req, 2_000_000);
   if (!b || !Array.isArray(b.edits) || b.edits.length > MAX_EDITS) return fail(400, 'bad request');
+  const kept = (await env.DB.prepare('SELECT count(*) n FROM edits WHERE user_id = ?').bind(user.id).first()).n;
+  if (kept + b.edits.length > MAX_KEPT) return fail(429, 'Too many changes are waiting for your Mac. Open The Crate on your Mac first.');
+  if (env.LIMIT && !(await env.LIMIT.limit({key: `sync:${user.id}`})).success) return fail(429, 'Too many at once. Try again in a minute.');
   const out = {done: [], bad: [], conflicts: [], files: new Set(), undo: [], songs: new Set()};
   for (const e of b.edits) {
     if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !e.id || e.id.length > 64) continue;
     const t0 = now(), t = Math.min(Number.isFinite(Number(e.t)) && Number(e.t) > 0 ? Number(e.t) : t0, t0);
-    const raw = JSON.stringify({base: e.base, pads: e.pads, mem: e.mem});
+    const raw = JSON.stringify({base: slimAll(e.base?.pads, e.base?.mem), ...slimAll(e.pads, e.mem)});
     // (the id is claimed first: a resend while the first is still being merged is answered as done)
     const claim = await env.DB.prepare(`INSERT OR IGNORE INTO edits (user_id, id, f, source, t, edit_t, raw)
         VALUES (?, ?, ?, 'phone', ?, ?, ?) RETURNING seq`).bind(user.id, e.id, String(e.f || '').slice(0, 1024), t0, t, raw).first();
@@ -84,9 +100,10 @@ export async function sync(req, env, user) {
       continue;
     }
     for (const c of res.conflicts) out.conflicts.push({...c, f: res.f, id: e.id});
-    await env.DB.prepare('UPDATE edits SET before = ?, after = ?, conflicts = ? WHERE seq = ? AND user_id = ?')
+    // (an edit that changed nothing keeps only its id, so a resend is still answered as done)
+    await env.DB.prepare('UPDATE edits SET before = ?, after = ?, conflicts = ?, raw = ? WHERE seq = ? AND user_id = ?')
       .bind(res.changed ? JSON.stringify(res.before) : null, res.changed ? JSON.stringify(res.want) : null,
-        JSON.stringify(res.conflicts), claim.seq, user.id).run();
+        JSON.stringify(res.conflicts), res.changed || res.conflicts.length ? raw : null, claim.seq, user.id).run();
     if (res.changed) { out.files.add(res.f); out.undo.push(e.id); }
     out.songs.add(res.f);
     out.done.push(e.id);
@@ -171,7 +188,7 @@ export async function blob(req, env, user) {
   const q = new URL(req.url).searchParams, sha = q.get('sha') || '', kind = q.get('kind') || '';
   if (!SHA.test(sha) || !['aac', 'wave', 'cover'].includes(kind)) return fail(400, 'bad request');
   const max = kind === 'aac' ? 64 << 20 : 4 << 20, n = Number(req.headers.get('Content-Length') || 0);
-  if (!n || n > max) return fail(413, 'too large');
+  if (!n || n > max) return fail(413, 'too large');  // (the Mac tells this from a full space by the words)
   if (await env.DB.prepare('SELECT 1 FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first()) return json({ok: true, had: true});
   const quota = plan(env, user.plan).bytes;
   const room = await env.DB.prepare('UPDATE users SET bytes_used = bytes_used + ? WHERE id = ? AND bytes_used + ? <= ?')
@@ -203,6 +220,8 @@ export async function putSongs(req, env, user) {
   const b = await body(req, 8_000_000);
   if (!b || !Array.isArray(b.songs) || b.songs.length > MAX_SONGS) return fail(400, 'bad request');
   const ack = Number.isInteger(b.ack) && b.ack >= 0 ? b.ack : 0, t = now(), p = plan(env, user.plan);
+  // (edits the Mac has taken, older than 30 days, go: undo stops there)
+  await env.DB.prepare('DELETE FROM edits WHERE user_id = ? AND seq <= ? AND t < ?').bind(user.id, ack, t - 30 * 86400).run();
   if (typeof b.liked === 'string' && b.liked.length <= 200)
     await env.DB.prepare('UPDATE users SET liked = ? WHERE id = ?').bind(b.liked, user.id).run();
   const count = (await env.DB.prepare('SELECT count(*) n FROM songs WHERE user_id = ?').bind(user.id).first()).n;
@@ -227,7 +246,9 @@ export async function putSongs(req, env, user) {
       const {results: later} = await env.DB.prepare('SELECT after, before FROM edits WHERE user_id = ? AND f = ? AND seq > ? AND after IS NOT NULL ORDER BY seq')
         .bind(user.id, x.f, ack).all();
       const cues = {...mac}, times = parse(old?.times, {}), was = parse(old?.mac, {});
-      for (const k of changed(was, mac)) times[k] = t;
+      // (each slot dated by when the Mac really changed it, as phone.mac_times: an upload can come much later)
+      const mt = x.times && typeof x.times === 'object' ? x.times : {};
+      for (const k of changed(was, mac)) times[k] = Number.isFinite(mt[k]) && mt[k] > 0 && mt[k] <= t ? Math.floor(mt[k]) : t;
       for (const r of later) {
         const before = parse(r.before, {}), after = parse(r.after, {});
         for (const k of changed(before, after)) { if (after[k]) cues[k] = after[k]; else delete cues[k]; }
@@ -237,9 +258,10 @@ export async function putSongs(req, env, user) {
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (user_id, f) DO UPDATE SET hash = excluded.hash, meta = excluded.meta, mac = excluded.mac,
             cues = excluded.cues, times = excluded.times, shift = excluded.shift, grid = excluded.grid, smart = excluded.smart,
-            aac = excluded.aac, wave = excluded.wave, cover = excluded.cover, updated = excluded.updated`)
+            aac = excluded.aac, wave = excluded.wave, cover = excluded.cover, updated = excluded.updated,
+            ok = CASE WHEN excluded.ok > abs(songs.ok) THEN excluded.ok ELSE songs.ok END`)
         .bind(user.id, x.f, x.hash, meta, JSON.stringify(mac), JSON.stringify(cues), JSON.stringify(times), shift, grid, smart,
-          x.aac || null, x.wave || null, x.cover || null, Number(x.ok) > 0 ? Math.floor(Number(x.ok)) : 0, t).run();
+          x.aac || null, x.wave || null, x.cover || null, Number(x.ok) > 0 && Number(x.ok) <= t ? Math.floor(Number(x.ok)) : 0, t).run();  // (a review: the newer one wins)
       if (!old) added++;
     } catch (err) {
       if (!(err instanceof TypeError || err instanceof RangeError)) throw err;
@@ -262,8 +284,8 @@ export async function removeSongs(req, env, user) {
 export async function macEdits(req, env, user) {
   const since = Math.max(0, Number.parseInt(new URL(req.url).searchParams.get('since') || '0', 10) || 0);
   const {results} = await env.DB.prepare(`SELECT seq, id, f, source, edit_t, raw FROM edits
-      WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT 500`).bind(user.id, since).all();
-  const {results: ok} = await env.DB.prepare('SELECT f, ok FROM songs WHERE user_id = ? AND ok > 0').bind(user.id).all();
+      WHERE user_id = ? AND seq > ? AND raw IS NOT NULL ORDER BY seq LIMIT 500`).bind(user.id, since).all();
+  const {results: ok} = await env.DB.prepare('SELECT f, ok FROM songs WHERE user_id = ? AND ok != 0').bind(user.id).all();
   return json({edits: results.map(r => ({seq: r.seq, id: r.id, f: r.f, source: r.source, t: r.edit_t, ...parse(r.raw, {})})),
     reviews: Object.fromEntries(ok.map(r => [r.f, r.ok]))});
 }
