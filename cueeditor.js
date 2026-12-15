@@ -326,7 +326,7 @@
   // songs make one Learn), and the update after puts it on songs not cued yet. Pressed again: stop learning from it.
   function learnBtn(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, on = learning(D);
-    const b = mk('button', { className: 'ceBtn' + (on ? ' ghost' : ''), disabled: !D.song || (on && l.busy) });
+    const b = mk('button', { className: 'ceBtn ceLearn' + (on ? ' ghost' : ''), disabled: !D.song || (on && l.busy) });
     if (on && l.busy) b.append(mk('span', { className: 'spin' }), 'Learning…');
     else b.textContent = on ? 'Learnt ✓' : 'Learn';
     b.title = on ? 'Learnt from this song. Press to stop learning from it.' : 'Cued your way? Smart cues learn from it.';
@@ -423,7 +423,7 @@
   function busy() {
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, k = !!l.busy + ':' + (l.songs || []).join('|');
     decks.forEach(D => { if (D.taught && l.busy) D.taught = 2; else if (D.taught === 2) { D.taught = 0; say(D, l.line); } });
-    if (busy.k !== k) { busy.k = k; decks.forEach(D => D.tools && drawTools(D)); }  // (its Learn button)
+    if (busy.k !== k) { busy.k = k; decks.forEach(D => { const b = D.tools && D.tools.querySelector('.ceLearn'); if (b) b.replaceWith(learnBtn(D)); }); }  // (only that: a pick open there stays)
     const e = $('ceBusy'), t = busyText(); if (!e || e.dataset.t === t) return;
     e.dataset.t = t; e.textContent = t; if (t) e.prepend(mk('span', { className: 'spin' }));
   }

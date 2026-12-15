@@ -1514,10 +1514,13 @@ def learn_go(more=False, quiet=0):
                                timeout=1800, cwd=os.path.dirname(os.path.abspath(__file__)))
             line = json.loads(r.stdout.strip().splitlines()[-1])["line"]
             log_line(f"smart cues learnt: {line}")
-        except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired) as e:
-            got = cuelearn.load(DIR)
-            got["last"] = {**(got.get("last") or {}), "line": "Couldn't learn this time. Try again.", "at": int(time.time())}
-            cuelearn.save(DIR, got)
+        except Exception as e:  # (any: the next press and the update must still follow)
+            try:
+                got = cuelearn.load(DIR)
+                got["last"] = {**(got.get("last") or {}), "line": "Couldn't learn this time. Try again.", "at": int(time.time())}
+                cuelearn.save(DIR, got)
+            except Exception:
+                pass
             log_line(f"SMART CUES LEARN PROBLEM: {type(e).__name__} {(getattr(e, 'stderr', '') or '')[-300:]}")
 
     def go():
@@ -1532,7 +1535,7 @@ def learn_go(more=False, quiet=0):
                 cuelearn.progress(DIR, "Starting", 0, 0)
         finally:
             _learning.release()
-        if _learn_more.is_set() and learn_go(True):  # (marked as this one let go)
+        if _learn_more.is_set() and learn_go(True, quiet):  # (marked as this one let go)
             return
         dj_run(0)
     threading.Thread(target=go, daemon=True).start()
