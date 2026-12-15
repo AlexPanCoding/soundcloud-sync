@@ -1615,6 +1615,28 @@ function draw() {
     const more = (H.items || []).length - 8 + (H.more || 0);
     if (more > 0) hc.append(el('small', { textContent: 'And ' + num(more) + ' more, listed in health.json beside the app.' }));
   }
+  // rows in rekordbox on this Mac whose song is gone for good (rekordbox.py, dj.dead): one Clear for the lot, Undo
+  // until rekordbox has been closed and they've gone
+  const D = S.rbDead;
+  if (D) {
+    hc.hidden = false;
+    hc.append(el('h2', {}, 'Gone from your Mac', el('small', { textContent: D.n ? num(D.n) + ' still listed in rekordbox' : num(D.queued) + ' cleared' }), ask('rbDead', 'How clearing gone songs works')),
+      notes2('rbDead', ['These songs are still listed in rekordbox on this Mac, but their file is nowhere: songs you threw back or deleted. Clear takes them out of rekordbox (playlists included) once it is closed.',
+        'Songs that only moved or became another kind of file are never here: their old row joins the song by itself, cues and playlists kept. Nothing on your USB is touched.',
+        'rekordbox\'s library is backed up first (dj-backups beside the app). Undo works until rekordbox has been closed.']));
+    if (D.n) {
+      const clr = el('button', { className: 'ghost mini', textContent: 'Clear' });
+      clr.onclick = async () => { if (await post('/api/dj/dead-clear', {})) say('Cleared. They leave rekordbox once it is closed.'); };
+      hc.append(el('div', { className: 'row' }, el('span', { className: 'dot warn' }),
+        el('div', {}, D.rows.slice(0, 8).map(r => (r.artist ? r.artist + ' - ' : '') + r.title).join(', ') + (D.n > 8 ? ' and ' + num(D.n - 8) + ' more' : ''), el('small', {}, '  ', clr))));
+    }
+    if (D.queued) {
+      const un = el('button', { className: 'ghost mini', textContent: 'Undo' });
+      un.onclick = async () => { if (await post('/api/dj/dead-clear', { undo: true })) say('Kept in rekordbox.'); };
+      hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' }),
+        el('div', {}, num(D.queued) + ' cleared', el('small', {}, 'They leave rekordbox once it is closed.  ', un))));
+    }
+  }
 
   // backup and repair (backup.py): what the decks saved on the USB is kept on this Mac, in iCloud Drive or in your own
   // cloud (owncloud.py), and can be put back

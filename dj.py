@@ -791,6 +791,60 @@ def forgotten(dir):
         return []
 
 
+DEAD = "rekordbox-dead.json"  # rows in rekordbox on this Mac whose file is nowhere (rekordbox.py): the page's Clear
+RECORDS = ("soulseek-moved.tsv", "dj-moved.tsv", "dj-converted.tsv", "dj-replaced.tsv")
+
+
+def renamed(dir, src):
+    """Every move, rename and conversion on record, {where it was: where it went} as full paths: Soulseek's folder
+    flattened, a move or rename in Finder or by the page, a FLAC made AIFF or MP3, a damaged file swapped for a good
+    copy. rekordbox.py follows an old row along them to its song."""
+    out = {}
+    for name in RECORDS:
+        for line in read(dir, name).splitlines():
+            old, new = (line.split("\t") + [""])[:2]
+            if old and new and old != new:
+                out[os.path.join(src, old)] = os.path.join(src, new)  # (a full path stays as it is)
+    return out
+
+
+def dead_rows(dir):
+    """rekordbox-dead.json as rekordbox.py last wrote it: [{"path", "title", "artist"}]."""
+    try:
+        with open(os.path.join(dir, DEAD)) as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if isinstance(r, dict) and r.get("path")] if isinstance(rows, list) else []
+
+
+def dead(dir):
+    """rekordbox's rows with no file anywhere, less those already queued to go."""
+    queued = set(forgotten(dir))
+    return [r for r in dead_rows(dir) if r["path"] not in queued and not os.path.exists(r["path"])]
+
+
+def cleared(dir):
+    """How many of the rows with no file Clear has queued and rekordbox.py hasn't taken out yet."""
+    queued = set(forgotten(dir))
+    return sum(1 for r in dead_rows(dir) if r["path"] in queued)
+
+
+def clear_dead(dir, undo=False):
+    """The page's Clear: every row with no file anywhere goes on the forget list (rekordbox.py takes them out once
+    rekordbox is closed, backed up first). Undo, before that: off the list again. Returns how many."""
+    if undo:
+        queued = set(forgotten(dir))
+        back = [r["path"] for r in dead_rows(dir) if r["path"] in queued]
+        for p in back:
+            unforget(dir, p)
+        return len(back)
+    rows = dead(dir)
+    for r in rows:
+        forget(dir, r["path"])
+    return len(rows)
+
+
 def rekordbox(dir, src, songs, lists):
     """rekordbox on this Mac, through the private Python (rekordbox.py needs pyrekordbox). Quietly nothing when
     either isn't there. True when it did, or tried, anything."""
@@ -799,6 +853,7 @@ def rekordbox(dir, src, songs, lists):
     here = os.path.dirname(os.path.abspath(__file__))
     asked = forgotten(dir)
     job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked,
+           "renamed": renamed(dir, src), "dead": os.path.join(dir, DEAD),
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists]}
     try:
         r = subprocess.run([PY, os.path.join(here, "rekordbox.py")], input=json.dumps(job), capture_output=True,
