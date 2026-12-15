@@ -25,7 +25,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   a file, so every file is checked again once it's here: its real length against the playlist's, the song named
   inside it, a remix by someone else, the same size as a file thrown back before. A wrong one is thrown back: into
   the Trash (never deleted), back on the to-get list, remembered in `soulseek-wrong.tsv` so that file and that
-  person are never taken again (`--banned-users`); three wrong files in a row and the track rests 30 days. The page
+  person are never taken again (`--banned-users`); a file it threw back that had reached the USB leaves it too, and
+  a Soulseek leftover under a to-get track's name (its MP3 copy, say) is checked the same way each run (`strays`; never a purchase, free download, friend's song or original); three wrong files in a row and the track rests 30 days. The page
   has "Wrong or bad file" under every song on the Mac, wherever it came from (`soulseek.py` `bad`), for what the
   check can't hear (a bad copy); a file he marks is looked for again at once (`.soulseek-again`, `soulseek-now.sh`:
   the Soulseek step alone, one at a time with a sync) and leaves the USB too (`usb-thrown.tsv`, below).

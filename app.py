@@ -986,7 +986,22 @@ def problem():
     return ""
 
 
-_quality = {}  # path -> (mtime, kbps or 0 for lossless, length in seconds): afinfo runs once per file
+# path -> (mtime, kbps or 0 for lossless, length in seconds): afinfo runs once per file, and the answers are kept
+# on disk (QFILE) so the page's first load after the app restarts doesn't read all 1000+ songs again (~60 s).
+QFILE = os.path.join(DIR, ".quality-cache.json")
+_qlock = threading.Lock()
+_qdirty = [False]
+
+
+def _qload():
+    try:
+        with open(QFILE) as f:
+            return {k: tuple(v) for k, v in json.load(f).items() if isinstance(v, list) and len(v) == 3}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+_quality = _qload()
 
 
 def _afinfo(p):
@@ -994,7 +1009,55 @@ def _afinfo(p):
     if _quality.get(p, (None,))[0] != m:
         i = audio.info(p)
         _quality[p] = (m, i["kbps"] if i and not i["lossless"] else 0, round(i["secs"]) if i else 0)
+        _qdirty[0] = True
     return _quality[p]
+
+
+def _qfill(paths):
+    """Reads the songs not yet known, several at once (afinfo is a process each), before the page's list is made."""
+    todo = []
+    for p in paths:
+        try:
+            if _quality.get(p, (None,))[0] != os.path.getmtime(p):
+                todo.append(p)
+        except OSError:
+            pass
+    if todo:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(8) as ex:
+            list(ex.map(lambda p: _afinfo(p) if os.path.exists(p) else None, todo))
+
+
+def song_folders():
+    """(folder, its name in the music folder) for every folder the page lists songs from."""
+    # (The folder Soulseek files had to themselves is still listed until the next sync moves them in with the rest.)
+    folders = [(OUT, ""), (os.path.join(OUT, soulseek.OLD), soulseek.OLD)]
+    # Liked Songs' own folder, and any folder they went to before the user renamed it
+    for sub in sorted({os.path.relpath(os.path.dirname(g[2]), OUT) for g in soulseek.load_got(DIR)} | {liked.folder(DIR)}):
+        if sub and sub not in (".", soulseek.OLD) and not sub.startswith(".."):
+            folders.append((os.path.join(OUT, sub), sub))
+    return folders
+
+
+def folder_songs(folders):
+    return [os.path.join(folder, f) for folder, _ in folders if os.path.isdir(folder)
+            for f in os.listdir(folder) if f.lower().endswith(AUDIO)]
+
+
+def _qsave():
+    """Keeps the answers for the next start: only songs still there, written whole then swapped in."""
+    if not _qdirty[0]:
+        return
+    with _qlock:
+        _qdirty[0] = False
+        keep = {k: v for k, v in list(_quality.items()) if os.path.exists(k)}
+        tmp = "%s.%d.tmp" % (QFILE, threading.get_ident())
+        try:
+            with open(tmp, "w") as f:
+                json.dump(keep, f)
+            os.replace(tmp, QFILE)
+        except OSError:
+            _qdirty[0] = True
 
 
 def lossy_kbps(p):
@@ -1042,12 +1105,8 @@ def state():
     slsk = soulseek.ours(DIR, SLSK)
     by_name, by_link, by_path = song_of()
     came, spot = soulseek.load_from(DIR), {}
-    # (The folder Soulseek files had to themselves is still listed until the next sync moves them in with the rest.)
-    folders = [(OUT, ""), (os.path.join(OUT, soulseek.OLD), soulseek.OLD)]
-    # Liked Songs' own folder, and any folder they went to before the user renamed it
-    for sub in sorted({os.path.relpath(os.path.dirname(g[2]), OUT) for g in soulseek.load_got(DIR)} | {liked.folder(DIR)}):
-        if sub and sub not in (".", soulseek.OLD) and not sub.startswith(".."):
-            folders.append((os.path.join(OUT, sub), sub))
+    folders = song_folders()
+    _qfill(folder_songs(folders))
     for folder, old in folders:
         if os.path.isdir(folder):
             for f in os.listdir(folder):
@@ -1073,6 +1132,7 @@ def state():
                                  "secs": secs, "want": want, "came": re.split(r"[\\/]", peer)[-1] if peer else "",
                                  "liked": bool(old) and old != soulseek.OLD})
     have.sort(key=lambda t: t["name"].lower())
+    _qsave()
     got = soulseek.got_links(DIR, SLSK)  # on the Mac from Soulseek, even mid-run: not still to get
     # What a running sync is doing: reading SoundCloud first, then Soulseek (its log is newer than the sync's flag).
     phase = sync_phase()
@@ -1988,7 +2048,8 @@ def remove_songs(body):
 
 def unremove(ident):
     """Undo of a Remove or Delete everywhere: the whole press (its id), or one song ("rel:" + its place). Files come
-    back from the Trash, the song may be got again, and the USB gets its copy at the next copy. Error line or None."""
+    back from the Trash, the song may be got again, and the USB gets its copy back now when it is plugged in (else at
+    the next copy). Error line or None."""
     rows = removed.take(DIR, str(ident or ""))
     if not rows:
         return "That's already undone."
@@ -2029,7 +2090,15 @@ def unremove(ident):
         dj.unforget(DIR, to)
     if stuck:
         removed.add(DIR, stuck)  # still where they were: the Undo stays on the page
-    dj_run(0)
+    usb = read("usb.txt")
+    try:
+        if not (any(r["where"] != "mac" for r in rows) and usb
+                and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb))):
+            raise OSError
+        subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)  # back on the USB now; usb.sh updates the decks after its copy
+    except OSError:
+        dj_run(0)
     if stuck:
         return (f"{len(stuck)} couldn't come back: no longer in the Trash, or another file has that name now. "
                 "The Undo stays here.")
@@ -2986,6 +3055,8 @@ def picked_up(got):
 if __name__ == "__main__":
     threading.Thread(target=watch_downloads, daemon=True).start()
     threading.Thread(target=rekordbox_closes, daemon=True).start()
+    # The songs' length and bitrate are read before the page first asks (only new or changed songs; see QFILE).
+    threading.Thread(target=lambda: (_qfill(folder_songs(song_folders())), _qsave()), daemon=True).start()
     # Soulseek files kept before the right-song check existed are looked at once (the page marks the odd ones).
     threading.Thread(target=soulseek.check_all, args=(DIR, SLSK), daemon=True).start()
     if os.path.exists(dj.PY) and not os.path.exists(os.path.join(DIR, tempo.NOTE)):
