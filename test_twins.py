@@ -223,6 +223,55 @@ class Merge(unittest.TestCase):
         self.assertEqual(twins.asks(self.d), {})
         self.assertEqual(len(dj.library(self.d, self.src)), 2)
 
+    def facts(self, songs, held=None):
+        self.put(twins.FACTS, json.dumps({"songs": songs, "held": held or {}}))
+
+    def test_a_copy_with_its_own_grid_in_rekordbox_is_asked_and_kept(self):
+        self.facts({self.sc: {"grid": [128.0, 40.0]}, self.sp: {"grid": [128.0, 90.0]}})  # 50 ms apart: his
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.src, self.sp)))
+        self.assertEqual(twins.asks(self.d)[self.sp]["why"], twins.GRID)
+        self.assertIn("stay until you answer", twins.GRID)
+        twins.answer(self.d, self.sc, self.sp, True)  # his Yes: merged, and its row may go (rekordbox.py, job["sure"])
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 1)
+        self.assertEqual(twins.sure(self.d, self.src), [os.path.join(self.src, self.sp)])
+
+    def test_a_grid_the_same_as_the_other_copys_or_a_fresh_count_is_merged(self):
+        self.facts({self.sc: {"grid": [128.0, 40.0]}, self.sp: {"grid": [128.02, 40.0 + 1875.0 + 6]}})  # a bar on
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 1)
+        self.assertEqual(twins.sure(self.d, self.src), [])
+
+    def test_a_grid_set_against_a_fresh_count_when_the_other_has_none(self):
+        self.put("dj-analysis.json", json.dumps({self.sp: {"grid": str({"bpm": 128.0, "first": 0.2, "lead": 0.0})}}))
+        own = (0.2 + 0.031) * 1000
+        self.assertEqual(twins.apart({"grid": [128.0, own + 468.75 + 5]}, {}, twins.fresh(self.d, self.sp)), "")  # a beat on
+        self.assertEqual(twins.apart({"grid": [128.0, own + 60]}, {}, twins.fresh(self.d, self.sp)), twins.GRID)
+        self.assertEqual(twins.apart({"grid": [128.0, own]}, {}, None), twins.GRID)  # nothing to hold it against
+        self.assertEqual(twins.apart({"grid": "vary"}, {"grid": [128.0, own]}), twins.GRID)  # a tempo that moves
+
+    def test_a_copy_in_a_hot_cue_bank_list_is_asked(self):
+        self.facts({self.sp: {"bank": 1, "grid": [128.0, 40.0]}, self.sc: {"grid": [128.0, 40.0]}})
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 0)
+        self.assertEqual(twins.asks(self.d)[self.sp]["why"], twins.BANK)
+        self.assertTrue(os.path.isfile(os.path.join(self.src, self.sp)))
+
+    def test_a_row_held_by_rekordbox_brings_its_file_back_as_a_question(self):
+        # (merged on what was known; rekordbox.py then found his grid on the row, kept it and said so)
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 1)
+        self.facts({self.sp: {"grid": [128.0, 90.0]}}, held={self.sp: twins.GRID})
+        self.assertEqual(twins.unheld(self.d, self.src, say=lambda m: None), 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.src, self.sp)))  # back from the Trash
+        self.assertNotIn(os.path.join(self.src, self.sp), dj.forgotten(self.d))
+        with open(os.path.join(self.d, soulseek.USB_THROWN)) as f:
+            self.assertNotIn(os.path.join(self.src, self.sp), f.read())
+        self.assertEqual(twins.load(self.d)["merged"], [])
+        self.assertEqual(twins.asks(self.d)[self.sp]["why"], twins.GRID)
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 0)  # still asked
+        self.assertIn(self.sp, twins.asks(self.d))
+        twins.answer(self.d, self.sc, self.sp, True)
+        self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 1)
+        self.assertEqual(twins.unheld(self.d, self.src, say=lambda m: None), 0)  # a Yes is never held again
+
     def test_a_renamed_kept_file_is_followed(self):
         twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None)
         twins.moved(self.d, {"SoDown - Gold.aiff": self.sc})

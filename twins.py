@@ -196,6 +196,75 @@ def cued(d):
     return out
 
 
+FACTS = "rekordbox-facts.json"  # written by rekordbox.py each run: what each row in rekordbox on this Mac holds
+BANK = "the copy that would go is in a hot cue bank list in rekordbox (both copies stay until you answer)"
+GRID = ("the copy that would go has a beat grid of its own in rekordbox (both copies stay until you answer; Yes keeps "
+        "the other copy's grid)")
+TEMPO, PHASE = 0.05, 20.0  # BPM, ms: an analysis is this close to another (rekordbox's beats are kept to the ms)
+
+
+def facts(d):
+    """{"songs": {rel: {"bank": 1, "grid": [bpm, ms on rekordbox's clock] or "vary"}}, "held": {rel: why}}: what
+    rekordbox on this Mac held when rekordbox.py last ran (rows with neither aren't listed)."""
+    try:
+        with open(os.path.join(d, FACTS)) as f:
+            out = json.load(f)
+        return {"songs": dict(out.get("songs") or {}), "held": dict(out.get("held") or {})}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {"songs": {}, "held": {}}
+
+
+def fresh(d, rel):
+    """The Crate's own count of the song's beats (dj-analysis.json, beats.py) as [bpm, ms] on rekordbox's clock
+    (gridedit.crate turned round); None when there is none."""
+    import ast
+    try:
+        with open(os.path.join(d, "dj-analysis.json")) as f:
+            g = (json.load(f).get(rel) or {}).get("grid")
+        g = ast.literal_eval(g) if isinstance(g, str) else g
+        return [float(g["bpm"]), (float(g["first"]) + 0.031 + float(g.get("lead") or 0)) * 1000]
+    except (OSError, ValueError, AttributeError, TypeError, KeyError, SyntaxError):
+        return None
+
+
+def near(a, b, bar=True):
+    """Two grids ([bpm, ms]) the same within an analysis' tolerance: the tempo, and the downbeats a whole bar apart
+    (bar) or the beats (another analyser's count, which may start its bars elsewhere)."""
+    try:
+        if abs(float(a[0]) - float(b[0])) > TEMPO:
+            return False
+        step = (240000.0 if bar else 60000.0) / float(a[0])
+        x = (float(a[1]) - float(b[1])) % step
+        return min(x, step - x) <= PHASE
+    except (TypeError, ValueError, IndexError, ZeroDivisionError):
+        return False
+
+
+def apart(gone, keep, own=None):
+    """Why the row of the copy that would go can't leave rekordbox unasked ("" when nothing of yours would be lost):
+    it is in a hot cue bank list (its entries hold that file's own cue points), or its beat grid is one rekordbox
+    didn't draw by itself: a tempo that changes, or one that is neither the other copy's grid nor, when that copy
+    has none, The Crate's own count of the same file (own). gone, keep: facts' rows."""
+    gone, keep = gone or {}, keep or {}
+    if gone.get("bank"):
+        return BANK
+    g = gone.get("grid")
+    if not g:
+        return ""
+    if g == "vary":
+        return GRID
+    k = keep.get("grid")
+    if isinstance(k, list):
+        return "" if near(g, k) else GRID
+    return "" if own and near(g, own, bar=False) else GRID
+
+
+def held(d, keep, gone, f=None):
+    """apart() for two songs of the library, from what rekordbox.py last saw ("" for none)."""
+    f = f or facts(d)
+    return f["held"].get(gone) or apart(f["songs"].get(gone), f["songs"].get(keep), fresh(d, gone))
+
+
 def _named(s):
     """The file's name says the same version its tags do (a remix named as the original is the worse of two)."""
     stem = os.path.splitext(os.path.basename(s["rel"]))[0]
@@ -233,7 +302,7 @@ def _same(a, b):
 def find(d, src, songs, fetched, mine=frozenset()):
     """[(keep, gone, why)]: why is "sure" or a question's reason. Every song in at most one pair at a time. mine:
     the songs with cues you set (cued()): the one that would go having them is a question, never done unasked."""
-    groups = {}
+    groups, f = {}, facts(d)
     for s in songs:
         if s.get("friend") or not s.get("size"):
             continue
@@ -266,6 +335,8 @@ def find(d, src, songs, fetched, mine=frozenset()):
                         why = "the one that would go is the artist's own upload"
                 if why == "sure" and gone["rel"] in mine:
                     why = "the one that would go has cues you set"
+                if why == "sure":
+                    why = held(d, keep["rel"], gone["rel"], f) or why
                 used |= {keep["rel"], gone["rel"]}
                 out.append((keep, gone, why))
                 break
@@ -281,8 +352,9 @@ def link_of(d, src, rel):
     return ""
 
 
-def merge(d, src, keep, gone, say=print):
-    """The other copy to the Trash and off the USB, its rekordbox row on this Mac queued to go. True when done."""
+def merge(d, src, keep, gone, say=print, yes=False):
+    """The other copy to the Trash and off the USB, its rekordbox row on this Mac queued to go. True when done.
+    yes: his answer (its row then goes even holding a grid or bank-list place of his: rekordbox.py, job["sure"])."""
     import dj, friend, genres
     path = os.path.join(src, gone["rel"])
     if not os.path.isfile(path) or not os.path.isfile(os.path.join(src, keep["rel"])):
@@ -303,7 +375,7 @@ def merge(d, src, keep, gone, say=print):
         genres.save(d, g)
     rec = load(d)
     rec["merged"].append({"keep": keep["rel"], "gone": gone["rel"], "link": link, "trash": to, "size": size,
-                          "at": int(time.time())})
+                          "at": int(time.time()), **({"yes": True} if yes else {})})
     rec["ask"] = [q for q in rec["ask"] if gone["rel"] not in (q["a"], q["b"])]
     save(d, rec)
     say(f"same song twice: kept {keep['rel']}, the other copy ({gone['rel']}) is in the Trash")
@@ -326,7 +398,7 @@ def run(d, src, songs, say=print, dry=False):
             if dry:
                 say(f"would keep {keep['rel']}, Trash {gone['rel']}")
                 n += 1
-            elif merge(d, src, keep, gone, say):
+            elif merge(d, src, keep, gone, say, yes=p in yes):
                 n += 1
             continue
         ask.append({"a": keep["rel"], "b": gone["rel"], "why": why})
@@ -380,7 +452,17 @@ def undo(d, src, rel):
     m = next((m for m in reversed(rec["merged"]) if m["gone"] == rel), None)
     if not m:
         return "That copy wasn't merged."
-    to = os.path.join(src, rel)
+    said = back(d, src, m)
+    if not said:
+        rec = load(d)
+        rec["no"].append(pair_of(m["keep"], rel))
+        save(d, rec)
+    return said
+
+
+def back(d, src, m):
+    """A merged-away copy's file back from the Trash, back in rekordbox's keeping and on the USB; its merge undone."""
+    to = os.path.join(src, m["gone"])
     if os.path.exists(to):
         return "A file is already there."
     if not os.path.isfile(m["trash"]):
@@ -396,11 +478,34 @@ def undo(d, src, rel):
             f.writelines(rows)
     except OSError:
         pass
-    rec["merged"].remove(m)
-    rec["no"].append(pair_of(m["keep"], rel))
+    rec = load(d)
+    rec["merged"] = [x for x in rec["merged"] if x != m]
     save(d, rec)
     return ""
 
+
+def sure(d, src):
+    """The copies merged on his Yes: their rekordbox rows go even holding a grid or bank-list place of his."""
+    return [os.path.abspath(os.path.join(src, m["gone"])) for m in load(d)["merged"] if m.get("yes")]
+
+
+def unheld(d, src, say=print):
+    """A copy whose rekordbox row turned out to hold something of his (rekordbox.py kept the row: a beat grid of its
+    own, a bank-list place) comes back from the Trash and the pair becomes a question. Returns how many."""
+    held, n = facts(d)["held"], 0
+    for m in [m for m in load(d)["merged"] if m["gone"] in held and not m.get("yes")]:
+        said = back(d, src, m)
+        if said:
+            say(f"TWINS PROBLEM: {m['gone']} has a beat grid or bank-list place of yours in rekordbox but couldn't "
+                f"come back from the Trash ({said}); its row in rekordbox stays")
+            continue
+        rec = load(d)
+        rec["ask"] = [q for q in rec["ask"] if pair_of(q["a"], q["b"]) != pair_of(m["keep"], m["gone"])]
+        rec["ask"].append({"a": m["keep"], "b": m["gone"], "why": held[m["gone"]]})
+        save(d, rec)
+        say(f"same song twice: {m['gone']} is back (yours in rekordbox: {held[m['gone']]}); asked on the page")
+        n += 1
+    return n
 
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] in ("run", "look"):

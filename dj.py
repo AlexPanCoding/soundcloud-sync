@@ -895,12 +895,16 @@ def rekordbox(dir, src, songs, lists, leftover=()):
             else:
                 wait.add(gp)
     asked = [a for a in asked if a not in wait]
+    twinned = set(hand)
     for l in leftover:  # (shown.left: [old path, new path]; the new row takes its places too)
         if isinstance(l, (list, tuple)):
             hand.setdefault(l[0], l[1])
     leftover = [l[0] if isinstance(l, (list, tuple)) else l for l in leftover]
     job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked + list(leftover),
-           "handover": hand, "renamed": renamed(dir, src), "dead": os.path.join(dir, DEAD), "lists": [[n, [s["rel"] for s in items]] for n, items in lists]}
+           "handover": hand, "renamed": renamed(dir, src), "dead": os.path.join(dir, DEAD),
+           "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
+           "dir": dir, "facts": os.path.join(dir, twins.FACTS), "sure": twins.sure(dir, src),
+           "twins": [g for g in hand if g in twinned]}
     try:
         r = subprocess.run([PY, os.path.join(here, "rekordbox.py")], input=json.dumps(job), capture_output=True,
                            text=True, timeout=900)
@@ -917,6 +921,10 @@ def rekordbox(dir, src, songs, lists, leftover=()):
         with open(os.path.join(dir, FORGET) + ".tmp", "w") as f:
             f.write("".join(l + "\n" for l in left))
         os.replace(os.path.join(dir, FORGET) + ".tmp", os.path.join(dir, FORGET))
+        try:  # a copy of a song twice whose row held a grid or bank-list place of his: back, and asked
+            twins.unheld(dir, src, say=lambda m: log(dir, m))
+        except Exception as e:
+            log(dir, f"TWINS PROBLEM: {e!r}"[:300])
     return bool(r.returncode or r.stdout.strip())
 
 

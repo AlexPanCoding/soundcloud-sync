@@ -26,7 +26,7 @@ Deletes a track only then, or when you threw the song out on the page. Only when
 change waits for the next run. Before any change the library file is copied to dj-backups/ (the last 20 kept)."""
 import copy, json, os, re, shutil, subprocess, sys, time, unicodedata
 
-import ledger, naming, tempo
+import gridedit, ledger, naming, tempo, twins
 
 FOLDER = "The Crate"
 KINDS = (".mp3", ".m4a", ".mp4", ".flac", ".wav", ".aiff")  # what rekordbox plays and pyrekordbox can add
@@ -186,6 +186,11 @@ def sync(db, job, models, running, db_file):
     to = {nfc(g): nfc(k) for g, k in (job.get("handover") or {}).items()}
     late = [c for c in gone if nfc(c.FolderPath) in to]
     kept, passed = [], {}  # (a copy whose kept copy has no row here; {its row: the row that took its places})
+    # ...unless its row holds something of yours a merge would lose (twins.apart): a beat grid of its own, a place in
+    # a hot cue bank list. Then both rows stay and twins.py brings its file back as a question; after his Yes
+    # (job["sure"]) it goes, its bank-list places moved to the copy that stays.
+    sure, held, stays = {nfc(p) for p in job.get("sure") or []}, {}, []
+    twinned = {nfc(p) for p in job.get("twins") or []}  # (not a leftover row of a file that became another)
     # A file that moved inside the music folder (dj.py's "was") is the same track at a new place: its row follows,
     # cues and all, instead of a second row being added beside one whose file is gone.
     moved = []
@@ -235,6 +240,31 @@ def sync(db, job, models, running, db_file):
     # (tempo.py), or none. A grid whose tempo changes along the song is rekordbox's to sum up: left alone.
     file = db_file or str(db.engine.url.database)
     grids, retempo = os.environ.get("REKORDBOX_SHARE") or os.path.join(os.path.dirname(file), "share"), []
+    m = getattr(models, "DjmdSongHotCueBanklist", None)
+    banked = {str(r.ContentID) for r in db.query(m).all()} if m is not None else set()
+
+    def rel_of(c):
+        return nfc(c.FolderPath)[len(root):]
+
+    def fact(c):
+        """What a row holds that's his (twins.facts): a place in a hot cue bank list, its beat grid."""
+        out = {"bank": 1} if str(c.ID) in banked else {}
+        dat = grids + c.AnalysisDataPath if c.AnalysisDataPath else ""
+        try:
+            with open(dat, "rb") as f:
+                g = gridedit.pqtz_of(f.read())
+            out["grid"] = list(g) if g else ("vary" if tempo.grid(dat) else None)
+        except (OSError, ValueError):
+            pass
+        return {k: v for k, v in out.items() if v}
+
+    def note():  # for twins.py's next look (written whole, then swapped in); read only, so also while rekordbox is open
+        if not job.get("facts"):
+            return
+        rows = {rel_of(c): fact(c) for c in list(have.values()) + stays if nfc(c.FolderPath or "").startswith(root)}
+        with open(job["facts"] + ".tmp", "w") as f:
+            json.dump({"songs": {r: v for r, v in rows.items() if v}, "held": held}, f, indent=1, sort_keys=True)
+        os.replace(job["facts"] + ".tmp", job["facts"])
     for s in songs:
         c = have.get(nfc(path[s["rel"]]))
         if c is None:
@@ -284,8 +314,10 @@ def sync(db, job, models, running, db_file):
             and not gone and not merges:
         if top is not None:
             ledger.keep(app, key, look)  # (the first look's record)
+        note()
         return ""
     if running():
+        note()
         return "rekordbox is open, so its library was left alone; it catches up when you close it"
     # Covers for tracks already in the library are made first: a picture that can't be read drops out here, so it
     # never counts as something to do (no backup and no write, run after run, for nothing).
@@ -299,6 +331,7 @@ def sync(db, job, models, running, db_file):
             and not gone and not merges:
         if top is not None:
             ledger.keep(app, key, look)
+        note()
         return ""
     saved = backup(file, job["backups"])
 
@@ -375,11 +408,20 @@ def sync(db, job, models, running, db_file):
             if k is None:  # no row to take what you gave it (say a kind of file rekordbox doesn't play): it stays
                 kept.append(c)
                 continue
+            if k is not c and nfc(c.FolderPath) in twinned and nfc(c.FolderPath) not in sure:
+                why = twins.apart(fact(c), fact(k), twins.fresh(job.get("dir") or "", rel_of(c)))
+                if why:
+                    held[rel_of(c)] = why
+                    stays.append(c)
+                    continue
             if k is not c:
+                bank = getattr(models, "DjmdSongHotCueBanklist", None)
+                for b in db.query(bank).filter_by(ContentID=c.ID).all() if bank is not None else []:
+                    b.ContentID = k.ID  # (his Yes: the place in the bank list goes with the song)
                 hand_over(db, models, c, k)
                 passed[str(c.ID)] = str(k.ID)
             forget(db, models, c)
-        gone = [c for c in gone if c not in kept]
+        gone = [c for c in gone if c not in kept and c not in stays]
         if late:
             db.flush()
             db.session.expire_all()
@@ -440,6 +482,7 @@ def sync(db, job, models, running, db_file):
     ledger.keep(app, key, rec)  # what The Crate put where, once it is in the library (never before)
     if job.get("dead") and gone:
         keep_json(job["dead"], listed(lost))
+    note()
     said = f"{len(have_crate(have, path))} tracks in the library ({len(new)} new), {lists_now} playlists in \"{FOLDER}\""
     if moved:
         said += f"; {len(moved)} followed to where their file{'s are' if len(moved) != 1 else ' is'} now"
@@ -455,6 +498,8 @@ def sync(db, job, models, running, db_file):
         said += f"; {len(gone)} thrown-out song{'s' if len(gone) != 1 else ''} taken out"
     if skipped:
         said += f"; {skipped} left out (a file type rekordbox doesn't play)"
+    if held:
+        said += f"; {len(held)} copy of a song twice kept for now (yours in it: a beat grid or a bank list): asked on the page"
     if kept:
         said += (f"; PROBLEM: {len(kept)} copy of a song twice kept (the copy that stays has no row here to take "
                  f"its playlists): {', '.join(os.path.basename(c.FolderPath or '') for c in kept[:3])}")
