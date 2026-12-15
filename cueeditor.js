@@ -32,21 +32,21 @@
   // minutes (a mix: too big to hold) or one the browser can't decode, the <audio> element plays it; it hands over at
   // the next jump, pause or play. It answers as an <audio> element does: currentTime, paused, duration, play(), pause().
   let AC = null;
-  const FADE = 0.005, LONGEST = 20 * 60;
+  const FADE = 0.005, STOP = 0.003, LONGEST = 20 * 60;
   const context = () => AC || (AC = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }));
   function deckAudio(src) {
     const el = new Audio(src); el.preload = 'auto';
     const me = { playbackRate: 1, onplay: null, onpause: null, onended: null, onloadedmetadata: null, onerror: null };
     let buf = null, next = null, on = false, pos = 0, t0 = 0, node = null, gone = false;
-    const fire = k => { if (me[k]) me[k](); };
+    const fire = k => { if (!gone && me[k]) me[k](); }, quit = new AbortController();
     el.onplay = () => { if (!buf) fire('onplay'); }; el.onpause = () => { if (!buf) fire('onpause'); };
     el.onended = () => { if (!buf) fire('onended'); }; el.onerror = () => { if (!buf) fire('onerror'); };
     el.onloadedmetadata = () => { fire('onloadedmetadata'); if (!gone && !(el.duration > LONGEST)) decode(); };
     const lag = () => (AC.outputLatency || 0) + (AC.baseLatency || 0);  // (the time shown is the time heard)
     const clock = () => on ? Math.min(buf.duration, Math.max(pos, pos + AC.currentTime - t0 - lag())) : pos;
-    function fade() {  // the sound playing now fades out over 5 ms
+    function fade(len = FADE) {  // the sound playing now fades out (5 ms; 3 ms on pause)
       if (!node) return; const { s, g } = node, t = AC.currentTime; node = null; s.onended = () => { s.disconnect(); g.disconnect(); };
-      g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0, t + FADE); s.stop(t + FADE + 0.002);
+      g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0, t + len); s.stop(t + len + 0.002);
     }
     function start(at) {  // play from `at`, fading in over 5 ms as the sound before fades out
       const c = context(), s = c.createBufferSource(), g = c.createGain(), t = c.currentTime;
@@ -58,9 +58,10 @@
     }
     function take() {  // the decoded song takes over from the <audio> element
       if (!next || buf) return; buf = next; next = null; pos = Math.min(el.currentTime || 0, buf.duration); el.pause();
+      el.removeAttribute('src'); el.load();  // (its own copy of the song is let go)
     }
     function decode() {
-      fetch(src).then(r => r.ok ? r.arrayBuffer() : null).then(b => b && !gone ? context().decodeAudioData(b) : null)
+      fetch(src, { signal: quit.signal }).then(r => r.ok ? r.arrayBuffer() : null).then(b => b && !gone ? context().decodeAudioData(b) : null)
         .then(d => { if (!d || gone) return; next = d; if (el.paused) take(); }).catch(() => {});  // (else the <audio> element plays on)
     }
     Object.defineProperties(me, {
@@ -70,7 +71,7 @@
         get: () => buf ? clock() : el.currentTime,
         set: v => {
           v = Math.max(0, +v || 0);
-          if (!buf && next) { const was = !el.paused; take(); if (was) { on = true; start(v); return; } }
+          if (!buf && next) { const was = !el.paused; take(); if (was) { on = true; start(v); wake().catch(() => {}); return; } }
           if (!buf) { el.currentTime = v; return; }
           v = Math.min(v, buf.duration); if (on) start(v); else pos = v;
         } },
@@ -78,17 +79,19 @@
     me.play = () => {
       if (!buf && next && el.paused) take();
       if (!buf) return el.play();
-      const c = context(), ok = c.state === 'suspended' ? c.resume() : Promise.resolve();
-      if (on) return ok;
+      if (on) return Promise.resolve();
       if (pos >= buf.duration - 0.01) pos = 0;  // (as an <audio> element: played at the end, from the start)
-      on = true; start(pos); fire('onplay'); return ok;
+      on = true; start(pos); fire('onplay'); return wake();
     };
+    // the browser keeps sound off until a press on the page; if it still refuses, the deck shows paused, not silent
+    const wake = () => AC.state !== 'suspended' ? Promise.resolve()
+      : AC.resume().catch(e => { if (on) { pos = clock(); on = false; fade(); fire('onpause'); } throw e; });
     me.pause = () => {
       if (!buf && next) { const was = !el.paused; take(); if (was) fire('onpause'); return; }
       if (!buf) return el.pause();
-      if (!on) return; pos = clock(); on = false; fade(); fire('onpause');
+      if (!on) return; pos = clock(); on = false; fade(STOP); fire('onpause');
     };
-    me.close = () => { gone = true; on = false; if (AC) fade(); buf = next = null; el.pause(); el.removeAttribute('src'); el.load(); };
+    me.close = () => { gone = true; on = false; quit.abort(); if (AC) fade(); buf = next = null; el.pause(); el.removeAttribute('src'); el.load(); };
     me.decoded = () => !!buf;
     return me;
   }
@@ -154,7 +157,8 @@
       row.append(deckPanel(D));
     }
     root.append(top, waves, row);
-    root.addEventListener('pointerdown', e => { const d = e.target.closest('[data-deck]'); if (d) active = +d.dataset.deck; }, true);
+    root.addEventListener('pointerdown', e => { const d = e.target.closest('[data-deck]'); if (d) active = +d.dataset.deck;
+      if (AC && AC.state === 'suspended') AC.resume().catch(() => {}); }, true);  // (a press lets the sound on: ready for later plays)
     addEventListener('resize', () => decks.forEach(D => D.dirty = true));
     document.addEventListener('keydown', keys);
   }
@@ -186,13 +190,13 @@
     const head = mk('div', { className: 'ceHead' }, mk('div', { className: 'ceLoad' }, D.find, D.list, D.hits), D.title, D.meta, D.note);
     // the transport: play / pause, stop, the time, beat jump, a bar to go to
     D.play = mk('button', { className: 'ceBig', textContent: '▶' }); D.play.setAttribute('aria-label', 'Play');
-    D.play.onclick = () => toggle(D);
+    press(D.play, () => toggle(D));
     D.stopB = mk('button', { className: 'ceBig', textContent: '■', title: 'Back to the cue you touched (again: the start)' }); D.stopB.setAttribute('aria-label', 'Stop: back to the cue');
-    D.stopB.onclick = () => stop(D);
+    press(D.stopB, () => stop(D));
     D.time = mk('span', { className: 'ceTime' });
     const back = mk('button', { className: 'ceMini', textContent: '◀' }), fwd = mk('button', { className: 'ceMini', textContent: '▶' });
     back.setAttribute('aria-label', 'Beat jump back'); fwd.setAttribute('aria-label', 'Beat jump forward');
-    back.onclick = () => jump(D, -1); fwd.onclick = () => jump(D, 1);
+    press(back, () => jump(D, -1)); press(fwd, () => jump(D, 1));
     D.jumpSel = mk('select', { className: 'ceSmall' }); D.jumpSel.setAttribute('aria-label', 'How far to jump');
     JUMPS.forEach(n => D.jumpSel.append(mk('option', { value: n, textContent: jumpName(n), selected: n === D.jump })));
     D.jumpSel.onchange = () => { D.jump = +D.jumpSel.value; };
@@ -202,7 +206,7 @@
     const goB = mk('button', { className: 'ceMini', textContent: 'Go' }); goB.onclick = () => goBar(D);
     const hops = mk('span', { className: 'ceSeg' }); hops.setAttribute('role', 'group'); hops.setAttribute('aria-label', 'Jump bars');
     [-16, -8, 8, 16].forEach(n => { const b = mk('button', { className: 'ceMini', textContent: (n < 0 ? '−' : '+') + Math.abs(n), title: 'Jump ' + Math.abs(n) + ' bars ' + (n < 0 ? 'back' : 'on') + ', on the beat' });
-      b.setAttribute('aria-label', b.title); b.onclick = () => hop(D, n); hops.append(b); });
+      b.setAttribute('aria-label', b.title); press(b, () => hop(D, n)); hops.append(b); });
     const trans = mk('div', { className: 'ceTrans' }, D.play, D.stopB, D.time,
       mk('span', { className: 'ceGroup' }, back, D.jumpSel, fwd), mk('span', { className: 'ceGroup' }, mk('span', { className: 'ceDim', textContent: 'Bars' }), hops),
       mk('span', { className: 'ceGroup' }, mk('label', { textContent: 'Bar', htmlFor: '' }), D.bar, mk('span', { className: 'ceDim', textContent: '.1' }), goB));
@@ -242,6 +246,7 @@
     D.hits.hidden = false;
   }
   async function load(D, s) {
+    D.gone = null;
     if (D.audio) D.audio.close();
     clearTimeout(D.letGo);
     Object.assign(D, { song: s, wave: null, ovKey: '', scrub: null, glide: null, resume: false, vt: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [], saved: Array(8).fill(null), savedMem: [],
@@ -275,11 +280,38 @@
     const s = D.song;
     D.title.textContent = ''; D.meta.textContent = '';
     if (!s) { D.title.append(mk('span', { className: 'ceDim', textContent: 'Deck ' + (D.n + 1) + ' is empty' })); D.note.textContent = ''; return; }
-    D.title.append(mk('b', { textContent: s.title }), mk('span', { textContent: s.artist || '' }));
+    D.title.append(mk('div', { className: 'ceName' }, mk('b', { textContent: s.title }), songBtn(D)), mk('span', { textContent: s.artist || '' }));
     const bpm = D.grid ? D.grid.bpm : s.bpm;
     D.meta.append(mk('span', {}, mk('b', { textContent: bpm ? (Math.round(bpm * 100) / 100).toFixed(bpm % 1 ? 2 : 1) : '—' }), ' BPM'),
       mk('span', {}, mk('b', { textContent: s.tone ? (WHEEL[s.tone] || '') + ' ' + s.tone : '—' })));
     D.note.textContent = D.notes.join(' ');
+  }
+  // ---- the song's ⋯: the Library's own menu (songmenu.js) with its items and confirm lines (dj.html deckItems) --
+  const onMac = f => songs().find(x => x.file === f && x.only !== 'usb');
+  // the same song under a new file name (FLAC made AIFF, a USB-safe rename): found by its SoundCloud key
+  const moved = s => s.key && !s.key.startsWith('file:') && songs().find(x => x.key === s.key && x.only !== 'usb');
+  function songBtn(D) {
+    if (typeof songMenu !== 'function' || typeof deckItems !== 'function') return null;
+    const s = D.song, b = songMenu('deck' + D.n + ':' + s.file, s.title,
+      () => deckItems(onMac(s.file) || s).map(it => it && it.run ? { ...it, run: async () => { const n = $('note'); if (n) n.textContent = ''; const r = await it.run(); said(); return r; } } : it));
+    b.classList.add('ceDots'); return b;
+  }
+  // what the Library said about it (done, and its Undo) is said here, where you are looking
+  function said() { const n = $('note'), e = $('ceSaid'); if (!n || !e || !n.textContent) return;
+    clearTimeout(say.t); e.classList.toggle('bad', n.classList.contains('bad')); e.replaceChildren(...n.childNodes); n.className = 'note'; }
+  // A song taken off the Mac (Remove from Mac, Delete everywhere, thrown back) leaves its deck; its Undo puts it back.
+  function gone(D) {
+    if (typeof S === 'undefined' || !S || !S.songs || !S.songs.length) return;
+    if (D.song && !onMac(D.song.file)) { const s = D.song, m = moved(s);
+      if (m) { load(D, m); say(D, 'Its file changed (' + m.file.split('.').pop().toUpperCase() + '): loaded again on deck ' + (D.n + 1) + '.'); } else { unload(D); D.gone = s; } }
+    else if (!D.song && D.gone) { const s = onMac(D.gone.file); if (s) { D.gone = null; load(D, s); say(D, 'Back on deck ' + (D.n + 1) + '.'); } }
+  }
+  function unload(D) {
+    if (D.audio) D.audio.close();
+    clearTimeout(D.letGo);
+    Object.assign(D, { song: null, audio: null, wave: null, ovKey: '', grid: null, scrub: null, glide: null, resume: false, vt: null, pads: Array(8).fill(null),
+      mem: [], sel: -1, undo: [], notes: [], naming: -1, fill: null, dirty: true, ready: false });
+    drawHead(D); drawPads(D); drawTools(D); drawTrans(D); busy();
   }
   function drawTrans(D) {
     const on = D.audio && !D.audio.paused;
@@ -290,6 +322,9 @@
   }
 
   // ---- playing ---------------------------------------------------------------------------------------------------
+  // the transport acts the moment the button goes down, as a deck's does (a click waits for the button to come up);
+  // from the keyboard (Enter, Space on the button: a click with no pointer) as before
+  const press = (b, go) => { b.onpointerdown = e => { if (e.button === 0) go(); }; b.onclick = e => { if (!e.detail) go(); }; };
   function toggle(D) { if (!D.audio) return;
     if (D.scrub != null) { clearTimeout(D.letGo); D.resume = !D.resume; return release(D); }  // mid-swipe: plays from there, or stays
     D.audio.paused ? D.audio.play().catch(() => {}) : D.audio.pause(); drawTrans(D); }
@@ -297,7 +332,7 @@
   function stop(D) { if (!D.audio) return; D.resume = false; D.audio.pause(); const c = D.sel >= 0 && D.pads[D.sel];
     seek(D, c && Math.abs(now(D) - c.s) > 0.05 ? c.s : 0); }
   function seek(D, s) { if (!D.audio) return; if (D.scrub != null) { clearTimeout(D.letGo); release(D); }
-    D.audio.currentTime = Math.max(0, Math.min(length(D) || s, s)); D.dirty = true; drawTrans(D); }
+    D.audio.currentTime = Math.max(0, Math.min(length(D) || s, s)); retime(D); D.dirty = true; drawTrans(D); }
   // ◀ ▶: the length picked, along the beat grid from the playhead. Playing, it moves exactly that many beats, so the
   // music stays in time (as a deck's beat jump); stopped, it lands on the beat (Quantize on)
   function jump(D, dir) { if (!D.audio) return; seek(D, D.grid ? beatsOn(now(D), dir * D.jump, D.grid, quant && D.audio.paused) : now(D) + dir * D.jump * 0.5); }
@@ -659,14 +694,20 @@
   }
   const span = D => D.grid ? ZOOM[D.zoom] * per(D.grid) : [6, 12, 24][D.zoom];
   // The time drawn. Playing, the player's clock runs on smoothly between its own updates (it moves in steps), and is
-  // eased back to it; moving through the song by hand, it is where your drag or swipe has got to.
+  // eased toward it, only ever forward: after play or a jump it waits on the spot until the player's own time moves
+  // on (the sound starts a little after the press; running ahead and being pulled back was the waveform's stutter),
+  // and when the player falls behind (stalled) it waits for it. Moving through the song by hand, it is where your
+  // drag or swipe has got to.
   function at(D) { return D.scrub != null ? D.scrub : D.audio && !D.audio.paused && D.vt != null ? D.vt : now(D); }
   function advance(D, ms) {
     const on = D.audio && !D.audio.paused && D.scrub == null, a = now(D);
-    if (!on) { D.vt = null; return; }
-    const est = D.vt == null ? a : D.vt + (ms - D.vms) / 1000 * (D.audio.playbackRate || 1), err = a - est;
-    D.vt = Math.abs(err) > 0.12 ? a : est + err * 0.08; D.vms = ms;
+    if (!on || D.vt == null) { D.vt = on ? a : null; D.wait = a; D.vms = ms; return; }  // (just started or moved: wait)
+    if (D.wait != null) { if (a <= D.wait + 1e-4) { D.vms = ms; return; } D.wait = null; }  // (then eased on from there)
+    const est = D.vt + (ms - D.vms) / 1000 * (D.audio.playbackRate || 1), err = a - est; D.vms = ms;
+    if (err > 0.12) D.vt = a;  // (far behind the player: catch up at once)
+    else if (err > -0.12) D.vt = Math.max(D.vt, est + err * 0.08);
   }
+  const retime = D => { D.vt = null; };  // a jump: the time drawn starts again from the player's
   // The beat grid as rekordbox draws it: a line on every beat, the bar's first beat stronger (every 16th bar the
   // strongest), each beat named bar.beat (5.1, 5.2...) on the waveform (at `ly`), the way the pads count bars.
   // Further out only the bars' first beats are named, then every 4th, 8th or 16th bar, so names never run together.
@@ -749,7 +790,7 @@
     if (D.scrub == null) return;
     const L = length(D), go = D.resume && D.scrub < L - 0.05, s = go || !L ? D.scrub : Math.min(D.scrub, L - 0.05);
     still = still && D.scrub === D.from; D.scrub = null; D.glide = null; D.resume = false; clearTimeout(D.letGo);
-    if (D.audio) { if (!still) D.audio.currentTime = s; if (go) D.audio.play().catch(() => {}); }
+    if (D.audio) { if (!still) { D.audio.currentTime = s; retime(D); } if (go) D.audio.play().catch(() => {}); }
     D.dirty = true; drawTrans(D);
   }
   function glide(D, ms) {  // one frame of a glide; true while it still moves
@@ -828,7 +869,7 @@
   // ---- keys: Space plays the deck you last touched; ← → beat jump; Enter renames the picked pad; Delete; ⌘Z ------
   function keys(e) {
     if (tab !== 'cues' || e.altKey) return;
-    const D = decks[active], field = e.target.closest('input, select, textarea, dialog');
+    const D = decks[active], field = e.target.closest('input, select, textarea, dialog, .songmenu');
     // Space plays / pauses from a menu or the bar box too (it would only open the menu); a name being typed keeps it
     if (field && !(e.key === ' ' && !e.metaKey && (field.tagName === 'SELECT' || field.type === 'number'))) return;
     if (e.key === ' ' && !e.metaKey) { e.preventDefault(); toggle(D); }
@@ -858,12 +899,15 @@
     if (location.hash !== want && !(tab === 'lib' && location.hash && location.hash !== '#cues')) history.replaceState(null, '', location.pathname + location.search + want);
   }
   window.crateTab = name => { if (name) show(name); return tab; };
-  window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };
-  window.crateDeckAudio = deckAudio;  // (tests)  // the Library's player draws its moving waveform the same way
+  // the Library's ⋯ "Open in Cue Editor": on the free deck (deck 1 when both hold a song), ready to play
+  window.crateCueOpen = s => { show('cues'); const on = decks.find(d => d.song && d.song.file === s.file);  // already on a deck: that deck
+    const D = on || decks.find(d => !d.song) || decks[0]; active = D.n; if (!on) { D.gone = null; load(D, s); } return D.n; };
+  window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };  // the Library's player draws its moving waveform the same way
+  window.crateDeckAudio = deckAudio;  // (tests)
   build();
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');
   document.querySelector('.ceTabs').onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(tab === 'lib' ? 'cues' : 'lib'); (tab === 'lib' ? $('tabLib') : $('tabCues')).focus(); } };
   // the Library's state comes in later and changes: the smart cue choice and the playlists follow it
-  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(filled); busy(); return r; }; }
+  if (typeof draw === 'function') { const was = draw; window.draw = function () { const r = was.apply(this, arguments); if (tab === 'cues') top(); decks.forEach(gone); decks.forEach(filled); busy(); return r; }; }
   if (location.hash === '#cues') show('cues');
 })();

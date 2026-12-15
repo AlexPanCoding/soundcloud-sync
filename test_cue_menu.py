@@ -1,0 +1,135 @@
+"""Open in Cue Editor (the Library's ⋯) and the song's ⋯ on each Cue Editor deck, run in node."""
+import json, os, shutil, subprocess, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NODE = shutil.which("node")
+JS = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+PAGE = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+
+
+def run(code):
+    r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-600:]
+    return json.loads(r.stdout)
+
+
+@unittest.skipUnless(NODE, "needs node")
+class OpenInCueEditor(unittest.TestCase):
+    def test_it_sits_right_under_open_in_rekordbox(self):
+        menu = PAGE[PAGE.index("function menu(song)"):PAGE.index("function row(song)")]
+        rb, ce = menu.index("label: 'Open in rekordbox'"), menu.index("label: 'Open in Cue Editor'")
+        self.assertLess(rb, ce)
+        self.assertNotIn("label:", menu[rb + 10:ce])  # nothing in between
+
+    def opened(self, loaded, file="new.aiff"):
+        i = JS.index("  window.crateCueOpen ="); line = JS[i:JS.index("};", i) + 2]
+        return run("""
+const window = {}; let active = -1, tab = 'lib'; const shown = [];
+const decks = %s.map((s, n) => ({ n, song: s }));
+function show(t) { tab = t; } function load(D, s) { D.song = s; }
+%s
+const n = window.crateCueOpen({ file: '%s' });
+console.log(JSON.stringify([n, active, tab, decks.map(d => d.song && d.song.file)]));
+""" % (json.dumps(loaded), line, file))
+
+    def test_the_free_deck_takes_it(self):
+        self.assertEqual(self.opened([{"file": "a.mp3"}, None]), [1, 1, "cues", ["a.mp3", "new.aiff"]])
+        self.assertEqual(self.opened([None, None]), [0, 0, "cues", ["new.aiff", None]])
+
+    def test_already_on_a_deck_that_deck_is_picked_not_a_second_copy(self):
+        self.assertEqual(self.opened([None, {"file": "a.mp3"}], "a.mp3"), [1, 1, "cues", [None, "a.mp3"]])
+
+    def test_both_full_deck_1_takes_it(self):
+        self.assertEqual(self.opened([{"file": "a.mp3"}, {"file": "b.mp3"}]), [0, 0, "cues", ["new.aiff", "b.mp3"]])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class DeckMenu(unittest.TestCase):
+    def items(self, song):
+        part = PAGE[PAGE.index("const GONE = {"):PAGE.index("async function removeSongs")] + \
+            PAGE[PAGE.index("function removeItems(song)"):PAGE.index("function menu(song)")]
+        return run("""
+let S = { usb: 'Lexar', rbOpen: false }; const num = n => String(n);
+function throwAway() {} function removeSongs() {} function unremove() {}
+%s
+console.log(JSON.stringify(deckItems(%s).map(i => [i.label, i.ask || '', i.yes || ''])));
+""" % (part, json.dumps(song)))
+
+    def test_the_same_four_with_the_librarys_confirm_lines(self):
+        got = self.items({"file": "a.mp3", "title": "Song"})
+        self.assertEqual([g[0] for g in got], ["Wrong or bad file", "Remove from USB", "Remove from Mac", "Delete everywhere"])
+        self.assertIn("Throw it back?", got[0][1])
+        self.assertEqual(got[1][1], 'Remove "Song" from your USB? It stays on your Mac and in The Crate.')
+        self.assertTrue(got[2][1].startswith('Remove "Song" from your Mac and The Crate?'))
+        self.assertTrue(got[3][1].startswith('Delete "Song" from your Mac, The Crate and your USB?'))
+        self.assertEqual([g[2] for g in got], ["Throw back", "Remove", "Remove", "Delete"])
+
+    def test_the_library_row_uses_the_same_items(self):
+        menu = PAGE[PAGE.index("function menu(song)"):PAGE.index("function row(song)")]
+        self.assertIn("badItem(song),", menu)
+        self.assertIn("...removeItems(song)", menu)
+        self.assertIn("songMenu(", JS)  # the shared menu, not a copy
+        self.assertNotIn("className: 'songmenu'", JS)  # no menu of its own
+
+    def test_keys_in_the_open_menu_dont_reach_the_deck(self):
+        self.assertIn("closest('input, select, textarea, dialog, .songmenu')", JS)
+
+
+@unittest.skipUnless(NODE, "needs node")
+class LeavesAndComesBack(unittest.TestCase):
+    def test_removed_from_mac_empties_the_deck_and_undo_puts_it_back(self):
+        part = JS[JS.index("  const onMac = f =>"):JS.index("  function drawTrans(D) {")]
+        out = run("""
+const songs = () => S.songs; const told = []; const loaded = [];
+function songMenu() {} function drawHead() {} function drawPads() {} function drawTools() {} function drawTrans() {} function busy() {}
+function say(D, t) { told.push(t); } function load(D, s) { D.song = s; loaded.push(s.file); }
+const audio = { paused: false, pause() { this.paused = true; }, removeAttribute() {}, load() {} };
+%s
+const A = { file: 'a.mp3', title: 'A' }, B = { file: 'b.mp3', title: 'B' };
+const D1 = { n: 0, song: A, audio, pads: [1] }, D2 = { n: 1, song: B, audio: null };
+let S = { songs: [A, B] }; [D1, D2].forEach(gone);
+const steady = [D1.song.file, D2.song.file];
+S = { songs: [{ ...A, only: 'usb' }, B] }; [D1, D2].forEach(gone);  // Remove from Mac: only on the USB now
+const after = [D1.song, D1.gone && D1.gone.file, audio.paused, D1.pads.length, D2.song.file];
+S = { songs: [] }; [D1, D2].forEach(gone);  // (a state with no songs yet changes nothing)
+S = { songs: [A, B] }; [D1, D2].forEach(gone);  // Undo
+console.log(JSON.stringify([steady, after, D1.song.file, D1.gone, loaded, told]));
+""" % part)
+        self.assertEqual(out, [["a.mp3", "b.mp3"], [None, "a.mp3", True, 8, "b.mp3"], "a.mp3", None, ["a.mp3"], ["Back on deck 1."]])
+
+    def test_another_song_loaded_meanwhile_stays(self):
+        part = JS[JS.index("  const onMac = f =>"):JS.index("  function drawTrans(D) {")]
+        out = run("""
+const songs = () => S.songs; const loaded = [];
+function songMenu() {} function drawHead() {} function drawPads() {} function drawTools() {} function drawTrans() {} function busy() {} function say() {}
+function load(D, s) { D.gone = null; D.song = s; loaded.push(s.file); }
+%s
+const A = { file: 'a.mp3' }, C = { file: 'c.mp3' };
+const D = { n: 0, song: A, audio: null };
+let S = { songs: [C] }; gone(D);
+load(D, C); loaded.length = 0;
+S = { songs: [A, C] }; gone(D);
+console.log(JSON.stringify([D.song.file, loaded]));
+""" % part)
+        self.assertEqual(out, ["c.mp3", []])
+
+    def test_a_file_renamed_or_converted_is_loaded_again_not_dropped(self):
+        part = JS[JS.index("  const onMac = f =>"):JS.index("  function drawTrans(D) {")]
+        out = run("""
+const songs = () => S.songs; const told = []; const loaded = [];
+function songMenu() {} function drawHead() {} function drawPads() {} function drawTools() {} function drawTrans() {} function busy() {}
+function say(D, t) { told.push(t); } function load(D, s) { D.gone = null; D.song = s; loaded.push(s.file); }
+%s
+const A = { file: 'a.flac', key: 'https://soundcloud.com/x/a' }, own = { file: 'b.flac', key: 'file:b.flac' };
+const D1 = { n: 0, song: A, audio: null }, D2 = { n: 1, song: own, audio: null };
+let S = { songs: [{ ...A, file: 'a.aiff' }, { ...own, file: 'b.aiff', key: 'file:b.aiff' }] }; [D1, D2].forEach(gone);
+console.log(JSON.stringify([D1.song.file, D2.song, D2.gone.file, loaded, told]));
+""" % part)
+        self.assertEqual(out, ["a.aiff", None, "b.flac", ["a.aiff"], ["Its file changed (AIFF): loaded again on deck 1."]])
+
+    def test_the_draw_hook_checks_each_deck(self):
+        self.assertIn("decks.forEach(gone)", JS)
+
+
+if __name__ == "__main__":
+    unittest.main()

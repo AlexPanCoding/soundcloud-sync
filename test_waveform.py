@@ -161,7 +161,7 @@ console.log(JSON.stringify({ said, cue: barBeat(36 * 2 + 0.5, g), at: %s / 2 + (
 
 MOVE = ("  // Moving through the song by hand", "  // On the close-up: drag a cue's flag")
 STUBS = """let looped = 0; const loop = () => { looped++; }, drawTrans = () => {}, length = D => 300;
-const at = D => D.scrub != null ? D.scrub : D.audio.currentTime;
+const retime = D => { D.vt = null; }, at = D => D.scrub != null ? D.scrub : D.audio.currentTime;
 """
 
 
@@ -195,14 +195,15 @@ console.log(JSON.stringify([D.audio.currentTime, D.audio.paused]));"""
 %s
 const D = { audio: { currentTime: 0, paused: false, playbackRate: 1 } }; const drawn = [];
 for (let f = 0; f < 120; f++) { const ms = f * 1000 / 60; D.audio.currentTime = Math.floor(ms / 100) * 0.1; advance(D, ms); drawn.push(at(D)); }
-const steps = drawn.slice(1).map((t, i) => t - drawn[i]);
-console.log(JSON.stringify([Math.min(...steps), Math.max(...steps), drawn[119]]));"""
+const steps = drawn.slice(7).map((t, i) => t - drawn[i + 6]);  // (it waits on the spot until the player's clock first moves)
+console.log(JSON.stringify([Math.min(...steps), Math.max(...steps), drawn[119], Math.max(...drawn.slice(0, 6))]));"""
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
         part = js[js.index("  function at(D)"):js.index("  function drawClose")]
         r = subprocess.run([NODE, "-e", code % part], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
-        low, high, end = json.loads(r.stdout)
-        self.assertGreater(low, 0)  # never stands still or goes back
+        low, high, end, waiting = json.loads(r.stdout)
+        self.assertEqual(waiting, 0)  # still where play was pressed until the player moves (no running ahead)
+        self.assertGreater(low, 0)  # then never stands still or goes back
         self.assertLess(high, 0.05)  # never jumps a 0.1 s step at once
         self.assertAlmostEqual(end, 119 / 60, delta=0.2)
 
@@ -340,7 +341,7 @@ console.log(JSON.stringify({ decoded: a.decoded(), at2, at61, still, paused: a.p
         self.assertEqual(got["start1"], 60)            # plays from 60 at once
         self.assertEqual(got["oldFade"], ["ramp", 0, 2.005])  # the sound before fades out over 5 ms
         self.assertEqual(got["newFade"], [["set", 0, 2], ["ramp", 1, 2.005]])  # and the new one in
-        self.assertEqual(got["pauseFade"], [["set", 1, 3], ["ramp", 0, 3.005]])  # pause: out over 5 ms, no click
+        self.assertEqual(got["pauseFade"], [["set", 1, 3], ["ramp", 0, 3.003]])  # pause: out over 3 ms, no click
         self.assertAlmostEqual(got["oldStop"], 2.007)
         self.assertEqual(got["at61"], 61)
         self.assertEqual(got["still"], 61)             # paused: stays where it was heard
@@ -376,6 +377,53 @@ a.play(); console.log(JSON.stringify({ end, ev, again: sources[1].started }));""
 el.onloadedmetadata(); await tick(); await tick(); a.currentTime = 100;
 console.log(JSON.stringify([a.decoded(), el.seeks, typeof AC]));""")
         self.assertEqual(got, [False, 1, "object"])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class Playhead(unittest.TestCase):
+    """The time drawn only moves forward while playing: after play, a pad, a jump or letting go of the waveform it
+    waits until the sound has started, then runs on (it used to run ahead and be pulled back: the waveform's stutter)."""
+
+    def frames(self, code):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  function at(D)"):js.index("  // The beat grid as rekordbox draws it")]
+        stubs = "const now = D => D.scrub != null ? D.scrub : D.audio.t;\n"
+        r = subprocess.run([NODE, "-e", stubs + part + "\n" + code], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-400:]
+        return json.loads(r.stdout)
+
+    # a player that starts sounding `late` ms after play and whose clock moves in `step` ms steps (Safari's <audio>)
+    RUN = """function run(D, from, late, step, n) { const xs = []; D.audio.paused = false;
+  for (let f = 0; f < n; f++) { const ms = 1000 + f * 16.7, heard = Math.max(0, ms - 1000 - late);
+    D.audio.t = from + Math.floor(heard / step) * step / 1000; advance(D, ms); xs.push(at(D)); } return xs; }
+const back = xs => xs.some((x, i) => i && x < xs[i - 1] - 1e-9);
+"""
+
+    def test_play_never_steps_back_and_keeps_up(self):
+        got = self.frames(self.RUN + """const out = [];
+for (const [late, step] of [[0, 3], [40, 3], [120, 3], [60, 50], [250, 250], [30, 100]]) {
+  const D = { audio: { paused: true, t: 37, playbackRate: 1 }, scrub: null }; advance(D, 990);
+  const xs = run(D, 37, late, step, 31);  // ~500 ms
+  out.push([back(xs), xs[0], Math.round((xs[30] - (37 + Math.max(0, 500 - late) / 1000)) * 1000)]); }
+console.log(JSON.stringify(out));""")
+        for nope, first, off in got:
+            self.assertFalse(nope)                 # never a step back
+            self.assertEqual(first, 37)            # starts where it was
+            self.assertLess(abs(off), 260)         # and stays with the sound (within the player's own step)
+
+    def test_a_jump_while_playing_goes_there_then_only_forward(self):
+        got = self.frames(self.RUN + """const D = { audio: { paused: true, t: 60, playbackRate: 1 }, scrub: null }; advance(D, 990);
+run(D, 60, 0, 3, 20); retime(D);              // playing; a beat jump back 8 bars
+const xs = run(D, 45, 30, 3, 31); console.log(JSON.stringify([xs[0], back(xs)]));""")
+        self.assertEqual(got, [45, False])
+
+    def test_a_stalled_player_is_waited_for_not_jumped_back_to(self):
+        got = self.frames("""const D = { audio: { paused: false, t: 10, playbackRate: 1 }, scrub: null }; const xs = [];
+for (let f = 0; f < 60; f++) { const ms = f * 16.7; D.audio.t = 10 + Math.min(ms, 300) / 1000 + Math.max(0, ms - 700) / 1000;
+  advance(D, ms); xs.push(at(D)); }
+console.log(JSON.stringify([xs.some((x, i) => i && x < xs[i - 1] - 1e-9), Math.round((xs[59] - D.audio.t) * 1000)]));""")
+        self.assertFalse(got[0])
+        self.assertLess(abs(got[1]), 130)
 
 
 @unittest.skipUnless(NODE, "needs node")
