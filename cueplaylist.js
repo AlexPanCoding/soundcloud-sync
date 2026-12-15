@@ -116,9 +116,11 @@
     spin.hidden = false;
     asking = fetch('/api/dj/playlists').then(r => r.ok ? r.json() : null).then(j => {
       if (!j || !Array.isArray(j.lists)) throw new Error('no lists');
+      if (failed && document.activeElement === pick) pick.blur();  // (its menu showed All songs only: the real one now)
       lists = j.lists; got = Date.now(); failed = false; help.lastChild.textContent = ''; names(); fill(false);
     }).catch(() => {  // (All songs still shows; asked again on the next hover)
-      failed = true; help.lastChild.textContent = "The playlists didn't load just now, so All songs shows. They're asked for again when you point at this bar.";
+      failed = true; help.lastChild.textContent = lists ? "The playlists didn't refresh just now, so the last ones show. They're asked for again when you point at this bar."
+        : "The playlists didn't load just now, so All songs shows. They're asked for again when you point at this bar.";
       names(); fill(false);
     }).finally(() => { spin.hidden = true; asking = null; });
     return asking;
@@ -133,8 +135,9 @@
       b.dataset.arrow = on ? (dir > 0 ? '▲' : '▼') : ''; });
     const next = l && order(l, by, dir), key = next && next.map(v => v.s.file).join('\n');
     if (!fresh && next && view && key === shownKey) {  // the same rows (a poll, a tag read): a click on one still lands
-      const old = view; view = next;
-      shown.forEach((el, i) => { if (look(old[i].s) !== look(next[i].s)) { const e2 = make(i); el.replaceWith(e2); shown.set(i, e2); } });
+      const old = view; view = next; let swapped = false;
+      shown.forEach((el, i) => { if (look(old[i].s) !== look(next[i].s)) { const e2 = make(i); el.replaceWith(e2); shown.set(i, e2); swapped = true; } });
+      if (swapped) fetchShown();  // (a swapped row's cover and waveform)
       mark(); return;
     }
     shownKey = key;
