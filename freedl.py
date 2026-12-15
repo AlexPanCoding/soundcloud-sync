@@ -664,6 +664,9 @@ def main(d, out):
             got.append((link, name, dest))
             print(f"free download: {os.path.basename(dest)} ({'lossless' if i['lossless'] else str(i['kbps']) + ' kbps'})")
     record(d, got)
+    if got:  # (fetched by The Crate itself, unlike the Downloads pickup: health.fetched)
+        with open(os.path.join(d, "fetched.tsv"), "a") as f:
+            f.writelines(os.path.splitext(os.path.basename(g[2]))[0].lower() + "\n" for g in got)
 
 
 if __name__ == "__main__":

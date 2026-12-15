@@ -95,13 +95,16 @@ class Health(unittest.TestCase):
         self.assertEqual(out["readOnly"], "rekordbox is open")
         self.assertTrue(health.decode(os.path.join(self.crate, "a.wav")))
 
-    def test_a_song_with_no_good_copy_is_listed_for_you(self):
+    def test_a_song_with_no_good_copy_here_gets_one_looked_for(self):
         junk(os.path.join(self.src, "b.mp3"))
-        out = self.go()
+        with open(os.path.join(self.dir, "soulseek.tsv"), "w") as f:  # (one The Crate fetched: test_swap has his own)
+            f.write(f"https://soundcloud.com/b/b\tb\t{os.path.join(self.src, 'b.mp3')}\n")
+        with mock.patch("soulseek.lengths", lambda d: {"https://soundcloud.com/b/b": 200.0}):
+            out = self.go()
         self.assertEqual(out["counts"]["broken"], 1)
-        self.assertEqual(out["items"][0]["fix"], "yours")
-        self.assertIn("Wrong or bad file", out["items"][0]["do"])
-        self.assertTrue(os.path.exists(os.path.join(self.src, "b.mp3")))
+        self.assertEqual(out["items"][0]["fix"], "fixable")  # (swap.py: Soulseek, the same length; test_swap.py)
+        self.assertIn("good copy", out["items"][0]["what"])
+        self.assertTrue(os.path.exists(os.path.join(self.src, "b.mp3")))  # kept to play until it's in
 
     def test_a_second_copy_no_deck_lists_goes_to_the_usbs_trash_one_listed_stays(self):
         song(os.path.join(self.src, "a.wav"))
@@ -261,6 +264,14 @@ class Health(unittest.TestCase):
             f.write(b"PMNG" + b"\0" * 60)  # (its own kind of file, not PMAI)
         out = self.go()
         self.assertEqual(out["parts"]["Analysis files"], [2, 0])
+
+    def test_a_failure_an_older_check_kept_is_looked_at_again(self):
+        song(os.path.join(self.src, "a.wav"))
+        p = os.path.join(self.src, "a.wav")
+        st = os.stat(p)
+        with open(os.path.join(self.dir, "health-cache.json"), "w") as f:
+            json.dump({p: {"k": [st.st_size, st.st_mtime_ns, st.st_ino], "t": 0, "play": "Header missing"}}, f)
+        self.assertEqual(self.go()["counts"]["broken"], 0)
 
     def test_a_song_is_played_through_once_until_it_changes(self):
         song(os.path.join(self.src, "a.wav"))

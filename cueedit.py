@@ -187,6 +187,20 @@ def queue(dir, rel, base, want):
         _write(dir, data)
 
 
+def follow(dir, pairs):
+    """A song whose file moved, was converted or swapped for another copy: its waiting edit goes along
+    ([(new, old)], the first one for a name wins)."""
+    with _lock(dir):
+        data = _read(dir)
+        changed = False
+        for new, old in pairs:
+            if old in data and new not in data:
+                data[new] = data.pop(old)
+                changed = True
+        if changed:
+            _write(dir, data)
+
+
 def pending(dir):
     return _read(dir)
 
