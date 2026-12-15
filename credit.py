@@ -12,8 +12,11 @@ or names no one else ("Tipsy" by Capochino); a label or channel re-posting someo
 by House Call Records) is no maker. The change goes through naming.apply (its undo in names.json, the decks' rows
 follow), and naming.apply keeps the maker in every later name (keep()), so no lookup or tidy drops the credit.
 
-Record in DIR: credit.json {rel: {"who": the maker, "sig": "artist<TAB>title" as written}}: a song whose name was
-changed since (Undo, another app) keeps that name. Runs with the private Python (Mutagen)."""
+Record in DIR: credit.json {"songs": {rel: {"who": the maker, "sig": "artist<TAB>title" as written}}, "looked":
+{rel: {"sig", "swap"}}}: a song whose name was changed since (Undo, another app) keeps that name, and keep() holds
+the maker only while the name is the one written here. "looked": a name split from "A - B (maker's flip)" where only
+a catalogue can say which half is the artist ("SNOOZE - SZA" is SZA's SNOOZE), asked once (Apple Music, as
+naming.py asks); the wrong way round is naming.py's to put right, not credited here. Runs with the private Python."""
 import json, os, re, sys, unicodedata
 
 import details, naming, review, scnames
@@ -28,7 +31,8 @@ def load(d):
             rec = json.load(f)
     except (OSError, ValueError):
         rec = {}
-    return rec if isinstance(rec, dict) else {}
+    rec = rec if isinstance(rec, dict) else {}
+    return {k: rec[k] if isinstance(rec.get(k), dict) else {} for k in ("songs", "looked")}
 
 
 def save(d, rec):
@@ -64,17 +68,29 @@ def maker(r):
     mine = words(up)
     if not mine:
         return ""
-    named = mine <= words(title) or plain(up) in plain(title)
-    if named or (" - " not in title and not review.tokens(up) & review.LABEL):
+    named = mine <= words(title) or inword(up, title)
+    # names no one else: no "Artist - Song" (any dash), no "ILLENIUM: Live at...", no "(GRiZ Unreleased ID)"
+    other = naming.SEP.search(title) or re.match(r"[^:()\[\]]{2,40}:\s", title) or OTHERS.search(title)
+    if named or not (other or review.tokens(up) & review.LABEL):
         return up
     return ""
+
+
+OTHERS = re.compile(r"[\(\[][^\)\]]*\b(?:unreleased|id)\b[^\)\]]*[\)\]]", re.I)
+
+
+def inword(who, s):
+    """who as whole words of s ("Ali" is not in "Alison"; "KAI WACHIS CLUB SLOP" is KAI WACHI's)."""
+    w = plain(who)
+    return bool(w) and re.search(r"(?:^| )" + re.escape(w) + r"(?:s)?(?: |$)", plain(s)) is not None
 
 
 def swapped(artist, title, r, who):
     """The file's title and artist are the wrong way round (a song name as its artist: "SNOOZE" by "SZA (SETH DAVID
     FLIP)"): naming.py's to put right, not a missing credit."""
     sc = naming.clean(str(r.get("title") or ""))
-    lead, sep, rest = sc.partition(" - ")
+    lead, rest = (naming.SEP.split(sc, 1) + [""])[:2]
+    sep = bool(rest)
     if plain(title).startswith(plain(who)):
         return True
     a = words(artist)
@@ -83,7 +99,7 @@ def swapped(artist, title, r, who):
 
 def has(artist, who):
     """The artist already names the maker ("Tazu; A$ap Rocky" names Tazu)."""
-    return words(who) <= words(artist) or plain(who) in plain(artist)
+    return words(who) <= words(artist) or inword(who, artist)
 
 
 def joined(artist, who):
@@ -94,12 +110,55 @@ def joined(artist, who):
     return f"{artist.rstrip()}{sep}{who}"
 
 
-def keep(d, rel, way):
-    """naming.apply's guard: a song credited here keeps its maker in any name written later."""
-    who = (load(d).get(rel) or {}).get("who")
-    if who and not has(way.get("artist") or "", who):
-        return {**way, "artist": joined(way.get("artist") or "", who)}
+def keep(d, rel, way, src):
+    """naming.apply's guard: a song credited here keeps its maker in any name written later, while its name is still
+    the one written here (after an Undo, or a name typed in another app, the maker isn't put back)."""
+    r = load(d)["songs"].get(rel) or {}
+    if r.get("who") and r.get("sig") == naming.sig(*inside(src, rel, {})) and not has(way.get("artist") or "", r["who"]):
+        return {**way, "artist": joined(way.get("artist") or "", r["who"])}
     return way
+
+
+def wrote(d, rel, way):
+    """naming.apply wrote a new name: a credited song's record follows it (inside naming.locked)."""
+    rec = load(d)
+    r = rec["songs"].get(rel)
+    if r and has(way.get("artist") or "", r.get("who") or ""):
+        r["sig"] = naming.sig(way.get("artist") or "", way.get("title") or "")
+        save(d, rec)
+
+
+def moved(d, pairs):
+    """{new: old}: the song's file name changed (FLAC to AIFF, another folder): its record follows (naming.moved)."""
+    with naming.locked(d):
+        rec, hit = load(d), False
+        for new, old in pairs.items():
+            for k in rec:
+                if old in rec[k]:
+                    rec[k][new], hit = rec[k].pop(old), True
+        if hit:
+            save(d, rec)
+
+
+def ask(artist, title):
+    """Which way round a catalogue knows the song: 0 the file's own, 1 the other way, None it can't say."""
+    return naming.confirm([{"artist": artist, "title": title}, {"artist": title, "title": artist}])
+
+
+def turned(d, rel, artist, title, r):
+    """The name was split from "A - B" where A may be the song and B its artist: a catalogue settles it, once."""
+    lead, rest = (naming.SEP.split(naming.clean(str(r.get("title") or "")), 1) + [""])[:2]
+    if not (rest and plain(lead) == plain(artist) and plain(rest) == plain(title)):
+        return False
+    here, looked = naming.sig(artist, title), load(d)["looked"]
+    if (looked.get(rel) or {}).get("sig") != here:
+        swap = ask(artist, naming.BRACKETS.sub("", title).strip()) == 1
+        with naming.locked(d):
+            rec = load(d)
+            rec["looked"][rel] = {"sig": here, "swap": swap}
+            save(d, rec)
+        return swap
+    return bool(looked[rel].get("swap"))
 
 
 def inside(src, rel, s):
@@ -115,7 +174,7 @@ def inside(src, rel, s):
     return artist, title
 
 
-def missing(d, src, lib=None):
+def missing(d, src, lib=None, look=False):
     """[{"file", "artist", "title", "who", "link"}]: every song from SoundCloud whose artist lacks its maker."""
     import dj
     lib = lib if lib is not None else naming._songs(d, src)
@@ -130,7 +189,7 @@ def missing(d, src, lib=None):
         by_name[k] = link
     for k in twice:
         by_name.pop(k)
-    where, rec, out = review.sources(d, src), load(d), []
+    where, rec, names, out = review.sources(d, src), load(d), naming.load(d), []
     for rel, s in lib.items():
         link = (where.get(rel) or ("",))[0]
         if link not in known:
@@ -143,29 +202,34 @@ def missing(d, src, lib=None):
         artist, title = inside(src, rel, s)
         if not title or has(artist, who) or swapped(artist, title, known[link], who):
             continue  # (no title inside: the decks show its file name, "COSTA - ...", which credits the maker)
-        was = rec.get(rel)
-        if was and was.get("sig") != naming.sig(artist, title):
+        if rel in rec["songs"]:
             continue  # credited before, and its name was changed since (Undo, another app): that name stays
-        out.append({"file": rel, "artist": artist, "title": title, "who": who, "link": link})
+        if naming.look({**s, "artist": artist, "title": title}, False, names):
+            continue  # a name naming.py would put right first (the artist inside the title, swapped): credited after
+        if look and turned(d, rel, artist, title, known[link]):
+            continue  # SoundCloud's "SNOOZE - SZA (flip)" split the wrong way round: naming.py's, not a credit
+        out.append({"file": rel, "artist": artist, "title": title, "who": who, "link": link,
+                    "seen": naming._mark(names, rel)})
     return sorted(out, key=lambda x: x["file"].lower())
 
 
 def auto(d, src):
     """Adds the maker to every song missing one. Returns how many changed."""
     lib, n = naming._songs(d, src), 0
-    for m in missing(d, src, lib):
+    for m in missing(d, src, lib, look=True):
         rel = m["file"]
         way = {"artist": joined(m["artist"], m["who"]), "title": m["title"]}
-        with naming.locked(d):
-            rec = load(d)
-            rec[rel] = {"who": m["who"], "sig": naming.sig(way["artist"], way["title"])}
-            save(d, rec)
-        try:
-            naming.apply(d, src, {**lib[rel], "artist": m["artist"], "title": m["title"]}, way,
-                         f" (credits {m['who']}, who made it)")
+        try:  # seen: a pick or Undo you made on the page since the list was made stays
+            if not naming.apply(d, src, {**lib[rel], "artist": m["artist"], "title": m["title"]}, way,
+                                f" (credits {m['who']}, who made it)", seen=m["seen"]):
+                continue
         except Exception as e:
             print(f"{rel}: its artist couldn't be written ({e}), so it's left as it is", file=sys.stderr)
             continue
+        with naming.locked(d):  # (only once written: a failed write leaves no record that would hold the song)
+            rec = load(d)
+            rec["songs"][rel] = {"who": m["who"], "sig": naming.sig(way["artist"], way["title"])}
+            save(d, rec)
         naming.fine(d, rel, way["artist"], way["title"])  # the Library Manager doesn't suggest dropping it
         n += 1
     return n

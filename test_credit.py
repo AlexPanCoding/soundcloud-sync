@@ -69,8 +69,11 @@ class Credit(unittest.TestCase):
              "uploader": "Seth David", "title": "SETH DAVID - KEYGLOCK26 [FREE DOWNLOAD]", "duration": 1},
             {"id": "4", "webpage_url": "https://soundcloud.com/housecall/frostbite", "uploader": "House Call Records",
              "title": "Dr. Fresch & Capochino - Frostbite", "duration": 1})))
+        self.asked = []  # (no catalogue is asked in a test: which way round a split name goes is said here)
+        self.way = None
         self.quiet = [mock.patch.object(details, "_after", lambda *a: None),
-                      mock.patch.object(details, "tell", lambda *a: None)]
+                      mock.patch.object(details, "tell", lambda *a: None),
+                      mock.patch.object(credit, "ask", lambda a, t: self.asked.append((a, t)) or self.way)]
         for p in self.quiet:
             p.start()
 
@@ -134,6 +137,49 @@ class Credit(unittest.TestCase):
         self.assertEqual(credit.inside(self.src, self.costa, {}), ("Selena Gomez", "slow down 6 (Master)"))
         self.assertEqual(credit.auto(self.d, self.src), 0)
 
+    def test_undo_then_a_later_name_leaves_it_off(self):
+        credit.auto(self.d, self.src)
+        naming.undo(self.d, self.src, self.costa)
+        s = naming._songs(self.d, self.src)[self.costa]
+        naming.apply(self.d, self.src, {**s, "artist": "Selena Gomez", "title": "slow down 6 (Master)"},
+                     {"artist": "Selena Gomez", "title": "Slow Down"})
+        self.assertEqual(tags(os.path.join(self.src, self.costa)), ("Selena Gomez", "Slow Down"))
+
+    def test_the_record_follows_a_new_file_name(self):
+        credit.auto(self.d, self.src)
+        new = self.costa[:-4] + ".aiff"
+        naming.moved(self.d, self.costa, new)
+        self.assertIn(new, credit.load(self.d)["songs"])
+        self.assertNotIn(self.costa, credit.load(self.d)["songs"])
+
+    def test_a_failed_write_leaves_no_record(self):
+        with mock.patch.object(naming, "_set", side_effect=OSError("busy")):
+            self.assertEqual(credit.auto(self.d, self.src), 0)
+        self.assertEqual(credit.load(self.d)["songs"], {})
+        self.assertEqual(credit.auto(self.d, self.src), 1)  # tried again next time
+
+    def test_a_pick_made_meanwhile_stays(self):
+        real = naming.apply
+        def picked(d, src, song, way, how="", seen=None):  # you picked a name on the page while the list was made
+            naming.fine(d, song["rel"], "Selena Gomez", "slow down 6 (Master)")
+            return real(d, src, song, way, how, seen)
+        with mock.patch.object(naming, "apply", picked):
+            self.assertEqual(credit.auto(self.d, self.src), 0)
+
+    def test_a_name_split_the_wrong_way_round_is_left_to_naming(self):
+        snooze = "Seth David - SNOOZE - SZA (SETH DAVID FLIP).wav"
+        song(os.path.join(self.src, snooze), tags=("SNOOZE", "SZA (SETH DAVID FLIP)"))
+        with open(os.path.join(self.d, "safety-ok.tsv"), "a") as f:
+            f.write(snooze + "\n")
+        self.write(".sc-more", self.read(".sc-more") + json.dumps({
+            "id": "6", "webpage_url": "https://soundcloud.com/sethdavidmusic/snooze-sza-flip", "uploader": "Seth David",
+            "title": "SNOOZE - SZA (SETH DAVID FLIP)", "duration": 1}) + "\n")
+        self.way = 1  # the catalogue knows it as SZA's SNOOZE
+        self.assertEqual(credit.auto(self.d, self.src), 1)  # (COSTA only)
+        self.assertEqual(tags(os.path.join(self.src, snooze)), ("SNOOZE", "SZA (SETH DAVID FLIP)"))
+        self.assertEqual(credit.auto(self.d, self.src), 0)
+        self.assertEqual(self.asked, [("SNOOZE", "SZA")])  # asked once, remembered
+
     def test_who_counts(self):
         self.assertEqual(credit.maker({"uploader": "COSTA", "title": "Selena Gomez - Slow Down (COSTA FLIP)"}), "COSTA")
         self.assertEqual(credit.maker({"uploader": "Capochino", "title": "Tipsy"}), "Capochino")
@@ -141,6 +187,13 @@ class Credit(unittest.TestCase):
                          "MARY DROPPINZ")
         self.assertEqual(credit.maker({"uploader": "House Call Records", "title": "Dr. Fresch - Frostbite"}), "")
         self.assertEqual(credit.maker({"uploader": "FreeSlatt", "title": "Texas Love - Young Thug"}), "")
+        # someone else named another way: an en dash, "Name: ...", someone's ID
+        self.assertEqual(credit.maker({"uploader": "Chan", "title": "Artist \u2013 Song"}), "")
+        self.assertEqual(credit.maker({"uploader": "Johnnykham", "title": "ILLENIUM: Live at Red Rocks"}), "")
+        self.assertEqual(credit.maker({"uploader": "PUGZ", "title": "mamacita (GRiZ Unreleased ID)"}), "")
+        self.assertEqual(credit.maker({"uploader": "Ali", "title": "Alison - Song"}), "")
+        self.assertEqual(credit.maker({"uploader": "KAI WACHI", "title":
+                                       "JUSTIN TIMBERLAKE - SUMMER LOVE (KAI WACHIS CLUB SLOP REMIX)"}), "KAI WACHI")
         self.assertTrue(credit.has("C\u00d8STA", "COSTA"))
         self.assertTrue(credit.has("Tazu; A$ap Rocky", "Tazu"))
         self.assertEqual(credit.joined("Tazu; A$ap Rocky", "X"), "Tazu; A$ap Rocky; X")
