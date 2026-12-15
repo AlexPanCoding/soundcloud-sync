@@ -83,7 +83,7 @@ class LeavesAndComesBack(unittest.TestCase):
 const songs = () => S.songs; const told = []; const loaded = [];
 function songMenu() {} function drawHead() {} function drawPads() {} function drawTools() {} function drawTrans() {} function busy() {}
 function say(D, t) { told.push(t); } function load(D, s) { D.song = s; loaded.push(s.file); }
-const audio = { paused: false, pause() { this.paused = true; }, removeAttribute() {}, load() {} };
+const audio = { paused: false, close() { this.paused = true; } };  // deckAudio (PR 111): close() stops it and lets it go
 %s
 const A = { file: 'a.mp3', title: 'A' }, B = { file: 'b.mp3', title: 'B' };
 const D1 = { n: 0, song: A, audio, pads: [1] }, D2 = { n: 1, song: B, audio: null };
