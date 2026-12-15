@@ -352,6 +352,13 @@ ORIG_BAD = "originals-damaged.json"  # {original's path: [size, time, why]}: an 
 # through beside a Soulseek copy that doesn't either: both kept, played again only when it changes
 
 
+def waiting(d, src, copy, original):
+    """The original is here but couldn't be lined up surely with the copy's cues: it waits for his "Use it anyway"
+    (swap.py), and isn't played or lined up again meanwhile."""
+    import swap
+    return swap.waits(d, os.path.relpath(copy, src), os.path.relpath(original, src))
+
+
 def plays(d, original, copy):
     """The artist's file may replace the Soulseek copy: it plays through to the end (health.decode). One that
     doesn't never replaces a copy (a damaged file for a good one, and a loop of swaps): beside a copy that plays it
@@ -411,7 +418,7 @@ def prepare(d, slsk):
         for link, name, path in load_got(d):
             # Got once, never fetched again: a copy moved or deleted by hand (it's on the USB) stays remembered.
             if os.path.exists(path) and link not in wanted and norm(name) in originals and \
-                    plays(d, originals[norm(name)], path):
+                    not waiting(d, slsk, path, originals[norm(name)]) and plays(d, originals[norm(name)], path):
                 # the artist's own file is here now and plays through; it replaces the Soulseek copy, which goes to
                 # the Trash. First (while both are here) the records and deck rows are told to follow, his cues and
                 # grid lined up
@@ -718,7 +725,33 @@ def lengths(d):
             out[link] = float(secs) if secs else out.get(link, 0)
         except ValueError:
             pass
-    return out
+    # a song got from a Spotify or Apple Music list is off the to-get list, but its length is still its own: kept
+    # here once seen (and Spotify's from the songs read for Liked Songs), for a good copy of it later (health.py)
+    try:
+        with open(os.path.join(d, LENGTHS)) as f:
+            kept = json.load(f)
+    except (OSError, ValueError):
+        kept = {}
+    kept = kept if isinstance(kept, dict) else {}
+    new = {k: v for k, v in out.items() if v and kept.get(k) != v}
+    if new:
+        kept.update(new)
+        try:
+            _jsave(d, LENGTHS, kept)
+        except OSError:
+            pass
+    try:
+        with open(os.path.join(d, ".spotify-cache.json")) as f:
+            spot = json.load(f)
+    except (OSError, ValueError):
+        spot = {}
+    for k, v in (spot.items() if isinstance(spot, dict) else ()):
+        if isinstance(v, dict) and v.get("secs"):
+            kept.setdefault("https://open.spotify.com/track/" + k, float(v["secs"]))
+    return {**{k: float(v) for k, v in kept.items() if isinstance(v, (int, float)) and v}, **{k: v for k, v in out.items() if v}}
+
+
+LENGTHS = ".lengths.json"
 
 
 def length_of(secs, link, name):

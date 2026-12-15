@@ -110,7 +110,8 @@ def filter_list(d, lines, src=""):
     """usb.sh's copy list ("./rel" lines) without the songs kept off the USB."""
     if src:
         follow(d, src)
-    off = off_usb(d)
+    import swap  # (and a copy waiting for his "Use it anyway": not on the USB beside the song it would replace)
+    off = off_usb(d) | {nfc(r) for r in swap.pending(d)}
     return [l for l in lines if nfc(l.rstrip("\n")[2:] if l.startswith("./") else l.rstrip("\n")) not in off]
 
 

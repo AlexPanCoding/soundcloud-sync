@@ -102,10 +102,11 @@ def flat(s):
 
 def tracks(dir, src):
     """The current, safety-checked tracks (safety-ok.tsv), relative to the music folder."""
-    out = []
+    import swap
+    out, held = [], swap.pending(dir)  # (a copy waiting for his "Use it anyway" isn't a song of its own yet)
     for line in read(dir, "safety-ok.tsv").splitlines():
         rel = line.split("\t")[0]
-        if rel.lower().endswith(AUDIO) and os.path.isfile(os.path.join(src, rel)):
+        if rel.lower().endswith(AUDIO) and rel not in held and os.path.isfile(os.path.join(src, rel)):
             out.append(rel)
     return out
 
@@ -226,7 +227,8 @@ def follow(dir, src):
                 seen.add(at)
                 path.append(at)
                 at = step[at]
-            if at in known:
+            if at in known and (at == old or not os.path.lexists(os.path.join(src, at))):
+                # (never onto a song still here: a swap whose old file the Trash said no to isn't finished)
                 was[new] = at
                 if at != old:
                     also += [(new, p) for p in path]
@@ -770,6 +772,9 @@ def better(dir, src):
                     left.append(row)
                 continue
             kept = ""
+            if os.path.isfile(was) and swap.waits(dir, old, os.path.relpath(new, src)):
+                left.append(row)  # (waiting for his "Use it anyway": nothing played or lined up again meanwhile)
+                continue
             if row[2] == swap.DAMAGED and os.path.isfile(was) and not os.path.samefile(was, new):
                 import health  # a good copy for one that doesn't play through must play through itself
                 why = health.decode(new)

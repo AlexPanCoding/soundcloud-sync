@@ -106,8 +106,10 @@ def checked(d, src):
             rels = [l.rstrip("\n").split("\t")[0] for l in f]
     except OSError:
         return []
+    import swap  # (a copy waiting for his "Use it anyway" stays as it came, off the USB, until his word)
+    held = swap.pending(d)
     return [r for r in dict.fromkeys(rels) if r and not os.path.isabs(r) and ".." not in r.split(os.sep)
-            and r.lower().endswith(AUDIO) and size(os.path.join(src, r)) > 0]
+            and r.lower().endswith(AUDIO) and r not in held and size(os.path.join(src, r)) > 0]
 
 
 SIGNS = {"\\": "＼", ":": "：", "*": "＊", "?": "？", '"': "＂", "<": "＜", ">": "＞", "|": "｜"}

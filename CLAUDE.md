@@ -314,7 +314,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   difference, notes `old<TAB>new<TAB>ms` so `dj.follow` carries every record and deck row through any conversion
   (not `okmark`), then the old file goes to the Trash and off the USB (`usb-thrown.tsv`). Copies that can't be lined
   up surely, on a song with cues or a grid, wait for "Use it anyway" on the health card (`swap-ask.json`,
-  `/api/dj/swap-ok`; cues then stay where they were). The original replacing a Soulseek copy (`soulseek.prepare`)
+  `/api/dj/swap-ok`; cues then stay where they were; meanwhile the copy is kept out of the library, the USB and
+  the conversions, `swap.pending`, and not played or lined up again). The source's length outlives the to-get list
+  (`.lengths.json`, Spotify's from `.spotify-cache.json`). The original replacing a Soulseek copy (`soulseek.prepare`)
   does the same, only once it plays through (a damaged one to the Trash, the copy kept; neither playing:
   `originals-damaged.json`, not tried again until it changes). Tests: `test_swap.py`.
 - **Club check (`club.py`, shown on the Library Manager page):** would the music play on a club's Pioneer decks: the

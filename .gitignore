@@ -92,6 +92,8 @@ spotify-songs.json
 spotify-songs.json.tmp
 .spotify-cache.json
 .spotify-cache.json.tmp
+.lengths.json
+.lengths.json.tmp
 .reading.json
 .reading.json.tmp
 link-status.json

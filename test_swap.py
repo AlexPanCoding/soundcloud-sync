@@ -236,6 +236,41 @@ class Damaged(unittest.TestCase):
         self.assertEqual(friend.wanted(self.dir), [])
         self.assertFalse(health.want_good(self.dir, self.src, self.bad))
 
+    def test_a_got_spotify_or_apple_song_keeps_its_own_length(self):
+        """Off the to-get list once got: Spotify's length from the songs it read, an Apple Music one as once seen."""
+        with open(os.path.join(self.dir, "soulseek.tsv"), "w") as f:
+            f.write(f"https://open.spotify.com/track/abc\tA - Song\t{self.bad}\n")
+        with open(os.path.join(self.dir, ".spotify-cache.json"), "w") as f:
+            json.dump({"abc": {"artist": "A", "title": "Song", "secs": 201}}, f)
+        out = self.check()
+        self.assertEqual(out["items"][0]["fix"], "fixable")
+        self.assertEqual(friend.wanted(self.dir)[0][3], "201")
+        apple = "https://music.apple.com/us/song/x/1"
+        with open(os.path.join(self.dir, "to-buy.tsv"), "w") as f:
+            f.write(f"B - Tune\t{apple}\t\t187\tB\tTune\n")
+        self.assertEqual(soulseek.lengths(self.dir)[apple], 187.0)
+        os.remove(os.path.join(self.dir, "to-buy.tsv"))  # (got: off the list)
+        self.assertEqual(soulseek.lengths(self.dir)[apple], 187.0)
+
+    def test_a_look_only_run_says_a_good_copy_is_coming_when_the_length_is_known(self):
+        with mock.patch.object(soulseek, "lengths", lambda d: {"https://soundcloud.com/a/song": 201.0}):
+            out = self.check(read_only=True)
+        self.assertNotIn("won't guess", out["items"][0]["what"])
+        self.assertIn("good copy", out["items"][0]["what"])
+        self.assertEqual(friend.wanted(self.dir), [])
+
+    def test_his_taps_come_first_on_the_card(self):
+        """The page shows the first 8: a "Get a good copy" is never below them."""
+        os.remove(os.path.join(self.dir, "soulseek.tsv"))
+        with open(os.path.join(self.dir, "free.tsv"), "w") as f:
+            f.write(f"https://soundcloud.com/a/song\tA - Song\t{self.bad}\n")
+        for n in range(9):
+            with open(os.path.join(self.src, f"0{n} - Other.mp3"), "wb") as f:
+                f.write(b"\xff\xfb" + os.urandom(1500))
+        with mock.patch.object(soulseek, "lengths", lambda d: {"https://soundcloud.com/a/song": 201.0}):
+            out = self.check()
+        self.assertEqual((out["items"][0]["fix"], out["items"][0].get("file")), ("ask", "A - Song.mp3"))
+
     def test_running_out_of_time_is_not_damage(self):
         with mock.patch.object(soulseek, "lengths", lambda d: {"https://soundcloud.com/a/song": 201.0}), \
                 mock.patch.object(health, "decode", lambda p, tool=None: "took over 15 minutes to play through"):
@@ -326,6 +361,45 @@ class Damaged(unittest.TestCase):
         self.assertEqual(cueedit.pending(self.dir)["A - Song (1).wav"]["cues"]["hot:A"]["ms"], 1000)
         self.assertEqual(swap.asks(self.dir), {})
         self.assertTrue(os.path.exists(new))
+
+    def test_a_copy_waiting_for_his_word_is_no_song_of_its_own_and_is_not_played_again(self):
+        """Until "Use it anyway": not in the library, not on the USB, not converted (so the ask still names it), and
+        not decoded or lined up again each run."""
+        import removed, usb_tidy
+        with open(os.path.join(self.dir, "cues-state.json"), "w") as f:
+            json.dump({"tracks": {"A - Song.mp3": {"truth": {"hot:A": {"ms": 1000}}}}}, f)
+        new = self.arrive()
+        with open(os.path.join(self.dir, "safety-ok.tsv"), "w") as f:
+            f.write("A - Song.mp3\t1\nA - Song (1).wav\t1\n")
+        with mock.patch.object(swap, "offset", lambda a, b, tool=None: None):
+            dj.better(self.dir, self.src)
+        self.assertEqual(dj.tracks(self.dir, self.src), ["A - Song.mp3"])
+        self.assertEqual(usb_tidy.checked(self.dir, self.src), ["A - Song.mp3"])  # (what aiff.py and mp3.py convert)
+        self.assertEqual(removed.filter_list(self.dir, ["./A - Song.mp3\n", "./A - Song (1).wav\n"], self.src),
+                         ["./A - Song.mp3\n"])
+        with mock.patch.object(health, "decode", lambda p, tool=None: self.fail("played again")), \
+                mock.patch.object(swap, "offset", lambda a, b, tool=None: self.fail("lined up again")):
+            dj.better(self.dir, self.src)
+        self.assertEqual(len(friend.wanted(self.dir)), 1)
+        swap.allow(self.dir, "A - Song.mp3")
+        self.assertEqual(dj.tracks(self.dir, self.src), ["A - Song.mp3", "A - Song (1).wav"])
+        with mock.patch.object(swap, "offset", lambda a, b, tool=None: None):
+            dj.better(self.dir, self.src)
+        self.assertEqual(self.trashed, [self.bad])
+        self.assertEqual(dj.follow(self.dir, self.src).get("A - Song (1).wav"), "A - Song.mp3")
+        self.assertTrue(os.path.exists(new))
+
+    def test_records_never_move_onto_a_copy_while_the_old_song_is_still_here(self):
+        """The Trash said no to X.mp3 (the swap isn't done), and the good FLAC became an AIFF meanwhile."""
+        with open(os.path.join(self.dir, "dj-analysis.json"), "w") as f:
+            json.dump({"A - Song.mp3": {"bpm": 124}}, f)
+        with open(os.path.join(self.dir, swap.REPLACED), "w") as f:
+            f.write("A - Song.mp3\tA - Song.flac\t0\t1\n")
+        noise(os.path.join(self.src, "A - Song.aiff"))
+        with open(os.path.join(self.dir, "dj-converted.tsv"), "w") as f:
+            f.write("A - Song.flac\tA - Song.aiff\n")
+        self.assertNotEqual(dj.follow(self.dir, self.src).get("A - Song.aiff"), "A - Song.mp3")
+        self.assertIn("A - Song.mp3", json.load(open(os.path.join(self.dir, "dj-analysis.json"))))
 
     def test_a_good_flac_that_becomes_an_aiff_takes_every_record_from_the_mp3(self):
         """mp3 (damaged) -> the good FLAC (dj.better) -> its AIFF (dj.convert, before any deck run saw the FLAC)."""
@@ -432,6 +506,19 @@ class Original(unittest.TestCase):
         self.assertEqual(self.trashed, [self.orig])  # (one song, the file that plays: as the health check does)
         self.assertTrue(os.path.exists(self.copy))
         self.assertEqual(swap.rows(self.dir), [])
+        self.assertEqual([g[2] for g in soulseek.load_got(self.dir)], [self.copy])
+
+    def test_an_original_waiting_for_his_word_is_not_played_or_lined_up_again(self):
+        with open(os.path.join(self.dir, "cues-state.json"), "w") as f:
+            json.dump({"tracks": {"A - Song (slsk).wav": {"truth": {"hot:A": {"ms": 1000}}}}}, f)
+        with mock.patch.object(health, "decode", lambda p, tool=None: ""), \
+                mock.patch.object(swap, "offset", lambda a, b: None):
+            soulseek.prepare(self.dir, self.src)
+        self.assertEqual(self.trashed, [])
+        self.assertIn("A - Song.wav", swap.pending(self.dir))
+        with mock.patch.object(health, "decode", lambda p, tool=None: self.fail("played again")), \
+                mock.patch.object(swap, "offset", lambda a, b: self.fail("lined up again")):
+            soulseek.prepare(self.dir, self.src)
         self.assertEqual([g[2] for g in soulseek.load_got(self.dir)], [self.copy])
 
     def test_when_neither_plays_both_stay_and_the_original_is_not_played_again_until_it_changes(self):

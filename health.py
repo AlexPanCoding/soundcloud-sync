@@ -418,7 +418,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             if not asked and not read_only and mine:
                 asked = want_good(dir, src, mac)
             rel_mac = os.path.relpath(mac, src)
-            if asked:
+            if asked or (mine and read_only and length(dir, mac)):  # (look only: asked for on the next full run)
                 rep.bad(part, f"doesn't play through ({played[p]}); The Crate is getting a good copy (Soulseek, the "
                               "song's own length, never a lower quality) and swaps it in, cues and grid kept", p, "fixable")
             elif not mine and length(dir, mac):
@@ -607,8 +607,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                                              "there by you: remove the one you don't want in the deck's library, "
                                              "then from the USB.")
     cache.save()
-    left = [i for i in rep.items if i["fix"] != "fixed"]
-    said = why()
+    left = sorted((i for i in rep.items if i["fix"] != "fixed"), key=lambda i: i["fix"] != "ask")  # (his taps first:
+    said = why()                                                                                  # never past the cap)
     if said == "rekordbox is open" and rep.counts["fixed"]:
         said = "rekordbox is open, so only analysis files were put right"
     try:  # (what a past run already logged and is still broken: on the card, not in the banner again)

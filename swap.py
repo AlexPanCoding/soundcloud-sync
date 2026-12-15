@@ -230,6 +230,18 @@ def ask(dir, old_rel, new_rel, cues):
         _save_asks(dir, got)
 
 
+def pending(dir):
+    """The copies waiting for his "Use it anyway" (relative to the music folder): kept out of the library, the USB and
+    the conversions meanwhile, so the song isn't there twice and the copy keeps the name his word is about."""
+    return {a["new"] for a in asks(dir).values() if isinstance(a, dict) and a.get("new") and not a.get("ok")}
+
+
+def waits(dir, old_rel, new_rel):
+    """This very swap is waiting for his word: nothing to decode or line up again until he says."""
+    a = asks(dir).get(old_rel) or {}
+    return a.get("new") == new_rel and not a.get("ok")
+
+
 def allowed(dir, old_rel, new_rel):
     a = asks(dir).get(old_rel) or {}
     return bool(a.get("ok")) and a.get("new") == new_rel
