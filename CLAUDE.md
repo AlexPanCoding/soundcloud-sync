@@ -206,7 +206,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   sample in Engine (ffmpeg's gapless trim) and rekordbox, so `mp3clock.py` times each file once (rekordbox's PWV3
   waveform against ffmpeg's, snapped to a start the decoders can have, within 1 ms; `mp3-clock.json`, by its sound, so a tag edit keeps it; timed again when rekordbox re-analyses it) and `cues.CLOCK` shifts Engine's side by it; an MP3 it can't time, and M4A, stays apart from
   Engine, named on the page. Not carried, and said on the page (`cues-unmapped.txt`): memory cues to Engine, beat
-  grids. Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
+  grids. A USB .DAT that rekordbox 7.3 left broken (a hot cue outside its list: no waveform, no cues there) is made
+  whole each run (`cues.anlz_ok`, `anlz_mend`; `rekordbox_usb.mend`), cues kept, backed up; songs outside The Crate's
+  folder are only counted. Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
 - **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** as he cues (`phrased()`, step
   `grid: "phrase"`; `"free"` is the older setter): A is 1.1 Bars, every cue on the 8-bar lines from 1.1, Build-up N
   before Drop N (a drop is where the bass is full: `full` dB), Drop N Hit for a fake-out, Breakdown, Outro; at most

@@ -553,6 +553,8 @@ def anlz_cues(data):
             count = struct.unpack(">H", data[i + 18:i + 20])[0]
             j = i + struct.unpack(">I", data[i + 4:i + 8])[0]
             for _ in range(count):
+                if j + 40 > i + size or data[j:j + 4] != b"PCPT":  # (a count past its list's end: only what's in it)
+                    break
                 e = data[j:j + struct.unpack(">I", data[j + 8:j + 12])[0]]
                 hot, kind, ms, loop = struct.unpack(">I", e[12:16])[0], e[28], *struct.unpack(">II", e[32:40])
                 key = f"hot:{LETTERS[hot - 1]}" if 1 <= hot <= 8 else f"mem:{ms}" if hot == 0 else None
@@ -563,6 +565,8 @@ def anlz_cues(data):
             count = struct.unpack(">H", data[i + 16:i + 18])[0]
             j = i + struct.unpack(">I", data[i + 4:i + 8])[0]
             for _ in range(count):
+                if j + 44 > i + size or data[j:j + 4] != b"PCP2":
+                    break
                 e = data[j:j + struct.unpack(">I", data[j + 8:j + 12])[0]]
                 hot, kind = struct.unpack(">I", e[12:16])[0], e[16]
                 ms, loop = struct.unpack(">II", e[20:28])
@@ -614,7 +618,7 @@ def pco2(kind, cues):
 
 def anlz_apply(data, cues, ext):
     """The analysis file with its cue lists made from cues ({key: cue}); every other part byte for byte as it was.
-    Lists the file lacks are added at its end."""
+    Lists the file lacks are added at its end; a cue left outside any list (anlz_ok) is dropped."""
     hot = sorted((k, v) for k, v in cues.items() if k.startswith("hot:"))
     mem = sorted(((k, v) for k, v in cues.items() if not k.startswith("hot:")), key=lambda kv: kv[1]["ms"])
     made = {(b"PCOB", 1): pcob(1, hot), (b"PCOB", 0): pcob(0, mem)}
@@ -626,8 +630,118 @@ def anlz_apply(data, cues, ext):
             kind = struct.unpack(">I", data[i + 12:i + 16])[0]
             out += data[last:i] + made.pop((name, kind), b"")
             last = i + size
+        elif name in (b"PCPT", b"PCP2"):
+            out += data[last:i]
+            last = i + size
     out += data[last:] + b"".join(made.values())
     return out[:8] + struct.pack(">I", len(out)) + out[12:]
+
+
+def anlz_entries(data, i, size, four):
+    """How many cues fill one cue list exactly (from its header to its end), None when they don't."""
+    j, end, n = i + struct.unpack(">I", data[i + 4:i + 8])[0], i + size, 0
+    while j < end:
+        step = struct.unpack(">I", data[j + 8:j + 12])[0] if j + 12 <= end else 0
+        if data[j:j + 4] != four or step < 12 or j + step > end:
+            return None
+        j, n = j + step, n + 1
+    return n
+
+
+def anlz_ok(data):
+    """Is the analysis file whole: its length as its header says, each part starting where the one before ends, each
+    cue list's count the cues in it, and no cue outside a list. rekordbox 7.3 leaves a .DAT file broken like that
+    when a cue is deleted on a song on the USB (a hot cue left after its list, the counts and length not updated),
+    and then shows that song with no waveform and no cues."""
+    if data[:4] != b"PMAI" or len(data) < 12 or struct.unpack(">I", data[8:12])[0] != len(data):
+        return False
+    end = struct.unpack(">I", data[4:8])[0]
+    if not 12 <= end < len(data):
+        return False
+    for name, i, size in tags(data):
+        if i != end or name in (b"PCPT", b"PCP2"):
+            return False
+        if name in (b"PCOB", b"PCO2"):
+            count = struct.unpack(">H", data[i + 18:i + 20] if name == b"PCOB" else data[i + 16:i + 18])[0]
+            if anlz_entries(data, i, size, b"PCPT" if name == b"PCOB" else b"PCP2") != count:
+                return False
+        end = i + size
+    return end == len(data)
+
+
+def anlz_broken(usb, firsts, whole=None):
+    """{first file: {file: bytes}} for each song whose DAT or EXT on the USB isn't whole (anlz_ok). whole: {file:
+    [size, mtime]} of files found whole before, skipped while unchanged and kept up to date here."""
+    bad, whole = {}, {} if whole is None else whole
+    for a in firsts:
+        files, ok = {}, True
+        for p in ("DAT", "EXT"):
+            f = usb + a[:-3] + p
+            try:
+                st = os.stat(f)
+            except OSError:
+                continue
+            if whole.get(f) == [st.st_size, st.st_mtime_ns]:
+                continue
+            with open(f, "rb") as fh:
+                files[f] = fh.read()
+            if anlz_ok(files[f]):
+                whole[f] = [st.st_size, st.st_mtime_ns]
+            else:
+                whole.pop(f, None)
+                ok = False
+        if not ok:
+            for p in ("DAT", "EXT"):  # (both read: the cues come from either)
+                f = usb + a[:-3] + p
+                if f not in files and os.path.isfile(f):
+                    with open(f, "rb") as fh:
+                        files[f] = fh.read()
+            bad[a] = files
+    return bad
+
+
+def anlz_mend(usb, firsts, backups, whole=None):
+    """Each song's analysis files on the USB (firsts: their first file, as the library names it) that aren't whole
+    (anlz_ok) made whole again: the cue lists made afresh from the cues the files hold (the .EXT's win, as in
+    anlz_read), every other part kept byte for byte. Copied to dj-backups/mend-anlz-<USB>-<time>/ first; each file
+    written beside its place, then put in place. whole: as anlz_broken. Returns (songs mended, [files that couldn't
+    be])."""
+    bad = anlz_broken(usb, firsts, whole)
+    if not bad:
+        return 0, []
+    anlz_backup(usb, [f for files in bad.values() for f in files], backups, "mend")
+    n, failed = 0, []
+    for a, files in bad.items():
+        have, done = {}, True
+        try:
+            for d in files.values():
+                have.update(anlz_cues(d))
+        except Exception:
+            failed += [f for f, d in files.items() if not anlz_ok(d)]
+            continue
+        for f, d in files.items():
+            if anlz_ok(d):
+                continue
+            try:
+                new = anlz_apply(d, have, f.endswith(".EXT"))
+            except Exception:
+                new = b""
+            if not anlz_ok(new):
+                failed.append(f)
+                done = False
+                continue
+            with open(f + ".crate-tmp", "wb") as fh:
+                fh.write(new)
+            os.replace(f + ".crate-tmp", f)
+            try:
+                os.remove(os.path.join(os.path.dirname(f), "._" + os.path.basename(f)))
+            except OSError:
+                pass
+            if whole is not None:
+                st = os.stat(f)
+                whole[f] = [st.st_size, st.st_mtime_ns]
+        n += done
+    return n, failed
 
 
 def anlz_read(usb, have):
