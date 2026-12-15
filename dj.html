@@ -707,18 +707,23 @@ const TODO = [[' low', 'Below gig quality', s => s.low, 'Every song is gig quali
 function say(text, bad) { const n = $('note'); n.textContent = text || ''; n.className = 'note' + (bad ? ' bad' : ''); }
 
 // Remove from USB / Remove from Mac / Delete everywhere (removed.py): one press, one Undo
+// each: the menu's name, the confirm button, the confirm line (how many, the one song's title), what's said after
 const GONE = {
-  usb: ['Remove from USB', n => 'Remove ' + songsN(n) + ' from your USB?', n => songsN(n, 1) + ' off your USB, kept on your Mac.'],
-  mac: ['Remove from Mac', n => 'Remove ' + songsN(n) + ' from your Mac?', n => songsN(n, 1) + ' in the Trash, kept on your USB.'],
-  all: ['Delete everywhere', n => 'Delete ' + songsN(n) + ' everywhere?', n => songsN(n, 1) + ' deleted everywhere.'] };
-const songsN = (n, cap) => n === 1 ? (cap ? 'The song' : 'this song') : num(n) + ' songs';
+  usb: ['Remove from USB', 'Remove', (n, t) => 'Remove ' + songsN(n, 0, t) + ' from your USB? ' + (n === 1 ? 'It stays' : 'They stay') + ' on your Mac and in The Crate.',
+    n => songsN(n, 1) + ' off your USB, kept on your Mac.'],
+  mac: ['Remove from Mac', 'Remove', (n, t) => 'Remove ' + songsN(n, 0, t) + ' from your Mac and The Crate? ' + (n === 1 ? 'It stays' : 'They stay') + ' on your USB and won\'t download again.' + rbLater(),
+    n => songsN(n, 1) + ' in the Trash, kept on your USB.'],
+  all: ['Delete everywhere', 'Delete', (n, t) => 'Delete ' + songsN(n, 0, t) + ' from your Mac, The Crate and your USB? ' + (n === 1 ? 'It won\'t' : 'They won\'t') + ' download again.' + rbLater(),
+    n => songsN(n, 1) + ' deleted everywhere.'] };
+const songsN = (n, cap, title) => n === 1 ? (cap ? 'The song' : title ? '"' + title + '"' : 'this song') : num(n) + ' songs';
+const rbLater = () => S && S.rbOpen ? ' rekordbox: once you close it.' : '';
 async function removeSongs(files, where) {
   if (files.includes(playing)) stop();
   const before = new Set((S.removed || []).map(b => b.id));
   if (!await post('/api/dj/remove', { files, where })) return false;
   picks.clear(); draw();
   const b = (S.removed || []).find(b => !before.has(b.id));
-  say(GONE[where][2](files.length));
+  say(GONE[where][3](files.length));
   if (b) $('note').append(' ', link('Undo', () => unremove(b.id)));
   return true;
 }
@@ -1203,7 +1208,7 @@ function picker(song) {
 
 // Everything that can be done to one song, in its ⋯ menu (songmenu.js). Throwing back and Delete ask first there.
 function removeItems(song) {
-  const one = where => ({ label: GONE[where][0], yes: GONE[where][0], ask: GONE[where][1](1), run: () => removeSongs([song.file], where) });
+  const one = where => ({ label: GONE[where][0], yes: GONE[where][1], ask: GONE[where][2](1, song.title), run: () => removeSongs([song.file], where) });
   const back = (label, rel) => ({ label, run: () => unremove('rel:' + rel) });
   if (song.only === 'usb') return [back('Put back on Mac', song.file), one('all')];
   return [song.only === 'mac' ? back('Put back on USB', song.file) : one('usb'), one('mac'), one('all')];
@@ -1593,11 +1598,12 @@ function drawDoit(rows, songs) {
     if (await post('/api/dj/smart', { op: 'add', files: on.map(s => s.file) })) { picks.clear(); draw(); say('Smart cues go on ' + num(n) + (n === 1 ? ' song' : ' songs') + ' at the next update.'); }
   };
   const ask = where => () => {  // the ticked songs' Remove / Delete: one line to say yes to
-    $('bulkAsk').dataset.where = where; $('bulkAskSay').textContent = GONE[where][1](on.length); $('bulkYes').textContent = GONE[where][0];
+    $('bulkAsk').dataset.where = where; $('bulkAskSay').textContent = GONE[where][2](on.length, on.length === 1 && on[0].title); $('bulkYes').textContent = GONE[where][1];
     $('bulkAsk').hidden = false; $('bulkYes').focus();
   };
   $('bulkUsb').onclick = ask('usb'); $('bulkMac').onclick = ask('mac'); $('bulkAll').onclick = ask('all');
   $('bulkUsb').hidden = !on.some(s => !s.only); $('bulkMac').hidden = !on.some(s => s.only !== 'usb');
+  if (!$('bulkAsk').hidden && on.length) $('bulkAskSay').textContent = GONE[$('bulkAsk').dataset.where][2](on.length, on.length === 1 && on[0].title);  // ticks changed meanwhile
   $('bulkNo').onclick = () => { $('bulkAsk').hidden = true; };
   $('bulkYes').onclick = async () => { $('bulkAsk').hidden = true; await removeSongs(on.map(s => s.file), $('bulkAsk').dataset.where); };
   if (!on.length) $('bulkAsk').hidden = true;
@@ -1765,17 +1771,18 @@ function drawOpts() {
     }
     line('My own cloud', what, acts);
   }
-  // "Don't get this song" (⋯ menu): never downloaded, searched or listed again. Undo lets it come back next sync.
+  // Deleted songs (Delete everywhere, Remove from Mac, "Don't get this song"): never downloaded, searched or listed
+  // again. Restore brings its file back from the Trash if it's there, and lets it come back from the next sync.
   const ig = S.ignored || [];
   if (ig.length) {
     const b = el('button', { className: 'ghost mini', textContent: ignoredOpen ? 'Hide' : 'Show' });
     b.setAttribute('aria-expanded', ignoredOpen);
     b.onclick = () => { ignoredOpen = !ignoredOpen; drawOpts(); };
-    line('Songs you never want', ig.length + (ig.length === 1 ? ' song' : ' songs') + ' deleted everywhere or marked "Don\'t get this song". No sync, Soulseek search or free link brings them back.', b);
+    line('Deleted songs', ig.length + (ig.length === 1 ? ' song that won\'t' : ' songs that won\'t') + ' download again.', b);
     if (ignoredOpen) box.append(el('div', { className: 'ignored' }, ...ig.map(r => {
-      const u = el('button', { className: 'linkish', textContent: 'Undo' });
-      u.setAttribute('aria-label', 'Undo: get ' + r.name + ' again');
-      u.onclick = () => setOpt({ id: r.id }, r.name + ' can come back from the next sync.', '/api/dj/unignore');
+      const u = el('button', { className: 'linkish', textContent: 'Restore' });
+      u.setAttribute('aria-label', 'Restore ' + r.name);
+      u.onclick = () => setOpt({ id: r.id }, r.name + ' is restored.', '/api/dj/unignore');
       return el('div', {}, el('span', { textContent: r.name, title: r.link || '' }), ' ', u);
     })));
   }

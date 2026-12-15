@@ -116,6 +116,7 @@ HAVE=$(wc -l < "$DIR/.archive-have" | tr -d ' ')
 fi
 # Songs he never wants (ignore.py) come off the to-get list, whichever list wrote them.
 python3 "$DIR/ignore.py" prune "$DIR" >>"$DIR/last-run.log" 2>&1
+python3 "$DIR/ignore.py" sweep "$DIR" "$OUT" >>"$DIR/last-run.log" 2>&1  # the same song under another link
 # The Free Download button under each track still to get (yt-dlp doesn't report it): its link joins the list.
 python3 "$DIR/tobuy.py" --buttons "$DIR" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/free.log"
 # The artist's own free download, when the description links straight to a file (Dropbox, Drive...): top quality only.

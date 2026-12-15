@@ -1114,7 +1114,7 @@ def state():
         "rekordboxSoon": _rb["file"],  # a song waiting for the decks' update to open in rekordbox
         "liked": liked.status(DIR), "likedOpts": liked.settings(DIR),
         "playlist": read("playlist.txt"), "service": svc, "capped": capped, "pasted": pasted,
-        "missing": info.get("missing", 0), "reading": reading, "usb": usb, "unread": unread, "volumes": volumes(),
+        "missing": info.get("missing", 0), "reading": reading, "usb": usb, "unread": unread, "volumes": volumes(), "rbOpen": rb_running(),
         "usbPlugged": bool(usb) and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)),
         "usbEject": os.path.exists(os.path.join(DIR, "usb-eject.txt")),  # off unless ticked
         "usbAsk": usb_asking(),
@@ -1423,6 +1423,9 @@ def dj_state():
         if unicodedata.normalize("NFC", s["file"]) in away:
             s["only"] = "mac"
     for k in removed.kept(DIR):
+        if on is not None and not (unicodedata.normalize("NFC", k["rel"]).casefold() in on if os.sep not in k["rel"]
+                                   else os.path.isfile(os.path.join(place.folder(at), k.get("at") or k["rel"]))):
+            continue  # the USB is in and hasn't got it (never copied, or gone since): it's nowhere, so not listed
         songs.append({"key": k.get("key", ""), "title": k.get("title", ""), "artist": k.get("artist", ""),
                       "bpm": k.get("bpm"), "tone": k.get("musical_key", ""), "genres": k.get("genres") or [],
                       "file": k["rel"], "kind": os.path.splitext(k["rel"])[1][1:].upper(), "lists": [], "only": "usb"})
@@ -1446,7 +1449,7 @@ def dj_state():
                     "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm),
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
-            "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()),
+            "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_running(),
             "options": dj.options(DIR), "learn": learn_state(),
             "removed": sorted(gone.values(), key=lambda b: b["id"], reverse=True)[:30],
             "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
@@ -1933,6 +1936,7 @@ def remove_songs(body):
         return "Tick a song first.", {}
     lib = {s["rel"]: s for s in dj.library(DIR, OUT)} if where == "mac" else {}
     only = {unicodedata.normalize("NFC", r["rel"]): r for r in removed.usb_only(DIR)}
+    offusb = removed.off_usb(DIR)  # already taken off the USB: Remove from Mac now leaves it nowhere, so it's "all"
     bid, now, rows, gone = removed.batch(), time.strftime("%F %R"), [], []
     with soulseek.locked(DIR):
         for rel in dict.fromkeys(files):
@@ -1950,17 +1954,18 @@ def remove_songs(body):
                 size = os.path.getsize(p)
             except OSError:
                 continue
-            row = {"id": bid, "rel": os.path.relpath(p, OUT), "where": where, "size": size, "when": now,
+            how = "all" if where == "mac" and unicodedata.normalize("NFC", os.path.relpath(p, OUT)) in offusb else where
+            row = {"id": bid, "rel": os.path.relpath(p, OUT), "where": how, "size": size, "when": now,
                    "name": os.path.splitext(os.path.basename(p))[0]}
             if where != "usb":
                 row["link"] = link_of(rel, p)
-                if where == "mac" and rel in lib:  # what its decks on the USB keep showing
+                if how == "mac" and rel in lib:  # what its decks on the USB keep showing
                     row["song"] = json.loads(json.dumps({k: v for k, v in lib[rel].items() if k not in ("at", "was")}, default=str))
-                to = soulseek.trash(DIR, p, "removed" if where == "mac" else "deleted")
+                to = soulseek.trash(DIR, p, "removed" if how == "mac" else "deleted")
                 if not to:
                     continue
                 row["trash"] = to
-                if where == "all":
+                if how == "all":
                     with open(os.path.join(DIR, soulseek.USB_THROWN), "a") as f:
                         f.write(f"{p}\t{size}\n")
                 dj.forget(DIR, p)
@@ -1984,6 +1989,20 @@ def unremove(ident):
     rows = removed.take(DIR, str(ident or ""))
     if not rows:
         return "That's already undone."
+    back = {os.path.join(OUT, r["rel"]) for r in rows if r["where"] == "all"}
+    if back:  # its USB copy is no longer to go (if it went already, the next copy puts it back)
+        with soulseek.locked(DIR):
+            t = os.path.join(DIR, soulseek.USB_THROWN)
+            try:
+                with open(t, errors="replace") as f:
+                    lines = f.readlines()
+                keep = [l for l in lines if l.split("\t", 1)[0] not in back]
+                if keep != lines:
+                    with open(t + ".tmp", "w") as f:
+                        f.writelines(keep)
+                    os.replace(t + ".tmp", t)
+            except OSError:
+                pass
     stuck = []
     for r in rows:
         if r["where"] == "usb":
@@ -2321,8 +2340,14 @@ def dj_post(path, body):
         return remove_songs(body)[0]
     if path == "/api/dj/unremove":  # Undo of Remove from USB / Remove from Mac / Delete everywhere
         return unremove(body.get("id"))
-    if path == "/api/dj/unignore":  # Options, Songs you never want: Undo (the song can come back from the next sync)
-        return None if ignore.remove(DIR, str(body.get("id", ""))) else "That song isn't on the list any more."
+    if path == "/api/dj/unignore":  # Options, Deleted songs: Restore (its file back from the Trash if it's there; it
+        k = str(body.get("id", ""))  # may be got again from the next sync)
+        back = [r for r in removed.load(DIR) if r["where"] != "usb"
+                and (ignore.key(r.get("link", "")) or "name:" + ignore.fold(r.get("name", ""))) == k]
+        said = None
+        for r in back:
+            said = unremove("rel:" + r["rel"]) or said
+        return said if (ignore.remove(DIR, k) or back) else "That song isn't on the list any more."
     if path == "/api/dj/smart":  # smart cues: added to ticked songs, renamed, moved, taken off (smartedit.py)
         return smart_do(body)
     if path == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues as you left them (cueedit.py)

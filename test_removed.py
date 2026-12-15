@@ -190,5 +190,42 @@ class Kept(Base):
         self.assertEqual([b["id"] for b in st["removed"]], ["2", "1"])
 
 
+class ReviewFixes(Base):
+    def test_undo_of_delete_everywhere_takes_back_its_usb_note(self):
+        p = self.put("A.mp3")
+        app.song_do({"file": "A.mp3", "do": "all"})
+        self.assertIn(p, self.read(soulseek.USB_THROWN))
+        self.assertIsNone(app.unremove("rel:A.mp3"))
+        self.assertNotIn(p, self.read(soulseek.USB_THROWN))  # a later Remove from Mac never takes the USB's copy
+
+    def test_mac_after_usb_is_everywhere(self):
+        self.put("A.mp3")
+        app.remove_songs({"files": ["A.mp3"], "where": "usb"})
+        app.remove_songs({"files": ["A.mp3"], "where": "mac"})
+        self.assertEqual([r["where"] for r in removed.load(self.dir)], ["all"])
+        self.assertEqual(removed.kept(self.dir), [])  # not shown as kept on a USB it was taken off
+
+    def test_usb_record_follows_a_conversion(self):
+        self.put("A.flac")
+        app.remove_songs({"files": ["A.flac"], "where": "usb"})
+        os.rename(os.path.join(self.music, "A.flac"), os.path.join(self.music, "A.aiff"))
+        with open(os.path.join(self.dir, "dj-converted.tsv"), "w") as f:
+            f.write("A.flac\tA.aiff\t/x\n")
+        self.assertEqual(removed.filter_list(self.dir, ["./A.aiff\n", "./B.mp3\n"], self.music), ["./B.mp3\n"])
+        self.assertEqual(removed.off_usb(self.dir), {"A.aiff"})
+
+    def test_friend_record_kept_for_a_song_on_the_usb(self):
+        import friend
+        self.put("A.mp3")
+        friend.save(self.dir, {"songs": {"A.mp3": {"from": "Pal", "path": "/A.mp3", "size": 1}},
+                               "lists": {"Set (Pal)": {"from": "Pal", "rels": ["A.mp3"]}}})
+        with mock.patch.object(app.dj, "library", lambda d, o: [{"rel": "A.mp3", "title": "A", "genres": []}]):
+            app.song_do({"file": "A.mp3", "do": "mac"})
+        friend.prune(self.dir, self.music)
+        rec = friend.load(self.dir)
+        self.assertIn("A.mp3", rec["songs"])
+        self.assertEqual(rec["lists"]["Set (Pal)"]["rels"], ["A.mp3"])
+
+
 if __name__ == "__main__":
     unittest.main()

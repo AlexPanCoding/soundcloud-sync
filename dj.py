@@ -588,7 +588,9 @@ def once(dir, src, volumes):
         songs = library(dir, src)
     # What the USB's decks get: not the songs you took off it (Remove from USB), and still the ones you took off
     # the Mac only (Remove from Mac), as long as their file is on it (removed.py)
-    off, kept = removed.off_usb(dir), removed.kept(dir) if stick else []
+    removed.follow(dir, src)
+    have = {unicodedata.normalize("NFC", s["rel"]) for s in songs}  # a kept song whose file is back (Put Back): once
+    off, kept = removed.off_usb(dir), [s for s in removed.kept(dir) if unicodedata.normalize("NFC", s["rel"]) not in have] if stick else []
     place(dir, songs + kept, stick, usb, file=True)  # then each into its folder (a song whose genre changed moves)
     kept = [s for s in kept if os.path.isfile(os.path.join(fold.folder(stick), s.get("at") or s["rel"]))] if stick else []
     lists = playlists(songs, genres.load(dir), friend.load(dir)["lists"], layout.load(dir)["other"], liked.folder(dir))

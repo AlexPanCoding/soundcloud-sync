@@ -4,11 +4,13 @@ by the song's own link (SoundCloud, Spotify, Apple Music) and, for a file no lin
 
 Everything that fetches or lists a song asks here first: the sync's yt-dlp pass (a match filter, so the artist's
 original is never downloaded), the to-get list (tobuy.py, playlists.py, liked.py add, soulseek.bad), Soulseek
-(soulseek.to_get) and the free downloads (they read the to-get list, which prune() keeps clean). Undo is in
+(soulseek.to_get) and the free downloads (they read the to-get list, which prune() keeps clean), a friend's USB
+(friend.copy); the same song under another link is caught by its "artist - title" name (sweep(), each sync). Undo is in
 Options on /dj (remove()). Standard library only.
 
 Usage: ignore.py ytfilter DIR          prints yt-dlp's --match-filters value (nothing when the list is empty)
        ignore.py prune DIR             takes ignored songs off to-buy.tsv and better.tsv
+       ignore.py sweep DIR MUSIC       an ignored song that came in under another link: to the Trash
        ignore.py add DIR LINK [NAME]   ignores a song by its link
 """
 import fcntl, json, os, re, sys, time, unicodedata, urllib.parse
@@ -70,8 +72,9 @@ class Ignored:
     def __init__(self, d):
         rows = load(d)
         self.keys = {r["key"] for r in rows if r.get("key")}
-        # a name alone only for a file no link was found for (a name can be shared by two songs)
-        self.names = {fold(r["name"]) for r in rows if not r.get("key") and fold(r.get("name"))}
+        # by name too: the same song from another source (another upload, Spotify, Soulseek). A linked song only by
+        # its "artist - title" (a bare title can be shared by two songs); a file no link was found for by its name.
+        self.names = {fold(r["name"]) for r in rows if named(r)}
 
     def has(self, link="", name=""):
         k = key(link)
@@ -79,6 +82,45 @@ class Ignored:
 
     def __bool__(self):
         return bool(self.keys or self.names)
+
+
+def named(r):
+    """The name a row is known by beside its link: "artist - title" for a linked song, any name for one without."""
+    name = str(r.get("name") or "")
+    return bool(fold(name)) and (not r.get("key") or (" - " in name and all(fold(x) for x in name.split(" - ", 1))))
+
+
+def sweep(d, out):
+    """A song on the list that came in anyway under another link (a re-upload in a synced playlist, a friend's USB):
+    its file goes to the Trash, if it arrived after the song went on the list. By its "artist - title" name only,
+    the whole name. Returns the files moved."""
+    import soulseek  # (it imports this file)
+    when = {}
+    for r in load(d):
+        if named(r):
+            try:
+                t = time.mktime(time.strptime(r.get("when", ""), "%Y-%m-%d %H:%M"))
+            except (ValueError, OverflowError):
+                continue
+            when[fold(r["name"])] = min(t, when.get(fold(r["name"]), t))
+    moved = []
+    if not when:
+        return moved
+    for top, dirs, files in os.walk(out):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x != "Quarantine"]
+        for f in files:
+            stem, ext = os.path.splitext(f)
+            t = when.get(fold(stem))
+            if t is None or f.startswith(".") or ext.lower() in (".part", ".ytdl", ".tmp"):
+                continue
+            p = os.path.join(top, f)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            if getattr(st, "st_birthtime", st.st_ctime) >= t and soulseek.trash(d, p, "ignored"):
+                moved.append(p)
+    return moved
 
 
 def add(d, link="", name="", file=""):
@@ -171,6 +213,9 @@ if __name__ == "__main__":
         n = prune(a[1])
         if n:
             print(f"{n} ignored song(s) taken off the to-get list")
+    elif a[:1] == ["sweep"] and len(a) == 3:
+        for p in sweep(a[1], a[2]):
+            print(f"not kept, you deleted it everywhere: {os.path.basename(p)}")
     elif a[:1] == ["add"] and len(a) in (3, 4):
         sys.exit(0 if add(a[1], a[2], a[3] if len(a) == 4 else "") else 1)
     else:

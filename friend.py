@@ -111,8 +111,10 @@ def prune(dir, src):
     rec = load(dir)
     if not rec["songs"] and not rec["lists"] or not os.path.isdir(src):
         return
-    gone = [r for r in rec["songs"] if not os.path.isfile(os.path.join(src, r))]
-    waiting = {w[6] for w in wanted(dir) if w[7]}  # a better copy is still on its way: its place in the lists is kept
+    import removed  # a song taken off the Mac only (Remove from Mac) is still on the USB and its decks: kept here
+    kept = {r["rel"] for r in removed.usb_only(dir)}
+    gone = [r for r in rec["songs"] if r not in kept and not os.path.isfile(os.path.join(src, r))]
+    waiting = {w[6] for w in wanted(dir) if w[7]} | kept  # a better copy still on its way: its place in the lists stays
     there = lambda r: r in waiting or os.path.isfile(os.path.join(src, r))
     lists = {n: {**l, "rels": [r for r in l.get("rels", []) if there(r)]} for n, l in rec["lists"].items()}
     lists = {n: l for n, l in lists.items() if l["rels"]}
@@ -392,6 +394,8 @@ def copy(dir, src, vol, ids):
         if not f.startswith(".") and f.lower().endswith(AUDIO) and os.path.isfile(os.path.join(src, f)):
             have.setdefault(one(f), f)
     thrown = {(r[0], r[1]) for r in rows(dir, THROWN)}
+    import ignore
+    never = ignore.Ignored(dir)  # deleted everywhere or "Don't get this song": not copied in from here either
     origin = {(v.get("from"), v.get("path"), v.get("size")): r for r, v in rec["songs"].items()}
     n = dict(copied=0, had=0, thrown=0, gone=0, full=0, failed=0)
     placed = {}
@@ -417,7 +421,7 @@ def copy(dir, src, vol, ids):
                 n["had"] += 1
                 continue
             dest = os.path.join(src, name)
-            if (dest, str(size)) in thrown:
+            if (dest, str(size)) in thrown or never.has(name=os.path.splitext(name)[0]):
                 n["thrown"] += 1
                 continue
             if one(name) in have:

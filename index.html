@@ -889,7 +889,7 @@ function haveRow(t) {
       { label: 'Wrong or bad file', yes: 'Throw back',
         ask: (t.wrong ? 'It looks wrong: ' + t.wrong + '. ' : '') + 'Throw it back? It goes to the Trash, this file is never taken again, and another copy is looked for.' + offUsb,
         run: () => call('/api/soulseek-bad', { file: t.file }) },
-      { label: 'Delete everywhere', yes: 'Delete everywhere', ask: 'Delete this song everywhere? Undo is in Options on the Library Manager page.',
+      { label: 'Delete everywhere', yes: 'Delete', ask: 'Delete "' + (t.song || t.name) + '" from your Mac, The Crate and your USB? It won\'t download again.' + (last && last.rbOpen ? ' rekordbox: once you close it.' : ''),
         run: () => call('/api/song', { file: t.file, do: 'all' }) },
     ]));
 }
@@ -982,7 +982,7 @@ function draw() {
   const BY = { claude: 'Claude', codex: 'Codex', you: 'you' };
   // ⋯ on a song still to get: "Don't get this song" by its link (ignore.py); Undo is in Options on the Library Manager page.
   const skipMenu = t => t.link ? [songMenu('get:' + t.link, t.name, () => [
-    { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Stop looking for it for good? No sync, Soulseek search or free link brings it back. Undo is in Options on the Library Manager page.',
+    { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Never download "' + t.name + '"? It comes off this list.',
       run: () => call('/api/song', { link: t.link, name: t.name, do: 'ignore' }) }])] : [];
   const missRow = t => { const [k, txt, chip, by] = why(t, s), say = txt || chip || BY[by] || (s.inboxFile || {})[t.link];
     const row = el('li', { className: 'shop' }, nameEl(t), ...(say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
