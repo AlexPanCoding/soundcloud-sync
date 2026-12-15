@@ -323,29 +323,31 @@
     return m;
   }
   // Learn: this song is cued your way, so the smart cues learn from it, straight away (a few quick presses on several
-  // songs make one Learn), and the update after puts it on songs not cued yet. Pressed again: stop learning from it.
+  // songs make one Learn), and the update after puts it on songs not cued yet. Pressed again: learns again (taking a
+  // song off is the × in Options › Smart cues)
   function learnBtn(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {}, on = learning(D);
-    const b = mk('button', { className: 'ceBtn ceLearn' + (on ? ' ghost' : ''), disabled: !D.song || (on && l.busy) });
-    if (on && l.busy) b.append(mk('span', { className: 'spin' }), 'Learning…');
-    else b.textContent = on ? 'Learnt ✓' : 'Learn';
-    b.title = on ? 'Learnt from this song. Press to stop learning from it.' : 'Cued your way? Smart cues learn from it.';
-    b.onclick = () => learnMark(D, !on);
+    const done = on && l.learnt && (l.from || []).includes(D.song.file);  // (learnt from THIS song)
+    const wait = D.taught === 1 || (on && l.busy);  // (pressed: spins before the page has even answered)
+    const b = mk('button', { className: 'ceBtn ceLearn' + (done && !wait ? ' ghost' : ''), disabled: !D.song || wait });
+    if (wait) b.append(mk('span', { className: 'spin' }), 'Learning…');
+    else b.textContent = done ? 'Learnt ✓' : 'Learn';
+    b.title = done ? 'Smart cues learnt from this song. Press to learn again.' : 'Cued your way? Smart cues learn from it.';
+    b.onclick = () => learnMark(D);
     return b;
   }
   function learning(D) {
     const l = (typeof S !== 'undefined' && S && S.learn) || {};
     return !!(D.song && (l.songs || []).includes(D.song.file));
   }
-  async function learnMark(D, on) {
+  async function learnMark(D) {
     const file = D.song && D.song.file; if (!file) return;
-    const r = await fetch('/api/dj/learn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: on ? 'teach' : 'unmark', f: file }) }).catch(() => null);
+    D.taught = 1; D.taughtAt = Date.now(); busy();  // (the spinner at once, before the page answers; its line once done)
+    const r = await fetch('/api/dj/learn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'teach', f: file }) }).catch(() => null);
     const j = r && await r.json().catch(() => null);
-    if (!(r && r.ok && j)) return say(D, 'That didn\'t work. Try again.', true);
+    if (!(r && r.ok && j)) { D.taught = 0; busy(); return say(D, 'That didn\'t work. Try again.', true); }
     if (typeof S !== 'undefined') S = j;
-    if (on) D.taught = 1;  // (its line says what changed once it's done: busy)
-    busy();  // (its Learn button, the spinner)
-    if (!on && D.song && D.song.file === file) say(D, 'Not learning from this song now.');
+    busy();
   }
   async function fill(D) {
     if (!D.song) return;
@@ -421,8 +423,12 @@
     return '';
   }
   function busy() {
-    const l = (typeof S !== 'undefined' && S && S.learn) || {}, k = !!l.busy + ':' + (l.songs || []).join('|');
-    decks.forEach(D => { if (D.taught && l.busy) D.taught = 2; else if (D.taught === 2) { D.taught = 0; say(D, l.line); } });
+    const l = (typeof S !== 'undefined' && S && S.learn) || {};
+    decks.forEach(D => {
+      if (D.taught && l.busy) D.taught = 2;
+      else if (D.taught === 2 || (D.taught === 1 && Date.now() - D.taughtAt > 20000)) { D.taught = 0; say(D, l.line); }
+    });
+    const k = [!!l.busy, !!l.learnt, l.songs || [], l.from || [], decks.map(D => D.taught || 0)].join('/');
     if (busy.k !== k) { busy.k = k; decks.forEach(D => { const b = D.tools && D.tools.querySelector('.ceLearn'); if (b) b.replaceWith(learnBtn(D)); }); }  // (only that: a pick open there stays)
     const e = $('ceBusy'), t = busyText(); if (!e || e.dataset.t === t) return;
     e.dataset.t = t; e.textContent = t; if (t) e.prepend(mk('span', { className: 'spin' }));

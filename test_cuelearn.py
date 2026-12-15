@@ -68,8 +68,9 @@ class Score(unittest.TestCase):
             old = smartcues.STEP["names"]
             smartcues.STEP["names"] = "all"  # (rekordbox's names as they are: its Build-up is the miss here)
             try:
-                line = cuelearn.learn(d, ex, ["Intro", "Drop 1", "Outro"])
+                line = cuelearn.learn(d, ex, ["Intro", "Drop 1", "Outro"], ["a.mp3"])
                 self.assertIn("2 → 3 of your 3", line)
+                self.assertEqual(cuelearn.load(d)["last"]["from"], ["a.mp3"])  # (the deck's Learnt ✓: this song)
                 self.assertEqual(cuelearn.step(d)["names"], "ends")
                 self.assertEqual(cuelearn.load(d)["style"], {"number": True, "bars": False, "start": False})
                 self.assertIn("as good as it gets", cuelearn.learn(d, ex, []))  # nothing better: kept as it is
@@ -298,7 +299,7 @@ class Learning(unittest.TestCase):
             sg = Score().song(16)
             ex = [(sg, cuelearn.truth([(0.0, "Intro", 9), (32.0, "Drop 1", 42)], sg["at"]))]
 
-            def examples(src_, rels, pssi, mine, tick=None):
+            def examples(src_, rels, pssi, mine, tick=None, used=None):
                 for n in range(len(rels)):
                     tick(n, len(rels))
                     seen.append(cuelearn.how_far(d))
@@ -413,12 +414,22 @@ class Learning(unittest.TestCase):
             cuelearn.mark(d, "a.mp3")
             cuelearn.mark(d, "gone.mp3")  # (a song no longer there is left out)
             with mock.patch.object(cuelearn, "pssi_of", return_value={}) as ps, \
-                    mock.patch.object(cuelearn, "examples", return_value=(["x"], ["Drop"])) as ex, \
+                    mock.patch.object(cuelearn, "examples", side_effect=lambda *a: (a[5].append("a.mp3"), (["x"], ["Drop"]))[1]) as ex, \
                     mock.patch.object(cuelearn, "learn", return_value="Learnt") as le:
                 self.assertEqual(cuelearn.run(d, d), "Learnt")
             ps.assert_called_once_with(d, ["a.mp3"])
             self.assertEqual(ex.call_args[0][1], ["a.mp3"])
-            le.assert_called_once_with(d, ["x"], ["Drop"])
+            le.assert_called_once_with(d, ["x"], ["Drop"], ["a.mp3"])
+
+    def test_learnt_from_only_the_songs_with_your_cues(self):
+        from unittest import mock
+        import smartcues
+        with mock.patch.object(smartcues, "analyse", return_value={"F": [1], "at": []}), \
+                mock.patch.object(cuelearn, "truth", return_value=[]):
+            took = []
+            got, _ = cuelearn.examples("/x", ["mine.mp3", "none.mp3"], {},
+                                       lambda rel: [{"ms": 1000, "name": "Drop"}] if rel == "mine.mp3" else [], None, took)
+        self.assertEqual((len(got), took), (1, ["mine.mp3"]))
 
     def test_start_cue_when_learnt(self):
         from unittest import mock
