@@ -19,7 +19,7 @@
   const JUMPS = [1, 2, 4, 8, 16, 32];
   const ZOOM = [16, 32, 64];  // beats across the close-up
 
-  let quant = true, tab = 'lib', active = 0, raf = 0;
+  let quant = true, tab = 'lib', active = 0, raf = 0, idle = 0;
   const decks = [0, 1].map(n => ({ n, song: null, audio: null, wave: null, grid: null, shift: 0, pads: Array(8).fill(null),
     mem: [], base: Array(8).fill(null), baseMem: [], saved: Array(8).fill(null), savedMem: [], sel: -1, undo: [], notes: [], jump: 4, zoom: 1, dirty: true,
     naming: -1, saving: 0 }));
@@ -546,7 +546,7 @@
     const p = per(g), f = firstDown(g), a = t - mid / pps, b = t + mid / pps, bw = p * pps;
     const px = v => Math.round(v * k) / k, every = bw >= 36 ? 0 : [1, 4, 8, 16].find(n => n * 4 * bw > 44) || 32;
     x.font = '10px ui-monospace, Menlo, monospace'; x.textBaseline = 'top';
-    for (let i = Math.ceil((Math.max(a - 2 * p, g.t0) - g.t0) / p - 1e-6); ; i++) {
+    for (let i = Math.ceil((Math.max(a - Math.max(2 * p, 40 / pps), g.t0) - g.t0) / p - 1e-6); ; i++) {  // (back far enough that a name half on screen still shows)
       const s = g.t0 + i * p; if (s > b + p) break;
       const rel = Math.round((s - f) / p), beat = ((rel % 4) + 4) % 4, down = beat === 0, bar = Math.floor(rel / 4) + 1;
       const phrase = down && (bar - 1) % 16 === 0, lw = down ? 1.5 : 1, X = px(mid + (s - t) * pps - lw / 2);
@@ -695,7 +695,7 @@
         if (on || moving || D.dirty) { drawClose(D); drawOver(D); drawTrans(D); D.dirty = false; }
         more = more || on || moving;
       }
-      if (!more && !decks.some(D => D.dirty)) { cancelAnimationFrame(raf); raf = 0; setTimeout(loop, 250); }
+      if (!more && !decks.some(D => D.dirty)) { cancelAnimationFrame(raf); raf = 0; clearTimeout(idle); idle = setTimeout(loop, 250); }  // one idle poll, however often loop() was called
     };
     raf = requestAnimationFrame(tick);
   }
