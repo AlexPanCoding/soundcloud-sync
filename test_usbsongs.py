@@ -476,6 +476,23 @@ class UsbRekordbox(unittest.TestCase):
         self.assertEqual(self.read()[2][0][2], "Drop")
         self.assertEqual(usbsongs.load_edits(self.dir), {})
 
+    def test_closing_the_library_shuts_its_connection(self):
+        # pyrekordbox leaves the sqlite connection to the garbage collector, whose late close could fold the -wal
+        # into a library a failed write had just put back: rekordbox_usb.opened shuts it at close
+        import gc
+        from sqlalchemy import text
+        db = cues.usb_db(self.usb)
+        gc.disable()
+        try:
+            lib = rekordbox_usb.opened(db)
+            lib.session.execute(text("UPDATE content SET bpmx100 = 12000"))
+            lib.session.commit()
+            lib.close()
+            self.assertFalse(os.path.exists(db + "-wal"))  # the last connection's close folds it in, at once
+            lib.close()  # a second close is harmless
+        finally:
+            gc.enable()
+
     def test_a_failed_write_puts_everything_back(self):
         dat = self.read()[0]
         was = {p: open(dat[:-3] + p, "rb").read() for p in ("DAT", "EXT")}
