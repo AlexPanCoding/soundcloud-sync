@@ -12,6 +12,7 @@
     --bg: #0c0c12; --panel: #15151d; --line: #282834; --text: #f0eef8; --dim: #a4a2b6;
     --hot: #c8102e; --lib: #f6f1e7; --ok: #9be36b; --warn: #ffc24a;
     --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --stack: 24px; /* one gap between the boxes at the top: buttons, banner, tabs, stats */
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 -apple-system, "Helvetica Neue", sans-serif; }
@@ -62,7 +63,7 @@
   @media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
 
   /* Status is one calm line: counts, USB, sign-in. */
-  .strip { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 28px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 20px; margin: 28px 0 24px; }
+  .strip { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 28px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 20px; margin: var(--stack) 0; }
   .stat { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
   .stat b { font-size: 22px; line-height: 1; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
   .stat small { color: var(--dim); font-size: 14.5px; }
@@ -99,8 +100,7 @@
   .pre { flex: 1; min-width: 0; display: flex; align-items: center; background: #09090e; border: 1px solid var(--line); border-radius: 10px; padding-left: 14px; font-size: 15px; color: var(--dim); }
   .pre:focus-within { outline: 2px solid var(--hot); outline-offset: 2px; }
   .pre input { border: 0; background: transparent; padding-left: 0; outline: 0; }
-  .alert { margin-top: 32px; padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
-  .alert + .strip { margin-top: 14px; }
+  .alert { margin-top: var(--stack); padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
   .note { color: var(--dim); font-size: 14.5px; margin-top: 10px; min-height: 18px; }
   .note:empty { display: none; }
   .note.bad { color: var(--warn); }
@@ -111,8 +111,8 @@
   .help { border-left: 2px solid var(--hot); padding: 2px 0 2px 14px; margin: 0 0 14px; }
   .help p { margin: 0 0 6px; color: #c3c1d0; font-size: 14.5px; } .help p:last-child { margin: 0; } .help b { color: var(--text); }
   /* A USB that already has things on it: nothing on it is changed until you say so here. */
-  .usbask { border: 1px solid var(--hot); border-radius: 16px; background: linear-gradient(180deg, #1f0f15, var(--panel)); padding: 22px 24px 24px; margin-top: 32px; }
-  .usbask[hidden] { display: none; } .usbask + .strip { margin-top: 20px; }
+  .usbask { border: 1px solid var(--hot); border-radius: 16px; background: linear-gradient(180deg, #1f0f15, var(--panel)); padding: 22px 24px 24px; margin-top: var(--stack); }
+  .usbask[hidden] { display: none; }
   .usbask .badge { display: inline-block; font: 700 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: #ffffff; background: var(--hot); border-radius: 999px; padding: 4px 11px; }
   .usbask h2 { display: block; margin: 12px 0 6px; font-size: 24px; letter-spacing: -.02em; }
   .usbask p { margin: 0 0 14px; color: #c3c1d0; max-width: 700px; }
@@ -134,14 +134,33 @@
   #buy li.shop .n { flex-basis: 100%; }  /* still to get: the name on its line, the links together under it */
   li .shops { color: var(--dim); font-size: 13.5px; margin-left: 4px; }
   #buy li.shop { gap: 4px 10px; }
+  #same { list-style: none; margin: 0 0 10px; padding: 0; }
+  #same li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 0; }
+  #same .n { flex-basis: 100%; }
+  #same .q { font-weight: 600; }
+  #same .hear { background: none; border: 0; padding: 0; color: var(--dim); font: inherit; font-size: 13.5px; text-decoration: underline dotted; cursor: pointer; }
   li a.free { color: var(--ok); border-bottom-style: solid; border-color: var(--ok); font-weight: 700; }
   li a:hover { color: var(--hot); border-color: var(--hot); }
-  .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .tabs { display: grid; grid-template-columns: repeat(3, 1fr) minmax(0, .7fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
   #nowBox + .tabs { margin-top: 36px; }
   .tabs button { background: var(--panel); color: var(--dim); border-radius: 0; padding: 14px 12px; text-align: left; font-weight: 600; font-size: 15px; min-width: 0; }
   .tabs button b { display: block; font-size: 26px; line-height: 1.1; margin-top: 6px; color: var(--text); font-variant-numeric: tabular-nums; }
   .tabs button[aria-selected="true"] { background: #1d1d27; color: var(--text); box-shadow: inset 0 -3px 0 var(--hot); }
   .tabs button:active { transform: none; }
+  /* Skipped: songs you said not to get and files you threw back, each with its Undo (skipped.py) */
+  .tabs button[data-v="skip"] b { color: var(--dim); }
+  @media (max-width: 480px) { .tabs { grid-template-columns: repeat(4, 1fr); } .tabs button { padding: 12px 8px; font-size: 13px; } .tabs button b { font-size: 22px; } }
+  #buy li.skip { gap: 4px 10px; }
+  #buy li.skip .n { flex: 1 1 200px; min-width: 0; }
+  #buy li.skip .when { color: var(--dim); font-size: 13.5px; white-space: nowrap; }
+  #buy li.skip button.ghost { padding: 4px 11px; font-size: 13.5px; }
+  #buy li.skip.done { background: color-mix(in srgb, var(--ok) 12%, transparent); border-radius: 6px; padding-left: 8px; padding-right: 8px; }
+  #buy li.skip.done .state { color: var(--ok); border-color: var(--ok); }
+  /* after "Don't get this song" or "Wrong or bad file": what happened, with Undo for 8 s */
+  .toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 60; width: max-content; max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 10px; background: #1d2a1f; border: 1px solid #3d6b3a; color: var(--text); font-size: 13.5px; box-shadow: 0 8px 24px #0009; transition: opacity .6s; }
+  .toast.bad { background: #2e1719; border-color: var(--bad); color: #ffd6d6; }
+  .toast.out { opacity: 0; }
+  .toast button { margin-left: 10px; padding: 2px 10px; font-size: 12.5px; }
   #viewNote { margin: 14px 0 12px; display: grid; gap: 6px; }
   #viewNote .lead { color: var(--text); font-weight: 600; }
   #viewNote .step { display: flex; flex-wrap: nowrap; gap: 8px; align-items: baseline; padding: 0; border-top: 0; }
@@ -155,6 +174,14 @@
   #viewNote .key .near::before, #viewNote .key .far::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; background: currentColor; }
   #viewNote .near { color: #6cc4dc; } #viewNote .far { color: #f0a868; }
   #viewNote .got { color: var(--ok); font-weight: 600; }
+  #viewNote .gotbox { background: color-mix(in srgb, var(--ok) 12%, transparent); border-radius: 6px; padding: 8px 10px 9px; margin-bottom: 8px; color: var(--text); }
+  #viewNote .gotbox .gh { display: flex; align-items: center; justify-content: space-between; color: var(--ok); }
+  #viewNote .gotbox .x { background: none; border: 0; color: var(--dim); font-size: 18px; line-height: 1; padding: 2px 6px; cursor: pointer; }
+  #viewNote .gotbox .x:hover { color: var(--text); }
+  #viewNote .gotbox ul { list-style: none; margin: 4px 0 0; padding: 0; font-size: 14px; }
+  #viewNote .gotbox li { padding: 2px 0; overflow-wrap: anywhere; font-weight: 400; }
+  #viewNote .gotbox li b { font-weight: 600; }
+  #viewNote .gotbox .more { background: none; border: 0; padding: 4px 0 0; color: var(--ok); font-size: 13.5px; cursor: pointer; }
   #have li.fresh { background: color-mix(in srgb, var(--ok) 14%, transparent); border-radius: 6px; }
   #viewNote .agents { margin-top: 6px; }
   #viewNote .agents button { padding: 9px 16px; font-size: 14px; }
@@ -183,16 +210,27 @@
   li .why.paid { color: #f0a868; }
   li .why.gone, li .why.skip { color: var(--dim); }
   li .why .by { color: var(--dim); }
-  li button.bad, .wrongs button.undo, .checks button.undo { background: none; border: 0; padding: 0; color: var(--dim); font-size: 13px; text-decoration: underline dotted; white-space: nowrap; cursor: pointer; }
-  li button.bad:hover, .wrongs button.undo:hover, .checks button.undo:hover { color: #e0a040; }
+  li button.bad { background: none; border: 0; padding: 0; color: var(--dim); font-size: 13px; text-decoration: underline dotted; white-space: nowrap; cursor: pointer; }
+  li button.bad:hover { color: #e0a040; }
+  /* The chips over On your Mac: one segmented row, the picked one filled; it stays in view while the list scrolls. */
+  #haveBar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 0 0 12px; background: var(--bg); }
+  #haveBar[hidden] { display: none; }
+  .cols > div:has(> #haveBar) { align-self: start; }  /* the column ends with its list, so the sticky chips let go there */
+  #haveBar .seg { display: inline-flex; gap: 2px; padding: 3px; max-width: 100%; overflow-x: auto; scrollbar-width: none; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; }
+  #haveBar .seg button { flex: none; background: transparent; color: var(--dim); padding: 6px 10px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  #haveBar .seg button b { margin-left: 5px; font-weight: 600; opacity: .7; font-variant-numeric: tabular-nums; }
+  #haveBar .seg button:hover { color: var(--text); }
+  #haveBar .seg button[aria-pressed="true"] { background: var(--hot); color: #ffffff; }
+  #haveBar .seg button[aria-pressed="true"] b { opacity: .85; }
+  #haveBar .toss { padding: 7px 12px; font-size: 13px; font-weight: 600; background: transparent; color: #ff8a9a; border: 1px solid var(--hot); }
+  #haveBar .toss:hover { background: var(--hot); color: #ffffff; }
+  #haveBar button:active { transform: none; }
   li button.play { background: none; border: 1px solid var(--line); border-radius: 50%; width: 30px; height: 30px; padding: 0; flex: none; color: var(--text); font-size: 11px; line-height: 1; cursor: pointer; }
   li button.play.on { background: var(--hot); border-color: var(--hot); color: #fff; }
-  .wrongs { padding: 9px 2px 11px; color: #e0a040; font-size: 14px; }
   li button.ghost { padding: 5px 11px; font-size: 13.5px; }
   li .n small { display: block; color: var(--dim); font-size: 13.5px; margin-top: 3px; }
   li .n a.song { color: var(--text); font-size: inherit; border: 0; white-space: normal; }
   li.grp { color: var(--dim); font-size: 14px; font-weight: 600; padding: 22px 0 8px; }
-  .checks { padding: 9px 2px 11px; color: var(--dim); font-size: 14px; }
   .opts { display: grid; gap: 10px; margin-top: 10px; }
   .opts label { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0; font-size: 14.5px; font-weight: 500; color: var(--dim); }
   .opts input, .opts select { flex: 1 1 160px; min-width: 0; }
@@ -213,6 +251,18 @@
   .state { font: 700 13px var(--mono); padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; display: inline-flex; align-items: center; }
   .state .dot { width: 7px; height: 7px; margin-right: 6px; }
   .state.on { color: var(--text); border-color: var(--hot); }
+  /* Getting now: songs being fetched sit on top, newest first; green Done ✓ once in, its next step if it failed */
+  #now li.fx { gap: 4px 10px; padding: 10px 0; }
+  #now li.fx .n { flex: 1 1 200px; }
+  #now li.fx .state .spin { width: 10px; height: 10px; margin-right: 6px; }
+  #now li.fx.done { background: color-mix(in srgb, var(--ok) 12%, transparent); border-radius: 6px; padding-left: 8px; padding-right: 8px; }
+  #now li.fx.done .state { color: var(--ok); border-color: var(--ok); }
+  #now li.fx.fail .state, #now li.fx.out .state { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+  #now li.fx .msg { flex-basis: 100%; order: 9; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--dim); font-size: 14px; }
+  #now li.fx a.ghost { padding: 5px 11px; font-size: 13.5px; border-radius: 999px; text-decoration: none; border-bottom: 1px solid var(--line); color: var(--text); }
+  #now li.fx.enter { animation: fxIn .6s ease-out; }
+  @keyframes fxIn { from { background: color-mix(in srgb, var(--ok) 30%, transparent); } }
+  @media (prefers-reduced-motion: reduce) { #now li.fx.enter { animation: none; } }
   .dot.live { background: var(--hot); animation: pulse 1.4s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: .3; } }
   @media (prefers-reduced-motion: reduce) { .dot.live { animation: none; } }
@@ -222,7 +272,7 @@
   .empty { color: var(--dim); padding: 22px 0; border-bottom: 1px solid var(--line); }
   .brand { display: flex; align-items: center; gap: 16px; }
   .brand img { width: 58px; height: 58px; flex: none; }
-  .start { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 22px 26px 12px; margin-top: 40px; }
+  .start { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 22px 26px 12px; margin-top: var(--stack); }
   .start h2 { align-items: center; margin-bottom: 10px; }
   .start h2 button { padding: 7px 14px; font-size: 14px; }
   .step { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 14px 0; border-top: 1px solid var(--line); }
@@ -262,6 +312,8 @@
   .stat a.inl, #scplNote a { color: var(--text); font-size: 14px; text-underline-offset: 3px; }
   .alert .fix { display: inline-block; margin: 0; padding: 8px 16px; font-size: 15px; }
   .alert[hidden] { display: none; }
+  .alert.good { border-color: var(--ok); color: var(--ok); }
+  .alert .spin { margin-right: 8px; vertical-align: -2px; }
   #startNote { margin: 0 0 12px; } #startNote:empty { display: none; }
   .every { color: var(--dim); font-size: 14.5px; align-self: center; white-space: nowrap; }
   #syncTime { flex: 0 1 140px; color-scheme: dark; }
@@ -284,6 +336,7 @@
   @media (max-width: 820px) { main { padding: 32px 16px 72px; } .setup, .setup.more, .cols { grid-template-columns: 1fr; } .setup.more > :first-child { grid-row: auto; } h1 { font-size: 40px; } .brand img { width: 44px; height: 44px; }
     .row { flex-wrap: wrap; } .row input, .row .pre { min-width: 150px; } }
 </style>
+<script src="/alive.js"></script>
 </head>
 <body>
 <main>
@@ -476,6 +529,7 @@
   <section class="cols">
     <div>
       <h2>On your Mac <em id="cHave"></em></h2>
+      <div id="haveBar" hidden></div>
       <ul id="have"><li aria-hidden="true"><i class="skel"></i></li><li aria-hidden="true"><i class="skel"></i></li><li aria-hidden="true"><i class="skel"></i></li></ul>
     </div>
     <div>
@@ -483,10 +537,12 @@
         <h2>Getting now <em id="cNow"></em></h2>
         <ul id="now"></ul>
       </div>
+      <ul id="same" hidden></ul>
       <div class="tabs" role="tablist" aria-label="Left to find">
         <button role="tab" data-v="free"><span>Free links</span><b id="cFree"></b></button>
         <button role="tab" data-v="wait"><span>Waiting to search</span><b id="cWait"></b></button>
         <button role="tab" data-v="miss"><span>Not found</span><b id="cMiss"></b></button>
+        <button role="tab" data-v="skip"><span>Skipped</span><b id="cSkip"></b></button>
       </div>
       <div class="note" id="viewNote"></div>
       <div class="note" id="unread" hidden></div>
@@ -496,6 +552,8 @@
   <footer id="foot"></footer>
 </main>
 <script src="/songmenu.js"></script>
+<script src="/rbwait.js"></script>
+<script src="/fetching.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const LOSSLESS = ['WAV', 'FLAC', 'AIF', 'AIFF'];
@@ -522,7 +580,17 @@ function scLink(text, cls) {
 
 // Signing in happens in another tab: when this page is back in front and the sign-in isn't confirmed yet, The Crate
 // checks again within seconds (and keeps checking closely for 5 minutes).
-const watchSignin = () => call('/api/signin', {}).catch(() => {});
+// It says "Checking…" at once, before the answer comes back, in the banner and the sign-in chip alike.
+const CHECKING = 'Checking your SoundCloud sign-in…';
+const SIGNIN_RE = /signed in to SoundCloud|sign-in (in \S+ has )?ran out|sign-in in \S+ has run out/;
+function watchSignin() {
+  if (last && last.signIn === 'ok' && last.scLogin !== 'ok') {
+    last.scLogin = 'checking';
+    if (!last.problem || SIGNIN_RE.test(last.problem)) last.problem = CHECKING;
+    paintSign(last);
+  }
+  call('/api/signin', {}).catch(() => {});
+}
 addEventListener('focus', () => { if (last && last.playlist && !last.service && last.scLogin !== 'ok') watchSignin(); });
 // Back from a download page: look in Downloads right away instead of at the next check.
 addEventListener('focus', () => { if (last && (last.watching || []).length) call('/api/watch', {}).catch(() => {}); });
@@ -556,8 +624,35 @@ function paintAsk(u) {
     el('p', { textContent: 'This USB already has things on it, so nothing is touched until you say so.' }), ul, el('div', { className: 'btns' }, yes, no));
 }
 
+// The banner and the sign-in chip, both from the same answer (s.problem and s.scLogin come from one status on the
+// server). A problem gets its fix right there: the SoundCloud sign-in link, the Full Disk Access setting, or a
+// damaged USB's Repair. A sign-in just confirmed says so for a moment, then the banner goes.
+let signedFlash = 0;
+function paintSign(s) {
+  const a = $('alert'), was = a.dataset.p || '';
+  if (!s.problem && s.scLogin === 'ok' && (was === CHECKING || SIGNIN_RE.test(was))) {
+    signedFlash = Date.now() + 4000; setTimeout(() => last && paintSign(last), 4100);
+  }
+  const flash = !s.problem && Date.now() < signedFlash;
+  const p = flash ? 'Signed in to SoundCloud ✓' : s.problem;
+  a.hidden = !p; a.classList.toggle('good', flash);
+  if (a.dataset.p !== p) a.dataset.p = p, a.replaceChildren(
+    ...(p === CHECKING ? [el('span', {}, el('span', { className: 'spin' }), p)] : [el('span', { textContent: p })]),
+    ...(p === CHECKING || flash ? [] : problemFix(p)));  // (one button that does it)
+  const bn = { chrome: 'Chrome', safari: 'Safari', brave: 'Brave', firefox: 'Firefox', edge: 'Edge' }[s.browser] || '';
+  const bad = s.scLogin === 'none' || s.scLogin === 'invalid';
+  const sw = { ok: s.scLogin === 'checking' ? ['', 'Checking…'] : bad ? ['warn', 'Not signed in (' + bn + ')']
+      : s.scLogin === 'ok' ? ['ok', 'Signed in ✓ (' + bn + ')'] : ['ok', 'Via ' + bn],
+    blocked: ['warn', 'Needs Full Disk Access'], missing: ['warn', bn + ' not found'], off: ['', 'Off'] }[s.signIn] || ['', 'Off'];
+  if (s.playlist && !s.saved.some(p => !SERVICE[host(p.url)])) sw.splice(0, 2, '', 'Not needed');  // Spotify and Apple Music only
+  $('signWord').replaceChildren(sw[1] === 'Checking…' ? el('span', { className: 'spin' }) : el('i', { className: 'dot ' + sw[0] }), sw[1],
+    ...(s.signIn === 'ok' && bad && !s.problem ? [el('br'), scLink('Sign in ↗', 'inl')] : []));
+}
+
 let version = '', updateAsked = false;
 function render(s) {
+  if (window.crateFetch) s.buy = crateFetch.keepFree(s.buy, freeSeen, s.running);
+  if (window.crateRbWait) crateRbWait(s.rbWait);
   if (version && s.version && s.version !== version) return location.reload();  // updated: the new page
   version = s.version || version;
   const up = $('update'); up.hidden = !s.update && !s.updating && !(updateAsked && !s.updateSaid);
@@ -565,17 +660,12 @@ function render(s) {
   up.replaceChildren(...(up.disabled ? [el('span', { className: 'spin' }), 'Updating'] : ['Update']));
   if (s.updateSaid && updateAsked) { updateAsked = false; say('urlNote', s.updateSaid, true); }
   paintAsk(s.usbAsk);
-  $('alert').hidden = !s.problem;
+  paintSign(s);
   likedLine(s.liked);
   const lo = s.likedOpts || {};  // the Options, unless being typed in
   if (document.activeElement !== $('loFolder')) $('loFolder').value = lo.folder || '';
   if (document.activeElement !== $('loFloor')) $('loFloor').value = lo.floorGb || 10;
   $('loOrder').value = lo.order || 'edm';
-  // A problem gets its fix right there: the SoundCloud sign-in link, the Full Disk Access setting, or a damaged USB's Repair.
-  if ($('alert').dataset.p !== s.problem) $('alert').dataset.p = s.problem, $('alert').replaceChildren(el('span', { textContent: s.problem }),
-    ...(/signed in to SoundCloud|sign-in (in \S+ has )?ran out|sign-in in \S+ has run out/.test(s.problem) ? [scLink('Sign in ↗', 'btn fix')]
-      : /Full Disk Access/.test(s.problem) ? [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })]
-      : /BACKUP PROBLEM: .* looks damaged/.test(s.problem) ? [el('a', { className: 'btn fix', textContent: 'Repair', href: '/dj#repair' })] : []));
   $('nHave').textContent = s.have.length; $('cHave').textContent = s.have.length || '';
   const capNote = s.capped && s.service === 'apple' ? 'Apple Music shows only the first 300 songs. To get the rest, see Your playlists.'
     : s.capped && s.service === 'spotify' ? 'Spotify shows only the first 100 songs. To get the rest, see Your playlists.'
@@ -584,6 +674,7 @@ function render(s) {
   $('unread').textContent = capNote ? capNote
     : s.unread ? `Plus ${s.unread} song${s.unread > 1 ? 's' : ''} SoundCloud hasn't shown yet. The next sync asks again.` : '';
   $('nBuy').textContent = s.buy.length;
+  sameSong(s.sameSong || []);
   if (Date.now() - urlSaid > 12000) say('urlNote', s.service === 'spotify' && s.capped
       ? 'Spotify shows the first 100 songs. For all of them: in the Spotify app, click a song, press ⌘A, then ⌘C, and paste here. (Web player: click the first song, Shift-click the last, ⌘C.)'
       : s.service === 'spotify' && s.pasted ? `All ${s.pasted} songs are in. Added more in Spotify? Copy and paste them here again.`
@@ -610,7 +701,7 @@ function steps(s) {
         : 'The helper is missing: install the Xcode command line tools, then run the install line again.',
       btn: s.signIn === 'missing' ? 'Pick the browser' : 'Open the setting', go: s.signIn === 'missing' ? to('browser') : () => openStep('fda') },
     signin && { done: s.scLogin === 'ok', title: `Sign in to SoundCloud in ${bn}`,
-      how: s.scChecking ? 'Checking your SoundCloud sign-in…' : 'Originals need you signed in.',
+      how: s.scLogin === 'checking' ? CHECKING : 'Originals need you signed in.',
       btn: 'Sign in to SoundCloud', link: true },
     { done: s.soulseekReady && !s.soulseekBad, title: 'Sign in to Soulseek (recommended)',
       how: 'Finds what the services won\'t give. Free.',
@@ -812,7 +903,7 @@ function shopLinks(t) {
   return [
     ...(/^https?:\/\//.test(t.free) ? [el('a', notFree(t) ? { title: 'The artist\'s link (not free: see the note above)', href: t.free, target: '_blank', rel: 'noopener', textContent: 'Artist\'s link' }
       : { className: 'free', title: 'The artist\'s own free download (often asks you to follow or repost first)', href: t.free, target: '_blank', rel: 'noopener', textContent: 'Free Download',
-      onclick: () => { call('/api/watch', { link: t.link }).catch(() => {}); } })] : []),
+      onclick: e => fetchNow(t, e.target.closest('li')) })] : []),
     el('a', { href: t.link, target: '_blank', rel: 'noopener', title: SERVICE[host(t.link)] ? 'The song on ' + SERVICE[host(t.link)] + ' (it only streams: the file comes from Soulseek or a shop)' : 'The track on SoundCloud: look for a Download or Buy link under it', textContent: SERVICE[host(t.link)] || 'SoundCloud' }),
     el('span', { className: 'shops', title: 'Searches in each shop. Not every track is sold everywhere: try Bandcamp and Beatport first', textContent: 'Buy:' }),
     el('a', { href: search('https://bandcamp.com/search?q=', t.name), target: '_blank', rel: 'noopener', textContent: 'Bandcamp' }),
@@ -840,21 +931,123 @@ function why(t, s) {
   // Not found: said once above the list. A row only says so when it's the hopeful kind (a sharer was away).
   return /^On Soulseek/.test(t.why) ? ['near', '', 'Sharer away'] : ['', ''];
 }
+// ⋯ on a song still to get: "Don't get this song" by its link (ignore.py).
+const getMenu = t => t.link ? [songMenu('get:' + t.link, t.name, () => [
+  { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Never download "' + t.name + '"? It comes off this list.',
+    run: () => call('/api/song', { link: t.link, name: t.name, do: 'ignore' }).then(j => undoToast(j, 'Won\'t get ' + t.name, r => r.kind === 'skip' && r.link === t.link)) }])] : [];
+// Undo after "Don't get this song" or "Wrong or bad file", and on the Skipped tab: one path (/api/unskip, skipped.py)
+const unskip = id => call('/api/unskip', { id });
+function toast(text, bad, undo) {
+  const t = $('toast'); clearTimeout(toast.t); clearTimeout(toast.u);
+  t.textContent = ''; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = !text; if (!text) return;
+  t.append(text);
+  if (undo) t.append(el('button', { className: 'ghost', onclick: () => { toast(''); undo(); } }, 'Undo'));
+  toast.t = setTimeout(() => { t.classList.add('out'); toast.u = setTimeout(() => { t.hidden = true; }, 600); }, bad ? 10000 : 8000);
+}
+// the row the press just made on the Skipped list (newest first), so its Undo takes back exactly that
+function undoToast(j, text, mine) {
+  const r = ((j && j.skipped) || []).find(mine);
+  toast(text, false, r && (() => unskip(r.id).then(() => toast('Back on your list: ' + r.name)).catch(e => toast(e.message, true))));
+}
+// A row on top of Getting now (fetching.js): what's happening in one pill; a failed or timed-out try gets one button
+// that does the next thing (use the file that came, click the free link again, or buy it).
+function fetchRow(x, s) {
+  const t = x.t || { name: x.name, link: x.link }, run = s.helperRun || {};
+  const pill = (kids, cls) => el('span', { className: 'state' + (cls ? ' ' + cls : '') }, ...kids);
+  const spin = () => el('span', { className: 'spin' });
+  const LOOK = {
+    wait: () => pill([spin(), 'Waiting in Downloads'], 'on'),
+    work: () => pill([spin(), (AGENT[run.who] || 'Your assistant') + ' is getting it'], 'on'),
+    live: () => pill([el('i', { className: 'dot live' }), STATE[t.state] || 'Getting it'], 'on'),
+    done: () => pill(['Done ✓']),
+    fail: () => pill(['Not taken']),
+    out: () => pill(['Timed out']) };
+  const row = el('li', { className: 'fx ' + x.kind }, nameEl(t), LOOK[x.kind]());
+  row.dataset.link = x.link;
+  if (x.kind === 'done' && !greeted.has(x.link)) { greeted.add(x.link); row.classList.add('enter'); }
+  if (x.kind === 'fail' || x.kind === 'out') {
+    const file = (s.inboxFile || {})[x.link], again = /^https?:\/\//.test(t.free) && !notFree(t);
+    const msg = x.kind === 'out' ? 'Nothing came in Downloads.' : (s.inboxWhy || {})[x.link] || 'The file that came wasn\'t taken.';
+    row.append(el('span', { className: 'msg' }, msg, ' ',
+      file ? el('button', { className: 'ghost', onclick: () => call('/api/take', { link: x.link }).catch(e => alert(e.message)) }, 'Use this file')
+      : again ? el('a', { className: 'ghost', href: t.free, target: '_blank', rel: 'noopener', textContent: 'Try again',
+          onclick: e => fetchNow(t, e.target.closest('li')) })
+      : el('a', { className: 'ghost', href: search('https://bandcamp.com/search?q=', t.name), target: '_blank', rel: 'noopener', textContent: 'Buy on Bandcamp' })));
+  }
+  if (x.t) row.append(...getMenu(t));
+  return row;
+}
 // Three groups, never mixed: being fetched right now, not looked for yet, and looked for but not found.
 const live = t => t.state === 'downloading' || t.state === 'searching';
 const searched = t => /^https?:\/\//.test(t.free) || !!t.why;
 const waiting = t => !live(t) && (t.state === 'queued' || !searched(t));
 
 let last = null;
+const freeSeen = {};  // the last free link seen per song, kept while a sync checks (fetching.js keepFree)
+let gotOpen = false;
+// Songs on top of Getting now (fetching.js): kept in this browser, so one taken in while the page was away still shows Done.
+let fetchMemo = {}, fetchWas = '';
+try { fetchMemo = JSON.parse(localStorage.getItem('crateFetch') || '{}') || {}; } catch (e) {}
+const greeted = new Set();  // Done rows already shown once (their green flash plays once)
+// A Free Download click: the row moves to the top at once (a short slide), and the page scrolls to it if it's out of view.
+function fetchNow(t, from) {
+  window.crateFetch && crateFetch.clicked(fetchMemo, t.link, t.name, Date.now());
+  call('/api/watch', { link: t.link }).catch(() => {});
+  const was = from && from.getBoundingClientRect();
+  draw();
+  const row = $('now').querySelector('li[data-link="' + CSS.escape(t.link) + '"]');
+  if (!row) return;
+  const r = row.getBoundingClientRect(), calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (was && !calm && row.animate)
+    row.animate([{ transform: `translateY(${was.top - r.top}px)` }, { transform: 'none' }], { duration: 380, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  if (r.top < 0 || r.bottom > innerHeight) scrollTo({ top: scrollY + r.top - innerHeight / 3, behavior: calm ? 'auto' : 'smooth' });
+}
 // A song on the Mac, with what lets you be sure it's the right one: the playlist's name for it (a link to the song),
 // the file's own name and where it came from, both lengths, a quick listen, and rekordbox for the waveform.
 // How far a file's length is off the song's: "6 s longer", "1:12 shorter".
 const gap = t => { const d = Math.round(t.secs - t.want), a = Math.abs(d); return (a < 60 ? a + ' s' : mmss(a)) + (d > 0 ? ' longer' : ' shorter'); };
 const mmss = n => Math.floor(n / 60) + ':' + String(Math.round(n % 60)).padStart(2, '0');
-let only = '';  // '' every song, 'wrong' the ones that may be the wrong song, 'off' the ones off by 5 s+
+let only = '';  // the chip picked over On your Mac: '' all, 'wrong' maybe the wrong song, 'off' off by 5 s+
 // A song marked OK on its ⋯ menu is fine as it is: no length or kbps warning, no "looks wrong".
 const offBy = t => t.want > 0 && t.secs > 0 && Math.abs(t.secs - t.want) > 5;
 const lengthOff = t => !t.ok && offBy(t);
+const FILTERS = [['', 'All'], ['wrong', 'Maybe wrong'], ['off', 'Off by 5 s+']];
+const flagged = { wrong: t => !!t.wrong, off: t => lengthOff(t) };
+// Which chip is on and what the list shows (all: every song on the Mac; have: the ones the search matches). A chip
+// whose songs are all gone (thrown back, marked OK) goes back to All by itself; a search only narrows the chosen
+// chip, never leaves it.
+function haveFilter(all, have, pick) {
+  const total = { '': all.length }, n = { '': have.length };
+  for (const v in flagged) { total[v] = all.filter(flagged[v]).length; n[v] = have.filter(flagged[v]).length; }
+  const sel = pick && total[pick] ? pick : '';
+  return { sel, total, n, list: sel ? have.filter(flagged[sel]) : have };
+}
+// The chips over On your Mac: made once, then only their words change, so the 3-second refresh never swallows a
+// click. Shown whenever a song is flagged; All is always there; a chip with nothing in it hides (unless picked).
+const haveChips = {};
+function paintHaveBar(f, tips, toss) {
+  const bar = $('haveBar');
+  if (!haveChips.toss) {
+    const seg = el('div', { className: 'seg' });
+    seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Show on your Mac');
+    for (const [v, label] of FILTERS)
+      seg.append(haveChips[v] = el('button', { type: 'button', onclick: () => { only = v; draw(); } }, label, el('b')));
+    haveChips.toss = el('button', { type: 'button', className: 'toss', onclick: () => haveChips.toss.run() });
+    bar.replaceChildren(seg, haveChips.toss);
+  }
+  bar.hidden = !FILTERS.some(([v]) => v && f.total[v]);
+  for (const [v] of FILTERS) {
+    const b = haveChips[v];
+    b.hidden = !!v && v !== f.sel && !f.n[v];
+    b.setAttribute('aria-pressed', f.sel === v);
+    b.lastChild.textContent = f.n[v];
+    b.title = tips[v] || '';
+  }
+  haveChips.toss.hidden = f.sel !== 'wrong';
+  // it throws back every doubted song, so while a search hides some the label says so
+  haveChips.toss.textContent = 'Throw back ' + (f.n.wrong < f.total.wrong ? 'all ' : '') + f.total.wrong;
+  haveChips.toss.run = toss;
+}
 function haveRow(t) {
   const s = last, ext = t.file.split('.').pop();
   const where = t.link.includes('spotify.com') ? 'Spotify' : t.link.includes('soundcloud.com') ? 'SoundCloud' : '';
@@ -881,6 +1074,8 @@ function haveRow(t) {
       { label: 'Open in rekordbox', hint: 'Opens this file in rekordbox on your Mac, to see its waveform and try it on your deck',
         run: () => call('/api/dj/rekordbox', { file: t.file }).then(j => {  // decks being updated: it opens once they're done
           if (j && j.rekordboxSoon === t.file && last) { last.rekordboxSoon = t.file; draw(); } }) },
+      { label: 'Open in Cue Editor', hint: 'On the Library Manager page: on a free deck (deck 1 when both hold a song), ready to play',
+        run: () => { location.href = '/dj?cue=' + encodeURIComponent(t.file) + '#cues'; } },
       t.ok ? { label: 'Marked OK · Undo', hint: 'Its warnings come back, as before you marked it',
                run: () => call('/api/song', { file: t.file, do: 'unok' }) }
            : { label: 'Mark OK', hint: 'This song is fine as it is: no check flags it or throws it back again',
@@ -888,7 +1083,7 @@ function haveRow(t) {
       '-',
       { label: 'Wrong or bad file', yes: 'Throw back',
         ask: (t.wrong ? 'It looks wrong: ' + t.wrong + '. ' : '') + 'Throw it back? It goes to the Trash, this file is never taken again, and another copy is looked for.' + offUsb,
-        run: () => call('/api/soulseek-bad', { file: t.file }) },
+        run: () => call('/api/soulseek-bad', { file: t.file }).then(j => undoToast(j, 'Thrown back: ' + (t.song || t.name), r => r.kind === 'thrown' && r.file === t.file)) },
       { label: 'Delete everywhere', yes: 'Delete', ask: 'Delete "' + (t.song || t.name) + '" from your Mac, The Crate and your USB? It won\'t download again.' + (last && last.rbOpen ? ' rekordbox: once you close it.' : ''),
         run: () => call('/api/song', { file: t.file, do: 'all' }) },
     ]));
@@ -899,26 +1094,36 @@ function draw() {
   // Songs just taken in sit on top for half an hour (justGot), then go back to their place.
   const fresh = new Set(s.justGot || []), isNew = t => !!t && fresh.has(t.name);
   const have = s.have.filter(t => hit(t.name + ' ' + (t.song || ''), w)).sort((x, y) => isNew(y) - isNew(x) || x.liked - y.liked);
-  const off = have.filter(lengthOff), wrongs = have.filter(t => t.wrong);
-  const pick = only === 'wrong' ? wrongs : only === 'off' ? off : have, shown = pick.length ? pick : have;
-  const showBtn = v => el('button', { className: 'undo', textContent: only === v ? 'Show all' : 'Show', onclick: () => { only = only === v ? '' : v; draw(); } });
+  const f = haveFilter(s.have, have, only), shown = f.list;
+  only = f.sel;
   const checked = have.filter(t => t.want > 0 && t.secs > 0).length;
-  const nowAll = s.buy.filter(live), waitAll = s.buy.filter(waiting);
+  // Being fetched (a Free Download clicked, Claude on it, Soulseek downloading), Done ✓ and failed tries: on top.
+  const top = window.crateFetch ? crateFetch.plan(s, fetchMemo, Date.now(), document.visibilityState === 'visible') : [];
+  const memoNow = JSON.stringify(fetchMemo);
+  if (memoNow !== fetchWas) { fetchWas = memoNow; try { localStorage.setItem('crateFetch', memoNow); } catch (e) {} }
+  const onTop = new Set(top.filter(x => x.t).map(x => x.link)), rest = s.buy.filter(t => !onTop.has(t.link) && !(window.crateFetch && live(t)));
+  const nowAll = top.filter(x => x.kind !== 'done'), waitAll = rest.filter(waiting);
   // The tabs never overlap: with Getting now they add up to "Left to find" up top.
   // free links that turned out paid, members only or gone go last
-  const freeAll = s.buy.filter(t => !live(t) && !waiting(t) && t.free).sort((a, b) => notFree(a) - notFree(b));
-  const missAll = s.buy.filter(t => !live(t) && !waiting(t) && !t.free);
-  const now = nowAll.filter(t => hit(t.name, w)), wait = waitAll.filter(t => hit(t.name, w));
+  const freeAll = rest.filter(t => !waiting(t) && t.free).sort((a, b) => notFree(a) - notFree(b));
+  const missAll = rest.filter(t => !waiting(t) && !t.free);
+  const now = top.filter(t => hit(t.name, w)), nowHit = nowAll.filter(t => hit(t.name, w)), wait = waitAll.filter(t => hit(t.name, w));
   const free = freeAll.filter(t => hit(t.name, w)), miss = missAll.filter(t => hit(t.name, w));
   const n = have.length + now.length + wait.length + free.length + miss.length;
   $('qNote').textContent = q ? `${n} match${n === 1 ? '' : 'es'}` : '';
-  $('cHave').textContent = q ? have.length + ' of ' + s.have.length : s.have.length || '';
+  $('cHave').textContent = q || f.sel ? shown.length + ' of ' + s.have.length : s.have.length || '';  // what the list shows, chip and search together
   const count = (part, all) => q ? part.length + ' of ' + all.length : all.length;
-  $('cNow').textContent = nowAll.length ? count(now, nowAll) : '';
-  $('cFree').textContent = count(free, freeAll);
+  $('cNow').textContent = nowAll.length ? count(nowHit, nowAll) : '';
+  $('cFree').textContent = s.running && !freeAll.length ? '…' : count(free, freeAll);
   $('cWait').textContent = count(wait, waitAll);
   $('cMiss').textContent = count(miss, missAll);
-  $('nowBox').hidden = !s.running && !nowAll.length;
+  for (const [id, x] of unskipped) if (x.at < Date.now() - DONE_MS) unskipped.delete(id);
+  for (const r of s.skipped || []) { const x = unskipped.get(r.id); if (x && x.at !== Infinity && r.when > x.r.when) unskipped.delete(r.id); }  // skipped again since: a new row
+  const skipAll = [...(s.skipped || []).filter(r => !unskipped.has(r.id)), ...[...unskipped.values()].map(x => x.r)]
+    .sort((a, b) => b.when - a.when), skip = skipAll.filter(r => hit(r.name, w));
+  const left = r => (unskipped.get(r.id) || { at: Infinity }).at === Infinity;  // an undone row stays a moment as "Done ✓" but isn't counted
+  $('cSkip').textContent = skipAll.some(left) ? count(skip.filter(left), skipAll.filter(left)) : '';
+  $('nowBox').hidden = !s.running && !top.length;
   const rd = s.reading && s.reading.total ? s.reading : null;
   const phase = rd ? `Reading songs from Spotify… ${rd.done} of ${rd.total}`
     : s.phase === 'soundcloud' ? (s.service ? `Reading the playlist from ${SERVICE[host(s.playlist)]}…` : 'Checking SoundCloud for new tracks and the artists\' own files…')
@@ -926,8 +1131,7 @@ function draw() {
   $('now').replaceChildren(
     ...(phase ? [el('div', { className: 'phase' }, el('i', { className: 'dot live' }), phase,
       ...(rd ? [el('span', { className: 'bar' }, el('i', { style: `width:${Math.round(100 * rd.done / rd.total)}%` }))] : []))] : []),
-    ...now.map(t => el('li', {}, nameEl(t),
-      el('span', { className: 'state on' }, el('i', { className: 'dot live' }), STATE[t.state]))));
+    ...now.map(x => fetchRow(x, s)));
   // Any song on the Mac can be the wrong song or a bad copy: each can be thrown back (to the Trash; that file is never
   // taken again, another copy is looked for, and its copy on the USB goes too). The ones The Crate's own check
   // doubts are marked.
@@ -935,20 +1139,17 @@ function draw() {
     (s.usbPlugged ? 'right now' : 'the next time you plug it in') + `, into the USB's own Trash.`;
   const throwBack = (body, ask) => async () => {
     if (!confirm(ask)) return;
-    try { await call('/api/soulseek-bad', body); } catch (e) { alert(e.message); }
+    try { const j = await call('/api/soulseek-bad', body);
+      if (body.file) undoToast(j, 'Thrown back', r => r.kind === 'thrown' && r.file === body.file); } catch (e) { alert(e.message); }
   };
   const doubted = s.have.filter(t => t.wrong);
+  paintHaveBar(f, {
+    wrong: 'The Crate\'s own check doubts these are the playlist\'s song',
+    off: `${checked - f.n.off} of ${checked} match their song's length. These are off by over 5 seconds: often an extended mix, sometimes the wrong song.` },
+    throwBack({ all: true }, `Throw back ${doubted.length === 1 ? 'this file' : `these ${doubted.length} files`}?\n\n` +
+      doubted.map(t => `${t.name}: ${t.wrong}`).slice(0, 12).join('\n') + (doubted.length > 12 ? '\n…' : '') +
+      '\n\nThey go to the Trash, are never taken again, and The Crate starts looking for the right ones right away.' + offUsb(true)));
   $('have').replaceChildren(
-    ...(doubted.length && !q ? [el('div', { className: 'wrongs' },
-      `${doubted.length} may be the wrong song · `, showBtn('wrong'), ' · ',
-      el('button', { className: 'undo', textContent: doubted.length === 1 ? 'Throw it back' : 'Throw them all back',
-        onclick: throwBack({ all: true }, `Throw back ${doubted.length === 1 ? 'this file' : `these ${doubted.length} files`}?\n\n` +
-          doubted.map(t => `${t.name}: ${t.wrong}`).slice(0, 12).join('\n') + (doubted.length > 12 ? '\n…' : '') +
-          '\n\nThey go to the Trash, are never taken again, and The Crate starts looking for the right ones right away.' + offUsb(true)) }))] : []),
-    ...(off.length && !q ? [el('div', { className: 'checks' },
-      el('span', { title: `${checked - off.length} of ${checked} match their song's length. These are off by over 5 seconds: often an extended mix, sometimes the wrong song.` },
-        `${off.length} off by 5 s+ · `),
-      showBtn('off'))] : []),
     ...(shown.length ? shown.flatMap((t, i) => [
       ...(t.liked && !isNew(t) && !((shown[i - 1] || {}).liked && !isNew(shown[i - 1])) ? [el('li', { className: 'grp' }, t.file.split('/')[0])] : []),
       isNew(t) ? (r => (r.classList.add('fresh'), r))(haveRow(t)) : haveRow(t)])
@@ -957,10 +1158,18 @@ function draw() {
   for (const x of document.querySelectorAll('.tabs button')) x.setAttribute('aria-selected', x.dataset.v === view);
   const line = (cls, txt) => el('div', { className: cls, textContent: txt });
   const jg = s.justGot || [];
-  const got = [...(jg.length ? [line('got', '✓ ' + (jg.length > 1 ? jg.length + ' new songs: ' : 'New song: ') + jg.join(', ') + '. On top of On your Mac for now.')] : []),
+  let gotHide = ''; try { gotHide = localStorage.getItem('crateGotHide') || ''; } catch (e) {}
+  const gn = window.crateFetch ? crateFetch.gotNote(jg, gotHide, gotOpen) : null;
+  const got = [...(gn ? [el('div', { className: 'gotbox' },
+      el('div', { className: 'gh' }, el('b', { textContent: '✓ ' + gn.head }),
+        el('button', { className: 'x', title: 'Dismiss', ariaLabel: 'Dismiss', onclick: () => {
+          try { localStorage.setItem('crateGotHide', gn.key); } catch (e) {} gotOpen = false; draw(); } }, '×')),
+      el('ul', {}, ...gn.rows.map(r => el('li', {}, ...(r.artist ? [el('b', { textContent: r.artist }), ' – '] : []), r.title))),
+      ...(gn.more ? [el('button', { className: 'more', onclick: () => { gotOpen = true; draw(); } }, '+' + gn.more + ' more')] : []))] : []),
     ...(s.notKept || []).map(x => el('div', { className: 'need' }, '✗ Not kept: ' + x.text,
-      ...(x.file ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: x.link }) }, 'Use this file')] : [])))];
-  $('viewNote').replaceChildren(...got, ...(view === 'wait'
+      ...(x.file ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: x.link }).catch(e => alert(e.message)) }, 'Use this file')] : [])))];
+  $('viewNote').replaceChildren(...got, ...(view === 'skip' ? []
+    : view === 'wait'
     ? [line('', !s.soulseekReady ? 'Sign in to Soulseek above to look for these.' : 'The next sync looks for these.')]
     : view === 'miss'
     ? [el('div', { className: 'key' }, ...MISS.map(([k, label]) => {
@@ -980,10 +1189,8 @@ function draw() {
         : [el('button', { className: 'ghost', onclick: () => openHelper('free') }, '✨ Have ', agentName('claude'), ' or ', agentName('codex'), ' download them')]))] : []),
       ...(freeMsg ? [line('need', freeMsg)] : [])]));
   const BY = { claude: 'Claude', codex: 'Codex', you: 'you' };
-  // ⋯ on a song still to get: "Don't get this song" by its link (ignore.py); Undo is in Options on the Library Manager page.
-  const skipMenu = t => t.link ? [songMenu('get:' + t.link, t.name, () => [
-    { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Never download "' + t.name + '"? It comes off this list.',
-      run: () => call('/api/song', { link: t.link, name: t.name, do: 'ignore' }) }])] : [];
+  // ⋯ on a song still to get: "Don't get this song" by its link (ignore.py); its Undo: the toast, the Skipped tab, Options on /dj.
+  const skipMenu = getMenu;
   const missRow = t => { const [k, txt, chip, by] = why(t, s), say = txt || chip || BY[by] || (s.inboxFile || {})[t.link];
     const row = el('li', { className: 'shop' }, nameEl(t), ...(say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
       ...(chip ? [el('b', { className: 'chip', textContent: chip })] : []), txt,
@@ -991,7 +1198,7 @@ function draw() {
       ...(BY[by] ? [el('span', { className: 'by', textContent: ' · ' + (by === 'you' ? 'set by you' : 'checked by ' + BY[by]) }),
         el('button', { className: 'undo', title: 'Clear this, so the song counts as free again', onclick: () => call('/api/needs', { link: t.link, kind: '' }) }, 'Not right?')] : []),
       // The file was turned away only for its length: one tap says it IS this song (still quality and safety checked)
-      ...((s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }) }, 'Use this file')] : []))] : []),
+      ...((s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }).catch(e => alert(e.message)) }, 'Use this file')] : []))] : []),
     ...shopLinks(t), ...skipMenu(t));
     if (t.why) row.title = t.why;
     return row; };
@@ -999,11 +1206,32 @@ function draw() {
     ...(t.state === 'queued' ? [el('span', { className: 'state' }, el('i', { className: 'dot' }), 'Next up')] : []),
     ...(s.soulseekReady ? [] : shopLinks(t)), ...skipMenu(t));
   const byTurn = l => l.sort((a, b) => (b.state === 'queued') - (a.state === 'queued'));
-  const rows = view === 'wait' ? byTurn(wait).map(waitRow) : view === 'miss' ? missBy(miss, missView).map(missRow) : free.map(missRow);
-  const none = !s.buy.length ? 'Nothing left to get. Every track is on your Mac.' : q ? 'No match.'
+  const skipRow = r => { const x = unskipped.get(r.id), done = x && x.at !== Infinity;
+    return el('li', { className: 'skip' + (done ? ' done' : '') }, el('span', { className: 'n', textContent: r.name, title: r.link || r.file || '' }),
+      el('span', { className: 'when', textContent: (r.kind === 'thrown' ? 'Thrown back ' : 'Skipped ') + ago(r.when) }),
+      done ? el('span', { className: 'state' }, 'Done ✓')
+        : el('button', { className: 'ghost', disabled: !!x, onclick: e => { e.target.disabled = true;
+            unskipped.set(r.id, { r, at: Infinity });
+            unskip(r.id).then(() => { unskipped.set(r.id, { r, at: Date.now() }); draw(); setTimeout(draw, DONE_MS + 100); })
+              .catch(x => { unskipped.delete(r.id); draw(); toast(x.message, true); }); } }, 'Undo')); };
+  const rows = view === 'skip' ? skip.map(skipRow) : view === 'wait' ? byTurn(wait).map(waitRow) : view === 'miss' ? missBy(miss, missView).map(missRow) : free.map(missRow);
+  const none = view === 'skip' ? (q ? 'No match.' : 'Nothing skipped.') : !s.buy.length ? 'Nothing left to get. Every track is on your Mac.' : q ? 'No match.'
     : view === 'wait' ? 'Nothing waiting: every track still to get has been searched.'
-    : view === 'free' ? 'No free links among the tracks still to get.' : 'Nothing here.';
-  $('buy').replaceChildren(...(rows.length ? rows : [el('div', { className: 'empty', textContent: none })]));
+    : view === 'free' ? (s.running ? '' : 'No free links among the tracks still to get.') : 'Nothing here.';
+  $('buy').replaceChildren(...(rows.length ? rows : [none ? el('div', { className: 'empty', textContent: none })
+    : el('div', { className: 'empty' }, el('i', { className: 'spin' }), 'Checking…')]));
+}
+// A copy on the Mac close to a song still to get, but not certain (freedl.have): hear both, one tap. Yes, it counts as
+// got; No, it's never asked about again.
+function sameSong(l) {
+  $('same').hidden = !l.length;
+  $('same').replaceChildren(...l.map(t => el('li', { className: 'same' },
+    el('span', { className: 'n', textContent: t.name }),
+    el('span', { className: 'q' }, 'Same song?'),
+    el('a', { className: 'hear', href: t.link, target: '_blank', rel: 'noopener', textContent: '▶ SoundCloud ' + mmss(t.secs) }),
+    el('button', { className: 'hear', onclick: () => listen(t.file), textContent: '▶ Mac ' + mmss(t.fileSecs) }),
+    el('button', { className: 'ghost', onclick: () => call('/api/same-song', { link: t.link, file: t.file, yes: true }) }, 'Yes'),
+    el('button', { className: 'ghost', onclick: () => call('/api/same-song', { link: t.link, file: t.file, yes: false }) }, 'No'))));
 }
 // Not found, split two ways: shared on Soulseek but the sharers were away (it'll likely come), or not there at all.
 const MISS = [['all', 'All'], ['near', 'Sharers away'], ['far', 'Not on Soulseek']];
@@ -1013,7 +1241,12 @@ try { missView = localStorage.getItem('crateMiss') || 'all'; } catch (e) {}
 if (!MISS.some(([k]) => k === missView)) missView = 'all';
 let view = 'free';
 try { view = localStorage.getItem('crateView') || 'free'; } catch (e) {}
-if (!['free', 'wait', 'miss'].includes(view)) view = 'free';
+if (!['free', 'wait', 'miss', 'skip'].includes(view)) view = 'free';
+// Skipped rows undone here: shown "Done ✓" for a while, then gone (the server's list drops them at once)
+const unskipped = new Map(), DONE_MS = 30000;
+const ago = secs => { const m = Math.max(0, Math.floor((Date.now() / 1000 - secs) / 60));
+  return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? (m / 60 | 0) + ' h ago'
+    : new Date(secs * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
 for (const x of document.querySelectorAll('.tabs button')) x.onclick = () => {
   view = x.dataset.v; try { localStorage.setItem('crateView', view); } catch (e) {} draw(); };
 
@@ -1038,11 +1271,6 @@ function paintSetup(s) {
   const b = $('sync'); b.disabled = s.running;
   b.replaceChildren(...(s.running ? [el('span', { className: 'spin' }), 'Syncing'] : ['Sync Now']));
 
-  const bn = { chrome: 'Chrome', safari: 'Safari', brave: 'Brave', firefox: 'Firefox', edge: 'Edge' }[s.browser] || '';
-  const sw = { ok: s.scLogin === 'none' || s.scLogin === 'invalid' ? ['warn', 'Not signed in (' + bn + ')'] : ['ok', (s.scLogin === 'ok' ? 'Signed in, ' : s.scChecking ? 'Checking sign-in, ' : 'Via ') + bn], blocked: ['warn', 'Needs Full Disk Access'], missing: ['warn', bn + ' not found'], off: ['', 'Off'] }[s.signIn] || ['', 'Off'];
-  if (s.playlist && !s.saved.some(p => !SERVICE[host(p.url)])) sw.splice(0, 2, '', 'Not needed');  // Spotify and Apple Music only
-  $('signWord').replaceChildren(el('i', { className: 'dot ' + sw[0] }), sw[1],
-    ...(s.signIn === 'ok' && (s.scLogin === 'none' || s.scLogin === 'invalid') && !s.problem ? [el('br'), scLink('Sign in ↗', 'inl')] : []));
   $('usbWord').replaceChildren(el('i', { className: 'dot ' + (s.usbPlugged ? 'ok' : s.usb ? 'warn' : '') }),
     !s.usb ? 'No USB chosen' : s.usbPlugged ? s.usb : s.usb + ' (unplugged)');
 
@@ -1347,6 +1575,13 @@ $('copy').onclick = () => {
 $('update').onclick = () => { updateAsked = true; $('update').disabled = true;
   call('/api/update', {}).catch(e => { updateAsked = false; $('update').disabled = false; say('urlNote', e.message, true); }); };
 $('sync').onclick = () => call('/api/sync', {}).catch(e => say('urlNote', e.message, true));
+// The main page's banner (app.problem) and its one button: every line app.problem says has one (test_health).
+function problemFix(p) {
+  if (!p) return [];
+  if (SIGNIN_RE.test(p)) return [scLink('Sign in ↗', 'btn fix')];
+  if (/Full Disk Access/.test(p)) return [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })];
+  return [el('button', { className: 'fix', textContent: /no internet/.test(p) ? 'Try now' : 'Sync now', onclick: () => $('sync').click() })];
+}
 
 $('q').oninput = draw;
 $('q').onkeydown = e => { if (e.key === 'Escape') { e.target.value = ''; draw(); } };
@@ -1357,5 +1592,6 @@ tick(); setInterval(tick, 3000);
 </script>
 <script src="/review.js" defer></script>
 <script src="/tour.js" defer></script>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

@@ -227,5 +227,68 @@ class ReviewFixes(Base):
         self.assertEqual(rec["lists"]["Set (Pal)"]["rels"], ["A.mp3"])
 
 
+class UndoCopiesBack(Base):
+    def test_undo_puts_it_back_on_a_plugged_in_usb_now(self):
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Stick")
+        self.put("A.mp3")
+        app.remove_songs({"files": ["A.mp3"], "where": "usb"})
+        self.runs.clear()
+        with mock.patch.object(app.subprocess, "Popen") as run:
+            self.assertIsNone(app.unremove("rel:A.mp3"))
+        self.assertEqual(run.call_args[0][0], [os.path.join(self.dir, "usb.sh")])
+        self.assertEqual(self.runs, [])  # usb.sh updates the decks itself
+
+    def test_undo_without_the_usb_updates_the_decks(self):
+        self.put("A.mp3")
+        app.remove_songs({"files": ["A.mp3"], "where": "usb"})
+        self.runs.clear()
+        with mock.patch.object(app.subprocess, "Popen") as run:
+            self.assertIsNone(app.unremove("rel:A.mp3"))
+        run.assert_not_called()
+        self.assertEqual(self.runs, [0])
+
+
+class TwinThrownBack(Base):
+    """The same song twice (twins.py): the copy that goes is thrown back by its own place. The twin that stays has the
+    very same file name and size; its USB copy, flat or filed in a layout folder, is that song's own and stays."""
+    def throw(self, rel, n):
+        with open(os.path.join(self.dir, soulseek.USB_THROWN), "a") as f:
+            f.write(f"{os.path.join(self.music, rel)}\t{n}\n")
+
+    def test_the_kept_twins_copy_stays(self):
+        import usbcopy
+        data = b"ID3" + b"\0" * 2000
+        self.put("X.mp3", data)  # the twin that stays, at the top of the music folder
+        gone = self.put("Spotify Liked Songs/X.mp3", data, at=self.usb)  # the twin that went (to the Mac's Trash)
+        filed = self.put("No genre yet/X.mp3", data, at=self.usb)  # the kept twin's copy, filed by the layout
+        flat = self.put("X.mp3", data, at=self.usb)  # and one still flat
+        self.throw("Spotify Liked Songs/X.mp3", len(data))
+        self.assertEqual(usb_tidy.tidy(self.dir, self.music, self.usb)[0], 1)
+        self.assertFalse(os.path.exists(gone))
+        self.assertTrue(os.path.isfile(filed))
+        self.assertTrue(os.path.isfile(flat))
+        for p in (filed, flat):  # no deck's row for the kept copy is taken for one The Crate took off
+            self.assertFalse(usbcopy.took(self.dir, self.usb, os.path.relpath(p, self.usb)))
+
+    def test_without_a_twin_the_flat_copy_goes(self):
+        data = b"ID3" + b"\0" * 2000
+        flat = self.put("Y.mp3", data, at=self.usb)
+        self.throw("Spotify Liked Songs/Y.mp3", len(data))
+        self.assertEqual(usb_tidy.tidy(self.dir, self.music, self.usb)[0], 1)
+        self.assertFalse(os.path.exists(flat))
+
+    def test_a_song_moved_to_a_place_taken_off_before_counts_again(self):
+        import usbcopy
+        a = self.put("Z.mp3", at=self.usb)
+        b = os.path.join(self.usb, "No genre yet", "Z.mp3")
+        usbcopy.trashed(self.dir, self.usb, b)  # an earlier copy there was taken off
+        self.assertTrue(usbcopy.took(self.dir, self.usb, "No genre yet/Z.mp3"))
+        os.makedirs(os.path.dirname(b))
+        os.rename(a, b)
+        usbcopy.moved(self.dir, self.usb, a, b)  # filed there now (layout.arrange)
+        self.assertFalse(usbcopy.took(self.dir, self.usb, "No genre yet/Z.mp3"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,9 +28,9 @@ library was already in step.
     compared afterwards (rekordbox 7.2 warns of a "library inconsistency" when they differ). Only one rekordbox made
     itself is written; a USB without one is left as it is.
   Analysis files sit where rekordbox itself would put them (spot()): the CDJ-3000 looks there without asking."""
-import glob, hashlib, json, os, shutil, struct, subprocess, sys, tempfile, time, unicodedata, zlib
+import copy, glob, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, unicodedata, zlib
 
-import layout, naming, place, tempo
+import layout, ledger, naming, place, tempo, usbcopy
 
 FOLDER, RECORD = "The Crate", "dj-rekordbox-usb.json"
 MARKS = "dj-rekordbox-anlz.json"  # fingerprints of the analysis files The Crate put on USBs (ours())
@@ -145,7 +145,20 @@ def opened(db_file):
     import logging
     logging.disable(logging.WARNING)
     from pyrekordbox.onelibrary import OneLibrary
-    return OneLibrary(db_file)
+    lib = OneLibrary(db_file)
+    shut = lib.close
+
+    def close():
+        """pyrekordbox closes only the session: its engine keeps the sqlite connection open until Python's garbage
+        collector gets to it, and that late close can fold the -wal into the library at any moment, even after a
+        failed write's backup has been put back. So the connection is shut here and now."""
+        try:
+            if lib.session is not None:
+                shut()
+        finally:
+            lib.engine.dispose()
+    lib.close = close
+    return lib
 
 
 def mac(job, master=None):
@@ -416,13 +429,15 @@ def usb_cues(data, p, old):
     """data (part p of rekordbox's analysis from the Mac) with the cues of the USB's copy (old: its first file, in
     full): that file's own lists, and a file the USB's copy lacks made from the cues its other files hold, so no
     list from the Mac's side wins over them (cues.anlz_read)."""
+    import cues
     if os.path.isfile(old[:-3] + p):
         with open(old[:-3] + p, "rb") as f:
-            return with_cues(data, f.read())
+            there = f.read()
+        if p not in ("DAT", "EXT") or cues.anlz_ok(there):
+            return with_cues(data, there)
     if p not in ("DAT", "EXT"):
         return data
-    import cues
-    have = {}
+    have = {}  # (a broken file's lists aren't copied as they are: made afresh from the cues it holds, cues.anlz_ok)
     for q in ("DAT", "EXT"):
         if os.path.isfile(old[:-3] + q):
             with open(old[:-3] + q, "rb") as f:
@@ -590,6 +605,255 @@ def carry(usb, anlz, dat, path):
         raise
 
 
+SETTLE = 60  # (seconds: while rekordbox is open, an analysis file it changed since then is left for the next run)
+
+
+def mend_now(job, is_open=running):
+    """Only the mend (mend()), for the page's minute-by-minute watch while rekordbox is open and the USB plugged in:
+    a cue changed in rekordbox on the USB never leaves that song blank on a deck. The library is only read."""
+    from sqlalchemy import text
+    usb = job["usb"].rstrip("/")
+    db_file = os.path.join(usb, "PIONEER", "rekordbox", "exportLibrary.db")
+    if not os.path.isfile(db_file):
+        return ""
+    lib = opened(db_file)
+    try:
+        run = lambda sql, **p: lib.session.execute(text(sql), p)
+        pre = tuple("/" + m + "/" for m in [place.web(usb)] + place.others(usb))
+        own = {nfc(p): {"anlz": a or ""} for p, a in run("SELECT path, analysisDataFilePath FROM content")
+               if p and nfc(p).startswith(pre)}
+        return mend(job, run, own, is_open)
+    finally:
+        lib.close()
+
+
+def genres_there(job):
+    """The genre rekordbox on the USB shows for each Crate song now: {rel: genre}, read only (dj.seen, so a genre
+    typed there becomes his pick, as one typed on the Mac or in Engine DJ does). None without that library."""
+    from sqlalchemy import text
+    usb = job["usb"].rstrip("/")
+    db_file = os.path.join(usb, "PIONEER", "rekordbox", "exportLibrary.db")
+    if not os.path.isfile(db_file):
+        return None
+    lib = opened(db_file)
+    try:
+        music = place.web(usb)
+        have = {nfc(p): g or "" for p, g in lib.session.execute(text(
+            "SELECT c.path, g.name FROM content c LEFT JOIN genre g ON g.genre_id = c.genre_id")) if p}
+        out = {}
+        for s in job["songs"]:
+            at = device(s.get("at") or s["rel"], music)
+            if at in have:
+                out[s["rel"]] = have[at]
+        return out
+    finally:
+        lib.close()
+
+
+def waits(job, n, part="usb"):
+    """How many songs wait on this USB's library for rekordbox to close (waiting.py: the notice and the page's banner)."""
+    if job.get("dir"):
+        import waiting
+        waiting.put(job["dir"], part, n)
+
+
+def mend(job, run, own, is_open=running):
+    """The Crate's songs whose analysis files on the USB are broken (cues.anlz_ok: rekordbox 7.3 leaves a .DAT so
+    when a cue is changed on a song on the USB, and then shows it with no waveform and no cues) made whole, cues
+    kept, backed up first. Also while rekordbox is open: it holds only the library files open on the USB (lsof:
+    exportLibrary.db, export.pdb, exportSyncCore.db), never an analysis file, which it reads when a song is shown
+    and rewrites whole when a cue changes; each mended file is written beside its place and swapped in, so it reads
+    the old file or the new, and while it's open a file changed in the last minute is left for the next run (it may
+    still be writing it). Songs outside The Crate's folder are only counted. Files found whole are remembered by
+    size and time (dj-anlz-ok.json; whole and not blank), so a run reads only what changed. What was said, "" when all were whole."""
+    import cues
+    usb = job["usb"].rstrip("/")
+    keep = os.path.join(job.get("dir") or job["backups"], "dj-anlz-ok.json")  # (before: dj-anlz-whole.json, blank
+    # files cached too, so they were never looked at again)
+    try:
+        with open(keep) as f:
+            whole = json.load(f)
+    except (OSError, ValueError):
+        whole = {}
+    was, said = json.dumps(whole, sort_keys=True), []
+    mine = sorted({o["anlz"] for o in own.values() if o["anlz"]})
+    later = job.setdefault("later", [])  # (songs left for the next run: changed too lately to be sure of)
+    aged = set()  # (songs whose file was broken long before this mend: rekordbox may show them so: waiting.swapped)
+    n, failed = cues.anlz_mend(usb, mine, job["backups"], whole, SETTLE if is_open() else 0, later, aged)
+    if n:
+        said.append(f"{n} song{'s’' if n != 1 else '’s'} analysis mended (waveform and cues show again)")
+    if failed:
+        said.append(f"PROBLEM: {len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken and not "
+                    f"mended ({os.path.relpath(failed[0], usb)}): the deck analyses that song itself")
+    # songs outside The Crate's folder: only a file rekordbox left broken is touched, mended the same way (every part
+    # but the cue lists kept byte for byte, the cues it holds kept); one that can't be is copied from rekordbox on
+    # this Mac once it's closed (from_mac), the USB's cues put on it
+    song = {a: p for p, a in run("SELECT path, analysisDataFilePath FROM content") if a and p}
+    song.update({o["anlz"]: p for p, o in own.items() if o["anlz"]})  # (a file he moved by hand: its row's new place)
+    theirs = sorted(set(song) - set(mine))
+    m, bad = cues.anlz_mend(usb, theirs, job["backups"], whole, SETTLE if is_open() else 0, later, aged)
+    if bad and not is_open():
+        k, bad = from_mac(usb, bad, song, job["backups"], whole, job.get("mac_db"))
+        m += k
+    if m:
+        said.append(f"{m} song{'s’' if m != 1 else '’s'} analysis outside The Crate's folder mended (waveform and "
+                    f"cues show again)")
+    if aged and is_open():  # (rekordbox keeps showing what it read before until it's restarted: waiting.swapped; a
+        # file it broke itself a minute ago it shows right, so that one isn't counted)
+        try:
+            import waiting
+            waiting.swapped(job.get("dir"), len(aged))
+        except Exception:  # (only the notice and the banner: never stops the mend)
+            pass
+    # any song on the USB whose analysis is missing a part, or has one that is blank (no waveform drawn) or still
+    # broken, where rekordbox on this Mac has a good analysis of the same file: the Mac's put in, the USB's cues on it
+    if not is_open():
+        held = {f[len(usb):-3] + "DAT" for f in bad}  # (said above already)
+        lack = {a: p for a, p in cues.anlz_lacking(usb, sorted(song), whole).items() if a not in held}
+        k, _ = from_mac(usb, lack, song, job["backups"], whole, job.get("mac_db"))
+        if k:
+            said.append(f"{k} song{'s’' if k != 1 else '’s'} missing or blank analysis put in from rekordbox on this "
+                        f"Mac (waveform and cues show)")
+    if bad:
+        said.append(f"{len(bad)} analysis file{'s' * (len(bad) != 1)} outside The Crate's folder broken"
+                    + (": put right from rekordbox on this Mac once it's closed" if is_open() else
+                       f" and not on this Mac to copy ({os.path.relpath(bad[0], usb)}): the deck analyses that song "
+                       f"itself"))
+    if json.dumps(whole, sort_keys=True) != was:
+        with open(keep + ".tmp", "w") as f:
+            json.dump(whole, f)
+        os.replace(keep + ".tmp", keep)
+    return "; ".join(said)
+
+
+def from_mac(usb, want, song, backups, whole=None, mac_db=None):
+    """A USB song's analysis parts that are missing, broken or blank (want: {first file: {"DAT", "EXT", "2EX"}}, a
+    list of broken files also taken) replaced by the same song's analysis in rekordbox on this Mac (same file name
+    and size; its own files whole and not blank), its place set to the USB's song (repath) and the cues the USB's
+    files hold put on (a cue set there wins and is never lost), backed up first, each written beside its place,
+    swapped in and read back. Only while rekordbox's library on this Mac isn't being written (rekordbox closed), or
+    for one song asked for by hand. Returns (songs put right, [files still broken])."""
+    import cues
+    if not isinstance(want, dict):
+        parts = {}
+        for f in want:
+            parts.setdefault(f[len(usb):-3] + "DAT", set()).add(f[-3:])
+        want = parts
+    if not want:
+        return 0, []
+    try:
+        db = cues.mac_open(mac_db)
+    except Exception:
+        return 0, broken_of(usb, want)
+    try:
+        from sqlalchemy import text
+        share = os.path.join(os.path.dirname(cues.mac_file(db, mac_db)), "share")
+        rows = {}
+        for path, a in db.session.execute(text("SELECT FolderPath, AnalysisDataPath FROM djmdContent "
+                                               "WHERE rb_local_deleted = 0")):
+            if path and a and path.startswith("/"):
+                rows.setdefault(nfc(os.path.basename(path)).casefold(), []).append((path, share + a))
+    except Exception:  # (the Mac's library unreadable now: left as it is, tried again next run)
+        return 0, broken_of(usb, want)
+    finally:
+        db.session.close()
+    n, left = 0, []
+    for a in sorted(want):
+        parts = {usb + a[:-3] + x: x for x in sorted(want[a])}
+        bad = broken_of(usb, {a: want[a]})
+        try:
+            size = os.path.getsize(usb + song[a])
+            mac = [m for p, m in rows.get(nfc(os.path.basename(song[a])).casefold(), [])
+                   if os.path.isfile(p) and os.path.getsize(p) == size]
+        except (OSError, KeyError):
+            mac = []
+        here = {}
+        for x in ("DAT", "EXT"):
+            try:
+                with open(usb + a[:-3] + x, "rb") as fh:
+                    here[x] = fh.read()
+            except OSError:
+                pass
+        try:  # (the cues on the USB: from its whole files, else whatever its files hold)
+            have = cues.anlz_merged({x: d for x, d in here.items() if cues.anlz_ok(d)} or
+                                    {x: d for x, d in here.items() if d}) if here else None
+        except Exception:
+            have = None  # (no cue readable on the USB: the Mac's own cues stand)
+        new = {}
+        for src in mac:
+            new = {}
+            for f, x in parts.items():
+                try:
+                    with open(src[:-3] + x, "rb") as fh:
+                        d = fh.read()
+                    if not cues.anlz_ok(d) or cues.anlz_blank(d, x):
+                        break
+                    d = repath(d, song[a])
+                    if x == "EXT" and "DAT" not in want[a] and part(d, b"PQT2"):
+                        d = swap(d, b"PQT2")  # (the USB's .DAT and its grid stay: no second grid that disagrees)
+                    if have is not None and x != "2EX":
+                        d = cues.anlz_apply(d, have, x == "EXT")
+                except Exception:
+                    break
+                if not cues.anlz_ok(d) or cues.anlz_blank(d, x):
+                    break
+                new[f] = d
+            if len(new) == len(parts):
+                break
+        if len(new) != len(parts):
+            left += bad
+            continue
+        old = [f for f in new if os.path.isfile(f)]
+        saved, added = "", []
+        try:
+            if old:
+                saved = cues.anlz_backup(usb, old, backups, "mac")
+            for f, d in new.items():
+                if f not in old:
+                    added.append(f)
+                os.makedirs(os.path.dirname(f), exist_ok=True)
+                with open(f + ".crate-tmp", "wb") as fh:
+                    fh.write(d)
+                os.replace(f + ".crate-tmp", f)
+                with open(f, "rb") as fh:  # (read back: what is there is what was meant)
+                    if fh.read() != d:
+                        raise OSError(f)
+        except OSError:  # (the USB full or pulled out: the song's files as they were, all three or none)
+            for f in new:
+                try:
+                    os.remove(f + ".crate-tmp")
+                except OSError:
+                    pass
+            try:
+                put_back(usb, saved, added)
+            except OSError:
+                pass
+            left += bad
+            continue
+        if whole is not None:
+            for f in new:
+                st = os.stat(f)
+                whole[f] = [st.st_size, st.st_mtime_ns]
+        n += 1
+    return n, left
+
+
+def broken_of(usb, want):
+    """The files of want ({first: {parts}}) that are there and not whole: what is said as broken when not put right."""
+    import cues
+    out = []
+    for a, parts in want.items():
+        for x in sorted(parts):
+            f = usb + a[:-3] + x
+            try:
+                with open(f, "rb") as fh:
+                    if not cues.anlz_ok(fh.read()):
+                        out.append(f)
+            except OSError:
+                pass
+    return out
+
+
 def put_back(usb, saved, added=()):
     """The analysis files copied aside before a change (cues.anlz_backup), back where they were; added (files the
     change made that weren't there before) taken off."""
@@ -646,18 +910,37 @@ def backup(db_file, folder, name):
     for x in ("", "-wal", "-shm"):
         if os.path.isfile(db_file + x):
             shutil.copy2(db_file + x, out + x)
-    mine = sorted((f for f in os.listdir(folder) if f.startswith("rekordbox-usb-") and f.endswith(".db")),
+    if not os.path.isfile(out):  # (nothing has been changed yet: the write stops here)
+        raise RuntimeError("the USB's rekordbox library couldn't be copied to the Mac first, so it wasn't changed")
+    pruned(folder, out, f"rekordbox-usb-{safe}", ".db", ("", "-wal", "-shm"))
+    return out
+
+
+def pruned(folder, out, stem, ext, parts=("",)):
+    """This stick's copies beyond the last 20 removed, oldest first by when each copy was made; `out`, the copy
+    just made, never. copy2 keeps the library's own time, so a stick whose library last changed long ago would
+    have its fresh copy counted oldest: each copy is stamped with the time it was made instead."""
+    now = time.time()
+    for x in parts:
+        if os.path.isfile(out + x):
+            os.utime(out + x, (now, now))
+    like = re.compile(re.escape(stem) + r"-\d{8}-\d{6}(-\d+)?" + re.escape(ext) + "$")
+    mine = sorted((f for f in os.listdir(folder) if like.match(f) and os.path.join(folder, f) != out),
                   key=lambda f: os.path.getmtime(os.path.join(folder, f)))
-    for old in mine[:-20]:
-        for x in ("", "-wal", "-shm"):
+    for old in mine[:-19]:
+        for x in parts:
             try:
                 os.remove(os.path.join(folder, old + x))
             except OSError:
                 pass
-    return out
 
 
 def restore(saved, db_file):
+    """The USB's library put back from the copy `backup` made. Without that copy nothing is touched: the library
+    is never removed for want of a backup."""
+    if not saved or not os.path.isfile(saved):
+        raise RuntimeError(f"the copy of the USB's rekordbox library ({saved or 'none'}) is missing, so the library "
+                           "on the USB was left as it is")
     for x in ("", "-wal", "-shm"):
         if os.path.isfile(saved + x):
             shutil.copy2(saved + x, db_file + x)
@@ -837,6 +1120,15 @@ def note(job, name, rels, analysed):
         os.replace(file + ".tmp", file)
 
 
+def gone_said(m):
+    """A PROBLEM line naming songs whose file left the USB without The Crate (kept in the library), or ""."""
+    if not m:
+        return ""
+    return (f"; PROBLEM: {len(m)} song{'' if len(m) == 1 else 's'} gone from the USB without The Crate (kept in the "
+            "library and its playlists; put the file back, or delete the row in rekordbox): "
+            + ", ".join(m[:5]) + (" ..." if len(m) > 5 else ""))
+
+
 def one(job, master=None, is_open=running):
     """The newer library (exportLibrary.db): what was said, "" when it was in step already."""
     from sqlalchemy import text
@@ -846,6 +1138,7 @@ def one(job, master=None, is_open=running):
     songs = [s for s in job["songs"] if os.path.splitext(s["rel"])[1].lower() in KINDS]
     skipped = len(job["songs"]) - len(songs)
     on = lambda s: os.path.join(folder, s.get("at") or s["rel"])  # ("at": the folder it sits in here, layout.py)
+    coming = {s["rel"] for s in songs}  # library songs, on the USB or still to come
     songs = [s for s in songs if os.path.isfile(on(s))]
     at = {s["rel"]: device(s.get("at") or s["rel"], music) for s in songs}
     known = None
@@ -860,6 +1153,7 @@ def one(job, master=None, is_open=running):
         if not songs:
             return ""
         if is_open():
+            waits(job, len(songs))
             return OPEN
         known = crate(job, carried(job, mac(job, master)))
         fresh(db_file, name, max([k["db"] for k in known.values()] or [0]))
@@ -878,9 +1172,10 @@ def one(job, master=None, is_open=running):
         # such a row follows its file below).
         pre = tuple("/" + m + "/" for m in [music] + place.others(usb))
         own = {nfc(p): {"id": i, "genre": g or "", "anlz": a or "", "image": im or 0, "title": t or "", "artist": ar or "",
-                        "bpm": b or 0}
-               for i, p, g, a, im, t, ar, b in run(
-            "SELECT c.content_id, c.path, g.name, c.analysisDataFilePath, c.image_id, c.title, ar.name, c.bpmx100 FROM content c "
+                        "bpm": b or 0, "size": z or 0}
+               for i, p, g, a, im, t, ar, b, z in run(
+            "SELECT c.content_id, c.path, g.name, c.analysisDataFilePath, c.image_id, c.title, ar.name, c.bpmx100, "
+            "c.fileSize FROM content c "
             "LEFT JOIN genre g ON g.genre_id = c.genre_id LEFT JOIN artist ar ON ar.artist_id = c.artist_id_artist")
                if p and nfc(p).startswith(pre)}
         # A file that moved inside the folder (dj.py's "was") is the same track at a new place: its row follows.
@@ -893,6 +1188,11 @@ def one(job, master=None, is_open=running):
             old = device(s["was"], music) if s.get("was") else ""
             if at[s["rel"]] not in own and old not in own:  # filed into another folder on the USB (layout.py)
                 old = same.get(s["rel"]) or layout.old(by, s, at[s["rel"]], there)
+            if old not in own and at[s["rel"]] not in own:  # moved or renamed by hand: the one lost row of its size
+                live = set(at.values())
+                lost = [p for p, o in own.items() if p.startswith(pre) and p not in live and not there(p)
+                        and o["size"] == os.path.getsize(on(s))]
+                old = lost[0] if len(lost) == 1 else old
             if old in own and at[s["rel"]] not in own:
                 own[at[s["rel"]]] = own.pop(old)
                 moved.append((at[s["rel"]], s))
@@ -900,6 +1200,44 @@ def one(job, master=None, is_open=running):
         new = [s for s in songs if at[s["rel"]] not in own]
         mine = set(at.values())
         gone = [p for p in own if p not in mine and not os.path.isfile(usb + p)] if os.path.isdir(folder) else []
+        # A row whose file The Crate itself took off the USB (a song you threw back) goes. One whose file left some
+        # other way (moved, renamed or deleted by hand) is looked for by its size and name and follows it; one not
+        # found keeps its row and its playlists, said once in the log. (job["dir"]: the app's records)
+        app = job.get("dir") or os.path.dirname(os.path.abspath(job["backups"]))
+        inside, found, taken, followed, missing, hold = "/" + music + "/", None, set(), [], [], set()
+        import twins
+        handed = twins.handed(app)
+        for p in list(gone):
+            rel = p[len(inside):] if p.startswith(inside) else ""
+            if rel and usbcopy.took(app, folder, rel):
+                keep = twins.stay(handed, rel, own[p]["size"])
+                if keep in coming and keep not in at:  # one of the same song twice whose kept copy isn't here
+                    gone.remove(p)  # yet: its row waits for it, so nothing you gave it is lost
+                    hold.add(own[p]["id"])
+                continue
+            gone.remove(p)
+            if rel:
+                if found is None:
+                    found = usbcopy.files(folder)
+                    taken = {q[len(inside):] for q in own if q.startswith(inside)}
+                to = usbcopy.find(found, own[p]["size"], os.path.basename(rel), taken)
+                if to:
+                    q = nfc(inside + to)
+                    own[q] = own.pop(p)
+                    taken.add(to)
+                    followed.append(q)
+                    hold.add(own[q]["id"])  # (its lists stay as they are until the song is seen there again)
+                    continue
+            hold.add(own[p]["id"])
+            missing.append(rel or p)
+        created = run("SELECT createdDate FROM property").scalar() or ""
+        # this stick's library (usbcopy.ident(): a stick renamed in Finder is the same stick; the name it had
+        # before, by the stick's name, is read once and moved over)
+        key = f"rbusb@{usbcopy.ident(folder)}@{created}"
+        under = ledger.find(app, key, f"rbusb@{name}@{created}")
+        rec = ledger.one(app, under)
+        new_missing = sorted(set(missing) - set(rec.get("missing", [])))
+        rec["missing"] = sorted(missing)
         # Analysis The Crate filed where rekordbox wouldn't have (its track moved, or from before it knew where a
         # CDJ-3000 looks) goes to the track's own folder.
         resite = [p for p, o in own.items() if p not in gone and o["anlz"].startswith("/PIONEER/USBANLZ/")
@@ -947,18 +1285,27 @@ def one(job, master=None, is_open=running):
                   n=FOLDER).scalar()
         kids = [tuple(r) for r in run("SELECT playlist_id, name FROM playlist WHERE playlist_id_parent = :t "
                                       "ORDER BY sequenceNo", t=top)] if top else []
-        same_lists = [nfc(n) for _, n in kids] == [n for n, _ in wanted]
-        stale = [n for (pid, _), (n, rels) in zip(kids, wanted)
-                 if members(pid) != [own[at[r]]["id"] for r in rels]] if same_lists and not new else []
+        current = [(nfc(n), members(pid)) for pid, n in kids]
+        ids = lambda w: [(n, [own[at[r]]["id"] for r in rels if at[r] in own]) for n, rels in w]
+        # (whether the lists need anything, before the songs new to the library have their rows)
+        lists_due = bool(new) or (top is None and "lists" not in rec and bool(wanted)) or (top is not None and (
+            lambda plan: plan[1] or [(n, [str(k) for k in ks]) for n, ks in current] != plan[0])(
+            ledger.plan(copy.deepcopy(rec), current, ids(wanted), (), hold, ())))
         old_covers = [r for r in covers if at[r] in own]
-        if not (made or new or moved or gone or resite or regenre or fill or fixed or old_covers or stale or rename
-                or retempo) and same_lists:
+        mended = mend(job, run, own, is_open)
+        if not (made or new or moved or gone or followed or resite or regenre or fill or fixed or old_covers
+                or lists_due or rename or retempo):
+            ledger.keep(app, key, rec, under)  # (what is missing, and the first look's record)
             keep_copies(job, cp, seen, cp0)
             note(job, name, [s["rel"] for s in songs], sum(bool(own[at[s["rel"]]]["anlz"]) for s in songs))
-            return ""
-        if is_open():
+            waits(job, 0)
+            return "; ".join(x for x in (mended, gone_said(new_missing).lstrip("; ")) if x)
+        if is_open():  # (the analysis files were mended above; the library itself waits)
             keep_copies(job, cp, seen, cp0)
-            return OPEN
+            ids = {o["id"]: s["rel"] for s in songs for o in [own.get(at[s["rel"]])] if o}
+            waits(job, len({s["rel"] for s in new + fill + fixed + regenre + [s for _, s in moved + rename]}
+                           | set(old_covers) | {ids[i] for i, _ in retempo if i in ids}) or int(lists_due) or 1)
+            return "; ".join([OPEN] + ([mended] if mended else []))
         lib.close()
         saved = "" if made else backup(db_file, job["backups"], name)
         lib = opened(db_file)
@@ -988,10 +1335,13 @@ def one(job, master=None, is_open=running):
             shutil.copyfile(medium, usb + where(n)[:-4] + "_m.jpg")
             run("INSERT INTO image (image_id, path) VALUES (:i, :p)", i=n, p=where(n))
             return n
-        junk = []  # files of rows that go, taken off the USB once the library is safely written
+        junk, gone_rows = [], []  # files of rows that go, taken off the USB once the library is safely written
         copied, sited = [], 0  # analysis copied to its own folder; taken back if the library isn't written
         grids, added = "", []  # where the analysis files a fixed beat grid goes into were copied first (put back on a failure)
         try:
+            for p in followed:  # moved or renamed by hand: the row follows its file
+                run("UPDATE content SET path = :p, fileName = :f WHERE content_id = :i", p=p, f=os.path.basename(p),
+                    i=own[p]["id"])
             for p, s in moved:  # (or another kind of file with the same sound: a FLAC that is now an AIFF, aiff.py)
                 run("UPDATE content SET path = :p, fileName = :f, fileType = :t, fileSize = :n, "
                     "bitrate = CASE WHEN :b > 0 THEN :b ELSE bitrate END WHERE content_id = :i", p=p,
@@ -1084,8 +1434,22 @@ def one(job, master=None, is_open=running):
                 run("UPDATE content SET bpmx100 = :b WHERE content_id = :i", b=b, i=i)
             for rel in old_covers:
                 run("UPDATE content SET image_id = :m WHERE content_id = :i", m=image(rel), i=own[at[rel]]["id"])
-            for p in gone:  # its file left the USB (a song you threw back): its row goes too
+            passed = {}
+            for p in gone:  # The Crate took its file off the USB (a song you threw back): its row goes too
                 o = own.pop(p)
+                gone_rows.append(o)
+                keep = twins.stay(handed, p[len(inside):] if p.startswith(inside) else p, o.get("size") or 0)
+                k = own[at[keep]]["id"] if keep in at and at[keep] in own else None
+                if k and k != o["id"]:  # one of the same song twice: what you gave it passes to the copy that stays
+                    passed[o["id"]] = k
+                    run("UPDATE playlist_content SET content_id = :k WHERE content_id = :i AND playlist_id NOT IN "
+                        "(SELECT playlist_id FROM playlist_content WHERE content_id = :k)", k=k, i=o["id"])
+                    run("UPDATE myTag_content SET content_id = :k WHERE content_id = :i AND myTag_id NOT IN "
+                        "(SELECT myTag_id FROM myTag_content WHERE content_id = :k)", k=k, i=o["id"])
+                    run("UPDATE content SET rating = (SELECT rating FROM content WHERE content_id = :i) WHERE "
+                        "content_id = :k AND coalesce(rating, 0) = 0", k=k, i=o["id"])
+                    run("UPDATE content SET color_id = (SELECT color_id FROM content WHERE content_id = :i) WHERE "
+                        "content_id = :k AND coalesce(color_id, 0) = 0", k=k, i=o["id"])
                 for table in ("playlist_content", "myTag_content", "history_content", "cue", "content"):
                     run(f"DELETE FROM {table} WHERE content_id = :i", i=o["id"])
                 run("DELETE FROM recommendedLike WHERE content_id_1 = :i OR content_id_2 = :i", i=o["id"])
@@ -1096,27 +1460,44 @@ def one(job, master=None, is_open=running):
                     run("DELETE FROM image WHERE image_id = :m", m=o["image"])
                     if pic.startswith("/PIONEER/Artwork/"):
                         junk += [usb + pic, usb + pic[:-4] + "_m.jpg"]
-            if top is None and wanted:
+            # The Crate's folder of playlists: made once (not again if you deleted it), then each list in it kept in
+            # step with what you did there (ledger.py): your additions, removals, order and deleted lists stay.
+            if top is None and wanted and "lists" not in rec:
                 seq = run("SELECT coalesce(max(sequenceNo), -1) + 1 FROM playlist WHERE playlist_id_parent = 0").scalar()
                 top = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
                           "VALUES (:s, :n, 0, 1, 0)", s=seq, n=FOLDER).lastrowid
-            if not same_lists:  # the lists or their order changed: The Crate's folder is laid out again
-                for pid, _ in kids:
-                    run("DELETE FROM playlist_content WHERE playlist_id = :p", p=pid)
-                    run("DELETE FROM playlist WHERE playlist_id = :p", p=pid)
-                kids = []
-            kid = {nfc(n): pid for pid, n in kids}
-            for seq, (n, rels) in enumerate(wanted):
-                ids, pid = [own[at[r]]["id"] for r in rels], kid.get(n)
-                if pid is not None and members(pid) == ids:
-                    continue
-                if pid is None:
-                    pid = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
-                              "VALUES (:s, :n, 0, 0, :t)", s=seq, n=n, t=top).lastrowid
-                else:
-                    run("DELETE FROM playlist_content WHERE playlist_id = :p", p=pid)
-                lib.session.execute(text("INSERT INTO playlist_content (playlist_id, content_id, sequenceNo) "
-                                         "VALUES (:p, :c, :s)"), [{"p": pid, "c": c, "s": j} for j, c in enumerate(ids, 1)])
+            lists_now = 0
+            if top is not None:
+                fresh_ids = {own[at[s["rel"]]]["id"] for s in new}
+                forget = {own0["id"] for own0 in gone_rows}
+                if passed:  # (the lists as they are now: a copy that stays holds the places just handed to it)
+                    current = [(nfc(n), members(pid)) for pid, n in kids]
+                final, delete = ledger.plan(rec, current, ids(wanted), fresh_ids, hold, forget, passed)
+                kid = {nfc(n): pid for pid, n in kids}
+                for n in delete:  # a list The Crate made that holds nothing of yours any more
+                    run("DELETE FROM playlist_content WHERE playlist_id = :p", p=kid[n])
+                    run("DELETE FROM playlist WHERE playlist_id = :p", p=kid.pop(n))
+                for seq, (n, keys) in enumerate(final):
+                    keys, pid = [int(k) for k in keys], kid.get(n)
+                    if pid is None:
+                        pid = kid[n] = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, "
+                                           "playlist_id_parent) VALUES (:s, :n, 0, 0, :t)", s=seq, n=n, t=top).lastrowid
+                    else:
+                        run("UPDATE playlist SET sequenceNo = :s WHERE playlist_id = :p AND sequenceNo IS NOT :s",
+                            s=seq, p=pid)
+                    was = members(pid)
+                    if was == keys:
+                        continue
+                    for c in set(was) - set(keys):
+                        run("DELETE FROM playlist_content WHERE playlist_id = :p AND content_id = :c", p=pid, c=c)
+                    for j, c in enumerate(keys, 1):
+                        if c in was:
+                            run("UPDATE playlist_content SET sequenceNo = :s WHERE playlist_id = :p AND content_id = :c",
+                                s=j, p=pid, c=c)
+                        else:
+                            run("INSERT INTO playlist_content (playlist_id, content_id, sequenceNo) VALUES (:p, :c, :s)",
+                                p=pid, c=c, s=j)
+                lists_now = len(final)
             run("UPDATE property SET numberOfContents = (SELECT count(*) FROM content)")
             lib.session.commit()
         except Exception:
@@ -1135,14 +1516,15 @@ def one(job, master=None, is_open=running):
                 restore(saved, db_file)
             raise RuntimeError("the USB's rekordbox library didn't pass its check after the change, so it was put "
                                "back as it was" if saved else "the new rekordbox library on the USB didn't pass its check")
+        ledger.keep(app, key, rec, under)  # what The Crate put where, once it is in the library (never before)
         clear(junk)
         keep_copies(job, cp, seen, cp0)
         there = [s["rel"] for s in songs if at[s["rel"]] in own]
         analysed = sum(bool(own[at[r]]["anlz"]) for r in there)
         note(job, name, there, analysed)
         s = lambda n: "" if n == 1 else "s"
-        said = f"{len(there)} track{s(len(there))} in the USB's own library ({len(new)} new), {len(wanted)} " \
-               f"playlist{s(len(wanted))} in \"{FOLDER}\""
+        said = f"{len(there)} track{s(len(there))} in the USB's own library ({len(new)} new), {lists_now} " \
+               f"playlist{s(lists_now)} in \"{FOLDER}\""
         if analysed:
             said += f"; {analysed} analysed (beat grid, waveform, key)"
         if better:
@@ -1157,8 +1539,14 @@ def one(job, master=None, is_open=running):
             said += f"; {len(retempo)} tempo{s(len(retempo))} put right"
         if gone:
             said += f"; {len(gone)} taken out (no longer on the USB)"
+        if followed:
+            said += f"; {len(followed)} followed to where you moved or renamed them"
+        said += gone_said(new_missing)
         if skipped:
             said += f"; {skipped} left out (a file type rekordbox doesn't play)"
+        if mended:
+            said += "; " + mended
+        waits(job, 0)
         return said
     finally:
         lib.close()
@@ -1216,50 +1604,81 @@ def keep(file, folder, name):
         n += 1
         out = os.path.join(folder, f"rekordbox-usb-{safe}-{stamp}-{n}.pdb")
     shutil.copy2(file, out)
-    mine = sorted((f for f in os.listdir(folder) if f.startswith("rekordbox-usb-") and f.endswith(".pdb")),
-                  key=lambda f: os.path.getmtime(os.path.join(folder, f)))
-    for old in mine[:-20]:
-        try:
-            os.remove(os.path.join(folder, old))
-        except OSError:
-            pass
+    pruned(folder, out, f"rekordbox-usb-{safe}", ".pdb")
     return out
 
 
-def older(job, is_open=running):
-    """The older library beside it (export.pdb, what the CDJ-3000, CDJ-2000NXS2, XDJ-RX3 and earlier read, and what
-    rekordbox 7 checks the newer one against): The Crate's part of the newer library is mirrored into it, row for
-    row (rekordbox_pdb.py), and the two are then compared. Only a library rekordbox made itself is written; a USB
-    without one is left as it is. What was said, "" when the two were in step already."""
+def crate_lists(job):
+    """The Crate's part of the USB's newer library as the older one would take it: (want, its lists, the library's
+    made date), or None when the USB hasn't both libraries."""
     import rekordbox_pdb
     from sqlalchemy import text
     usb = job["usb"].rstrip("/")
     db_file = os.path.join(usb, "PIONEER", "rekordbox", "exportLibrary.db")
-    file = os.path.join(os.path.dirname(db_file), "export.pdb")
-    if not (os.path.isfile(file) and os.path.isfile(db_file)):
-        return ""
+    if not (os.path.isfile(os.path.join(os.path.dirname(db_file), "export.pdb")) and os.path.isfile(db_file)):
+        return None
     lib = opened(db_file)
     try:
+        run = lambda sql, **p: lib.session.execute(text(sql), p)
         roots = tuple("/" + m + "/" for m in [place.web(usb)] + place.others(usb))
-        want = rekordbox_pdb.fitted(mirror(lambda sql, **p: lib.session.execute(text(sql), p), roots))
+        want = rekordbox_pdb.fitted(mirror(run, roots))
+        created = run("SELECT createdDate FROM property").scalar()
+        created = created if isinstance(created, str) else ""
     finally:
         lib.close()
     path = {t["id"]: nfc(t["path"]) for t in want["tracks"]}
     lists = [(nfc(n), [path[i] for i in ids]) for _, n, ids in want["lists"]] if want["top"] and want["lists"] else None
+    return want, lists, created
+
+
+def older(job, is_open=running, before=None):
+    """The older library beside it (export.pdb, what the CDJ-3000, CDJ-2000NXS2, XDJ-RX3 and earlier read, and what
+    rekordbox 7 checks the newer one against): The Crate's part of the newer library is mirrored into it, row for
+    row (rekordbox_pdb.py), and the two are then compared. Only a library rekordbox made itself is written; a USB
+    without one is left as it is. What was said, "" when the two were in step already. `before`: crate_lists()'s lists
+    before this run wrote the newer library (an older library that lists the same is no hand change of its own)."""
+    import rekordbox_pdb
+    usb = job["usb"].rstrip("/")
+    file = os.path.join(usb, "PIONEER", "rekordbox", "export.pdb")
+    got = crate_lists(job)
+    if got is None:
+        return ""
+    want, lists, created = got
 
     def agree(data):  # what a player would list from the older library, against the newer one
         if rekordbox_pdb.lists(data, FOLDER) != lists:
             raise rekordbox_pdb.Bad("the two rekordbox libraries on the USB would not list the same playlists")
+    # What The Crate's folder in the older library listed when The Crate last left it (ledger.py's file): a
+    # difference now that the newer library doesn't share was made by hand there (an older rekordbox, a deck), and
+    # is never written over. (The first time, with no record, the file is the one The Crate itself kept in step.)
+    app = os.path.dirname(os.path.abspath(job["backups"]))
+    # (this stick's library: another stick of the same name has its own; renamed in Finder, it is the same stick:
+    # usbcopy.ident(); the name it had before, by the stick's name, is read once and moved over)
+    key = f"pdb@{usbcopy.ident(place.folder(usb))}@{created}"
+    under = ledger.find(app, key, f"pdb@{os.path.basename(usb)}@{created}")
+    shape = lambda ls: [[n, list(ps)] for n, ps in ls] if ls is not None else None
     try:
         with open(file, "rb") as f:
             now = f.read()
+        was, left = rekordbox_pdb.lists(now, FOLDER), ledger.one(app, under)
+        # A difference from the record that the newer library shares (now, or before this run wrote it: rekordbox's
+        # own export, or his edit made in both) is in step, not a hand change of the older one alone.
+        if "lists" in left and shape(was) not in (left["lists"], shape(lists), shape(before)):
+            raise RuntimeError("the older rekordbox library on the USB (export.pdb) has playlist changes made "
+                               "outside The Crate (an older rekordbox or a deck); they are kept, so it was left as "
+                               "it was. Export the USB from rekordbox once to bring the two libraries together")
         new, did = rekordbox_pdb.sync(now, want)
         if new is None:
             agree(now)
+            waits(job, 0, "pdb")
+            ledger.keep(app, key, {"lists": shape(was)}, under)
             return ""
         if is_open():
+            waits(job, sum(did.get(k, 0) for k in ("new", "changed", "gone")) or 1, "pdb")
             return OPEN
         rekordbox_pdb.update(file, want, lambda f: keep(f, job["backups"], os.path.basename(usb)), agree)
+        waits(job, 0, "pdb")
+        ledger.keep(app, key, {"lists": shape(lists)}, under)
     except rekordbox_pdb.Bad as e:
         raise RuntimeError(f"the older rekordbox library on the USB (export.pdb) was left as it was: {e}")
     s = lambda n: "" if n == 1 else "s"
@@ -1271,14 +1690,25 @@ def older(job, is_open=running):
 
 def write(job, master=None, is_open=running):
     """Both of the USB's rekordbox libraries: the newer one first, then the older one brought in step with it."""
+    try:
+        got = crate_lists(job)
+    except Exception:  # (an unreadable newer library is one()'s to say)
+        got = None
     said = one(job, master, is_open)
-    if said in (OPEN, OLDER):
+    if said.startswith(OPEN) or said == OLDER:
         return said
-    more = older(job, is_open)
+    more = older(job, is_open, got[1] if got else None)
     if more == OPEN:
         return said or OPEN
     return "; ".join(x for x in (said, more) if x)
 
 
 if __name__ == "__main__":
-    print(write(json.load(sys.stdin), os.environ.get("REKORDBOX_DB") or None))
+    if sys.argv[1:] == ["mend"]:  # (app.usb_mend: what was said, and how many songs were left for the next run)
+        job = json.load(sys.stdin)
+        said = mend_now(job)
+        print(json.dumps({"said": said, "later": len(job.get("later") or [])}))
+    elif sys.argv[1:] == ["--genres"]:
+        json.dump(genres_there(json.load(sys.stdin)), sys.stdout, ensure_ascii=False)
+    else:
+        print(write(json.load(sys.stdin), os.environ.get("REKORDBOX_DB") or None))

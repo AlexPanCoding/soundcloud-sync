@@ -11,7 +11,7 @@ How it decides, per song and per cue slot (hot cue A..H, or a memory cue/loop at
 What can't be carried is listed in plain words: memory cues (not loops) have no place in Engine; Engine has 8 loops;
 MP3 and M4A cues are kept between rekordbox and the USB only, never sent to or from Engine, because Engine and
 rekordbox start MP3/AAC time at different points (an offset of 0-52 ms that depends on the file's encoder, with no
-published rule); beat grids are not carried (each app keeps its own).
+published rule); beat grids you set go across in gridedit.py.
 
 Only Crate songs (in The Crate's own folder on the USB, place.py, matched by their place inside it) are read or touched;
 every other row and file stays exactly as it is. A place that isn't there (no USB, no Engine library, no rekordbox)
@@ -28,6 +28,9 @@ import layout, place
 
 LETTERS = "ABCDEFGH"
 NOT_ENGINE = (".mp3", ".m4a", ".mp4", ".aac")  # their time starts differently in Engine and rekordbox
+# Each such song's start, measured (mp3clock.py): {rel: seconds to add to Engine's time for rekordbox's}. A song in
+# here is kept in step with Engine on that exact clock; the rest of NOT_ENGINE stays apart (WHY says why, by name).
+CLOCK, WHY = {}, {}
 KIND = {0: 1, 1: 2, 2: 3, 3: 5, 4: 6, 5: 7, 6: 8, 7: 9}  # rekordbox's Kind for hot cue A..H (4 is an active loop)
 SLOT = {k: i for i, k in KIND.items()}
 # Engine's own pad colours when none was picked (slots 1-2 as seen on a Prime 4, the rest libdjinterop's standard).
@@ -93,6 +96,16 @@ def when(ms):
 
 # ---- what each place can hold --------------------------------------------------------------------------------
 
+def apart(rel):
+    """A song whose cues Engine doesn't share: an MP3/M4A whose start couldn't be measured exactly."""
+    return os.path.splitext(rel)[1].lower() in NOT_ENGINE and rel not in CLOCK
+
+
+def first(rel):
+    """The earliest time Engine can hold on this song, in rekordbox's ms (its time 0)."""
+    return int(round(CLOCK.get(rel, 0) * 1000))
+
+
 def project(place, key, v, rel):
     """The cue as this place would hold it, or None when it can't hold it at all."""
     v = clean(v)
@@ -100,8 +113,12 @@ def project(place, key, v, rel):
         return None
     hot = key.startswith("hot:")
     if place == "engine":
-        if os.path.splitext(rel)[1].lower() in NOT_ENGINE:
+        if apart(rel):
             return None
+        if v["ms"] < first(rel):  # (before Engine's time 0, on an MP3: a hot cue goes to the nearest it has)
+            if not hot:
+                return None
+            v["ms"] = first(rel)
         if hot:
             v.pop("end", None)
             i = letter(key)
@@ -124,8 +141,10 @@ def project(place, key, v, rel):
 
 def why_not(place, key, v, rel):
     """Plain words for a cue a place can't hold."""
-    if place == "engine" and os.path.splitext(rel)[1].lower() in NOT_ENGINE:
+    if place == "engine" and apart(rel):
         return ""  # said once per song, not per cue
+    if place == "engine" and "end" in v:
+        return f"{rel}: the loop at {when(v['ms'])} starts before the Prime 4's start of this file, so it isn't sent there"
     return f"{rel}: the memory cue at {when(v['ms'])} has no place on the Prime 4 (Engine keeps hot cues and loops)"
 
 
@@ -184,29 +203,39 @@ def loops_build(loops):
     return d
 
 
-def engine_cues(qc, lp, rate):
-    """One Engine track's cues in the shared form."""
-    out = {}
+def eng_ms(x, rate, off=0.0):
+    """Engine's position (samples) as ms on rekordbox's clock (off: mp3clock's shift for an MP3, else 0)."""
+    return int(round((x / rate + off) * 1000))
+
+
+def eng_pos(ms, rate, off=0.0):
+    """ms on rekordbox's clock as Engine's position (samples); never before its time 0."""
+    return max(0.0, (ms / 1000 - off) * rate)
+
+
+def engine_cues(qc, lp, rate, rel=""):
+    """One Engine track's cues in the shared form (on rekordbox's clock: an MP3 in CLOCK is shifted)."""
+    out, off = {}, CLOCK.get(rel, 0.0)
     if qc:
         for i, (label, pos, color) in enumerate(quick_parse(qc)[0][:8]):
             if pos == -1.0 and color == bytes(4):
                 continue
             c = "#" + color[1:].hex() if color[0] else None
-            out[f"hot:{LETTERS[i]}"] = clean({"ms": round(pos * 1000 / rate), "name": label, "color": c})
-            out[f"hot:{LETTERS[i]}"] = project("engine", f"hot:{LETTERS[i]}", out[f"hot:{LETTERS[i]}"], "")
+            out[f"hot:{LETTERS[i]}"] = clean({"ms": eng_ms(pos, rate, off), "name": label, "color": c})
+            out[f"hot:{LETTERS[i]}"] = project("engine", f"hot:{LETTERS[i]}", out[f"hot:{LETTERS[i]}"], rel)
     if lp:
         for label, s, e, ss, es, color in loops_parse(lp):
             if not (ss and es) or e <= s:
                 continue
-            ms = round(s * 1000 / rate)
+            ms = eng_ms(s, rate, off)
             c = "#" + color[1:].hex() if color[0] else None
-            out[f"mem:{ms}"] = clean({"ms": ms, "end": round(e * 1000 / rate), "name": label, "color": c})
+            out[f"mem:{ms}"] = clean({"ms": ms, "end": eng_ms(e, rate, off), "name": label, "color": c})
     return out
 
 
-def engine_apply(qc, lp, rate, want):
+def engine_apply(qc, lp, rate, want, off=0.0):
     """The blobs with the given cues ({key: cue}) put in; the rest byte for byte as it was. Also the keys that had
-    no free place (Engine has 8 loops)."""
+    no free place (Engine has 8 loops). off: the song's shift (CLOCK)."""
     cues, tail = quick_parse(qc) if qc else ([["", -1.0, bytes(4)] for _ in range(8)], EMPTY_TAIL)
     loops = loops_parse(lp) if lp else [["", -1.0, -1.0, 0, 0, bytes(4)] for _ in range(8)]
     full = []
@@ -217,21 +246,21 @@ def engine_apply(qc, lp, rate, want):
             else:
                 ms = int(key[4:])
                 for j, l in enumerate(loops):
-                    if l[3] and l[4] and round(l[1] * 1000 / rate) == ms:
+                    if l[3] and l[4] and eng_ms(l[1], rate, off) == ms:
                         loops[j] = ["", -1.0, -1.0, 0, 0, bytes(4)]
             continue
         if key.startswith("hot:"):
             i = letter(key)
             color = v.get("color") or ENGINE_DEFAULT[i]
-            cues[i] = [v.get("name") or f"Cue {i + 1}", v["ms"] * rate / 1000, b"\xff" + bytes(rgb(color))]
+            cues[i] = [v.get("name") or f"Cue {i + 1}", eng_pos(v["ms"], rate, off), b"\xff" + bytes(rgb(color))]
             continue
-        at = [j for j, l in enumerate(loops) if l[3] and l[4] and round(l[1] * 1000 / rate) == v["ms"]]
+        at = [j for j, l in enumerate(loops) if l[3] and l[4] and eng_ms(l[1], rate, off) == v["ms"]]
         at = at or [j for j, l in enumerate(loops) if not (l[3] and l[4])]
         if not at:
             full.append(key)
             continue
         color = b"\xff" + bytes(rgb(v["color"])) if v.get("color") else bytes(4)
-        loops[at[0]] = [v.get("name") or "", v["ms"] * rate / 1000, v["end"] * rate / 1000, 1, 1, color]
+        loops[at[0]] = [v.get("name") or "", eng_pos(v["ms"], rate, off), eng_pos(v["end"], rate, off), 1, 1, color]
     new_qc = quick_build(cues, tail) if any(k.startswith("hot:") for k in want) else qc
     new_lp = loops_build(loops) if any(k.startswith("mem:") for k in want) else lp
     return new_qc, new_lp, full
@@ -243,7 +272,8 @@ def engine_db(usb):
 
 def engine_read(usb, rels, mp3=None):
     """{rel: {"id", "rate", "cues", "time"}} for the Crate songs Engine knows; "waiting" ones aren't analysed yet.
-    mp3: a {} that gets the MP3/M4A songs the same way (kept apart: their cues are never synced with rekordbox's)."""
+    mp3: a {} that gets the MP3/M4A songs whose start isn't measured the same way (kept apart: their cues are never
+    synced with rekordbox's). A measured one (CLOCK) is in the first, its cues on rekordbox's clock."""
     con = sqlite3.connect(f"file:{engine_db(usb)}?mode=ro", uri=True, timeout=20)
     try:
         info = con.execute("SELECT schemaVersionMajor FROM Information").fetchone()
@@ -257,16 +287,17 @@ def engine_read(usb, rels, mp3=None):
                 "SELECT t.id, t.path, t.isAnalyzed, t.lastEditTime, p.trackData, p.quickCues, p.loops FROM Track t "
                 "LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE substr(t.path, 1, ?) = ?", (len(music) + 4, f"../{music}/")):
             rel = want.get(nfc(path))
-            apart = rel is not None and os.path.splitext(rel)[1].lower() in NOT_ENGINE
-            if rel is None or (apart and mp3 is None):
+            alone = rel is not None and apart(rel)
+            if rel is None or (alone and mp3 is None):
                 continue
             rate = struct.unpack(">d", unz(td)[:8])[0] if done and td else 0
             if not rate:
-                if not apart:
+                if not alone:
                     waiting.append(rel)
                 continue
-            (mp3 if apart else out)[rel] = {"id": tid, "rate": rate, "qc": qc, "lp": lp, "time": float(edited or 0),
-                                         "cues": engine_cues(qc, lp, rate)}
+            (mp3 if alone else out)[rel] = {"id": tid, "rate": rate, "qc": qc, "lp": lp, "time": float(edited or 0),
+                                         "off": 0.0 if alone else CLOCK.get(rel, 0.0),
+                                         "cues": engine_cues(qc, lp, rate, "" if alone else rel)}
         return out, waiting
     finally:
         con.close()
@@ -285,7 +316,7 @@ def engine_write(usb, have, writes, backups):
         try:
             for rel, want in writes.items():
                 h = have[rel]
-                qc, lp, no_room = engine_apply(h["qc"], h["lp"], h["rate"], want)
+                qc, lp, no_room = engine_apply(h["qc"], h["lp"], h["rate"], want, h.get("off", 0.0))
                 full += [(rel, k) for k in no_room]
                 if (qc, lp) != (h["qc"], h["lp"]):
                     con.execute("UPDATE PerformanceData SET quickCues=?, loops=? WHERE trackId=?", (qc, lp, h["id"]))
@@ -514,41 +545,108 @@ def tags(data):
     return out
 
 
-def anlz_cues(data):
-    """The cues in one analysis file (DAT or EXT), in the shared form. The newer PCO2 list wins over PCOB."""
+def walk(data, i, four):
+    """Where a cue list that starts at i truly ends: past every cue entry that follows its header, whatever its
+    count and size say (rekordbox 7.3 leaves one past the list's end; a size that runs on would swallow the part
+    after it)."""
+    j = i + struct.unpack(">I", data[i + 4:i + 8])[0]
+    while j + 12 <= len(data) and data[j:j + 4] == four:
+        step = struct.unpack(">I", data[j + 8:j + 12])[0]
+        if step < 12 or j + step > len(data):
+            break
+        j += step
+    return j
+
+
+def parts(data):
+    """The analysis file's parts as they truly lie: [(name, start, end)]. A cue list ends past its last cue entry
+    (walk); a stray cue entry is its own part; what can't be read as a part is one b"" part to the file's end."""
+    if data[:4] != b"PMAI":
+        raise ValueError("not an analysis file")
+    i, out = struct.unpack(">I", data[4:8])[0], []
+    while i + 12 <= len(data):
+        name, size = data[i:i + 4], struct.unpack(">I", data[i + 8:i + 12])[0]
+        if name in (b"PCOB", b"PCO2"):
+            end = walk(data, i, b"PCPT" if name == b"PCOB" else b"PCP2")
+        elif size < 12 or i + size > len(data):
+            break
+        else:
+            end = i + size
+        out.append((name, i, end))
+        i = end
+    if i < len(data):
+        out.append((b"", i, len(data)))
+    return out
+
+
+def cue_entry(e):
+    """One PCPT or PCP2 entry as (key, cue), or None for a kind of cue we don't carry."""
+    if e[:4] == b"PCPT":
+        hot, kind, ms, loop = struct.unpack(">I", e[12:16])[0], e[28], *struct.unpack(">II", e[32:40])
+        key = f"hot:{LETTERS[hot - 1]}" if 1 <= hot <= 8 else f"mem:{ms}" if hot == 0 else None
+        return (key, clean({"ms": ms, "end": loop if kind == 2 and loop != 0xFFFFFFFF else None})) if key else None
+    hot, kind = struct.unpack(">I", e[12:16])[0], e[16]
+    ms, loop = struct.unpack(">II", e[20:28])
+    n = struct.unpack(">I", e[40:44])[0]
+    name_ = e[44:44 + n].decode("utf-16-be", "replace").rstrip("\0")
+    code, r, g, b = e[44 + n:48 + n] if len(e) >= 48 + n else (0, 0, 0, 0)
+    if 1 <= hot <= 8:
+        key, c = f"hot:{LETTERS[hot - 1]}", f"#{r:02x}{g:02x}{b:02x}" if code else None
+    elif hot == 0:
+        key, c = f"mem:{ms}", MEMORY[e[28] - 1] if 1 <= e[28] <= 8 else None
+    else:
+        return None
+    return key, clean({"ms": ms, "end": loop if kind == 2 and loop != 0xFFFFFFFF else None, "name": name_, "color": c})
+
+
+def anlz_cues(data, kinds=None):
+    """The cues in one analysis file (DAT or EXT), in the shared form. The newer PCO2 list wins over PCOB. Every cue
+    entry counts, a stray one past its list's end too (rekordbox 7.3's broken files: the count still has it). kinds:
+    a set given here gets the kinds of list the file has ("hot", "mem")."""
     old, new = {}, {}
-    for name, i, size in tags(data):
-        if name == b"PCOB":
-            count = struct.unpack(">H", data[i + 18:i + 20])[0]
-            j = i + struct.unpack(">I", data[i + 4:i + 8])[0]
-            for _ in range(count):
-                e = data[j:j + struct.unpack(">I", data[j + 8:j + 12])[0]]
-                hot, kind, ms, loop = struct.unpack(">I", e[12:16])[0], e[28], *struct.unpack(">II", e[32:40])
-                key = f"hot:{LETTERS[hot - 1]}" if 1 <= hot <= 8 else f"mem:{ms}" if hot == 0 else None
-                if key:
-                    old[key] = clean({"ms": ms, "end": loop if kind == 2 and loop != 0xFFFFFFFF else None})
-                j += len(e)
-        elif name == b"PCO2":
-            count = struct.unpack(">H", data[i + 16:i + 18])[0]
-            j = i + struct.unpack(">I", data[i + 4:i + 8])[0]
-            for _ in range(count):
-                e = data[j:j + struct.unpack(">I", data[j + 8:j + 12])[0]]
-                hot, kind = struct.unpack(">I", e[12:16])[0], e[16]
-                ms, loop = struct.unpack(">II", e[20:28])
-                n = struct.unpack(">I", e[40:44])[0]
-                name_ = e[44:44 + n].decode("utf-16-be", "replace").rstrip("\0")
-                code, r, g, b = e[44 + n:48 + n] if len(e) >= 48 + n else (0, 0, 0, 0)
-                if 1 <= hot <= 8:
-                    key, c = f"hot:{LETTERS[hot - 1]}", f"#{r:02x}{g:02x}{b:02x}" if code else None
-                elif hot == 0:
-                    key, c = f"mem:{ms}", MEMORY[e[28] - 1] if 1 <= e[28] <= 8 else None
-                else:
-                    continue
-                new[key] = clean({"ms": ms, "end": loop if kind == 2 and loop != 0xFFFFFFFF else None,
-                                  "name": name_, "color": c})
-                j += len(e)
+    for name, i, end in parts(data):
+        if name in (b"PCOB", b"PCO2"):
+            if kinds is not None:
+                kinds.add("hot" if struct.unpack(">I", data[i + 12:i + 16])[0] else "mem")
+            j, four = i + struct.unpack(">I", data[i + 4:i + 8])[0], b"PCPT" if name == b"PCOB" else b"PCP2"
+            entries = []
+            while j < end:
+                step = struct.unpack(">I", data[j + 8:j + 12])[0]
+                entries.append(data[j:j + step])
+                j += step
+        elif name in (b"PCPT", b"PCP2"):
+            entries, four = [data[i:end]], name
+        else:
+            continue
+        for e in entries:
+            if len(e) < (40 if four == b"PCPT" else 44):
+                continue
+            got = cue_entry(e)
+            if got:
+                (old if four == b"PCPT" else new)[got[0]] = got[1]
     old.update(new)
     return old
+
+
+def anlz_merged(files):
+    """One song's cues from its analysis files ({path: bytes}): the .EXT's, exactly, for each kind of list it has
+    (a cue it no longer holds stays gone); the .DAT's only for a kind of list the .EXT lacks."""
+    out, ext = {}, {}
+    for f in sorted(files, key=lambda f: f.upper().endswith(".EXT")):
+        kinds = set()
+        got = anlz_cues(files[f], kinds)
+        if f.upper().endswith(".EXT"):
+            out = {k: v for k, v in out.items() if ("hot" if k.startswith("hot:") else "mem") not in kinds}
+        out.update(got)
+    return out
+
+
+def anlz_rest(data):
+    """Every part of the file but its cues, byte for byte (and its header but the file's length): what a mend must
+    keep exactly."""
+    head = struct.unpack(">I", data[4:8])[0]
+    return [data[:8] + data[12:head]] + [data[i:end] for name, i, end in parts(data)
+                                         if name not in (b"PCOB", b"PCO2", b"PCPT", b"PCP2")]
 
 
 def pcob(kind, cues):
@@ -583,20 +681,238 @@ def pco2(kind, cues):
 
 def anlz_apply(data, cues, ext):
     """The analysis file with its cue lists made from cues ({key: cue}); every other part byte for byte as it was.
-    Lists the file lacks are added at its end."""
+    Lists the file lacks are added at its end; a cue left outside any list (anlz_ok) is dropped."""
     hot = sorted((k, v) for k, v in cues.items() if k.startswith("hot:"))
     mem = sorted(((k, v) for k, v in cues.items() if not k.startswith("hot:")), key=lambda kv: kv[1]["ms"])
     made = {(b"PCOB", 1): pcob(1, hot), (b"PCOB", 0): pcob(0, mem)}
     if ext:
         made.update({(b"PCO2", 1): pco2(1, hot), (b"PCO2", 0): pco2(0, mem)})
     out, last = b"", 0
-    for name, i, size in tags(data):
+    for name, i, end in parts(data):
         if name in (b"PCOB", b"PCO2"):
             kind = struct.unpack(">I", data[i + 12:i + 16])[0]
             out += data[last:i] + made.pop((name, kind), b"")
-            last = i + size
+            last = end
+        elif name in (b"PCPT", b"PCP2"):
+            out += data[last:i]
+            last = end
     out += data[last:] + b"".join(made.values())
     return out[:8] + struct.pack(">I", len(out)) + out[12:]
+
+
+def anlz_entries(data, i, size, four):
+    """How many cues fill one cue list exactly (from its header to its end), None when they don't."""
+    j, end, n = i + struct.unpack(">I", data[i + 4:i + 8])[0], i + size, 0
+    while j < end:
+        step = struct.unpack(">I", data[j + 8:j + 12])[0] if j + 12 <= end else 0
+        if data[j:j + 4] != four or step < 12 or j + step > end:
+            return None
+        j, n = j + step, n + 1
+    return n
+
+
+def anlz_ok(data):
+    """Is the analysis file whole: its length as its header says, each part starting where the one before ends, each
+    cue list's count the cues in it, and no cue outside a list. rekordbox 7.3 leaves a .DAT file broken like that
+    when a cue is deleted on a song on the USB (a hot cue left after its list, the counts and length not updated),
+    and then shows that song with no waveform and no cues."""
+    try:
+        return _anlz_ok(data)
+    except (struct.error, IndexError):  # (a part cut off at the file's end)
+        return False
+
+
+def _anlz_ok(data):
+    if data[:4] != b"PMAI" or len(data) < 12 or struct.unpack(">I", data[8:12])[0] != len(data):
+        return False
+    end = struct.unpack(">I", data[4:8])[0]
+    if not 12 <= end < len(data):
+        return False
+    for name, i, size in tags(data):
+        if i != end or name in (b"PCPT", b"PCP2"):
+            return False
+        if name in (b"PCOB", b"PCO2"):
+            count = struct.unpack(">H", data[i + 18:i + 20] if name == b"PCOB" else data[i + 16:i + 18])[0]
+            if anlz_entries(data, i, size, b"PCPT" if name == b"PCOB" else b"PCP2") != count:
+                return False
+        end = i + size
+    return end == len(data)
+
+
+def anlz_blank(data, part):
+    """Does a whole analysis file lack what the decks draw: the .DAT with no beat grid or a flat overview, the .EXT
+    with a flat detail waveform, the .2EX with no 3-band one (rekordbox then shows the song with no waveform)."""
+    try:
+        have = {name: (i, size) for name, i, size in tags(data)}
+        if part == "DAT" and b"PQTZ" not in have:
+            return True
+        name = {"DAT": b"PWAV", "EXT": b"PWV3", "2EX": b"PWV7"}[part]
+        if name not in have:
+            return True
+        i, size = have[name]
+        body = data[i + struct.unpack(">I", data[i + 4:i + 8])[0]:i + size]
+        return not any(body) if part == "2EX" else not any(b & 31 for b in body)  # (the low 5 bits: its height)
+    except (ValueError, struct.error, KeyError):
+        return True
+
+
+AGED = 600  # (seconds: a broken file older than this wasn't rekordbox's own write of the last minutes)
+
+
+def anlz_lacking(usb, firsts, whole=None, settled=0, later=None):
+    """{first file: {parts}} for each song whose analysis on the USB lacks a part: a .DAT, .EXT or .2EX that isn't
+    there, isn't whole (anlz_ok) or is blank (anlz_blank). Only songs with a first file are looked at; whole: as
+    anlz_broken (the .2EX remembered there too); settled: as anlz_broken."""
+    out, whole = {}, {} if whole is None else whole
+    now = time.time()
+    for a in firsts:
+        if settled and any(now - mtime(usb + a[:-3] + p) < settled for p in ("DAT", "EXT", "2EX")):
+            if later is not None:
+                later.append(a)
+            continue
+        want = set()
+        for p in ("DAT", "EXT", "2EX"):
+            f = usb + a[:-3] + p
+            try:
+                st = os.stat(f)
+                if whole.get(f) == [st.st_size, st.st_mtime_ns]:
+                    continue
+                with open(f, "rb") as fh:
+                    d = fh.read()
+            except FileNotFoundError:
+                want.add(p)
+                continue
+            except OSError:  # (can't be read now: next run)
+                continue
+            if anlz_ok(d) and not anlz_blank(d, p):
+                whole[f] = [st.st_size, st.st_mtime_ns]
+            else:
+                want.add(p)
+        if want:
+            out[a] = want
+    return out
+
+
+def mtime(f):
+    try:
+        return os.stat(f).st_mtime
+    except OSError:
+        return 0
+
+
+def anlz_broken(usb, firsts, whole=None, settled=0, later=None):
+    """{first file: {file: bytes}} for each song whose DAT or EXT on the USB isn't whole (anlz_ok). whole: {file:
+    [size, mtime]} of files found whole before, skipped while unchanged and kept up to date here. settled: a song
+    with a file changed fewer seconds ago than this is left for later (still being written), and added to later."""
+    bad, whole = {}, {} if whole is None else whole
+    now = time.time()
+    for a in firsts:
+        if settled and any(now - fresh < settled for fresh in (mtime(usb + a[:-3] + p) for p in ("DAT", "EXT"))):
+            if later is not None:
+                later.append(a)
+            continue
+        files, ok = {}, True
+        for p in ("DAT", "EXT"):
+            f = usb + a[:-3] + p
+            try:
+                st = os.stat(f)
+                if whole.get(f) == [st.st_size, st.st_mtime_ns]:
+                    continue
+                with open(f, "rb") as fh:
+                    files[f] = fh.read()
+            except OSError:  # (a file that can't be read now: left as it is, read again next run)
+                continue
+            if anlz_ok(files[f]):
+                if not anlz_blank(files[f], p):  # (a blank one is read again: anlz_lacking looks at it)
+                    whole[f] = [st.st_size, st.st_mtime_ns]
+            else:
+                whole.pop(f, None)
+                ok = False
+        if not ok:
+            for p in ("DAT", "EXT"):  # (both read: the cues come from either)
+                f = usb + a[:-3] + p
+                try:
+                    if f not in files and os.path.isfile(f):
+                        with open(f, "rb") as fh:
+                            files[f] = fh.read()
+                except OSError:
+                    files = None
+                    break
+            if files:
+                bad[a] = files
+    return bad
+
+
+def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None, aged=None):
+    """Each song's analysis files on the USB (firsts: their first file, as the library names it) that aren't whole
+    (anlz_ok) made whole again: the cue lists made afresh from the cues the files hold (the .EXT's win, as in
+    anlz_read), every other part kept byte for byte. Copied to dj-backups/mend-anlz-<USB>-<time>/ first; each file
+    written beside its place, then put in place. whole: as anlz_broken. Returns (songs mended, [files that couldn't
+    be]). aged: a set given gets each mended song whose file was broken for over AGED seconds (not one rekordbox
+    has just written: it may have shown it broken, waiting.swapped)."""
+    bad = anlz_broken(usb, firsts, whole, settled, later)
+    if not bad:
+        return 0, []
+    try:
+        anlz_backup(usb, [f for files in bad.values() for f in files], backups, "mend")
+    except OSError:  # (no room for the copy: nothing is written without one)
+        return 0, sorted(f for files in bad.values() for f, d in files.items() if not anlz_ok(d))
+    n, failed = 0, []
+    for a, files in bad.items():
+        done = True
+        try:
+            have = anlz_merged(files)
+        except Exception:
+            failed += [f for f, d in files.items() if not anlz_ok(d)]
+            continue
+        for f, d in files.items():
+            if anlz_ok(d):
+                continue
+            try:
+                new = anlz_apply(d, have, f.endswith(".EXT"))
+            except Exception:
+                new = b""
+            try:  # (whole, and every part but the cues exactly as it was: a waveform is never lost)
+                same = anlz_ok(new) and anlz_rest(new) == anlz_rest(d)
+            except Exception:
+                same = False
+            if not same:
+                failed.append(f)
+                done = False
+                continue
+            try:  # changed since it was read (a cue set in rekordbox just now): theirs stays, read again next run
+                with open(f, "rb") as fh:
+                    if fh.read() != d:
+                        raise OSError
+            except OSError:
+                done = False
+                if later is not None:
+                    later.append(a)
+                continue
+            was = mtime(f)
+            try:
+                with open(f + ".crate-tmp", "wb") as fh:
+                    fh.write(new)
+                os.replace(f + ".crate-tmp", f)
+                if aged is not None and time.time() - was > AGED:
+                    aged.add(a)
+            except OSError:  # (the USB full or read-only: this file stays as it was, said as not mended)
+                try:
+                    os.remove(f + ".crate-tmp")
+                except OSError:
+                    pass
+                failed.append(f)
+                done = False
+                continue
+            try:
+                os.remove(os.path.join(os.path.dirname(f), "._" + os.path.basename(f)))
+            except OSError:
+                pass
+            if whole is not None and not anlz_blank(new, f[-3:]):  # (a blank one: anlz_lacking looks at it again)
+                st = os.stat(f)
+                whole[f] = [st.st_size, st.st_mtime_ns]
+        n += done
+    return n, failed
 
 
 def anlz_read(usb, have):
@@ -607,10 +923,14 @@ def anlz_read(usb, have):
         files = [p for p in (dat, dat[:-3] + "EXT") if dat and os.path.isfile(p)]
         if not files:
             continue
-        cues = {}
-        for p in files:  # the EXT file's lists, with names and colours, win over the DAT file's
-            with open(p, "rb") as f:
-                cues.update(anlz_cues(f.read()))
+        try:  # the EXT file's lists, with names and colours, win over the DAT file's (anlz_merged)
+            data = {}
+            for p in files:
+                with open(p, "rb") as f:
+                    data[p] = f.read()
+            cues = anlz_merged(data)
+        except (OSError, ValueError, struct.error, IndexError):  # (cut off or unreadable: left for the mend)
+            continue
         out[rel] = {"files": files, "time": max(os.path.getmtime(p) for p in files),
                     "cues": {k: project("usbanlz", k, v, rel) for k, v in cues.items()}}
     return out
@@ -659,11 +979,27 @@ def anlz_write(usb, have, full, backups):
 SMART_PLACES = ("mac", "usbdb", "usbanlz")  # rekordbox's: they also take the points with no free pad, as memory cues
 
 
+IMPORTANCE = ("1.1 Bars", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Outro", "Breakdown", "Hit")  # (his order)
+
+
+def importance(p):
+    """Where a smart point comes when free pads are short (IMPORTANCE; a first one counts with or without its number, as
+    "Drop" for "Drop 1" or "Breakdown 1" for "Breakdown"; any "... Hit" is Hit; the rest after, in time order)."""
+    label = " ".join(str(p.get("label") or "").split())
+    if label.endswith("Hit"):
+        return IMPORTANCE.index("Hit")
+    one = {"Start": "1.1 Bars", **{x[:-2]: x for x in IMPORTANCE if x.endswith(" 1")}}
+    label = label[:-2] if label.endswith(" 1") and label[:-2] not in one else label
+    label = one.get(label, label)
+    return IMPORTANCE.index(label) if label in IMPORTANCE else len(IMPORTANCE)
+
+
 def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.get("name") or p["label"],
                colored=None):
     """The smart points a place (or every place, as one) can take: ({key: cue} to add, how many found no free pad).
     have: the cues it holds, as [(key, cue)]. A point within a bar of a hot cue already there is left out (that part
-    has its cue); the others go to the empty pads in time order. With no pad left: a memory cue where memory is
+    has its cue); the others go to the empty pads in time order, or, when some pads already hold cues, in order of
+    importance (IMPORTANCE). With no pad left: a memory cue where memory is
     True and no cue is within a bar, else nothing. Nothing that's there is moved, renamed or replaced. put: gets the
     ids of the points that went in. named: a point's cue name (smartedit.shown)."""
     import smartcues
@@ -672,6 +1008,10 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.
     every = [v["ms"] for _, v in have]
     free = [f"hot:{x}" for x in LETTERS if f"hot:{x}" not in taken]
     add, left = {}, 0
+    ranked = len(free) < len(LETTERS)  # (some pads hold cues: the free ones go to the parts that matter most)
+    if ranked:
+        points = sorted(points, key=lambda p: (importance(p), p["s"]))
+    ids = []
     for p in points:
         ms = to_ms(p["s"])
         if ms < 0 or any(abs(ms - h) < bar_ms for h in hot):
@@ -688,15 +1028,26 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.
                 continue
             add[f"mem:{ms}"] = cue
             every.append(ms)
-        if put is not None and "id" in p:
-            put.append(p["id"])
+        ids.append(p.get("id"))
+    if ranked:  # (the chosen ones still sit on the pads in time order)
+        got = list(zip(add.items(), ids))
+        hot = sorted((g for g in got if g[0][0].startswith("hot:")), key=lambda g: g[0][1]["ms"])
+        keys = iter(k for (k, _), _ in got if k.startswith("hot:"))
+        got = [((next(keys), c), i) for (_, c), i in hot] + [g for g in got if not g[0][0].startswith("hot:")]
+        add, ids = {k: c for (k, c), _ in got}, [i for _, i in got]
+    if put is not None:
+        put.extend(i for i in ids if i is not None)
     return add, left
 
 
 def smart_clock(place, rel, lead):
-    """Seconds on rekordbox's clock to this place's milliseconds. Engine and Serato start an MP3 where ffmpeg does
-    (Engine 10 ms later); rekordbox later by the encoder's lead (beats.py)."""
+    """Seconds on rekordbox's clock to this place's milliseconds. An Engine MP3 whose start is measured (CLOCK) is
+    read on rekordbox's clock already (never before Engine's time 0); else Engine and Serato start an MP3 where
+    ffmpeg does (Engine 10 ms later, the old guess); rekordbox later by the encoder's lead (beats.py)."""
     import beats
+    if place == "engine" and rel in CLOCK:
+        lo = first(rel)
+        return lambda s: max(int(round(s * 1000)), lo)
     if place in ("engine", "serato") and os.path.splitext(rel)[1].lower() in NOT_ENGINE and lead:
         shift = lead - beats.ENGINE_MP3
         return lambda s: int(round((s - shift) * 1000))
@@ -706,6 +1057,8 @@ def smart_clock(place, rel, lead):
 def smart_back(place, rel, lead):
     """This place's milliseconds to seconds on rekordbox's clock (smart_clock the other way)."""
     import beats
+    if place == "engine" and rel in CLOCK:
+        return lambda ms: ms / 1000
     if place in ("engine", "serato") and os.path.splitext(rel)[1].lower() in NOT_ENGINE and lead:
         shift = lead - beats.ENGINE_MP3
         return lambda ms: ms / 1000 + shift
@@ -722,12 +1075,15 @@ def smart_ours(song, place, rel, cues, named=None):
     pts = [p for p in smartedit.ids(song) if p["id"] in mine]
     if not pts and not song.get("gone"):
         return {}
-    to = smart_clock(place, rel, song.get("lead", 0))
+    tos = [smart_clock(place, rel, song.get("lead", 0))]
+    if place == "engine" and rel in CLOCK:  # (put there on the old guessed clock, before its start was measured)
+        old = smart_clock("serato", rel, song.get("lead", 0))
+        tos.append(lambda s: old(s + CLOCK[rel]))
     looks = [song.get("look")] + list(song.get("looks") or []) + [None]  # (names it gave under your earlier phrase names)
     marks = [(to(p["s"]), set().union(*(smartedit.forms(song, p["s"], smartedit.name(p, lk)) for lk in looks)), p["id"])
-             for p in pts]
-    marks += [(to(w[0]), smartedit.forms(song, w[0], w[1]), p["id"]) for p in pts for w in p.get("was") or []]
-    marks += [(to(w[0]), smartedit.forms(song, w[0], w[1]), None) for w in song.get("gone") or []]
+             for to in tos for p in pts]
+    marks += [(to(w[0]), smartedit.forms(song, w[0], w[1]), p["id"]) for to in tos for p in pts for w in p.get("was") or []]
+    marks += [(to(w[0]), smartedit.forms(song, w[0], w[1]), None) for to in tos for w in song.get("gone") or []]
     out = {}
     for key, v in cues.items():
         if not v:
@@ -852,16 +1208,41 @@ def smart_find(dir, src, rels, places, budget, data=None, before=None, ahead=Non
     """Each song's parts (smart-cues.json), with rekordbox's own phrases where it analysed the song."""
     import smartcues
     mac = next((p for p in places if p.kind == "mac"), None)
-    pssi = {}
-    if mac is not None:
-        share = os.environ.get("REKORDBOX_SHARE") or os.path.join(os.path.dirname(mac.file), "share")
-        if not os.path.isdir(share):
-            share = os.path.expanduser("~/Library/Pioneer/rekordbox/share")
-        for rel, h in mac.have.items():
-            if h.get("anlz"):
-                dat = share + h["anlz"] if h["anlz"].startswith("/") else os.path.join(share, h["anlz"])
-                pssi[rel] = (dat[:-4] + ".EXT", dat)
+    pssi = {rel: (dat[:-4] + ".EXT", dat) for rel, dat in analyses(mac).items()}
     return smartcues.find(dir, src, rels, pssi, budget, data, before, ahead)
+
+
+def analyses(mac):
+    """{rel: rekordbox's .DAT analysis file on this Mac} for the songs rekordbox on this Mac has analysed."""
+    out = {}
+    if mac is None:
+        return out
+    share = os.environ.get("REKORDBOX_SHARE") or os.path.join(os.path.dirname(mac.file), "share")
+    if not os.path.isdir(share):
+        share = os.path.expanduser("~/Library/Pioneer/rekordbox/share")
+    for rel, h in mac.have.items():
+        if h.get("anlz"):
+            out[rel] = share + h["anlz"] if h["anlz"].startswith("/") else os.path.join(share, h["anlz"])
+    return out
+
+
+def clock(dir, src, rels, mac, problems, budget=120.0):
+    """Fills CLOCK and WHY: each MP3's exact start in Engine against rekordbox (mp3clock.py), measured once per
+    file against rekordbox's own waveform of it on this Mac; a song not measured yet (over budget) is in neither."""
+    CLOCK.clear()
+    WHY.clear()
+    songs = [r for r in rels if os.path.splitext(r)[1].lower() in NOT_ENGINE]
+    if not songs or not dir:
+        return
+    dat = analyses(mac)
+    try:
+        import mp3clock
+        got, why = mp3clock.clocks(dir, src, {r: dat[r][:-4] + ".EXT" if r in dat else "" for r in songs}, budget)
+    except Exception as e:
+        problems.append(f"MP3 start times couldn't be measured: {e}")
+        return
+    CLOCK.update(got)
+    WHY.update(why)
 
 
 def smart_place(rel, song, places, truth, writes, marks, keep, more=lambda: ()):
@@ -922,14 +1303,15 @@ def smart_place(rel, song, places, truth, writes, marks, keep, more=lambda: ()):
 
 def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, more: [], want=None):
     """Serato keeps cues in the song file itself: on a USB Serato has used (its _Serato_/database V2), the USB's copy
-    of each song gets the smart points in its empty Serato pads, in place and only in its tag's spare room, so the
-    file keeps its size and time (usb_tidy.py never takes it for an older copy). The Mac's file isn't touched. Each
+    of each song gets the smart points in its empty Serato pads, only in its tag's spare room, written on a copy
+    swapped in (seratoswap.py): the file keeps its size (usb_tidy.py never takes it for an older copy) and its time
+    moves on, so the backups see it. The Mac's file isn't touched. Each
     USB is noted on its own ("serato@<USB>"), so a cue you take out in Serato isn't put back. Only a song with none
     of your own cues (mine(rel, Serato's): the rest, in seconds), unless you asked; your edits on the page reach the
     copies that have them. want: the songs that get smart cues (all with points when None)."""
     if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
         return
-    import layout, place, serato, smartedit
+    import layout, place, serato, seratoswap, smartedit
     name = "serato@" + os.path.basename(usb.rstrip("/"))
     folder = place.folder(usb, dir)
     there = layout.places(folder, rels)
@@ -948,17 +1330,15 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
             if have is None:  # a kind of file Serato's cues can't be put in
                 continue
             pads = {f"hot:{LETTERS[i]}": v for i, v in have.items() if i < 8}
-            st = os.stat(copy)
             if edit:
                 fix = {LETTERS.index(k[4:]): v for k, v in smart_fix(song, "serato", rel, pads).items()}
                 try:
                     if fix:
-                        serato.add_cues(copy, fix, same_size=True, replace=True)
+                        seratoswap.write(copy, lambda f: serato.add_cues(f, fix, same_size=True, replace=True),
+                                         dir, folder)
                     song.setdefault("srev", {})[name] = song.get("rev", 0)
                 except serato.NoRoom:
                     problems.append(f"Serato's cues on {rel} couldn't be changed: no room in its tag")
-                finally:
-                    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
                 continue
             if not song.get("asked") and not smartedit.none_own(mine(rel, [("serato", pads)]), song["points"],
                                                                        song.get("down")):
@@ -970,11 +1350,10 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
                                    lambda p: smartedit.shown(song, p), lambda p: smartedit.color(p, song.get("look")))
             if add:
                 try:
-                    serato.add_cues(copy, {LETTERS.index(k[4:]): v for k, v in add.items()}, same_size=True)
+                    seratoswap.write(copy, lambda f: serato.add_cues(
+                        f, {LETTERS.index(k[4:]): v for k, v in add.items()}, same_size=True), dir, folder)
                 except serato.NoRoom:
                     add, left, put = {}, len(song["points"]), []
-                finally:
-                    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
             marks.append((rel, name, len(add), left, put))
         except Exception as e:
             problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
@@ -1139,7 +1518,7 @@ def smart_pending(rel, song, truth):
 
 def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=None, later=None, hold=None):
     """Serato keeps cues in the song file itself: on a USB Serato has used, the USB's copy of each song gets your hot
-    cues A-H, in place and only in its tag's spare room (the file keeps its size and time, as smart_serato does).
+    cues A-H, only in its tag's spare room, swapped in whole (its size kept, its time moved on: seratoswap.py).
     A pad set in Serato itself is left as it is, unless it's a smart cue of The Crate's or you set that pad in the
     Cue Editor (force: {rel: {key}}). What each copy was given is kept as "serato@<USB>" in the song's state, so a
     copy is read only when there's something new for it. Returns the number of copies changed. failed: gets the
@@ -1164,7 +1543,7 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
             rels = list(dict.fromkeys(list(rels) + list(extra)))
     if not here:
         return 0
-    import layout, place, serato
+    import layout, place, serato, seratoswap
     name = here
     folder = place.folder(usb, dir)
     there = None
@@ -1217,16 +1596,14 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
                             and cur.get("name", "") == last.get("name", ""))):
                     fix[i] = new
             if fix:
-                st = os.stat(copy)
                 try:
-                    serato.add_cues(copy, fix, same_size=True, replace=True)
+                    seratoswap.write(copy, lambda f: serato.add_cues(f, fix, same_size=True, replace=True),
+                                     dir, folder)
                     n += 1
                 except serato.NoRoom:
                     problems.append(f"Serato's cues on {rel} couldn't be changed: no room in its tag")
                     failed.add(rel)
                     continue
-                finally:
-                    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
             t[name] = want
         except Exception as e:
             problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
@@ -1280,8 +1657,10 @@ class Place:
         return h.get("times", {}).get(key) or h.get("time") or 0.0
 
 
-def gather(src, usb, rels, mac_db, is_open, problems):
-    """Reads every place that's there; returns ([Place], closers, songs waiting for the Prime 4)."""
+def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0):
+    """Reads every place that's there; returns ([Place], closers, songs waiting for the Prime 4). dir: where each
+    MP3's measured start is kept (CLOCK); without it every MP3 stays apart from Engine. budget: seconds for timing
+    MP3s not timed yet (Undo: none, only what's kept)."""
     places, closers, waiting = [], [], []
     shut = not is_open()
     label = os.path.basename((usb or "").rstrip("/"))
@@ -1293,8 +1672,11 @@ def gather(src, usb, rels, mac_db, is_open, problems):
     except Exception as e:  # no rekordbox on this Mac, or a library this can't read
         if not isinstance(e, (FileNotFoundError, ImportError)) and "not found" not in str(e).lower():
             problems.append(f"rekordbox on this Mac couldn't be read: {e}")
+    CLOCK.clear()
+    WHY.clear()
     if usb and os.path.isdir(usb):
         if os.path.isfile(engine_db(usb)):
+            clock(dir, src, rels, next((p for p in places if p.kind == "mac"), None), problems, budget)
             try:
                 mp3 = {}
                 have, waiting = engine_read(usb, rels, mp3)
@@ -1539,7 +1921,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     rels = [nfc(r) for r in (rels if rels is not None else crate(src))]
     state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
     problems = []
-    places, closers, waiting = gather(src, usb, rels, mac_db, is_open, problems)
+    places, closers, waiting = gather(src, usb, rels, mac_db, is_open, problems, dir=dir)
     try:
         writes, brought, hist, unmapped, saved_bases, memory, held = {}, {}, [], [], {}, [], set()
         old_truth, marks, edits, holds = {}, [], set(), {}
@@ -1591,6 +1973,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             song = songs.get(rel) or {}
             before = json.loads(json.dumps(truth))
             bases = {p.name: dict(t.get(p.name, {})) for p in places}
+            for p in places:  # (an MP3 first kept in step with Engine: rekordbox's cue wins a slot both have, the
+                if p.kind == "engine" and rel in CLOCK and p.name not in t:  # old one kept for Undo; one only on
+                    bases[p.name].update({k: v for k, v in (p.cues(rel) or {}).items() if k in truth})  # Engine comes in)
             smart_edit(rel, song, places, truth, bases, writes, True, edits)
             if rel in want and rel not in pads:
                 smart_place(rel, song, places, truth, writes, marks, True, lambda: serato_of(rel))
@@ -1620,11 +2005,16 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         if len(memory) > 3:  # one line, not one per cue (rekordbox sets memory cues by itself on many songs)
             memory = [f"{len(memory)} memory cues stay on rekordbox's side: the Prime 4 keeps hot cues and loops"]
         unmapped += memory
-        skipped_mp3 = [r for r in rels if os.path.splitext(r)[1].lower() in NOT_ENGINE and
-                       any(p.kind == "engine" for p in places) and state["tracks"][r]["truth"]]
-        if skipped_mp3:
-            unmapped.append(f"{len(skipped_mp3)} MP3/M4A song{'s' * (len(skipped_mp3) != 1)}: cues stay between "
-                            "rekordbox and the USB, not Engine (the two start MP3 time at different points)")
+        on = {r for p in places if p.kind == "engine" for r in getattr(p, "mp3", {})}  # (kept apart from Engine)
+        apart_named = sorted(r for r in on if r in WHY and (state["tracks"].get(r) or {}).get("truth"))
+        for r in apart_named[:5]:
+            unmapped.append(f"{os.path.splitext(os.path.basename(r))[0]}: its cues stay off Engine DJ ({WHY[r]})")
+        if len(apart_named) > 5:
+            unmapped.append(f"and {len(apart_named) - 5} more songs whose cues stay off Engine DJ")
+        later = [r for r in on if r not in WHY and (state["tracks"].get(r) or {}).get("truth")]
+        if later:
+            unmapped.append(f"{len(later)} MP3 song{'s' * (len(later) != 1)}: still timing where Engine DJ starts "
+                            "them; their cues reach it on a later run")
         done = apply(places, usb, writes, backups, problems, is_open)
         smart_serato(dir, src, usb, rels, data, marks, problems,
                      lambda rel, more: smart_own(rel, songs.get(rel) or {}, places,
@@ -1683,7 +2073,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     if n:
         said = ", ".join([f"smart cues on {n} song{'s' * (n != 1)}"] + ([said] if said else []))
     return {"line": said, "in": brought, "out": sent, "unmapped": unmapped, "waiting": len(waiting),
-            "held": len(held), "problems": problems, "smart": smartcues.counts(data)}
+            "held": len(held), "heldSongs": len({h[0] if isinstance(h, tuple) else h for h in held}),
+            "problems": problems, "smart": smartcues.counts(data)}
 
 
 def smart_undone(edits, writes, done):
@@ -1732,7 +2123,7 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
     backups = backups or os.path.join(dir, "dj-backups")
     rels = sorted({c["rel"] for c in last["changes"]} | set(last.get("truth", {})))
     problems = []
-    places, closers, _ = gather(src, usb, rels, mac_db, is_open, problems)
+    places, closers, _ = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, budget=0)
     try:
         writes, left = {}, []
         for c in last["changes"]:
@@ -1777,6 +2168,9 @@ if __name__ == "__main__":
         got = sync(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"), smart=job.get("smart") or False,
                    keep=job.get("keep", True), bars=job.get("bars", True),
                    look=job.get("look"))
+        if job.get("usb"):  # (songs whose cues wait for rekordbox to close: waiting.py)
+            import waiting
+            waiting.put(job["dir"], "cues", got.get("heldSongs", 0))
         if got["line"]:
             print(got["line"])
         for u in got["unmapped"][:20]:

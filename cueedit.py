@@ -178,13 +178,30 @@ def queue(dir, rel, base, want):
         data = _read(dir)
         old = data.get(rel) or {}
         first = dict(old.get("base") or {})
+        # a memory cue the waiting edit itself added: its base stays None, never the edit's own cue, or the cue
+        # would look unchanged and be lost (one added in a library since keeps the base it has now)
+        added = set(old.get("cues") or {}) - set(first) if isinstance(old.get("base"), dict) else set()
         for k, v in base.items():
-            first.setdefault(k, v)
+            first.setdefault(k, None if k in added and k.startswith("mem:") else v)
         # a waiting edit a run already carried part of the way: its slots go again even when you put them back
         # (Undo), so a library that took it gets yours back
         touch = set(old.get("touch") or []) | (set(changed(old)) if old.get("tried") else set())
         data[rel] = {"base": first, "cues": want, "t": time.time(), **({"touch": sorted(touch)} if touch else {})}
         _write(dir, data)
+
+
+def follow(dir, pairs):
+    """A song whose file moved, was converted or swapped for another copy: its waiting edit goes along
+    ([(new, old)], the first one for a name wins)."""
+    with _lock(dir):
+        data = _read(dir)
+        changed = False
+        for new, old in pairs:
+            if old in data and new not in data:
+                data[new] = data.pop(old)
+                changed = True
+        if changed:
+            _write(dir, data)
 
 
 def pending(dir):

@@ -34,6 +34,7 @@ FROM = "soulseek-from.tsv"  # where each kept file came from: file, peer, the pe
 OLD = "From Soulseek"  # the folder inside the music folder that Soulseek files had to themselves, before
 MOVED = "soulseek-moved.tsv"  # each file flatten() moved: where it was, where it is now
 BETTER = "better.tsv"  # songs you asked a better copy of (friend.py): looked for like the to-get list
+THROWN = "thrown-back.json"  # each file you threw back on the page, for its Undo (skipped.py): link, when, bytes, was, trash
 USB_THROWN = "usb-thrown.tsv"  # each file you threw back on the page: where it was, its bytes (usb_tidy.py)
 CHECKED = "soulseek-checked.json"  # each kept file, looked at once: file -> [bytes, time, why it looks wrong or "",
 #   1 once a FLAC was also played through to its end (damaged), 1 once its sound was looked at for a fake (audio.fake)]
@@ -60,6 +61,9 @@ EDITS = set("slowed reverb reverbed sped speed nightcore daycore super ultra cho
             "tiktok".split())
 VERSION = re.compile(r"[(\[][^)\]]*\b(?:remix|flip|edit|bootleg|vip|rework|mashup|refix)\b[^)\]]*[)\]]", re.I)
 PREFIX = re.compile(r"^\s*(?:premiere|free download|free dl|out now)\s*[:|\-]\s*", re.I)
+ALSO = "soulseek-also.tsv"  # the other ways each missed track was searched (also()): link, artist, title, added
+KIND = r"remix|flip|edit|bootleg|vip|rework|mashup|refix"
+CATALOGUE = re.compile(r"\s*[(\[]\s*[A-Za-z]{0,6}\d{2,}[A-Za-z]?\s*[)\]]")  # "(JADŪ282)", "[ABC001]"
 
 
 def norm(s):
@@ -131,13 +135,20 @@ def ours(d, slsk):
     return {g[2] for g in load_got(d)} | set(finished(slsk).values())
 
 
+FLATTENED = "soulseek-flattened"  # flatten() has run here: never again
+
+
 def flatten(d, music):
     """Soulseek files used to sit in "From Soulseek" inside the music folder; now they are with every other song.
     Moves each one across, once, with every note of where it is (a name already taken there stays where it was).
     Returns {old path: new path}; dj.py renames its own notes with it, so nothing is listened to twice."""
-    old = os.path.join(music, OLD)
-    if not os.path.isdir(old):
+    old, done = os.path.join(music, OLD), os.path.join(d, FLATTENED)
+    if os.path.exists(done) or not os.path.isdir(old):
+        # once only: a folder you make later under that name is yours and stays as you left it
+        if not os.path.exists(done):
+            open(done, "w").close()
         return {}
+    open(done, "w").close()
     moved = {}
     with locked(d):
         for f in sorted(os.listdir(old)):
@@ -221,6 +232,179 @@ def follow(d, slsk):
     return n
 
 
+def plain(s):
+    """As peers type it: no accents, straight quotes."""
+    s = unicodedata.normalize("NFKD", s).translate({0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"'})
+    return "".join(c for c in s if not unicodedata.combining(c))
+
+
+# How people name a version: "(Levity Remix)", "[DENNETT Edit]", "(Jkyl & Hyde Redo)", "(DENNETT RE-COLOUR)"
+MAKES = KIND + r"|redo|re\s*-?\s*colou?r|remake|mashvp|blend"
+# Words in a version's brackets that aren't who made it: "(Levity Pre-release Remix)", "(Smoked Out By SativaMane)",
+# "TikTok Guitar Remix", "(full remix)"
+NOT_WHO = re.compile(r"\b(?:" + MAKES + r"|pre-?release|official|extended|original|radio|club|mix|full|"
+                     r"smoked out|chopped|screwed|by|tiktok|guitar|piano|acoustic|instrumental|hardstyle|house|"
+                     r"techno|trap|dubstep|dnb|jersey|bass|festival|weapon|edm|version)\b", re.I)
+FEAT = r"(?:feat\.?|ft\.?|featuring)"
+SYMBOLS = re.compile(r"[^\w\s'&,.()\[\]!?$+-]|_")  # emoji, "✦", "†": never in a peer's file name
+PROD = re.compile(r"\s*[(\[]\s*prod\.?(?:uced)?(?:\s+by)?\b[^)\]]*[)\]]|\s+prod\.?(?:uced)?\s+by\s+.*$|^\s*prod\.?\s*", re.I)
+NOISE = re.compile(r"\s*[(\[][^)\]]*\b(?:festival weapon|mix cut|unreleased id|id)\b[^)\]]*[)\]]", re.I)
+
+
+def tidy(s):
+    """A name as peers type it: plain letters, no symbols, promo tags, catalogue numbers or "prod. by"."""
+    s = SYMBOLS.sub(" ", plain(s or ""))
+    s = CATALOGUE.sub(" ", PROD.sub(" ", PROMO.sub(" ", s)))
+    return re.sub(r"\s+", " ", s).strip(" -|*")
+
+
+def feats(title):
+    """(the title without its featured artists, [their names]): "You Got Me (Feat. Fortune Favor)" ->
+    ("You Got Me", ["Fortune Favor"])."""
+    names = []
+
+    def take(m):
+        names.extend(n.strip() for n in re.split(r"\s*(?:,|&|\band\b)\s*", m.group(1)) if n.strip())
+        return " "
+
+    t = re.sub(r"\s*[(\[]\s*(?:" + FEAT + r"|with)\s+([^)\]]+)[)\]]", take, title, flags=re.I)
+    t = re.sub(r"\s+" + FEAT + r"\s+(.+?)(?=\s*[(\[]|\s+-\s+|$)", take, t, flags=re.I)
+    return re.sub(r"\s+", " ", t).strip(" -"), names
+
+
+def maker(title):
+    """(who made this version, the song's own title) for "Song (Who Flip)", "Song (Smoked Out By Who)",
+    "Song - WHO REMIX" or an unbracketed "Song who flip"; ("", title) for a plain song. With two versions
+    ("(Adventure Club Remix) [DENNETT Edit]") the last one is who made this file."""
+    t = re.sub(r"\s+", " ", SYMBOLS.sub(" ", PROD.sub(" ", PROMO.sub(" ", plain(title))))).strip()
+    found = list(re.finditer(r"\s*[(\[]([^)\]]*\b(?:" + MAKES + r"|by)\b[^)\]]*)[)\]]", t, re.I))
+    who = ""
+    for m in reversed(found):
+        who = re.sub(r"\s+", " ", NOT_WHO.sub(" ", m.group(1))).strip(" -&x")
+        if who:
+            break
+    if found:
+        core = t
+        for m in reversed(found):
+            core = core[:m.start()] + " " + core[m.end():]
+    if not who:
+        m = re.match(r"^(.*\S)\s+-\s+(.+?)\s+(?:" + MAKES + r")\b.*$", t, re.I) \
+            or re.match(r"^(.*\S)\s+([^()\[\]\s]+)\s+(?:" + MAKES + r")$", t, re.I)
+        if not m:
+            return "", title
+        who, core = re.sub(r"\s+", " ", NOT_WHO.sub(" ", m.group(2))).strip(" -"), m.group(1)
+    core = re.sub(r"\s*[(\[][^)\]]*\b(?:" + MAKES + r")\b[^)\]]*[)\]]", " ", core, flags=re.I)
+    core = re.sub(r"\s+", " ", NOISE.sub(" ", CATALOGUE.sub(" ", feats(core)[0]))).strip(" -")
+    return (who, core) if who and core else ("", title)
+
+
+def also(artist, title):
+    """Other ways to search a track that Soulseek had nothing right for, as peers name their files, best first
+    (at most 3). Every naming case is put plainly:
+      - featured artists out of the title, into the artist: "COSTA, Fortune Favor - You Got Me" and "COSTA - You
+        Got Me" for "COSTA - You Got Me (Feat. Fortune Favor)" (sockseek wants the whole title in the file name);
+      - whoever made the version first: "Levity - Toxic" for "Britney Spears - Toxic (Levity Pre-release Remix)",
+        "SativaMane - HDMI" for "(Smoked Out By SativaMane)", the last maker of "(X Remix) [Y Edit]";
+      - plain spelling: accents, curly quotes, emoji and symbols, "prod. by", promo tags ("[FREE DL]"),
+        catalogue numbers ("(JADŪ282)"), the artist named twice, and only the first of "A x B" / "A & B" / "A, B".
+    A file found any of these ways still has to pass every check, and when the track is a version its maker
+    must be named on it (record): the original song of the same length is never taken for the flip."""
+    a, t = tidy(artist), tidy(title)
+    if a and t.lower().startswith(a.lower() + " - "):  # "COSTA - COSTA - You Got Me"
+        t = t[len(a) + 3:].strip()
+    first = re.split(r"\s+(?:x|&|and|vs\.?|b2b|" + FEAT + r"|with)\s+|\s*,\s*", a, maxsplit=1, flags=re.I)[0].strip()
+    core, with_ = feats(t)
+    who, song = maker(title)
+    out = []
+    if who:
+        out.append((tidy(re.split(r"\s+x\s+|\s*,\s*", who, maxsplit=1, flags=re.I)[0]) or tidy(who), tidy(song)))
+    if with_:
+        out.append((", ".join([first or a] + with_), core))
+    out.append((first or a, re.sub(r"\s+", " ", NOISE.sub(" ", core)).strip()))
+    seen, alts = {(artist.lower(), title.lower())}, []
+    for x, y in out:
+        if y and (x.lower(), y.lower()) not in seen:
+            seen.add((x.lower(), y.lower()))
+            alts.append((x, y))
+    return alts[:3]
+
+
+def alsos(d):
+    """The other searches on record (ALSO): (link, artist, title, when it was added)."""
+    out = []
+    for p in rows_of(d, ALSO, 4) + [r + ["0"] for r in rows_of(d, ALSO, 3)]:
+        try:
+            out.append((p[0], p[1], p[2], float(p[3])))
+        except ValueError:
+            pass
+    return out
+
+
+def asked(d):
+    """(link, artist, title) for every way a track still to get is searched: the other ways (ALSO) first, so a
+    track's own search wins its label wherever two tracks would share one."""
+    rows = [(link, artist, title) for link, name, artist, title, _ in to_get(d)]
+    known = {r[0] for r in rows}
+    own = {(a.lower(), t.lower()) for _, a, t in rows}
+    return [r[:3] for r in alsos(d) if r[0] in known and (r[1].lower(), r[2].lower()) not in own] + rows
+
+
+ORIG_BAD = "originals-damaged.json"  # {original's path: [size, time, why]}: an artist's file that doesn't play
+# through beside a Soulseek copy that doesn't either: both kept, played again only when it changes
+
+
+def waiting(d, src, copy, original):
+    """The original is here but couldn't be lined up surely with the copy's cues: it waits for his "Use it anyway"
+    (swap.py), and isn't played or lined up again meanwhile."""
+    import swap
+    return swap.waits(d, os.path.relpath(copy, src), os.path.relpath(original, src))
+
+
+def plays(d, original, copy):
+    """The artist's file may replace the Soulseek copy: it plays through to the end (health.decode). One that
+    doesn't never replaces a copy (a damaged file for a good one, and a loop of swaps): beside a copy that plays it
+    goes to the Trash; one that ran out of time is tried again next sync. Said in the sync's log."""
+    try:
+        st = os.stat(original)
+    except OSError:
+        return False
+    try:
+        with open(os.path.join(d, ORIG_BAD)) as f:
+            bad = json.load(f)
+    except (OSError, ValueError):
+        bad = {}
+    if not isinstance(bad, dict):
+        bad = {}
+    if bad.get(original, [None, None])[:2] == [st.st_size, int(st.st_mtime)]:
+        return False
+    import health
+    why = health.decode(original)
+    if not why:
+        if bad.pop(original, None) is not None:
+            _jsave(d, ORIG_BAD, bad)
+        return True
+    if health.slow(why):
+        return False
+    other = health.decode(copy)
+    if not other and trash(d, original, "damaged, the Soulseek copy kept"):
+        # (as the health check does with a copy that won't play beside its twin that does: one song, the good file)
+        print(f"the artist's file {os.path.basename(original)} doesn't play through ({why[:120]}): in the Trash, "
+              f"the Soulseek copy {os.path.basename(copy)} stays")
+        return False
+    if not health.slow(other):
+        bad[original] = [st.st_size, int(st.st_mtime), why[:200]]
+        _jsave(d, ORIG_BAD, bad)
+        print(f"the artist's file {os.path.basename(original)} doesn't play through ({why[:120]}): it doesn't replace "
+              f"the Soulseek copy {os.path.basename(copy)}")
+    return False
+
+
+def _jsave(d, name, data):
+    with open(os.path.join(d, name + ".tmp"), "w") as f:
+        json.dump(data, f, ensure_ascii=False, indent=0)
+    os.replace(os.path.join(d, name + ".tmp"), os.path.join(d, name))
+
+
 def prepare(d, slsk):
     flatten(d, slsk)  # files from the time Soulseek had a folder of its own join the rest, once
     follow(d, slsk)  # a got song the Library Manager moved (into the Liked Songs folder, say) keeps its record
@@ -228,35 +412,71 @@ def prepare(d, slsk):
     rows = to_get(d)
     wanted = {link for link, *_ in rows}
     mine = ours(d, slsk)  # Soulseek's own files sit in the same folder: none of them is "the original"
-    originals = {norm(os.path.splitext(f)[0]) for f in os.listdir(slsk)
+    originals = {norm(os.path.splitext(f)[0]): os.path.join(slsk, f) for f in sorted(os.listdir(slsk))
                  if f.lower().endswith(AUDIO) and os.path.join(slsk, f) not in mine}
     kept = []
     with locked(d):  # the page can throw a file back while a sync runs: one writer of soulseek.tsv at a time
         for link, name, path in load_got(d):
             # Got once, never fetched again: a copy moved or deleted by hand (it's on the USB) stays remembered.
-            if os.path.exists(path) and link not in wanted and norm(name) in originals:
-                os.remove(path)  # the artist's own file is here now; it replaces the Soulseek copy
-                print(f"replaced by the original: {os.path.basename(path)}")
-                continue
+            if os.path.exists(path) and link not in wanted and norm(name) in originals and \
+                    not waiting(d, slsk, path, originals[norm(name)]) and plays(d, originals[norm(name)], path):
+                # the artist's own file is here now and plays through; it replaces the Soulseek copy, which goes to
+                # the Trash. First (while both are here) the records and deck rows are told to follow, his cues and
+                # grid lined up
+                said = ""
+                import swap
+                try:
+                    said = swap.replace(d, slsk, path, originals[norm(name)])
+                except swap.Unsure as e:  # (his cues never moved blindly: the Soulseek copy stays until his word)
+                    print(f"the artist's file for {os.path.basename(path)} is here, but {e}")
+                    kept.append([link, name, path])
+                    continue
+                except Exception as e:  # never silent: the copy is still replaced, the log says what wasn't carried
+                    said = f"its cues weren't carried over ({e!r})"[:200]
+                if trash(d, path, "replaced by the original"):
+                    swap.done(d, slsk, path, originals[norm(name)])
+                    print(f"replaced by the original: {os.path.basename(path)}" + (f"; its {said}" if said else ""))
+                    continue
             kept.append([link, name, path])
         save_got(d, kept)
     have = {k[0] for k in kept}
     miss, now, thrown = load_missed(d), time.time(), strikes(d)
-    seen, out, later = set(), [], 0
+    tried = {r[:3]: r[3] for r in alsos(d)}
+    own = {(artist.lower(), title.lower()) for _, _, artist, title, _ in rows}
+    seen, out, later, alts = set(), [], 0, []
     for link, name, artist, title, secs in rows:
         key = (artist.lower(), title.lower())
         if link in have or not title or key in seen:
             continue
         seen.add(key)
-        if resting(thrown.get(link), now) or not due(miss.get(link), query(artist, title), now):
+        # a track Soulseek had nothing for, or only wrong files, is also searched other ways (also()), at once
+        # the first time; "fresh" until the passes of the sync that added them are counted (missed())
+        ways = [w for w in also(artist, title) if (w[0].lower(), w[1].lower()) not in own] \
+            if (link in miss or link in thrown) and secs else []
+        last = miss[link][2] if link in miss else 0
+        fresh = any((link, *w) not in tried or tried[(link, *w)] > last for w in ways)
+        if resting(thrown.get(link), now) or not (fresh or due(miss.get(link), query(artist, title), now)):
             later += 1
             continue
         out.append((artist, title, secs))
+        for w in ways:
+            if (w[0].lower(), w[1].lower()) not in seen:
+                seen.add((w[0].lower(), w[1].lower()))
+                out.append((*w, secs))
+                alts.append((link, *w))
+    wanted_links = {r[0] for r in rows}
+    keep = {k: t for k, t in tried.items() if k[0] in wanted_links and (k[1].lower(), k[2].lower()) not in own}
+    for a in alts:
+        keep.setdefault(a, now)
+    with open(os.path.join(d, ALSO + ".tmp"), "w") as f:
+        f.writelines("\t".join([*k, str(int(t))]) + "\n" for k, t in keep.items())
+    os.replace(os.path.join(d, ALSO + ".tmp"), os.path.join(d, ALSO))
     with open(os.path.join(d, "soulseek.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["Artist", "Title", "Length"])
         w.writerows(out)
-    print(f"searching Soulseek for {len(out)} track(s)" + (f"; {later} not on Soulseek lately, looked for later" if later else ""))
+    print(f"searching Soulseek for {len(out) - len(alts)} track(s)" + (f", {len(alts)} also another way" if alts else "")
+          + (f"; {later} not on Soulseek lately, looked for later" if later else ""))
 
 
 def query(artist, title):
@@ -295,7 +515,7 @@ def due(entry, q, now):
 
 def outcomes(d, log):
     """link -> set of (state, reason) for every finished sockseek job in DIR/log."""
-    label = {query(artist, title): link for link, name, artist, title, _ in to_get(d)}
+    label = {query(artist, title): link for link, artist, title in asked(d)}
     out = {}
     try:
         with open(os.path.join(d, log), errors="replace") as f:
@@ -344,7 +564,7 @@ def got_links(d, slsk):
     finished (so the page never shows a track as both downloaded and still to get)."""
     links = {g[0] for g in load_got(d)}
     done = finished(slsk)
-    return links | {link for link, name, artist, title, _ in to_get(d) if (artist.lower(), title.lower()) in done}
+    return links | {link for link, artist, title in asked(d) if (artist.lower(), title.lower()) in done}
 
 
 def finished(slsk):
@@ -506,7 +726,33 @@ def lengths(d):
             out[link] = float(secs) if secs else out.get(link, 0)
         except ValueError:
             pass
-    return out
+    # a song got from a Spotify or Apple Music list is off the to-get list, but its length is still its own: kept
+    # here once seen (and Spotify's from the songs read for Liked Songs), for a good copy of it later (health.py)
+    try:
+        with open(os.path.join(d, LENGTHS)) as f:
+            kept = json.load(f)
+    except (OSError, ValueError):
+        kept = {}
+    kept = kept if isinstance(kept, dict) else {}
+    new = {k: v for k, v in out.items() if v and kept.get(k) != v}
+    if new:
+        kept.update(new)
+        try:
+            _jsave(d, LENGTHS, kept)
+        except OSError:
+            pass
+    try:
+        with open(os.path.join(d, ".spotify-cache.json")) as f:
+            spot = json.load(f)
+    except (OSError, ValueError):
+        spot = {}
+    for k, v in (spot.items() if isinstance(spot, dict) else ()):
+        if isinstance(v, dict) and v.get("secs"):
+            kept.setdefault("https://open.spotify.com/track/" + k, float(v["secs"]))
+    return {**{k: float(v) for k, v in kept.items() if isinstance(v, (int, float)) and v}, **{k: v for k, v in out.items() if v}}
+
+
+LENGTHS = ".lengths.json"
 
 
 def length_of(secs, link, name):
@@ -514,8 +760,9 @@ def length_of(secs, link, name):
 
 
 def sources(d):
-    """SoundCloud link -> (peer, the peer's file), from sockseek's "succeeded" lines of the last passes."""
-    label = {query(artist, title): link for link, name, artist, title, _ in to_get(d)}
+    """(artist, title) of a search -> (peer, the peer's file), from sockseek's "succeeded" lines of the last passes:
+    per search, not per track, so a file is judged by what its own search found (finished() is keyed the same)."""
+    label = {query(artist, title): (artist.lower(), title.lower()) for link, artist, title in asked(d)}
     out = {}
     for log in ("soulseek-run.log", "soulseek-pass.log"):
         try:
@@ -596,21 +843,45 @@ def trash(d, path, word="thrown back"):
 
 def throw_back(d, path, link, who, why, src=None, usb=False):
     """One file out: to the Trash, and remembered so the same file is never taken again. With usb (you threw it
-    back on the page), its copy on the USB goes as well, the next time the USB is in (usb_tidy.py)."""
+    back on the page, or a file kept before is found wrong), its copy on the USB goes as well, the next time the USB
+    is in (usb_tidy.py)."""
     try:
         size = os.path.getsize(path)
     except OSError:
         return False
     peer, remote = src or load_from(d).get(path, ("", ""))
-    if not trash(d, path):
+    to = trash(d, path)
+    if not to:
         return False
     if usb:
         with open(os.path.join(d, USB_THROWN), "a") as f:
             f.write(f"{path}\t{size}\n")
+    now = int(time.time())
     with open(os.path.join(d, WRONG), "a") as f:
-        f.write("\t".join([link, str(int(time.time())), str(size), peer, remote, who,
+        f.write("\t".join([link, str(now), str(size), peer, remote, who,
                            re.sub(r"\s+", " ", why).strip()]) + "\n")
-    return True
+    if who == "you":  # (its Undo on the page: where it was and where in the Trash it went)
+        dump(d, THROWN, (thrown(d) + [{"link": link, "when": now, "size": size, "was": path, "trash": to}])[-300:])
+    return to
+
+
+def thrown(d):
+    """The files you threw back, oldest first, as throw_back noted them (and note_thrown added to)."""
+    try:
+        with open(os.path.join(d, THROWN)) as f:
+            rows = json.load(f)
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def note_thrown(d, to, **more):
+    """Adds what else a throw-back changed (its name, the record it took off) to its note, for the Undo."""
+    rows = thrown(d)
+    for r in rows:
+        if r.get("trash") == to:
+            r.update(more)
+    dump(d, THROWN, rows)
 
 
 def banned(d):
@@ -783,6 +1054,7 @@ def add_lines(d, name, new):
     if new:
         with open(os.path.join(d, name), "a") as f:
             f.writelines(x + "\n" for x in new)
+    return new
 
 
 def bad_other(d, path, ytdlp):
@@ -804,16 +1076,19 @@ def bad_other(d, path, ytdlp):
                     "Try again when you're online.")
     secs = round(inside(path)[0])  # its real length: this file is the playlist's version
     link, name = (mine[0][0], mine[0][1]) if mine else track[:2] if track else ("", "")
-    if not throw_back(d, path, link, "you", OTHER, ("", ""), usb=True):
+    to = throw_back(d, path, link, "you", OTHER, ("", ""), usb=True)
+    if not to:
         return 0, []
     if mine:
         tmp = os.path.join(d, "free.tsv.tmp")
         with open(tmp, "w") as f:
             f.writelines("\t".join(r) + "\n" for r in free if r[2] != path)
         os.replace(tmp, os.path.join(d, "free.tsv"))
-        add_lines(d, "free-tried.txt", free_links(d, link))
+        note_thrown(d, to, name=name, free=mine[0], tried=add_lines(d, "free-tried.txt", free_links(d, link)))
     elif track:
-        add_lines(d, "blocked-originals.txt", [track[2]])
+        note_thrown(d, to, name=name, blocked=add_lines(d, "blocked-originals.txt", [track[2]]))
+    else:
+        note_thrown(d, to, name=os.path.splitext(os.path.basename(path))[0])
     return 1, ([(link, name, secs)] if link else [])
 
 
@@ -832,17 +1107,23 @@ def bad(d, slsk, file="", ytdlp="yt-dlp", damaged_only=False):
     with locked(d):
         for link, name, path in load_got(d):
             mine = os.path.normpath(path) == want if file else path in marked
-            if mine and os.path.exists(path) and throw_back(
-                    d, path, link, "you" if file else "check",
-                    ("you marked it wrong or bad" + (": " + marked[path] if path in marked else "")) if file
-                    else marked[path], usb=True):
+            to = mine and os.path.exists(path) and throw_back(
+                d, path, link, "you" if file else "check",
+                ("you marked it wrong or bad" + (": " + marked[path] if path in marked else "")) if file
+                else marked[path], usb=True)
+            if to:
                 back.append((link, name))
+                if file:
+                    note_thrown(d, to, name=name, got=[link, name, path])
             else:
                 kept.append([link, name, path])
         if file and not back and os.path.isfile(want):
             if want in finished(slsk).values() or want in finished(os.path.join(slsk, OLD)).values():
                 # Soulseek's, though its track has left the playlists: nothing to look for again
-                return int(throw_back(d, want, "", "you", "you marked it wrong or bad", usb=True))
+                to = throw_back(d, want, "", "you", "you marked it wrong or bad", usb=True)
+                if to:
+                    note_thrown(d, to, name=os.path.splitext(os.path.basename(want))[0])
+                return 1 if to else 0
             went = bad_other(d, want, ytdlp)
             if isinstance(went, str) or not went[1]:
                 return went if isinstance(went, str) else went[0]
@@ -901,19 +1182,50 @@ def record(d, slsk):
         have = {g[0] for g in got}
         src, secs, wrong, came = sources(d), lengths(d), load_wrong(d), load_from(d)
         fine = okmark.paths(d)  # marked OK on the page while this sync was still on it: kept as it is
+        other = {}
+        for r in alsos(d):
+            other.setdefault(r[0], []).append((r[1].lower(), r[2].lower()))
+        # a file another track already holds (its own search, a free download, a library copy) is never this
+        # track's: never judged against this one's length, never trashed as its second copy
+        held = {os.path.realpath(g[2]) for g in got} | {os.path.realpath(r[2]) for f in ("free.tsv", "library.tsv")
+                                                         for r in rows_of(d, f, 3)}
         for link, name, artist, title, _ in to_get(d):
-            p = done.get((artist.lower(), title.lower()))
-            if p and link not in have and os.path.exists(p):
-                at = src.get(link, ("", ""))
+            # its own search first, then the other way it was searched (also())
+            mykey = (artist.lower(), title.lower())
+            own = done.get(mykey)
+            found, by = [], {}
+            for k in [mykey] + other.get(link, []):
+                p = done.get(k)
+                if p and p not in by and os.path.exists(p) and os.path.realpath(p) not in held:
+                    found.append(p)
+                    by[p] = k
+            if link in have:
+                continue
+            for p in found:
+                if link in have:  # one of its searches already brought a file it kept this run: no double left
+                    if trash(d, p, "a second copy"):
+                        print(f"not kept, a second copy: {os.path.basename(p)}")
+                    continue
+                at = src.get(by[p], ("", ""))  # the peer and file of the search that brought this one
                 mine = [w for w in wrong if w[0] == link]
                 fakes = sum(w[5] == "check" and w[6].startswith(FAKE) for w in mine)
-                why = "" if os.path.realpath(p) in fine else judge(
+                ok = os.path.realpath(p) in fine
+                why = "" if ok else judge(
                     p, name, length_of(secs, link, name), at[1], {int(w[2]) for w in mine}, sound=fakes < FAKE_TRIES)
-                if why and throw_back(d, p, link, "check", why, at):
+                who = maker(title)[0]
+                # found the other way ("Levity - Toxic"): the version's maker must be named in the peer's file or
+                # its tags, so the original song of the same length is never taken for the flip
+                # (the peer's file name only: Soulseek matches every searched word anywhere in the path, so a
+                # folder named after the maker says nothing)
+                if not why and not ok and p != own and words(who) and not words(who) <= words(
+                        at[1].replace("\\", "/").rsplit("/", 1)[-1] + " " + " ".join(inside(p)[1:])):
+                    why = f"{who} isn't named on it"
+                if why and throw_back(d, p, link, "check", why, at, usb=True):  # (harmless if it never reached the USB)
                     print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
                     continue
                 got.append([link, name, p])
                 have.add(link)
+                held.add(os.path.realpath(p))
                 came[p] = at
         for p in late_ignored(d, done, got):
             if trash(d, p, "ignored"):
@@ -930,8 +1242,68 @@ def record(d, slsk):
         except OSError:
             pass
     check_all(d, slsk)
+    strays(d, slsk)
     if any(why == DAMAGED for why in suspects(d).values()):  # a damaged file already kept: thrown back by itself and
         print(f"thrown back, damaged: {bad(d, slsk, damaged_only=True)} file(s), looked for again")  # looked for anew
+
+
+def _key(p):
+    """A file's name as the Mac's disk compares it: case and accent spelling don't matter."""
+    return unicodedata.normalize("NFC", p).casefold()
+
+
+def from_soulseek(d, slsk):
+    """Every file in the music folder that was a Soulseek download, or was made from one (moved in by flatten(),
+    converted to AIFF or MP3), as _key()s of their paths inside the music folder."""
+    rel = lambda p: _key(os.path.relpath(p, slsk))
+    out = {rel(r[0]) for r in rows_of(d, FROM, 3)} | {rel(r[1]) for r in rows_of(d, MOVED, 2)}
+    for r in rows_of(d, "dj-converted.tsv", 4):  # (in the order they were made: a FLAC to AIFF, then to MP3)
+        if _key(r[0]) in out:
+            out.add(_key(r[1]))
+    return out
+
+
+def strays(d, slsk):
+    """A Soulseek file left under the name of a track still to get after a file for it was thrown back (its MP3
+    copy, say): looked at as a new download is, and a wrong one is thrown back and leaves the USB as well. Only a
+    file that came from Soulseek: a purchase, a free download, a friend's song or the artist's own file is never
+    judged here. Songs waiting for a better copy (better.tsv) keep the copy they have. Returns how many."""
+    try:
+        with open(os.path.join(d, BETTER), errors="replace") as f:
+            better = {(l.split("\t") + [""])[1] for l in f}
+    except OSError:
+        better = set()
+    try:
+        names = os.listdir(slsk)
+    except OSError:
+        return 0
+    n = 0
+    with locked(d, ".inbox.lock"), locked(d):  # (the Downloads pickup moves files in before it notes them)
+        def ino(p):
+            try:
+                st = os.stat(p)
+                return st.st_dev, st.st_ino
+            except OSError:
+                return None
+        kept = {ino(p) for p in [g[2] for g in load_got(d)] + [r[2] for r in rows_of(d, "free.tsv", 3)]
+                + list(okmark.paths(d))} - {None}
+        ours, secs, wrong = from_soulseek(d, slsk), lengths(d), load_wrong(d)
+        thrown = {w[0] for w in wrong}
+        want = {_key(name): (link, name) for link, name, *_ in to_get(d)
+                if link in thrown and link not in better and "/" not in name}
+        for f in names:
+            stem, ext = os.path.splitext(f)
+            link, name = want.get(_key(stem), ("", ""))
+            p = os.path.join(slsk, f)
+            if (not link or ext.lower() not in AUDIO or _key(f) not in ours or not os.path.isfile(p)
+                    or ino(p) in kept):
+                continue
+            why = judge(p, name, length_of(secs, link, name), "", {int(w[2]) for w in wrong if w[0] == link},
+                        sound=False)
+            if why and throw_back(d, p, link, "check", why, usb=True):
+                print(f"thrown back, not the playlist's song: {f} ({why})")
+                n += 1
+    return n
 
 
 # sockseek's per-track log lines ("[004] SongJob: failed [No search results]: Artist - Title"), in plain words.
@@ -946,9 +1318,7 @@ def progress(d, live):
     """SoundCloud link -> (state, why) for each track still to get, from sockseek's logs: "searching" or
     "downloading" while a sync is on it right now, "queued" when this sync will look for it, else "missing" with
     the reason from the last time Soulseek looked. live: a sync is running and its Soulseek step has started."""
-    label = {}
-    for link, name, artist, title, _ in to_get(d):
-        label[f"{artist} - {title}" if artist else title] = link
+    label = {query(artist, title): link for link, artist, title in asked(d)}
     def events(log):
         last = {}
         try:
@@ -973,7 +1343,7 @@ def progress(d, live):
         try:
             with open(os.path.join(d, "soulseek.csv"), newline="") as f:
                 want = {(r["Artist"], r["Title"]) for r in csv.DictReader(f)}
-            queued = {link for link, name, artist, title, _ in to_get(d) if (artist, title) in want}
+            queued = {link for link, artist, title in asked(d) if (artist, title) in want}
         except (OSError, KeyError):
             pass
     miss, t, thrown = load_missed(d), time.time(), strikes(d)

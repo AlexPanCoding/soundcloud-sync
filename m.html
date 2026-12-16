@@ -38,6 +38,8 @@
   .row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); min-height: 56px; }
   .row:active { background: var(--panel); }
   .row .tags { display: flex; gap: 4px; font-size: 12px; }
+  .cov { width: 40px; height: 40px; flex: none; border-radius: 6px; background: var(--panel); overflow: hidden; }
+  .cov img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .tag { border-radius: 6px; padding: 1px 6px; background: var(--panel); color: var(--dim); }
   .tag.ok { color: var(--ok); }
   .tag.auto { color: var(--warn); }
@@ -57,6 +59,15 @@
   .pad.set { color: #111; border-color: transparent; }
   .pad .n { max-width: 100%; }
   .pad i { position: absolute; top: 5px; right: 6px; font-style: normal; font-size: 10px; opacity: .75; }
+  #mems { display: flex; gap: 6px; padding: 0 12px 10px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .mem { flex: none; min-height: 36px; padding: 4px 10px; border-radius: 8px; font-size: 13px; user-select: none; -webkit-user-select: none;
+         -webkit-touch-callout: none; }
+  .mem::before { content: "▾ "; color: #ff3b30; }
+  .mem.add::before { content: ""; }
+  .wait { display: flex; gap: 8px; align-items: center; padding: 6px 12px; font-size: 13px; color: var(--warn); }
+  .wait[hidden] { display: none; }
+  .wait button { min-height: 34px; padding: 4px 12px; }
+  .nudge { display: flex; gap: 8px; }
   #notes { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
   .note button { min-height: 34px; padding: 4px 10px; }
@@ -77,6 +88,7 @@
     <select id="filter" style="max-width:46%"></select>
   </div>
   <div id="rows"></div>
+  <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <footer class="bar">
     <div class="grow dim one" id="store">…</div>
     <button id="take" class="go">Take these</button>
@@ -100,13 +112,16 @@
     <button id="next" aria-label="Next song">⏭</button>
   </div>
   <div class="bar dim" style="padding-top:0"><span id="pos" class="grow"></span><span id="state"></span></div>
+  <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <div id="pads"></div>
+  <div id="mems"></div>
   <div id="notes"></div>
   <audio id="audio" preload="auto" playsinline></audio>
 </section>
 
 <div id="toast"><span class="grow" id="toastText"></span><button id="toastBtn"></button></div>
 <dialog id="menu"><div class="dim" id="menuTitle" style="padding:6px 8px"></div>
+  <div class="nudge"><button data-a="-1" aria-label="One beat earlier">◀ 1 beat</button><button data-a="+1" aria-label="One beat later">1 beat ▶</button></div>
   <button data-a="here">Move to playhead</button><button data-a="name">Rename</button>
   <button data-a="del" class="danger">Delete</button><button data-a="">Cancel</button></dialog>
 
@@ -149,22 +164,53 @@ async function editTx(fn) {
 }
 const editsFor = async f => (await all('edits')).filter(e => e.f === f);
 
-async function api(path, body) {
-  const r = await fetch(API + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
-  if (r.status === 401) location.href = API + '/signin?next=/m/';  // the cloud: signed out (the Mac never says 401)
-  if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status); e.status = r.status; throw e; }
-  return r.json();
+// (a Mac asleep or away over Tailscale never answers: after a while it counts as not there, never a hang)
+async function api(path, body, wait = 20000) {
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), wait);
+  try {
+    const r = await fetch(API + path, {signal: ac.signal, ...(body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {})});
+    if (r.status === 401) location.href = API + '/signin?next=/m/';  // (the cloud: signed out)
+    if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status); e.status = r.status; throw e; }
+    return await r.json();
+  } catch (e) { if (e.name === 'AbortError') e.slow = true; throw e; }  // (slow: no answer in time, maybe still there)
+  finally { clearTimeout(timer); }
+}
+const PACK_WAIT = 60000;  // a song's first waveform is worked out on the Mac
+// the Mac there at all? (an empty name: a quick "not found" when it is)
+async function ping() {
+  try { await api('/m/api/pack?wave=0', null, 8000); } catch (e) { if (!e.status) return false; }
+  online(true); return true;
+}
+const full = e => e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));
+// the phone keeps what it stores even when space runs short (asked once, at the first song or edit kept)
+let persisted = false;
+const persist = () => { if (persisted) return; persisted = true;
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {} };
+// a song's pack kept on the phone, and when: the list's cues for offline are kept fresh by it (keepCues)
+async function savePack(p) {
+  await put('packs', p);
+  const at = await kv('packAt', {}); at[p.f] = Date.now(); await put('kv', at, 'packAt');
 }
 let isOn = navigator.onLine;
 function online(on) { isOn = on; refreshNet(); }
 async function refreshNet() {
-  const n = new Set((await all('edits')).map(e => e.f)).size, el = $('#net');
+  const n = (await all('edits')).reduce((a, e) => a + (e.k || 1), 0), el = $('#net');
   el.className = isOn ? '' : 'off';
-  el.textContent = (isOn ? 'Online' : 'Offline') + (n ? ` · ${n} song${n > 1 ? 's' : ''} to send` : '');
+  el.textContent = isOn ? 'Online' : 'Offline';
+  for (const w of document.querySelectorAll('.wait')) {  // "N edits waiting to sync" with Sync now, on both screens
+    w.hidden = !n; w.firstElementChild.textContent = `${n} edit${n > 1 ? 's' : ''} waiting to sync`;
+    const b = w.querySelector('button'); b.disabled = !!flushing; b.textContent = flushing ? 'Syncing…' : 'Sync now';
+  }
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-sync]')) syncNow(); });
+async function syncNow() {
+  if (await flush()) return;
+  toast("The Mac can't be reached right now.", 'Try again', syncNow);
 }
 
 // ---- the list ----------------------------------------------------------------------------------------------------
 let songs = [], view = [], likedName = 'Liked Songs', taken = {}, idx = -1, cur = null;
+let lists = null;  // the decks' playlists in their order, songs in each list's order (as the Cue Editor's box; kept for offline)
 const needs = s => s.smart && !s.ok;
 async function loadSongs() {
   let d = null;
@@ -174,13 +220,32 @@ async function loadSongs() {
   const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
   for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
   taken = await kv('taken', {});
+  if (!lists) lists = (await kv('lists', null) || {}).lists || null;  // the kept ones first: no flash between two menus
   fillFilter(); render();
+  loadLists();
+}
+async function loadLists() {
+  let d = null;
+  // (offline, or a Mac without it: the last ones kept, else the songs' own. Like /art, it answers only the page's own
+  // server: a crate.api pointing elsewhere gets the kept lists and no covers.)
+  try { d = await api('/api/dj/playlists'); await put('kv', d, 'lists'); }
+  catch (e) { d = await kv('lists', null); }
+  if (!d || !Array.isArray(d.lists)) return;
+  lists = d.lists; fillFilter(); if (!document.body.classList.contains('song')) render();
 }
 function fillFilter() {
-  const sel = $('#filter'), was = sel.value || localStorage.getItem('crate-filter') || 'review';
+  const sel = $('#filter'), was = localStorage.getItem('crate-filter') || sel.value || 'review';
+  const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
+  if (lists) {  // the decks' own playlists, in their order: All songs, Newest 50, SoundCloud, Liked, genres
+    sel.innerHTML = opt('review', 'Needs review') + opt('phone', 'On this phone') +
+      '<optgroup label="Playlists">' + lists.map(l => opt('l:' + l.name, l.name)).join('') + '</optgroup>';
+    const old = {all: 'All songs', liked: likedName}[was] || (/^(pl|g):/.test(was) ? was.slice(was.indexOf(':') + 1) : null);
+    const want = old ? 'l:' + old : was;  // (a pick from before the decks' lists came)
+    sel.value = [...sel.options].some(o => o.value === want) ? want : 'review';
+    return;
+  }
   const pls = new Set(), gs = new Set();
   for (const s of songs) { if (s.pl) pls.add('pl:' + s.pl); for (const l of s.lists || []) pls.add('pl:' + l); for (const g of s.g || []) gs.add(g); }
-  const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
   sel.innerHTML = opt('review', 'Needs review') + opt('all', 'All songs') + opt('phone', 'On this phone') + opt('liked', likedName) +
     (pls.size ? '<optgroup label="Playlists">' + [...pls].sort().map(p => opt(p, p.slice(3))).join('') + '</optgroup>' : '') +
     (gs.size ? '<optgroup label="Genres">' + [...gs].sort().map(g => opt('g:' + g, g)).join('') + '</optgroup>' : '');
@@ -194,23 +259,57 @@ function pick(f) {
   if (f.startsWith('g:')) { const g = f.slice(2); return s => (s.g || []).includes(g); }
   return () => true;
 }
+function inOrder(f) {  // a deck playlist: its songs in its own order (one not on this list any more is left out)
+  const l = lists && f.startsWith('l:') && lists.find(x => x.name === f.slice(2));
+  if (!l) return songs.filter(pick(f));
+  const by = new Map(songs.map(s => [s.f, s]));
+  return l.files.map(x => by.get(x)).filter(Boolean);
+}
 function render() {
-  const f = $('#filter').value, q = $('#q').value.trim().toLowerCase(), keep = pick(f);
-  view = songs.filter(s => keep(s) && (!q || (s.t + ' ' + s.a).toLowerCase().includes(q)));
-  $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><div class="grow">
+  const f = $('#filter').value, q = $('#q').value.trim().toLowerCase();
+  view = inOrder(f).filter(s => !q || (s.t + ' ' + s.a).toLowerCase().includes(q));
+  $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
       <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
       <div class="tags">${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
     : `<p class="dim" style="padding:16px">${f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
   const left = view.filter(s => !(s.f in taken)).length;
   $('#take').textContent = left ? `Take ${left}` : 'All here'; $('#take').disabled = !left || !isOn || taking;
-  storeLine();
+  storeLine(); keepCues();
 }
 async function storeLine() {
-  const n = Object.keys(taken).length;
+  const n = Object.keys(taken).length, cuesKept = Object.keys(await kv('packAt', {})).length;
   let used = Object.values(taken).reduce((a, b) => a + b, 0);
   try { const e = await navigator.storage.estimate(); if (e.usage) used = e.usage; } catch (e) {}
-  if (!taking) $('#store').textContent = n ? `On this phone: ${n} song${n > 1 ? 's' : ''} · ${(used / 1048576).toFixed(0)} MB` : 'Nothing on this phone yet';
+  if (!taking && !keeping) $('#store').textContent = n || cuesKept
+    ? `On this phone: ${n} song${n === 1 ? '' : 's'}, cues for ${cuesKept} · ${(used / 1048576).toFixed(0)} MB` : 'Nothing on this phone yet';
   $('#drop').hidden = !n || taking;
+}
+// The list's cues and waveforms are kept on the phone as it shows them (no sound: that's "Take these"), so every
+// song in it can be looked at and its cues changed with no connection. One at a time, only online and in view;
+// a song kept a while ago gets its cues again (they may have changed on the Mac), its waveform kept.
+const STALE = 6 * 3600e3;
+let keeping = false;
+async function keepCues() {
+  if (keeping || taking || !isOn || document.hidden) return;
+  const at = await kv('packAt', {}), now = Date.now(), list = view.filter(s => !(now - (at[s.f] || 0) < STALE));
+  if (!list.length) return;
+  keeping = true; persist();
+  let n = 0;
+  try {
+    for (const s of list) {
+      if (!isOn || document.hidden || taking) break;
+      $('#store').textContent = `Keeping cues for offline: ${++n} of ${list.length}`;
+      const had = at[s.f] ? await get('packs', s.f) : null;
+      try {
+        const p = await api('/m/api/pack?f=' + enc(s.f) + (had && had.wave ? '&wave=0' : ''), null, PACK_WAIT);
+        if (had && had.wave && !p.wave) p.wave = had.wave;
+        await savePack(p);
+      } catch (e) {  // (a song gone from the Mac, or slow to work out: the next one)
+        if (full(e)) { toast('This phone is out of space for more cues.'); break; }
+        if (!e.status && !e.slow) { online(false); break; }
+      }
+    }
+  } finally { keeping = false; storeLine(); }
 }
 $('#filter').onchange = () => { localStorage.setItem('crate-filter', $('#filter').value); render(); };
 $('#q').oninput = render;
@@ -222,7 +321,7 @@ $('#take').onclick = async () => {
   if (taking) { taking = false; return; }
   const list = view.filter(s => !(s.f in taken));
   if (!list.length) return;
-  try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
+  persist();
   taking = true; $('#take').disabled = false; $('#take').textContent = 'Stop'; $('#drop').hidden = true;
   const c = await caches.open(AUDIO); let n = 0, bad = 0;
   for (const s of list) {
@@ -233,7 +332,7 @@ $('#take').onclick = async () => {
       const r = await fetch(aacUrl(s.f)); if (!r.ok) throw new Error('no copy');
       const b = await r.blob();
       await c.put(aacUrl(s.f), new Response(b, {headers: {'Content-Type': 'audio/mp4', 'Content-Length': String(b.size)}}));
-      await put('packs', p); taken[s.f] = b.size; await put('kv', taken, 'taken');
+      await savePack(p); taken[s.f] = b.size; await put('kv', taken, 'taken');
     } catch (e) { bad++; if (!navigator.onLine) break; }
   }
   taking = false; render();
@@ -242,7 +341,7 @@ $('#take').onclick = async () => {
 $('#drop').onclick = async () => {
   if (!confirm('Remove the songs kept on this phone? Songs with cue edits not yet sent stay until the Mac has them.')) return;
   const keep = new Set((await all('edits')).map(e => e.f)), c = await caches.open(AUDIO);  // a song with edits stays
-  for (const p of await all('packs')) if (!keep.has(p.f)) { await c.delete(aacUrl(p.f)); await del('packs', p.f); delete taken[p.f]; }
+  for (const f of Object.keys(taken)) if (!keep.has(f)) { await c.delete(aacUrl(f)); delete taken[f]; }  // (its cues stay: small)
   await put('kv', taken, 'taken'); render();
 };
 
@@ -251,12 +350,12 @@ let url = null;
 async function openSong(i) {
   const s = view[i]; if (!s) return;
   let pack = null;
-  try { pack = await api('/m/api/pack?f=' + enc(s.f)); await put('packs', pack); online(true); }
-  catch (e) { pack = await get('packs', s.f); if (e.status !== 404) online(false); }
-  if (!pack) return toast("That song isn't on this phone.");
+  try { pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true); await savePack(pack).catch(() => {}); }
+  catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
+  if (!pack) return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i));
   idx = i;
   const q = await editsFor(s.f), last = q[q.length - 1];
-  cur = {s, pack, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: pack.cues.mem || [],
+  cur = {s, pack, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: clone(pack.cues.mem || []),
          grid: pack.cues.grid, W: bandWave(pack.wave)};
   if (last) cur.mem = clone(last.mem);
   const hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
@@ -303,66 +402,107 @@ A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
 A.onerror = () => { if (A.src) $('#state').textContent = "Can't play this here"; };
 function loop() { draw(); if (!A.paused) requestAnimationFrame(loop); }
 
-// ---- pads ----------------------------------------------------------------------------------------------------------
+// ---- pads and memory cues -------------------------------------------------------------------------------------------
 const face = c => CODES[c.code] || c.color || '#28e214';
+const cueName = c => c.name || barBeat(c.s, cur.grid);
 function drawPads() {
   $('#pads').innerHTML = cur.pads.map((c, i) => c
     ? `<button class="pad set" data-i="${i}" style="background:${esc(face(c))}"><b>${LETTERS[i]}</b>${c.smart ? '<i>auto</i>' : ''}
-        <span class="n one">${esc(c.name || barBeat(c.s, cur.grid))}</span></button>`
+        <span class="n one">${esc(cueName(c))}</span></button>`
     : `<button class="pad" data-i="${i}"><b>${LETTERS[i]}</b><span class="dim">Set</span></button>`).join('');
+  $('#mems').innerHTML = cur.mem.map((c, i) => `<button class="mem" data-m="${i}">${esc(cueName(c))}${c.smart ? ' <span class="dim">auto</span>' : ''}</button>`).join('') +
+    '<button class="mem add" data-add>+ Memory</button>';
 }
-let press = null;
-$('#pads').addEventListener('pointerdown', e => {
-  const b = e.target.closest('.pad'); if (!b) return;
-  const i = +b.dataset.i;
-  press = {i, long: false, timer: setTimeout(() => { press.long = true; if (cur.pads[i]) menu(i); }, 480)};
-});
-const endPress = () => { if (press) clearTimeout(press.timer); };
-$('#pads').addEventListener('pointerup', e => { endPress(); if (!press || press.long) return (press = null);
-  const i = press.i; press = null; tapPad(i); });
-$('#pads').addEventListener('pointercancel', () => { endPress(); press = null; });
-$('#pads').addEventListener('contextmenu', e => e.preventDefault());
+// tap: a set pad or memory cue plays from there, an empty pad is set at the playhead; hold: move, rename, delete
+function holdable(box, sel, tap, hold) {
+  let press = null;
+  box.addEventListener('pointerdown', e => { const b = e.target.closest(sel); if (!b) return;
+    const p = press = {b, long: false}; p.timer = setTimeout(() => { p.long = true; hold(b); }, 480); });
+  box.addEventListener('pointerup', () => { if (!press) return; clearTimeout(press.timer); const p = press; press = null; if (!p.long) tap(p.b); });
+  box.addEventListener('pointercancel', () => { if (press) clearTimeout(press.timer); press = null; });
+  box.addEventListener('contextmenu', e => e.preventDefault());
+}
+holdable($('#pads'), '.pad', b => tapPad(+b.dataset.i), b => { const i = +b.dataset.i; if (cur.pads[i]) menu({pad: i}); });
+holdable($('#mems'), '.mem', b => b.dataset.add !== undefined ? addMem() : playFrom(cur.mem[+b.dataset.m].s),
+  b => { const c = cur.mem[+b.dataset.m]; if (c) menu({mem: c}); });
+function playFrom(t) { seek(t); if (A.src) A.play().catch(() => {}); }
 function cueAt(t) {  // a cue at a time on the player's clock, its rekordbox ms worked out here (as app.pad_keyed)
   const s = snap(t, cur.grid);
   return {s, ms: Math.max(0, Math.round((s + (cur.cues.shift || 0)) * 1000))};
 }
 function tapPad(i) {
   const c = cur.pads[i];
-  if (c) return seek(c.s);
+  if (c) return playFrom(c.s);
   if (!A.src && !cur.W) return;
   change(() => { cur.pads[i] = {...cueAt(A.currentTime), name: '', code: null}; });
 }
-let menuAt = -1;
-function menu(i) { menuAt = i; const c = cur.pads[i];
-  $('#menuTitle').textContent = `Pad ${LETTERS[i]} · ${c.name || barBeat(c.s, cur.grid)}`; $('#menu').showModal(); }
+const sortMem = () => cur.mem.sort((a, b) => a.ms - b.ms);
+function addMem() {
+  if (!A.src && !cur.W) return;
+  const n = cueAt(A.currentTime);
+  if (cur.mem.some(c => c.ms === n.ms)) return;  // (one memory cue a spot)
+  change(() => { cur.mem.push({...n, name: '', code: null}); sortMem(); });
+}
+function moveTo(c, n) {
+  if (c.end != null && c.ms != null) c.end += n.ms - c.ms;  // a loop moves whole
+  Object.assign(c, n); delete c.smart;
+}
+let menuAt = null;  // {pad: its place} or {mem: the memory cue itself (the list re-sorts as one moves)}
+const picked = () => !menuAt || !cur ? null : 'pad' in menuAt ? cur.pads[menuAt.pad] : cur.mem.includes(menuAt.mem) ? menuAt.mem : null;
+function menuTitle() { const c = picked(); if (!c) return $('#menu').close();
+  $('#menuTitle').textContent = `${'pad' in menuAt ? 'Pad ' + LETTERS[menuAt.pad] : 'Memory cue'} · ${cueName(c)}`; }
+function menu(at) { menuAt = at; menuTitle(); if (picked()) $('#menu').showModal(); }
 $('#menu').onclick = e => {
   const a = e.target.dataset && e.target.dataset.a; if (a === undefined) return;
-  $('#menu').close(); const i = menuAt, c = cur.pads[i]; if (!a || !c) return;
-  if (a === 'del') change(() => { cur.pads[i] = null; });
-  if (a === 'here') change(() => { const n = cueAt(A.currentTime);
-    if (c.end != null && c.ms != null) c.end += n.ms - c.ms;  // a loop moves whole
-    Object.assign(c, n); delete c.smart; });
-  if (a === 'name') { const n = prompt('Name for pad ' + LETTERS[i], c.name || ''); if (n !== null) change(() => { c.name = n.slice(0, 60); }); }
+  const c = picked();
+  if (c && (a === '-1' || a === '+1')) {  // a beat earlier or later; the menu stays for the next nudge
+    const n = cueAt(c.s + (+a) * (cur.grid ? per(cur.grid) : 0.5));
+    if ('mem' in menuAt && cur.mem.some(x => x !== c && x.ms === n.ms)) return;
+    change(() => { moveTo(c, n); sortMem(); });
+    if (A.paused) seek(c.s);
+    return menuTitle();
+  }
+  $('#menu').close(); if (!a || !c) return;
+  const gone = () => { if ('pad' in menuAt) cur.pads[menuAt.pad] = null; else cur.mem.splice(cur.mem.indexOf(c), 1); };
+  if (a === 'del') change(gone);
+  if (a === 'here') { const n = cueAt(A.currentTime);
+    if (!('mem' in menuAt && cur.mem.some(x => x !== c && x.ms === n.ms))) change(() => { moveTo(c, n); sortMem(); }); }
+  if (a === 'name') { const n = prompt(('pad' in menuAt ? 'Name for pad ' + LETTERS[menuAt.pad] : 'Name for this memory cue'), c.name || '');
+    if (n !== null) change(() => { c.name = n.slice(0, 60); }); }
 };
 
 // ---- the edit queue: kept on the phone until the Mac has it (phone.py sync) ---------------------------------------
 // One entry per change made while the last one was already on its way; each starts from the one before it, so the
 // Mac can tell your change from its own (newest edit wins per pad; the other is kept, with Swap).
 async function change(fn) {
+  const was = {pads: clone(cur.pads), mem: clone(cur.mem)}, song = cur;
   fn(); drawPads(); draw();
   const f = cur.s.f, t = Date.now() / 1000, pads = clone(cur.pads), mem = clone(cur.mem),
     first = {pads: clone(cur.cues.pads), mem: clone(cur.cues.mem || [])};
-  await editTx((s, rows) => {
-    const q = rows.filter(e => e.f === f), last = q[q.length - 1];
-    if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem}));
-    else s.put({id: rid(), f, t, sent: false, pads, mem, base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
-  });
-  refreshNet(); flush();
+  try {
+    await editTx((s, rows) => {
+      const q = rows.filter(e => e.f === f), last = q[q.length - 1];
+      if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1}));
+      else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
+    });
+  } catch (e) {  // not kept on the phone (out of space): the screen goes back to what is kept
+    if (cur === song) { cur.pads = was.pads; cur.mem = was.mem; drawPads(); draw(); }
+    const why = full(e) ? "This phone is out of space, so that change wasn't kept." : "That change wasn't kept: " + e.message;
+    return $('#drop').hidden ? toast(why) : toast(why, 'Remove songs', () => $('#drop').click());
+  }
+  persist(); refreshNet(); flush();
 }
-let flushing = false, again = false;
+// flush(): true when the Mac was reached (or nothing waited), false when it couldn't be
+let flushing = null, again = false;
 async function flush() {
-  if (flushing) { again = true; return; }
-  flushing = true;
+  if (flushing) { again = true; return flushing; }
+  flushing = send(); refreshNet();
+  let ok = false;
+  try { ok = await flushing; } finally { flushing = null; refreshNet(); }
+  if (again) { again = false; return flush(); }
+  return ok;
+}
+async function send() {
   let talked = false;
   try {
     const rv = await kv('reviews', {});
@@ -391,8 +531,8 @@ async function flush() {
         catch (e) { toast(e.message); } });
     }
     if (talked) online(true);
-  } catch (e) { if (!e.status) online(false); else toast(e.message); }
-  finally { flushing = false; refreshNet(); if (again) { again = false; flush(); } }
+    return true;
+  } catch (e) { if (!e.status) { online(false); return false; } toast(e.message); return true; }
 }
 async function takePacks(packs) {
   for (const [f, cues] of Object.entries(packs || {})) {
@@ -508,13 +648,16 @@ addEventListener('online', () => { online(true); flush(); });
 addEventListener('offline', () => online(false));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) flush(); });
 // the phone's Wi-Fi can be up while the Mac is away: what waits is tried again every half minute
-setInterval(async () => { if (!document.hidden && ((await all('edits')).length || Object.keys(await kv('reviews', {})).length)) flush(); }, 30000);
+setInterval(async () => { if (document.hidden) return;
+  if ((await all('edits')).length || Object.keys(await kv('reviews', {})).length) await flush();
+  if (!isOn) await ping();
+  keepCues(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {scope: '/m/'}).catch(() => {});
 (async () => {
   await loadSongs(); refreshNet(); notes(); flush();
   const f = decodeURIComponent(location.hash.slice(1));
   if (f) { let i = view.findIndex(s => s.f === f);
-    if (i < 0) { $('#filter').value = 'all'; render(); i = view.findIndex(s => s.f === f); }
+    if (i < 0) { $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }
     if (i >= 0) openSong(i); }
 })();
 </script>

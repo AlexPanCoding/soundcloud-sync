@@ -13,19 +13,31 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   get from `~/Downloads` (a free gate, Bandcamp $0, or a purchase) when its title is in the file name, the length
   matches and it's top quality; (5) shop links on the page to buy lossless (Bandcamp, Beatport, Traxsource, Juno, Qobuz). Never YouTube or a
   recorded stream (lossy).
+- **Already here counts as got (`freedl.py have`, each sync and every minute from `app.py`):** a to-get track whose
+  song is already in the music folder under another copy (a Spotify Liked Song, a song moved into a folder by hand):
+  its title in the file's name, one of its artists (featured too, any order) in the name or the file's tags, the
+  same version and remixer, its real length within 3 s and the right-song check (`soulseek.judge`). Close but not
+  sure (3 to 10 s off, or no artist on the file) is one "Same song?" tap on the main page (`library-ask.json`,
+  `/api/same-song`); a No is never asked again, a file naming another artist is never asked. Noted in `library.tsv`
+  (link, name, path) while the file is there; it follows a move in `dj-moved.tsv` (`freedl.follow`).
 - **Top quality only** for anything fetched beyond the artist's upload: lossless, or 320 kbps (`audio.py`, macOS
   `afinfo`). The page flags any file under 320 kbps.
 - **`soulseek.sh`:** last fallback: sockseek (`~/.local/bin/sockseek`, pinned in `install.sh`) searches every track
   still to get; pass 1 lossless only, pass 2 MP3 at a confirmed 320 kbps; exact title and within 5 s of the
-  SoundCloud length (same version). Into the music folder with everything else (no folder of its own; `soulseek.py`
-  `flatten` moves an older `From Soulseek/` in once, noting each move in `soulseek-moved.tsv` so the records, the
-  decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives.
+  SoundCloud length (same version). A track it missed, or whose file was thrown back, is also searched up to three
+  other ways, in that sync's both passes and then with its waits (`also()`, `soulseek-also.tsv`): whoever made the
+  version first ("Levity - Toxic" for "Toxic (Levity Remix)"), its featured artists as artists, then plain spelling
+  (no feat, prod., catalogue number, emoji, [FREE DL], doubled artist); a file found that way must name the maker,
+  a file another track holds is never taken, and a second file for one track goes to the Trash. Into the music folder with everything else (no folder of its own; `soulseek.py`
+  `flatten` moves an older `From Soulseek/` in once (`soulseek-flattened`: never again), noting each move in `soulseek-moved.tsv` so the records, the
+  decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives (the copy to the Trash).
   Download-only. Sign-in: `soulseek-login.sh` once (Keychain `soundcloud-sync-soulseek`).
 - **The right-song check (`soulseek.py` `judge`):** sockseek only sees what the other person's computer says about
   a file, so every file is checked again once it's here: its real length against the playlist's, the song named
   inside it, a remix by someone else, the same size as a file thrown back before. A wrong one is thrown back: into
   the Trash (never deleted), back on the to-get list, remembered in `soulseek-wrong.tsv` so that file and that
-  person are never taken again (`--banned-users`); three wrong files in a row and the track rests 30 days. The page
+  person are never taken again (`--banned-users`); a file it threw back that had reached the USB leaves it too, and
+  a Soulseek leftover under a to-get track's name (its MP3 copy, say) is checked the same way each run (`strays`; never a purchase, free download, friend's song or original); three wrong files in a row and the track rests 30 days. The page
   has "Wrong or bad file" under every song on the Mac, wherever it came from (`soulseek.py` `bad`), for what the
   check can't hear (a bad copy); a file he marks is looked for again at once (`.soulseek-again`, `soulseek-now.sh`:
   the Soulseek step alone, one at a time with a sync) and leaves the USB too (`usb-thrown.tsv`, below).
@@ -69,8 +81,15 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   only its own; written from Serato's published layout, not yet tried in Serato itself). A song can have several
   genres: the first is the decks' Genre column, and it sits in every one of its genre playlists. Both libraries get
   one folder, "The Crate" (All songs, Newest 50, the SoundCloud playlist, one list per genre); nothing outside that
-  folder is read or changed (one exception: a song deleted on the page leaves rekordbox on the Mac, `forget()`, after
-  the backup), no track is ever deleted, the decks' own analysis and grids are never touched, and
+  folder is read or changed (exceptions, rekordbox on the Mac only, after the backup: a song deleted on the page
+  leaves it, `forget()`; a row whose file moved, was renamed or became another kind of file (`left_behind()`: the
+  records `dj.renamed()` reads, else the one same-name file of its size, else the one same-named song of another kind
+  in the same folder within 2 s) is pointed at the file, or, when that file has its own row, joined into it
+  (`merge()`: list places, every cue at a time the live row has none (a taken pad: a free one, else a memory cue),
+  censor spots, gain, rating, colour, comment, plays) and taken out, unless it holds his own grid, a bank-list place or
+  censor spots beside the live row's (`twins.apart`: both rows stay); a row whose file is nowhere is listed in
+  `rekordbox-dead.json` (not one he threw back whose song is to get again, `dj.coming`), shown on `/dj` ("Gone from
+  your Mac"), and leaves only on its Clear, with Undo until rekordbox is closed), no track is ever deleted, the decks' own analysis and grids are never touched, and
   the library file is copied to `dj-backups/` before every change (last 20 kept). Music files change only through
   `aiff.py` and `details.py`, cues only through `cues.py` (all below).
   New rows are "not analysed", so the deck draws its own grid and waveform on first load. rekordbox rows get the
@@ -166,6 +185,25 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   after a dash) or iTunes/MusicBrainz confirms ONE reading, and never from the file's name alone; else the ways wait
   for a pick (`names.json`: fixed with its undo, ask, fine, and the names each song went by). A deck's row follows
   only where it still shows a name the song went by (`naming.follows`): a name typed on a deck stays.
+- **A fetched file takes its source's name (`review.py auto`, `dj.fetched_names`, each deck run):** a Soulseek or
+  free-download file is written with the SoundCloud (or Spotify) name it was fetched for, once `review.doubt` finds
+  it is that song (a placeholder artist like "Promo" counts as empty, `NOBODY`); the artist's own file keeps its
+  title (credit.py). Deck rows written before the fix follow (`rownames.py`: what each library shows, from
+  `shown.py` and `engine.names_there`, joins `named`); a row follows only where it shows a name the song went by, what The Crate last wrote there, or (artist only) a placeholder; anything else, a name typed or trimmed on a deck, is kept (`hand`, `names-shown.json`, per stick by `usbcopy.ident` as the other hand-edit records).
+- **The same song twice (`twins.py`, `twins.json`; in `dj.once()` after the names):** one from SoundCloud and one
+  from Spotify Liked Songs (or two fetches) that are the same song (the title and version by `freedl.title_parts`/`version_of`, the rule `freedl.have` uses, a
+  whole artist name shared ("Lil Baby" is not "Lil Durk"), within 1 s) become one file: the best (lossless, then 320, the artist's own upload, the name that
+  fits, the older) stays and sits on both lists; the other goes to the Trash, off the USB and out of rekordbox on
+  the Mac; its link stays on record so it is never fetched again. 1 to 3 s apart, or a name that says another
+  version: one line on the song's row (Listen to the other, Yes, make one / No, keep both). As good copies: the one with his cues or grid stays, then SoundCloud's; the kept file takes the SoundCloud name (`review.sources`). A copy whose rekordbox row on the Mac holds his own beat grid (not the other copy's, nor
+  a fresh count's, within 0.05 BPM and 20 ms) or a hot cue bank-list place is asked, never merged (`twins.apart`, from
+  `rekordbox-facts.json` that `rekordbox.py` writes each run); one found only at the write keeps its row (`held`) and
+  `twins.unheld` brings its file back as the question; on his Yes (`sure`) its bank-list places move to the kept row. An artist in front of a SoundCloud title ("X - Song") is left out when matching. The artist's own upload is never thrown out unasked.
+  Before a copy's row leaves a deck library, its playlist places (his own lists too), rating, colour and My Tag pass to
+  the kept copy's row (same spot; the ledger reads it as the same song, `ledger.plan(swap=)`), and a row waits while
+  the kept copy has none; a USB row is matched by name and size (`twins.handed`); a link merged twice passes on to
+  the file that finally stays (`twins.passes`).
+  Undo in the ⋯ menu brings the copy back and never asks again.
 - **Don't get this song (`ignore.py`, `ignored.json`; ⋯ menu on both pages; Options on `/dj`, "Deleted songs", Restore):** a song he never
   wants, keyed by its SoundCloud or Spotify link (or its name when no link is known). The file goes to the Trash and
   leaves the USB (`usb-thrown.tsv`) and rekordbox on the Mac (`rekordbox-forget.txt`, taken out by `rekordbox.py`
@@ -173,6 +211,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   to-get list, Soulseek, free downloads, Spotify Liked Songs and a friend's USB skip it (`ignore.prune`,
   `Ignored.has`, also by its "artist - title"); the same song come in under another link goes to the Trash (`sweep`,
   each sync). Delete everywhere and Remove from Mac put it there; Restore brings its file back from the Trash too.
+  Undo (`skipped.py`, `app.unskip`, one path for the toast, the main page's Skipped tab and Restore): a skip gets its
+  own to-get line back (`line` in `ignored.json`); a thrown-back file (`thrown-back.json`) comes back from the Trash with
+  its records, never over a newer copy, else the song is looked for again; never twice on the list.
 - **Remove from USB / Remove from Mac / Delete everywhere (`removed.py`, `removed.json`; ⋯ menu and the ticked-songs
   bar on `/dj`, one confirm line and one Undo per press, the list in Options):** "usb": its same-size copy goes to the
   USB's Trash (`usb_tidy`) and `usb.sh` never copies it again (`removed.py filter`); kept on the Mac. "mac": the file
@@ -199,26 +240,81 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
 - **Cues in step (`cues.py`, last step of `dj.once()`, only with the chosen USB plugged in and allowed):** hot
   cues, memory cues and loops across Engine DJ on the USB, rekordbox on the Mac and the USB's rekordbox library
   (its `cue` table and analysis files). `cues-state.json` keeps what each place held after the last run, so a
-  difference is an edit there; the newest edit wins per slot; a missing cue is sent, never deleted; replaced
+  difference is an edit there; the newest edit wins per slot (an MP3's first run in step with Engine: rekordbox's cue wins a pad both hold, Engine's goes to Undo); a missing cue is sent, never deleted; replaced
   values go to `cues-history.json` and the page's Undo (`dj.py --cues-back`) puts the last run's back. rekordbox's
-  files are written only while it is closed (`app.py` runs `dj.py` when it closes). Not carried, and said on the
-  page (`cues-unmapped.txt`): MP3/M4A cues to or from Engine, memory cues to Engine, beat grids. Tests must set
-  `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
-- **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** Intro, Build-up, Drop, Breakdown,
-  Outro (never Chorus/Verse) from rekordbox's PSSI phrases, else the song's energy on its downbeats; results in
-  `smart-cues.json`. Only empty hot pads, skipped within a bar of his cue; full pads → rekordbox memory cues.
-  Serato: only each Serato USB's copy, in its tag's spare room (same size and time, so `usb_tidy` never swaps
-  it), noted per USB (`serato@<USB>`); the Mac's file is never changed.
+  files are written only while it is closed (`app.py` runs `dj.py` when it closes). An MP3 starts at a different
+  sample in Engine (ffmpeg's gapless trim) and rekordbox, so `mp3clock.py` times each file once (rekordbox's PWV3
+  waveform against ffmpeg's, snapped to a start the decoders can have, within 1 ms; `mp3-clock.json`, by its sound, so a tag edit keeps it; timed again when rekordbox re-analyses it) and `cues.CLOCK` shifts Engine's side by it; an MP3 it can't time, and M4A, stays apart from
+  Engine, named on the page. Not carried, and said on the page (`cues-unmapped.txt`): memory cues to Engine, beat
+  grids. A USB .DAT that rekordbox 7.3 left broken (a hot cue outside its list: no waveform, no cues there; it does this to its own exports
+  too) is made
+  whole each run (`cues.anlz_ok`, `anlz_mend`; `rekordbox_usb.mend`), cues kept, backed up, any song's on the USB
+  (outside The Crate's folder too, only when broken); one that can't be mended so, and any USB song whose .DAT, .EXT
+  or .2EX is missing or blank (`cues.anlz_lacking`, `anlz_blank`: no grid, or a flat waveform), gets the same song's
+  analysis from rekordbox on the Mac when that one is good (`from_mac`: same file name and size, path set to the USB's
+  song, the USB's cues put in, all three files or none, backed up `mac-anlz-*`, read back, once rekordbox is closed); never a
+  step for him (rekordbox can't analyse a USB song). Also while rekordbox is open (only files untouched 60 s, `SETTLE`: rekordbox never holds
+  them open; its databases still wait), and every minute while it is open (`app.usb_mend`, `rekordbox_usb.py mend`,
+  library only read). Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
+- **Close rekordbox to finish (`waiting.py`, `rekordbox-waiting.json`, `rbwait.js`):** what only a closed rekordbox
+  can take (`rekordbox_usb.waits`, cues' `heldSongs`) is counted; one Mac notice per plug-in or bigger batch, a banner
+  on both pages (Quit rekordbox, Later), "USB ready" once done. rekordbox, Engine DJ or Serato closing runs `dj.py` at
+  once (`app.rekordbox_closes`). Analysis mended on the USB while rekordbox is open (`rekordbox_usb.mend`) is right on the stick, but rekordbox keeps
+  showing what it read before (blank waveform) and has no way to be told to look again: `waiting.swapped` gives one
+  Mac notice and the banner "Restart rekordbox" (quits as Cmd+Q, the USB is finished, `waiting.told` opens it again). A genre typed in rekordbox on the USB becomes his pick too (`rekordbox-usb` in
+  `dj.seen`); `test_hand_edits` holds one test per hand-edited field.
+- **His playlist edits stick (`ledger.py`, `dj-lists-written.json` under `.lists.lock`, per library id and stick):** what The
+  Crate last wrote to each playlist in its folder (JL, genre lists, All songs) is kept; a song he adds, removes or
+  reorders there in rekordbox (Mac, `exportLibrary.db`), Engine DJ or Serato stays, a list he deleted isn't remade,
+  only songs new to the library are added; when unsure it is his. `export.pdb` with his edits is left alone (PROBLEM:
+  re-export from rekordbox). Gone rows go only when The Crate took the file off; a moved file is re-pointed
+  (`dj.moved`, renames too). The USB: only The Crate's own copies (`usbcopy.py`, `usb-copied.json`) are swapped,
+  trashed or filed, and a song he deleted there isn't copied back (keyed per stick by its `.thecrate` mark, a
+  reformatted or same-named stick is a new one; `usbcopy.follow` carries Mac moves). A library made anew (another
+  rekordbox DBID, a rebuilt `_Serato_`) gets the folder again; a folder he deleted stays deleted. Liked Songs are filed once (`liked-filed.json`).
+  Tests: `test_handmade`.
+- **Beat grid edit (`gridedit.py`, the Cue Editor's Grid row in `cueeditor.js`, `/api/dj/grid`):** rekordbox's GRID
+  EDIT: 1.1 here, shift 1 ms (Shift 10), Narrow/Widen 0.01 BPM (Shift 0.1), ×2/÷2, TAP, To cue, Reset, Undo, the
+  same ⌥ keys; edited lines blue, red bar marks. Kept as (BPM, a downbeat in ms on rekordbox's clock) in
+  `grid-edits.json`; `dj.grids()` (before `tempo.settle`) writes it exactly into rekordbox on the Mac (PQTZ, PQT2
+  taken out, master.db BPM; only while closed), the USB's rekordbox library, Engine DJ's `beatData` (deck-analysed
+  rows; The Crate's own follow the settled grid) and Serato's BeatGrid tag on each Serato USB's copy (spare room
+  only). A grid moved later in any of them is adopted (newest wins); replaced grids go to `grid-history.json`.
+  `tempo.py` ranks "you" first, so tempo, Engine rows and smart cues follow. MP3s via the measured clock. Tests:
+  `test_gridedit.py` (scratch copies only). Not yet tried on a real deck.
+- **Every song on the USB in the Cue Editor (`usbsongs.py` in the analyser's Python, `usbedit.py` its bridge,
+  `/api/dj/usbsongs`; page id `usb:<path on the stick>`):** the picker lists the chosen USB's songs outside The
+  Crate's folder too (filter: The Crate's / other songs on the USB / also in rekordbox here; search by title, artist,
+  file name). Cues, loops and grid are read from rekordbox on the USB (`exportLibrary.db` and the song's analysis
+  files), rekordbox on the Mac (same file name and size, one row only), Engine DJ and Serato's tag; the newest is
+  shown and a place that differs is said. Save writes only what changed into each, backed up first, read back,
+  rolled back on a problem; behind the `usb_ask` gate and `.dj.lock`; an open app's part waits in `usb-edits.json`
+  (banner) and `usbedit.flush` sends it when the app closes (`app.rekordbox_closes`), per stick (`usbcopy.ident`) and
+  file size, never over a cue or grid set on a deck since the page read the song (`edit_for`, `grid_for`); a failing
+  place is tried 5 times, each a USB CUES PROBLEM. The song itself is never moved, renamed or deleted; Serato's tag
+  only in its spare room (size kept, written on a copy swapped in, time moved on). `export.pdb` holds no cues: not touched.
+  Grid Undo/Reset are for Mac songs. Tests: `test_usbsongs.py`. Not yet tried on a real deck.
+- **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** as he cues (`phrased()`, step
+  `grid: "phrase"`; `"free"` is the older setter): A is 1.1 Bars, every cue on the 8-bar lines from 1.1, Build-up N
+  before Drop N (a drop is where the bass is full: `full` dB), Drop N Hit for a fake-out, Breakdown, Outro; at most
+  8, kept 1.1 → Drop 1 → Build-up 1 → Drop 2 → Build-up 2 → Outro → Breakdown → Hit (`FIRST`). Lines from
+  rekordbox's PSSI phrases, else the song's energy on its downbeats; results in `smart-cues.json`. Only empty hot pads (in time order; when some pads are his, by importance: `cues.IMPORTANCE`), skipped within a bar of his cue; full pads → rekordbox memory cues.
+  Serato: only each Serato USB's copy, in its tag's spare room, written on a copy swapped in (`seratoswap.py`: same size, so `usb_tidy` never swaps
+  it; its time moved on so backups see it; still The Crate's copy in `usb-copied.json`), noted per USB (`serato@<USB>`); the Mac's file is never changed.
 - **The Crate on the iPhone (`phone.py`, `m.html` at `/m/`, `sw.js`, `manifest.webmanifest`):** reached only over
   Tailscale (`python3 phone.py setup`: `tailscale serve` HTTPS to 127.0.0.1, tailnet only; never Funnel, never
   0.0.0.0); the page lets in only its tailnet name (`phone.json`) with Tailscale's own login header, the owner's.
-  Add to Home Screen; song list (Needs review = smart cues not yet ✓), waveform, 8 pads (tap: set/jump, hold:
-  move/rename/delete), ✓ looks good (`phone-reviewed.json`). "Take these" keeps a 128k AAC copy (ffmpeg, made on the
+  Add to Home Screen; song list (Needs review = smart cues not yet ✓), waveform, 8 pads (tap: set, or play from it;
+  hold: ±1 beat, move/rename/delete), memory cues (same, `+ Memory`), ✓ looks good (`phone-reviewed.json`). The
+  songs in the list view get their cues and a half-detail waveform (`phone.lite`, 75 slices/s; `wave=0` cues only)
+  kept on the phone in the background every 6 h, so every song can be reviewed offline; "N edits waiting to sync"
+  + Sync now. `sw.js` waits 4 s for the Mac, then opens the kept page. "Take these" keeps a 128k AAC copy (ffmpeg, made on the
   fly, never kept on the Mac) and the song's cues, grid and waveform on the phone; offline edits wait there and go back
   through `phone.sync` (`phone-sync.json`, one record per edit id, never merged twice): per pad, newest edit wins and
   the other is kept, with Swap and Undo, then `cueedit.queue` and on to every library as a Cue Editor save. The page talks only to
   one server address (`localStorage` `crate.api`, empty = the page's own), so the queue and `phone.merge` can later
-  point at another store; tailnet requests reach only `/m/*`, `/play` and the icons.
+  point at another store; tailnet requests reach only `/m/*`, `/play`, the icons, and read-only the decks' playlists
+  (`/api/dj/playlists`, the song list's filter in their order) and covers (`/art`).
 - **Help on the pages:** every card has one plain line and a "?" (closed) with two to four lines: how it works,
   what it never touches, how to undo. Keep new features to that shape; no blocks of text.
 - **Copy from another USB (`friend.py`, the card on `/dj`):** lists a second plugged-in USB's rekordbox playlists
@@ -238,6 +334,35 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   page, mode 600, never sent back to the page) or `KEY`, the one the app ships with; without a key nothing runs.
   Only the fingerprint and the length leave the Mac, never file names; one question at a time, inside both
   services' limits. Standard library only at import (Essentia only when it runs, in the analyser's Python).
+- **Health check (`health.py`, `health.json`, the card on `/dj`):** after every deck run (detached, `.health.lock`):
+  every song on the Mac and the USB played through to the end (ffmpeg, else afinfo; cached by size and time in
+  `health-cache.json`), every ANLZ .DAT/.EXT/.2EX on both read as the decks do (`cues.anlz_ok` and pyrekordbox),
+  exportLibrary.db, export.pdb, Engine's databases, Serato's crates and the Mac's master.db checked whole, every row
+  pointing to a file that is there, and no song twice on the USB. Puts right only (on the USB, only copies The Crate put there itself: `usbcopy.mine`; his are listed): a song copy that won't play when its
+  twin does (a copy The Crate made: same top-level name, time within 2 s; good one copied beside it first, then the
+  bad one to the Trash), a broken analysis file of any song (`cues.anlz_mend`; the Mac's only while rekordbox is
+  closed), a second copy in The Crate's folder no deck lists (USB's Trash; none while a library can't be read); never
+  while rekordbox is open (asked again before each write; analysis files aside, settled 60 s), never past the
+  `usb_ask` gate, never a rekordbox row deleted. `.dj.lock` is held only per write. Only good results are cached
+  (USB songs played again after 30 days). The rest is listed; HEALTH PROBLEM is logged only for newly broken items
+  (`said`) and never hides a deck's own PROBLEM. `--read-only` changes nothing and logs nothing.
+- **A damaged song gets a good copy (`swap.py`, `dj-replaced.tsv`):** a Mac song the health check finds doesn't play
+  through (a timeout isn't damage), with no good twin, goes on `better.tsv` (column 2 `damaged`, the length its
+  SoundCloud or Spotify source gives, never the file's own) so Soulseek looks for it now (and the sync for the
+  artist's original); the damaged file stays to play. By itself only for a copy The Crate fetched (`fetched.tsv`);
+  his own (bought, by hand, edited) waits for "Get a good copy" on the health card (`/api/dj/health-get`). A copy
+  that lands must play through and be no lower quality (`swap.worse`), else thrown back and looked for again;
+  `swap.replace` lines the two up by their sound (FFT, numpy in the analyser's Python: at the start, a third and two
+  thirds in, each a clear winning peak, all agreeing) and moves his cues (`cueedit.queue`) and grid (`gridedit.put`;
+  the old file's edit kept until `swap.done`, so a retry never writes the analysed grid over his) by the
+  difference, notes `old<TAB>new<TAB>ms` so `dj.follow` carries every record and deck row through any conversion
+  (not `okmark`), then the old file goes to the Trash and off the USB (`usb-thrown.tsv`). Copies that can't be lined
+  up surely, on a song with cues or a grid, wait for "Use it anyway" on the health card (`swap-ask.json`,
+  `/api/dj/swap-ok`; cues then stay where they were; meanwhile the copy is kept out of the library, the USB and
+  the conversions, `swap.pending`, and not played or lined up again). The source's length outlives the to-get list
+  (`.lengths.json`, Spotify's from `.spotify-cache.json`). The original replacing a Soulseek copy (`soulseek.prepare`)
+  does the same, only once it plays through (a damaged one to the Trash, the copy kept; neither playing:
+  `originals-damaged.json`, not tried again until it changes). Tests: `test_swap.py`.
 - **Club check (`club.py`, shown on the Library Manager page):** would the music play on a club's Pioneer decks: the
   USB's format (from `mount`; FAT32 or Mac OS Extended is read by all, exFAT only by the newest), FLAC (older decks
   skip it), songs no club deck plays (32-bit, or above 96 kHz) or only the newer ones do (above 48 kHz), whether the songs are in the USB's own rekordbox library (`dj-rekordbox-usb.json`, the newest decks),
@@ -257,7 +382,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
  (re)creates the three launchd jobs. Run it after moving the folder. Friends install with the one
   line in `get.sh` (README); `uninstall.sh` removes it, music stays.
 - **Music lives in** `~/Music/SoundCloud Sync/`. State (`playlist.txt`, `usb.txt`, `archive.txt`, logs) is git-ignored.
-- **Sign-in:** standalone, no Claude needed. yt-dlp borrows the SoundCloud sign-in already in his browser (`browser.txt`, Chrome by default). macOS blocks reading it unless the job runs through Crate Helper (`crate-helper.c`, built by install.sh) with Full Disk Access on; without it the sync runs signed out and the page says so. SoundCloud's sign-in lasts about a day, so originals need soundcloud.com opened in that browser within a day.
+- **Sign-in:** standalone, no Claude needed. yt-dlp borrows the SoundCloud sign-in already in his browser (`browser.txt`, Chrome by default). macOS blocks reading it unless the job runs through Crate Helper (`crate-helper.c`, built by install.sh) with Full Disk Access on; without it the sync runs signed out and the page says so. SoundCloud's sign-in lasts about a day, so originals need soundcloud.com opened in that browser within a day. The page's status is one answer (`app.sc_status`, banner and chip alike): Sign in pressed or the page back in focus asks for a check at once (`ask_signin`, one at a time, at most every 10 s), "Checking…" until a check started after the ask answers (never for the background checks, so a real "Not signed in" keeps its button); a check newer than the sync's own reading (`signin.log`'s time) wins, and a sync that ran signed out syncs once more when it ends (`resync`, at most once an hour). Tests: `test_signin.py`.
 
 ## The one rule
 Anything goes to get the download files, ensure its high quality

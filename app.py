@@ -4,11 +4,11 @@
 Listens on 127.0.0.1 only. Every write checks the Host and Origin headers, so another website open
 in the browser cannot press the buttons.
 """
-import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
-import audio, freedl, ignore, links, playlists, safety, soulseek, tour
-import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
+import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
+import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
+import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cloud, cuelearn, cueedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo
+import backup, cloud, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -838,7 +838,13 @@ def login_seen(text):
     return "none" if re.search(r"extracted \d+ cookies from", t) else ""
 
 
-_login = {"at": 0.0, "state": "", "profile": "", "busy": False, "soon": 0.0}  # the page's own re-check (sign_in_check)
+# The page's own re-check (sign_in_check): at = when it last finished, started = when it last started (for_ask: that
+# one answers the page), asked = when the page last asked for one (Sign in pressed, or the page back in front),
+# soon = check closely until then, again = a sync to run once the sign-in is confirmed after a sync that read none
+# (resynced: when one last ran, so a sync that logs a stray "invalid" can't start one after another).
+_login = {"at": 0.0, "started": 0.0, "for_ask": False, "state": "", "profile": "", "busy": False, "soon": 0.0,
+          "asked": 0.0, "again": False, "resynced": 0.0}
+_login_lock = threading.Lock()  # one check at a time: the page's polls and its Sign in come on separate threads
 LOGIN_FILE = os.path.join(DIR, ".signin-check.json")  # kept on disk, so a restart doesn't forget a fresh sign-in
 try:
     with open(LOGIN_FILE) as f:
@@ -920,6 +926,9 @@ def sign_in_check(b):
                     state, folder = s2, f2
                     break
         if state and browser() == b:
+            if (state == "ok" and login_seen(read("last-run.log") + read("signin.log")) in ("none", "invalid")
+                    and time.time() - _login["resynced"] > 3600):
+                _login["again"] = True  # that sync couldn't get originals: one more once it's done (resync)
             _login.update(state=state, profile=profile_name(b, folder) if folder else "")
     except Exception as e:  # logged, and the next check still runs
         print(f"sign-in check failed: {e!r}", file=sys.stderr)
@@ -938,28 +947,96 @@ def profile_name(b, folder):
         return ""
 
 
+def signin_read():
+    """When the last sync read the browser's sign-in: sync.sh empties signin.log right then, while last-run.log keeps
+    changing all through the sync (so its time would make a stale sync look newer than a fresh check)."""
+    for f in ("signin.log", "last-run.log"):
+        try:
+            return os.path.getmtime(os.path.join(DIR, f))
+        except OSError:
+            pass
+    return 0.0
+
+
 def login_state(log=None):
-    """The SoundCloud sign-in as last seen: the page's own re-check when it is newer than the last sync, else what
-    that sync's log says (login_seen)."""
+    """The SoundCloud sign-in as last seen: the page's own re-check when it ran after the last sync read the sign-in,
+    else what that sync's log says (login_seen)."""
     if log is None:
         log = (read("last-run.log") + read("signin.log")).lower()
-    try:
-        ran = os.path.getmtime(os.path.join(DIR, "last-run.log"))
-    except OSError:
-        ran = 0.0
-    return _login["state"] if _login["at"] > ran and _login["state"] else login_seen(log)
+    return _login["state"] if _login["at"] > signin_read() and _login["state"] else login_seen(log)
+
+
+def login_checking():
+    """A check the page asked for is on its way (Sign in pressed, or the page back in front): the page says
+    "Checking…" until a check started after the ask answers (one already running when he came back may predate his
+    sign-in). Never for the background checks, which would hide a real "Not signed in" and its button. Two minutes at
+    most, so a check that couldn't start never hangs there."""
+    if time.time() - _login["asked"] >= 120:
+        return False
+    return _login["asked"] > _login["started"] or (_login["busy"] and _login["for_ask"])
+
+
+def sc_status(svc=None):
+    """The one SoundCloud sign-in status both the banner and the sign-in chip show: ok, none, invalid, checking,
+    or '' (nothing known, or not needed: a Spotify or Apple Music playlist, no browser, or a browser we can't read)."""
+    svc = playlists.service(read("playlist.txt")) if svc is None else svc
+    if svc or sign_in_status(browser()) != "ok":
+        return ""
+    state = login_state()
+    return "checking" if state != "ok" and login_checking() else state
+
+
+def ask_signin():
+    """Sign in was pressed, or the page is back in front: check now, then closely for 5 minutes."""
+    if not read("playlist.txt"):
+        return
+    _login.update(soon=time.time() + 300, asked=time.time())
+    watch_login(playlists.service(read("playlist.txt")))
 
 
 def watch_login(svc):
-    """While the SoundCloud sign-in isn't confirmed, asks SoundCloud again in the background: every 2 minutes, and
-    every 15 seconds for 5 minutes after the sign-in button or coming back to the page (/api/signin), so a fresh
-    sign-in ticks within seconds instead of after the next sync. Not while the sync itself is asking SoundCloud."""
+    """While the SoundCloud sign-in isn't confirmed, asks SoundCloud again in the background: every 2 minutes, every
+    15 seconds for 5 minutes after Sign in or coming back to the page, and at once when the page asks (ask_signin),
+    so a fresh sign-in ticks within seconds instead of after the next sync. While the sync itself is asking
+    SoundCloud, only in those 5 minutes: every 30 seconds, or 10 when the page asks (SoundCloud turns away a Mac that
+    asks too fast)."""
     b = browser()
+    resync(svc)
     if svc or not read("playlist.txt") or _login["busy"] or sign_in_status(b) != "ok" or login_state() == "ok":
         return
-    if time.time() - _login["at"] > (15 if time.time() < _login["soon"] else 120) and sync_phase() != "soundcloud":
-        _login["busy"] = True
-        threading.Thread(target=sign_in_check, args=(b,), daemon=True).start()
+    with _login_lock:
+        if _login["busy"]:
+            return
+        # An ask not yet answered by a check started after it: due once the last check STARTED 10 seconds ago (so a
+        # check from before he signed in is followed at once, and switching windows doesn't flood SoundCloud).
+        now, asked = time.time(), _login["asked"] > _login["started"]
+        since = now - (_login["started"] if asked else max(_login["at"], _login["started"]))
+        if sync_phase() == "soundcloud":
+            due = now < _login["soon"] and since > (10 if asked else 30)
+        else:
+            due = since > (10 if asked else 15 if now < _login["soon"] else 120)
+        if not due:
+            return
+        _login.update(busy=True, started=now, for_ask=asked)
+    threading.Thread(target=sign_in_check, args=(b,), daemon=True).start()
+
+
+def resync(svc=""):
+    """The sign-in was confirmed after a sync that ran without it: one more sync, as soon as none is running, so the
+    originals come now instead of tonight. Not when the newest sync already read the sign-in, not for a Spotify or
+    Apple Music playlist, and at most once an hour."""
+    if not _login["again"] or sync_running():
+        return
+    _login["again"] = False
+    if (svc or login_seen(read("last-run.log") + read("signin.log")) == "ok" or not read("playlist.txt")
+            or time.time() - _login["resynced"] < 3600):
+        return
+    _login["resynced"] = time.time()
+    try:
+        subprocess.Popen([os.path.join(DIR, "sync.sh")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        print(f"couldn't start the sync after signing in: {e!r}", file=sys.stderr)
 
 
 def problem():
@@ -968,25 +1045,42 @@ def problem():
     if svc:  # a Spotify or Apple Music playlist: no SoundCloud sign-in involved
         if "couldn't read the playlist page" in read("last-run.log").lower():
             return (f"The last sync couldn't read this {'Spotify' if svc == 'spotify' else 'Apple Music'} playlist. "
-                    "Check it's public (Share > Copy link to playlist), then press Sync now.")
+                    "Make it public in the app (Share > Copy link to playlist), then sync again.")
         return ""
     log = (read("last-run.log") + read("signin.log")).lower()
     b = browser()
     name = {"chrome": "Chrome", "safari": "Safari", "brave": "Brave", "edge": "Edge", "firefox": "Firefox"}.get(b, "")
     if name and ("operation not permitted" in log or "permission denied" in log or sign_in_status(b) == "blocked"):
         return "Originals need Full Disk Access turned on for Crate Helper."
-    state = login_state(log)
+    state = sc_status(svc)
+    if name and state == "checking":
+        return "Checking your SoundCloud sign-in…"
     if name and state in ("none", "invalid"):
         where = f"{name} (profile \"{_login['profile']}\")" if _login["profile"] else name
         first = ("SoundCloud sign-in ran out in {w}" if state == "invalid"
                  else "Not signed in to SoundCloud in {w}").format(w=where)
         return f"{first}, so originals can't download."
     if "unable to download" in log and "getaddrinfo" in log or "network is unreachable" in log:
-        return "The last sync couldn't reach SoundCloud (no internet). It will try again tonight."
+        return "The last sync couldn't reach SoundCloud (no internet). It tries again tonight, or now."
     return ""
 
 
-_quality = {}  # path -> (mtime, kbps or 0 for lossless, length in seconds): afinfo runs once per file
+# path -> (mtime, kbps or 0 for lossless, length in seconds): afinfo runs once per file, and the answers are kept
+# on disk (QFILE) so the page's first load after the app restarts doesn't read all 1000+ songs again (~60 s).
+QFILE = os.path.join(DIR, ".quality-cache.json")
+_qlock = threading.Lock()
+_qdirty = [False]
+
+
+def _qload():
+    try:
+        with open(QFILE) as f:
+            return {k: tuple(v) for k, v in json.load(f).items() if isinstance(v, list) and len(v) == 3}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+_quality = _qload()
 
 
 def _afinfo(p):
@@ -994,7 +1088,55 @@ def _afinfo(p):
     if _quality.get(p, (None,))[0] != m:
         i = audio.info(p)
         _quality[p] = (m, i["kbps"] if i and not i["lossless"] else 0, round(i["secs"]) if i else 0)
+        _qdirty[0] = True
     return _quality[p]
+
+
+def _qfill(paths):
+    """Reads the songs not yet known, several at once (afinfo is a process each), before the page's list is made."""
+    todo = []
+    for p in paths:
+        try:
+            if _quality.get(p, (None,))[0] != os.path.getmtime(p):
+                todo.append(p)
+        except OSError:
+            pass
+    if todo:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(8) as ex:
+            list(ex.map(lambda p: _afinfo(p) if os.path.exists(p) else None, todo))
+
+
+def song_folders():
+    """(folder, its name in the music folder) for every folder the page lists songs from."""
+    # (The folder Soulseek files had to themselves is still listed until the next sync moves them in with the rest.)
+    folders = [(OUT, ""), (os.path.join(OUT, soulseek.OLD), soulseek.OLD)]
+    # Liked Songs' own folder, and any folder they went to before the user renamed it
+    for sub in sorted({os.path.relpath(os.path.dirname(g[2]), OUT) for g in soulseek.load_got(DIR)} | {liked.folder(DIR)}):
+        if sub and sub not in (".", soulseek.OLD) and not sub.startswith(".."):
+            folders.append((os.path.join(OUT, sub), sub))
+    return folders
+
+
+def folder_songs(folders):
+    return [os.path.join(folder, f) for folder, _ in folders if os.path.isdir(folder)
+            for f in os.listdir(folder) if f.lower().endswith(AUDIO)]
+
+
+def _qsave():
+    """Keeps the answers for the next start: only songs still there, written whole then swapped in."""
+    if not _qdirty[0]:
+        return
+    with _qlock:
+        _qdirty[0] = False
+        keep = {k: v for k, v in list(_quality.items()) if os.path.exists(k)}
+        tmp = "%s.%d.tmp" % (QFILE, threading.get_ident())
+        try:
+            with open(tmp, "w") as f:
+                json.dump(keep, f)
+            os.replace(tmp, QFILE)
+        except OSError:
+            _qdirty[0] = True
 
 
 def lossy_kbps(p):
@@ -1025,13 +1167,14 @@ def song_of():
                 by_link[r["webpage_url"]] = (name, round(r.get("duration") or 0))
         _names[:] = [m, by_name, by_link]
     by_path = {}
-    for name in ("soulseek.tsv", "free.tsv"):
+    for name in (freedl.LIBRARY, "soulseek.tsv", "free.tsv"):  # a file's own record wins over a library match
         for link, title, p in soulseek.rows_of(DIR, name, 3):
             by_path[p] = (link, title)
     return _names[1], _names[2], by_path
 
 
 def state():
+    rb_open = rb_running()
     update_check()
     apply_sync_time()  # a time picked while a sync ran goes in once it's done
     acct = account()
@@ -1042,12 +1185,8 @@ def state():
     slsk = soulseek.ours(DIR, SLSK)
     by_name, by_link, by_path = song_of()
     came, spot = soulseek.load_from(DIR), {}
-    # (The folder Soulseek files had to themselves is still listed until the next sync moves them in with the rest.)
-    folders = [(OUT, ""), (os.path.join(OUT, soulseek.OLD), soulseek.OLD)]
-    # Liked Songs' own folder, and any folder they went to before the user renamed it
-    for sub in sorted({os.path.relpath(os.path.dirname(g[2]), OUT) for g in soulseek.load_got(DIR)} | {liked.folder(DIR)}):
-        if sub and sub not in (".", soulseek.OLD) and not sub.startswith(".."):
-            folders.append((os.path.join(OUT, sub), sub))
+    folders = song_folders()
+    _qfill(folder_songs(folders))
     for folder, old in folders:
         if os.path.isdir(folder):
             for f in os.listdir(folder):
@@ -1073,6 +1212,7 @@ def state():
                                  "secs": secs, "want": want, "came": re.split(r"[\\/]", peer)[-1] if peer else "",
                                  "liked": bool(old) and old != soulseek.OLD})
     have.sort(key=lambda t: t["name"].lower())
+    _qsave()
     got = soulseek.got_links(DIR, SLSK)  # on the Mac from Soulseek, even mid-run: not still to get
     # What a running sync is doing: reading SoundCloud first, then Soulseek (its log is newer than the sync's flag).
     phase = sync_phase()
@@ -1114,7 +1254,8 @@ def state():
         "rekordboxSoon": _rb["file"],  # a song waiting for the decks' update to open in rekordbox
         "liked": liked.status(DIR), "likedOpts": liked.settings(DIR),
         "playlist": read("playlist.txt"), "service": svc, "capped": capped, "pasted": pasted,
-        "missing": info.get("missing", 0), "reading": reading, "usb": usb, "unread": unread, "volumes": volumes(), "rbOpen": rb_running(),
+        "missing": info.get("missing", 0), "reading": reading, "usb": usb, "unread": unread, "volumes": volumes(), "rbOpen": rb_open,
+        "rbWait": waiting.view(DIR, rb_open),
         "usbPlugged": bool(usb) and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)),
         "usbEject": os.path.exists(os.path.join(DIR, "usb-eject.txt")),  # off unless ticked
         "usbAsk": usb_asking(),
@@ -1127,7 +1268,7 @@ def state():
         "signIn": sign_in_status(browser()),
         "profile": acct.get("profile", ""), "browser": browser(),
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
-        "have": have, "buy": buy, "watching": watching(), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
+        "have": have, "buy": buy, "sameSong": same_song(), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
@@ -1147,7 +1288,7 @@ def state():
         "lastSoulseek": slsklog[-1] if slsklog else "",
         "lastRun": history[-1] if history else "", "lastUsb": usblog[-1] if usblog else "",
         # for the Get started list: the SoundCloud sign-in as last seen, the helper's switch, the virus scanner
-        "scLogin": "" if svc else login_state(), "scChecking": _login["busy"], "helper": os.path.exists(HELPER),
+        "scLogin": sc_status(svc), "scChecking": _login["busy"], "helper": os.path.exists(HELPER),
         "virusBusy": bool(_virus["proc"]) and _virus["proc"].poll() is None,
         "virusFailed": _virus["failed"],
         "safety": {"virusScan": bool(safety.clam()), "last": safelog[-1] if safelog else "",
@@ -1168,7 +1309,7 @@ def open_for_setup(what):
         if os.path.exists(HELPER):
             subprocess.run(["open", "-R", HELPER])
     elif what == "soundcloud":  # SoundCloud's sign-in page in the browser the sync reads
-        _login["soon"] = time.time() + 300  # then watch for the sign-in closely (watch_login)
+        _login.update(soon=time.time() + 300, asked=time.time())  # then check at once, and closely (watch_login)
         app = APPS.get(browser())
         if not app or subprocess.run(["open", "-a", app, "https://soundcloud.com/signin"]).returncode:
             subprocess.run(["open", "https://soundcloud.com/signin"])
@@ -1206,38 +1347,103 @@ def dj_run(wait=0):
     _dj["timer"].start()
 
 
+DECK_APPS = ("rekordbox", "Engine DJ", "Serato DJ Pro", "Serato DJ Lite")  # (their process names)
+
+
+def apps_open():
+    """The DJ apps open right now (pgrep, by process name)."""
+    out = set()
+    for a in DECK_APPS:
+        try:
+            if subprocess.run(["/usr/bin/pgrep", "-x", a], capture_output=True).returncode == 0:
+                out.add(a)
+        except OSError:
+            pass
+    return out
+
+
 def rekordbox_closes():
     """rekordbox's library can only be written while rekordbox is closed (rekordbox.py), and a genre you change
     in rekordbox is read back at the next run. So when rekordbox closes, the decks' libraries are brought in step
-    right then, with no button. Also at start, when the last run had to leave rekordbox alone and it's closed now."""
-    def is_open():
-        try:
-            return subprocess.run(["/usr/bin/pgrep", "-x", "rekordbox"], capture_output=True).returncode == 0
-        except OSError:
-            return False
+    right then, with no button; the same when Engine DJ or Serato closes (an edit made there reaches the others).
+    Also at start, when the last run had to leave rekordbox alone and it's closed now. While rekordbox is open with
+    the USB in, its analysis files are kept whole every minute (usb_mend)."""
     log = dj.read(DIR, "dj.log").splitlines()[-40:]
     waits = lambda *words: "rekordbox is open" in ([l for l in log if any(w in l for w in words)] or [""])[-1]
-    was = is_open() or waits("rekordbox: ", "REKORDBOX PROBLEM") or waits('rekordbox on "', "REKORDBOX USB PROBLEM")
+    was = apps_open() | ({"rekordbox"} if waits("rekordbox: ", "REKORDBOX PROBLEM")
+                         or waits('rekordbox on "', "REKORDBOX USB PROBLEM") else set())
+    seen = {}
     while True:
-        now = is_open()
-        if was and not now:
+        now = apps_open()
+        try:  # a Cue Editor edit of a USB song that waited for an app to close (usbedit.py)
+            usbedit.flush(DIR, bool(was - now))
+        except Exception as e:
+            dj.log(DIR, f"USB CUES PROBLEM: kept edits not written ({e!r})"[:300])
+        if was - now:
             dj_run(5)
+        elif "rekordbox" in now:
+            try:
+                waiting.still(DIR)  # (Restart pressed but it didn't quit: not opened again later by itself)
+                usb_mend(seen)
+            except Exception as e:  # never stop this watch
+                dj.log(DIR, f"REKORDBOX USB PROBLEM: the minute's check stopped ({e!r})"[:300])
         was = now
         time.sleep(30)
+
+
+def usb_mend(seen):
+    """While rekordbox is open and the USB plugged in: once a minute after its library on the USB last changed (a
+    cue set or moved there), the analysis files rekordbox 7.3 may have left broken are made whole
+    (rekordbox_usb.py mend), so a song never shows blank on a deck. Only analysis files; the library waits."""
+    usb = read("usb.txt")
+    stick = f"/Volumes/{usb}" if usb else ""
+    if not (stick and os.path.isdir(stick) and os.path.exists(dj.PY) and usb_ask.ready(DIR, stick)):
+        return
+    lib = os.path.join(stick, "PIONEER", "rekordbox", "exportLibrary.db")
+    stamp = max([os.path.getmtime(f) for f in (lib, lib + "-wal") if os.path.isfile(f)] or [0])
+    if not stamp or seen.get(stick) == stamp or time.time() - stamp < 60:
+        return
+    with open(os.path.join(DIR, ".dj.lock"), "a") as lock:
+        try:  # shared, as a backup holds it: a dj.py run starting now waits for this (dj.reading); one going: skip
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return
+        job = {"usb": stick, "dir": DIR, "backups": os.path.join(DIR, "dj-backups")}
+        try:
+            r = subprocess.run([dj.PY, os.path.join(DIR, "rekordbox_usb.py"), "mend"], input=json.dumps(job),
+                               capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            dj.log(DIR, f'ANALYSIS PROBLEM on "{usb}": the mend took over 10 minutes and was stopped')
+            return
+    if r.returncode:
+        dj.log(DIR, f'ANALYSIS PROBLEM on "{usb}": ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        return
+    try:
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        got = {}
+    if not got.get("later"):  # (a song changed too lately is looked at again next minute)
+        seen[stick] = stamp
+    if got.get("said"):  # (its own words: never taken for a full run's rekordbox line, dj_problem and rekordbox_closes)
+        dj.log(DIR, f'rekordbox analysis on "{usb}": ' + got["said"])
 
 
 def dj_problem(lines):
     """The newest PROBLEM line that still stands: one the same deck's later run didn't put right."""
     fine = {"ENGINE": "Engine DJ on", "REKORDBOX": "rekordbox: ", "REKORDBOX USB": 'rekordbox on "',
             "SERATO": "Serato on", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
-            "COPY": "USB copy from", "BACKUP": "backup: "}
+            "COPY": "USB copy from", "BACKUP": "backup: ", "USB MP3": "USB MP3: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "'}
+    health = ""  # (the health check's line is said only when no deck's own problem stands: it never hides one)
     for i in range(len(lines) - 1, -1, -1):
         if "PROBLEM" in lines[i]:
-            m = re.search(r"((?:REKORDBOX )?[A-Z]+) PROBLEM", lines[i])
+            m = re.search(r"((?:REKORDBOX |USB )?[A-Z0-9]+) PROBLEM", lines[i])
             after = fine.get(m.group(1)) if m else None
             if not (after and any(after in l and "PROBLEM" not in l for l in lines[i + 1:])):
+                if m and m.group(1) == "HEALTH":
+                    health = health or lines[i]
+                    continue
                 return lines[i]
-    return ""
+    return health
 
 
 def usb_asking():
@@ -1383,9 +1589,154 @@ def fix_song(rel, lacks, det, back, left, on):
     return out
 
 
+def health_state():
+    """The last health check (health.py): its counts and what is still broken, for the card on /dj."""
+    try:
+        with open(os.path.join(DIR, "health.json")) as f:
+            h = json.load(f)
+    except (OSError, ValueError):
+        return None
+    left = [i for i in h.get("items") or [] if i.get("fix") != "fixed"]
+    n = h.get("left", len(left) + (h.get("more") or 0))
+    import health
+    return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts")} | \
+        {"items": left[:30], "more": max(0, n - min(len(left), 30)), "labels": labels_now(health.ACTS)}
+
+
+def labels_now(acts):
+    """The health card's button words, saying so when a press will ask rekordbox to quit (health_fix)."""
+    if not any(i in acts for i in ("clear", "mac", "quit")) or not rb_running():
+        return acts
+    return acts | {"clear": "Quit rekordbox and take them out", "mac": "Quit rekordbox and put the Mac's copy there"}
+
+
+def health_fix(body):
+    """Puts right every problem the last health check listed (or the one at body["where"]), each the one way it can be
+    (health.ACTS): rows of songs gone for good leave rekordbox on this Mac (dj.forget: backed up, only while the file
+    is still nowhere), a good copy is looked for (as Get a good copy), a waiting copy is used (as Use it anyway), a
+    fetched copy that won't play goes to the Trash and is looked for anew (as Wrong or bad file), the Mac's good copy
+    replaces a USB copy of his (health.agree: done by the next check), a damaged USB library gets its last good backup
+    (backup.py restore: what is on the USB backed up first), rekordbox opens for its own Restore library. What only a
+    closed rekordbox can take waits for it, and it is asked to quit as Cmd+Q would; else the deck run, and the health
+    check after it, starts now. Each item then says it is on its way, so the banner goes at once."""
+    import health, swap
+    try:
+        with open(os.path.join(DIR, "health.json")) as f:
+            h = json.load(f)
+    except (OSError, ValueError):
+        return "Nothing to put right."
+    where = body.get("where")
+    items = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act") not in (None, "", "wait")
+             and i.get("act") != "goahead" and (not where or i.get("where") == where)]
+    # (the USB's Go ahead has its own card; "shop", a song with no good copy anywhere, is the page's Bandcamp search,
+    # opened by the page itself as the button is pressed: here it is only marked done, so the banner goes)
+    if not items:
+        return "Nothing to put right any more."
+    if all(i["act"] == "shop" for i in items):
+        for i in items:
+            i["fix"], i["act"] = "yours", "wait"
+            i["do"] = "Its search on Bandcamp opened: a copy you buy there comes in from Downloads by itself."
+        h["acts"] = health.acts([i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
+                                 and i["act"] != "wait"])
+        health.write(os.path.join(DIR, "health.json"), h)
+        return None
+    items = [i for i in items if i["act"] != "shop"]
+    quit, search, said = False, False, []
+    for i in items:
+        a, w = i["act"], i["where"]
+        if a == "clear":
+            if not os.path.exists(w):
+                dj.forget(DIR, w)
+            quit = True
+        elif a == "get":
+            p = song_path(i.get("file", ""))
+            if not p or not soulseek_ready():
+                said.append("Sign in to Soulseek on The Crate's main page first: that's where good copies come from."
+                            if p else "")
+                continue
+            if not health.want_good(DIR, OUT, p):
+                continue
+            search = True
+        elif a == "swap":
+            if not swap.allow(DIR, i.get("swap", "")):
+                continue
+            search = True
+        elif a == "bad":
+            went = soulseek.bad(DIR, SLSK, i.get("file", ""), YTDLP)
+            if not went or isinstance(went, str):
+                said.append(went or "")
+                continue
+            better_back(i.get("file", ""))
+            search = True
+        elif a == "mac":
+            health.agree(DIR, w)
+            quit = True
+        elif a == "repair":
+            err = repair_usb(w, h.get("usb") or "")
+            if err:
+                said.append(err)
+                continue
+        elif a in ("rbrestore", "rbopen"):
+            rb = rekordbox_app()
+            if not rb:
+                said.append("rekordbox isn't on this Mac.")
+                continue
+            subprocess.Popen(["/usr/bin/open", "-a", rb], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        elif a == "quit":
+            quit = True
+        i["fix"], i["act"] = "fixable", "wait"
+        i["do"] = "On its way: rekordbox is asked to quit, then The Crate puts it right." if a in (
+            "quit", "clear", "mac") and rb_running() else i.get("do") or "On its way." if a in (
+            "rbrestore", "rbopen") else "On its way."
+    done = [i for i in items if i.get("act") == "wait"]
+    if not done:
+        return next((x for x in said if x), "That can't be put right from here.")
+    h["acts"] = health.acts([i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
+                             and i["act"] != "wait"])
+    health.write(os.path.join(DIR, "health.json"), h)
+    if quit and rb_running():  # (rekordbox_closes runs the decks and the check once it has closed)
+        dj_post("/api/dj/rekordbox-quit", {})  # (as the Quit rekordbox banner: rekordbox_closes runs the rest)
+    else:
+        dj_run(0)
+    if search:
+        search_again()
+    return None
+
+
+def repair_usb(where="", checked=None):
+    """Put back the last good backup of the chosen USB's libraries (backup.py restore, what is there now backed up
+    first), only onto that very stick: plugged in, the one the health check looked at (checked) and, for a health
+    item, holding the library that failed (where). The backups are the ones kept for this stick (backup.named(): its
+    own name or the one it had before), never another USB's of the same name."""
+    usb = read("usb.txt").strip()
+    at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb) if usb else ""
+    if not at or not os.path.isdir(at):
+        return "Plug the USB in first: its libraries are put back only onto it."
+    if (checked is not None and checked != usb) or (where and not os.path.realpath(where).startswith(
+            os.path.realpath(at) + os.sep)):
+        return "That was found on another USB: plug that one in and check again."
+    mine = backup.status(DIR, at)["mine"]
+    snap = next((x for st in backup.status(DIR, at)["sticks"] if st["name"] == mine for x in st["snaps"] if x["ok"]),
+                None)
+    return dj_post("/api/dj/backup", {"restore": {"name": mine, "day": snap["id"]}}) if snap else \
+        "There is no good backup of this USB on this Mac to put back."
+
+
+def rb_dead():
+    """Rows in rekordbox on this Mac whose song is gone for good (rekordbox.py's list, dj.dead()): the first 30 by
+    name, how many in all, and how many the page's Clear has queued to go (Undo takes them back until then)."""
+    rows, queued = dj.dead(DIR), dj.cleared(DIR)
+    if not rows and not queued:
+        return None
+    return {"rows": [{"title": r.get("title") or os.path.splitext(os.path.basename(r["path"]))[0],
+                      "artist": r.get("artist") or ""} for r in rows[:30]], "n": len(rows), "queued": queued}
+
+
 def dj_state():
     """Everything the DJ library page shows: each track with its tempo, key and genres, the genre list, and where
     the decks' libraries stand."""
+    rb_open = rb_running()
     g = genres.load(DIR)
     lib = dj.library(DIR, OUT)
     looked = {r[6] for r in friend.wanted(DIR)}  # songs a better copy is being looked for
@@ -1412,6 +1763,12 @@ def dj_state():
             s["mp3back"] = True
         if club.deep(os.path.join(OUT, s["file"])):
             s["deep"] = True  # 32-bit: no club deck plays it; its row offers a 24-bit copy
+    pairs, back = twins.asks(DIR), {m["keep"]: m["gone"] for m in twins.load(DIR)["merged"]}
+    for s in songs:  # the same song twice: a question on both rows, or the Undo of one made earlier (twins.py)
+        if s["file"] in pairs:
+            s["twin"] = pairs[s["file"]]
+        if s["file"] in back:
+            s["merged"] = back[s["file"]]
     off = naming.status(DIR, OUT, lib)  # a title and artist that look mixed up, or that The Crate put right
     for s in songs:
         if s["file"] in off:
@@ -1433,8 +1790,8 @@ def dj_state():
     for r in removed.load(DIR):  # one Undo per press, newest first
         b = gone.setdefault(r["id"], {"id": r["id"], "where": r["where"], "n": 0, "name": r.get("name", ""), "when": r.get("when", "")})
         b["n"] += 1
-    last = lambda *words: next((l for l in reversed(log[-40:]) if any(w in l for w in words)), "")
-    return {"songs": songs, "list": g["list"], "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
+    last = lambda *words: last_line(log, *words)
+    out = {"songs": songs, "list": g["list"], "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
             "rekordboxSoon": _rb["file"],
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
@@ -1449,7 +1806,8 @@ def dj_state():
                     "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm),
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
-            "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_running(),
+            "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
+            "rbWait": waiting.view(DIR, rb_open),
             "options": dj.options(DIR), "learn": learn_state(), "cloud": cloud.status(DIR),
             "removed": sorted(gone.values(), key=lambda b: b["id"], reverse=True)[:30],
             "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
@@ -1464,8 +1822,175 @@ def dj_state():
             "lastSerato": last("Serato on", "SERATO PROBLEM"),
             # another USB with songs on it: the page asks what's on each (/api/dj/usbs) only when this list changes
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
+            "health": health_state(), "rbDead": rb_dead(),
             "others": friend.volumes(), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "problem": dj_problem(log[-6:])}
+    out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
+    if out["problem"] and not out["plain"].get(out["problem"]):  # (the health check's, once nothing is left to press)
+        out["problem"] = ""
+    out["pressed"] = bool(out["problem"]) and read(".problem-pressed") == out["problem"]  # its button pressed: under way
+    return out
+
+
+def last_line(log, *words):
+    """The newest of the last 40 log lines holding any of these words: a deck's or job's own last line, never the
+    health check's, which names decks too ("Serato on the USB lists a song that isn't there")."""
+    return next((l for l in reversed(log[-40:]) if any(w in l for w in words) and "HEALTH PROBLEM" not in l), "")
+
+
+def plains(out):
+    """{log line: {say, go}} for every PROBLEM line the Library page shows (the banner, a deck's row, a job's last
+    word), so the page never echoes a log line's own text: its time, paths and brackets."""
+    lines = [v for v in [*out.values(), *out.get("fix", {}).values(), (out.get("backup") or {}).get("last")]
+             if isinstance(v, str) and "PROBLEM" in v]
+    said = {l: plain(l) for l in lines}
+    return {l: p for l, p in said.items() if p}
+
+
+# What each kind of PROBLEM line says on the page, in plain words, and the card a click opens there (dj.html).
+# Its button: what one press does (problem_fix), never "go and look": "again" runs that step again (rekordbox, when
+# it is open, is asked to quit first: its libraries are written only while it is closed), "usb" copies to the USB
+# again, "copy" the last copy from another USB, "backup" backs up now, "repair" puts back the last good backup,
+# "signin" opens your own cloud's sign-in page, "fix" puts right what the health check found (health_fix).
+SAYS = {"HEALTH": ("", "health", "fix"), "ENGINE": ("Engine DJ on your USB wasn't brought up to date", "decks", "again"),
+        "REKORDBOX USB": ("rekordbox on your USB wasn't brought up to date", "decks", "again"),
+        "REKORDBOX": ("rekordbox on this Mac wasn't brought up to date", "decks", "again"),
+        "SERATO": ("Serato on your USB wasn't brought up to date", "decks", "again"),
+        "ANALYSER": ("Tempo and key stopped partway", "decks", "again"),
+        "TEMPO": ("Tempo stopped partway", "decks", "again"),
+        "ANALYSIS": ("Some waveforms on your USB couldn't be mended", "decks", "again"),
+        "CUES": ("Some cues didn't reach every deck", "decks", "again"),
+        "GRID": ("A beat grid didn't reach every deck", "decks", "again"),
+        "LEARN": ("Learning your smart cues stopped", "decks", "again"),
+        "RECOGNISE": ("Recognising songs by their sound stopped", "decks", "again"),
+        "COPY": ("Copying from the other USB stopped", "other", "copy"),
+        "BACKUP": ("Your USB wasn't backed up", "backup", "backup"),
+        "AIFF": ("A song didn't become an AIFF", "songs", "again"), "MP3": ("A song didn't become a 320 MP3", "songs", "again"),
+        "DETAILS": ("Cover and details stopped", "songs", "again"), "NAMES": ("Fixing names stopped", "songs", "again"),
+        "TWINS": ("Joining the same song twice stopped", "songs", "again"),
+        "USB": ("Your USB wasn't brought up to date", "decks", "usb"),
+        "USB MP3": ("Songs on your USB didn't all become 320 MP3s", "songs", "again"),
+        "USB CUES": ("Some cue edits didn't reach your USB", "decks", "again")}
+DOES = {"again": "Try again", "usb": "Copy to the USB again", "copy": "Copy again", "backup": "Back up again",
+        "repair": "Repair it", "signin": "Sign in again", "fix": "Put it right"}
+SONG = re.compile(r"([^/\n]+?)\.(?:mp3|flac|aiff?|wav|m4a|aac|alac|ogg|opus)\b", re.I)
+
+
+def plain(line):
+    """A PROBLEM line from dj.log as the page says it: {say: one short plain sentence, a song by its name, never a
+    path, a time or the log's brackets; go: the card it belongs to; do: what its one button does (SAYS, DOES);
+    label: the button's words}. None for the health check's when nothing is left to press."""
+    m = re.search(r"((?:REKORDBOX |USB )?[A-Z0-9]+) PROBLEM:?\s*(.*)", line or "")
+    kind, rest = (m.group(1), m.group(2)) if m else ("", line or "")
+    song = SONG.search(rest)
+    name = song.group(1).strip() if song else ""
+    if kind == "HEALTH":
+        return health_plain()
+    say, go, do = SAYS.get(kind, ("Something stopped partway", "decks", "again"))
+    if kind == "BACKUP" and "looks damaged" in rest:
+        say, do = "Your USB's DJ library looks damaged", "repair"
+    elif kind == "BACKUP" and "own cloud" in rest and ("sign" in rest.lower() or "token" in rest.lower()):
+        say, do = "Your own cloud needs you to sign in again", "signin"
+    elif kind == "BACKUP" and "no room" in rest:
+        say = "This Mac had no room for the USB's backup"
+    quits = do == "again" and kind.startswith("REKORDBOX") and rb_running()  # (problem_fix asks it to quit first)
+    return {"say": say + (f": \u201c{name}\u201d" if name and kind != "BACKUP" else ""), "go": go, "do": do,
+            "label": "Quit rekordbox and try again" if quits else DOES[do]}
+
+
+# What a health problem is, in a few words: by the part of the check that found it.
+HEALTH_SAYS = {"Songs on this Mac": ("song on this Mac doesn't play through", "songs on this Mac don't play through"),
+               "Songs on the USB": ("song on your USB doesn't play through", "songs on your USB don't play through"),
+               "Songs twice on the USB": ("song is on your USB twice", "songs are on your USB twice"),
+               "Library rows": ("row in your DJ libraries points to a song that moved or is gone",
+                                "rows in your DJ libraries point to songs that moved or are gone"),
+               "Analysis files": ("waveform or beat grid on your USB is broken",
+                                  "waveforms or beat grids on your USB are broken"),
+               "Deck libraries": ("DJ library is damaged", "DJ libraries are damaged")}
+
+
+def health_plain():
+    """The health check's banner (health.json): what is wrong in plain words, the song by name when there is one,
+    and its one button (health_fix). None when nothing is left to press (a fix under way, a note only, or only the
+    USB's Go ahead, which has its own card at the top)."""
+    try:
+        with open(os.path.join(DIR, "health.json")) as f:
+            h = json.load(f)
+    except (OSError, ValueError):
+        return None
+    press = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
+             and i["act"] not in ("wait", "goahead")]
+    if not press:
+        return None
+    by = {}
+    for i in press:
+        by.setdefault(i.get("part", ""), []).append(i)
+    part, items = max(by.items(), key=lambda kv: len(kv[1]))
+    one, many = HEALTH_SAYS.get(part, ("problem needs putting right", "problems need putting right"))
+    first = items[0]
+    nm = first.get("name") or os.path.splitext(os.path.basename(first.get("file") or first.get("where") or ""))[0]
+    song = part.startswith("Songs") and nm
+    say = (f"{len(items):,} {many}" + (f", like \u201c{nm}\u201d" if song else "") if len(items) > 1 else
+           f"A {one}" if not song else "")
+    if song and len(items) == 1:
+        say = f"\u201c{nm}\u201d " + {"Songs on this Mac": "doesn't play through on this Mac",
+                                        "Songs on the USB": "doesn't play through on your USB",
+                                        "Songs twice on the USB": "is on your USB twice"}.get(part, one)
+    other = len(press) - len(items)
+    if other:
+        say += f", and {other:,} more {'thing' if other == 1 else 'things'} to put right"
+    acts = {i["act"] for i in press}
+    label = ("Find it to buy" if acts == {"shop"} else
+             "Quit rekordbox and put it right" if "quit" in acts or (acts & {"clear", "mac"} and rb_running())
+             else "Put back the last good backup" if acts == {"repair"} else
+             "Open rekordbox to restore its library" if acts == {"rbrestore"} else "Put it right")
+    out = {"say": say, "go": "health", "do": "fix", "label": label}
+    if acts == {"shop"}:  # (no copy anywhere that plays: the song's lossless search, in a new tab)
+        out["shop"] = "https://bandcamp.com/search?q=" + urllib.parse.quote(nm)
+    return out
+
+
+def problem_fix(body):
+    """The banner's one button (and a deck row's): does what the problem line's plain words say it does (plain()
+    "do"), for a PROBLEM line still in the log. Remembered (.problem-pressed) so the banner says it is under way
+    until the run's own next line replaces it."""
+    line = str(body.get("line", ""))
+    if "PROBLEM" not in line or line not in plains(dj_state()):  # (only a line the page shows now)
+        return "That problem isn't in the log any more."
+    p = plain(line)
+    if not p:
+        return "Nothing to put right any more."
+    do, err = p["do"], None
+    if do == "fix":
+        err = health_fix({})
+    elif do == "again":
+        if p["label"].startswith("Quit rekordbox"):  # (rekordbox_closes runs the decks once it has closed)
+            dj_post("/api/dj/rekordbox-quit", {})
+        else:
+            dj_run(0)
+    elif do == "usb":
+        subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    elif do == "copy":
+        try:
+            with open(os.path.join(DIR, ".copy-last.json")) as f:
+                last = json.load(f)
+        except (OSError, ValueError):
+            return "Pick the playlists to copy again on the other USB's card."
+        err = dj_post("/api/dj/copy", last)
+    elif do == "backup":
+        err = dj_post("/api/dj/backup", {"now": True})
+    elif do == "repair":
+        err = repair_usb()
+    elif do == "signin":
+        kind = owncloud.kind(DIR)
+        err = dj_post("/api/dj/owncloud", {"connect": kind}) if kind in owncloud.KINDS else \
+            "Pick your own cloud on the backup card first."
+    if err:
+        return err
+    with open(os.path.join(DIR, ".problem-pressed"), "w") as f:
+        f.write(line)
+    return None
 
 
 def smart_counts(data):
@@ -1628,12 +2153,17 @@ def pad_cues(rel):
     shift = pad_shift(rel)
     show = lambda c: c and {**c, "s": round(c["ms"] / 1000 - shift, 4), "code": cueedit.code(c.get("color")),
                             "color": cueedit.color(cueedit.code(c.get("color"))) or c.get("color")}
-    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    gr, edited = song_grid(rel, shift)
     notes = []
     if rb_running():
         notes.append("rekordbox is open: it gets these once you close it.")
-    if os.path.splitext(rel)[1].lower() in (".mp3", ".m4a"):
-        notes.append("Engine DJ doesn't take cues on MP3 or M4A songs.")
+    kind = os.path.splitext(rel)[1].lower()  # (an MP3 whose start in Engine DJ couldn't be timed exactly: mp3clock.py)
+    clock = jload("mp3-clock.json") if kind == ".mp3" else {}  # (there once The Crate keeps cues on an Engine USB)
+    why = ("Engine DJ's start for this kind of file isn't checked yet" if kind in (".m4a", ".mp4", ".aac") else
+           clock[rel].get("why") if rel in clock else "its start is still being timed (the next sync or two)"
+           if clock else None)
+    if why:
+        notes.append(f"Its cues stay off Engine DJ: {why}.")
     sm = smartedit.view(DIR)["songs"].get(rel) or {}
     sc = song_cues(rel)
     smart = [(m["s"], smartedit.forms(sm, m["s"] + sc["shift"], m["name"])) for m in sc["smart"]]
@@ -1643,8 +2173,51 @@ def pad_cues(rel):
             c["smart"] = True
     return {"pads": pads,
             "mem": sorted((show(c) for k, c in truth.items() if k.startswith("mem:") and c), key=lambda c: c["ms"]),
-            "grid": cueedit.grid(g, shift) if g else None, "shift": shift, "notes": notes,
+            "grid": gr, "gridEdited": edited, "gridUndo": gridedit.can_undo(DIR, rel),
+            "shift": shift, "notes": notes,
             "waiting": rel in cueedit.pending(DIR), "known": rel in (state.get("tracks") or {})}
+
+
+def song_grid(rel, shift):
+    """(A song's beat grid on the player's clock, as cueedit.grid gives it, or None; True when it's one you set):
+    your grid (gridedit.py) the moment you set it, else the settled one (dj-tempo.json)."""
+    e = gridedit.load(DIR).get(rel)
+    if isinstance(e, dict) and e.get("bpm"):  # (put back as it came, by Reset: not yours any more)
+        return gridedit.page(e, shift), not gridedit.same(e.get("base"), (e["bpm"], e["ms"]))
+    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    return (cueedit.grid(g, shift) if g else None), False
+
+
+def grid_save(body):
+    """The Cue Editor's GRID: your beat grid for a song (tempo, its first beat and that beat's place in the bar, on
+    the player's clock), or Undo / Reset; kept in grid-edits.json until the next run writes it into every library
+    (gridedit.py). The grid it had before your first change is kept for Reset."""
+    rel = str(body.get("file", ""))
+    if not song_path(rel):
+        return "That song isn't in your music folder."
+    shift = pad_shift(rel)
+    if body.get("undo") or body.get("reset"):
+        if (gridedit.undo(DIR, rel) if body.get("undo") else gridedit.reset(DIR, rel)) is None:
+            return "There's nothing to undo." if body.get("undo") else "This song's grid is the one it came with."
+        dj_run(8)
+        return None
+    try:
+        bpm, t0, b0 = float(body["bpm"]), float(body["t0"]), int(body.get("b0") or 1)
+        if not (20 <= bpm <= 400 and 0 <= t0 < 36000 and 1 <= b0 <= 4):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return "That grid didn't come through. Load the song again."
+    was = None
+    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    if g and g.get("bpm"):
+        p = cueedit.grid(g, 0)
+        was = gridedit.from_page(p["bpm"], p["t0"], p["b0"]) if p else None
+    try:
+        gridedit.put(DIR, rel, *gridedit.from_page(bpm, t0, b0, shift), was=was)
+    except ValueError as e:
+        return str(e)
+    dj_run(8)  # (each change waits again: a few nudges in a row go out in one run)
+    return None
 
 
 def pad_keyed(rel, pads, mem):
@@ -1707,12 +2280,12 @@ def pad_save(body):
     if base is None or want is None:
         return "Those cues didn't come through. Load the song again."
     if body.get("quantize"):
-        g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+        g = song_grid(rel, shift)[0]
         if g:
             sent = [c for c in (body.get("pads") or []) + (body.get("mem") if isinstance(body.get("mem"), list) else [])
                     if isinstance(c, dict)]
             kept = {c["ms"] for c in sent if isinstance(c.get("ms"), int) and not isinstance(c.get("ms"), bool)}
-            want = cueedit.quantize(base, want, cueedit.grid(g, shift), shift, kept)
+            want = cueedit.quantize(base, want, g, shift, kept)
     cueedit.queue(DIR, rel, base, want)
     dj_run(8)  # (each save waits again: a few edits in a row go out in one run)
     return None
@@ -1867,6 +2440,17 @@ TYPES = {".mp3": "audio/mpeg", ".flac": "audio/flac", ".wav": "audio/wav", ".aif
          ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".opus": "audio/ogg"}
 
 
+def same_song():
+    """Library copies close to a song still to get but not certain (freedl.have): one "Same song?" tap each."""
+    out = []
+    for link, q in freedl.asking(DIR).items():
+        rel = os.path.relpath(q.get("file", ""), OUT)
+        if song_path(rel):
+            out.append({"link": link, "name": q.get("name", ""), "file": rel,
+                        "secs": q.get("secs", 0), "fileSecs": q.get("fileSecs", 0)})
+    return out
+
+
 def song_path(rel):
     """Where a song of the music folder is ("" for anything that isn't one: the page only ever plays or shows those)."""
     root = os.path.normpath(OUT)
@@ -1945,17 +2529,48 @@ def song_do(body):
             size = os.path.getsize(p)
         except OSError:
             return "That file isn't on your Mac any more."
-        if not soulseek.trash(DIR, p, "deleted"):
+        to = soulseek.trash(DIR, p, "deleted")
+        if not to:
             return "That file couldn't be moved to the Trash."
         with open(os.path.join(DIR, soulseek.USB_THROWN), "a") as f:
             f.write(f"{p}\t{size}\n")
         dj.forget(DIR, p)
     said = None
-    if do == "ignore" and not ignore.add(DIR, link, os.path.splitext(os.path.basename(file))[0], file):
+    if do == "ignore" and not ignore.add(DIR, link, os.path.splitext(os.path.basename(file))[0], file, to):
         said = "Moved to the Trash, but it couldn't go on the never-get list (no link and no name to know it by)."
     better_back(file, gone=True)  # a better copy being looked for: looked for no more
     dj_run(0)  # the decks' playlists follow, and its copy on the USB goes (now, or when the USB is next in)
     return said
+
+
+def unskip(ident):
+    """Undo of "Don't get this song" ("ig:<id>", or a bare id from Options on /dj) or of "Wrong or bad file"
+    ("tb:<when>:<bytes>"), from the toast, the main page's Skipped tab and Options (skipped.py). The file comes back
+    from the Trash when it's there and the song is still to get; else the song is back on the to-get list and looked
+    for at once. Error line or None."""
+    ident = str(ident or "")
+    if ident.startswith("tb:"):
+        err, how = skipped.unthrow(DIR, OUT, ident)
+    else:
+        k = ident[3:] if ident.startswith("ig:") else ident
+        back = [r for r in removed.load(DIR) if r["where"] != "usb"
+                and (ignore.key(r.get("link", "")) or "name:" + ignore.fold(r.get("name", ""))) == k]
+        for r in back:  # a Remove from Mac or Delete everywhere: its own Undo brings the file back
+            said = unremove("rel:" + r["rel"])
+            if said:  # not back: the song stays skipped, and its Undo stays
+                return said
+        err, how, p = skipped.unignore(DIR, OUT, k)
+        if back:
+            err = None  # unremove took it off the never-get list already
+        if p:
+            dj.unforget(DIR, p)
+    if err:
+        return err
+    if how == "back":
+        dj_run(0)  # into the decks' playlists again, and onto the USB at its next copy
+    elif how == "again":
+        search_again()
+    return None
 
 
 def remove_songs(body):
@@ -2020,7 +2635,8 @@ def remove_songs(body):
 
 def unremove(ident):
     """Undo of a Remove or Delete everywhere: the whole press (its id), or one song ("rel:" + its place). Files come
-    back from the Trash, the song may be got again, and the USB gets its copy at the next copy. Error line or None."""
+    back from the Trash, the song may be got again, and the USB gets its copy back now when it is plugged in (else at
+    the next copy). Error line or None."""
     rows = removed.take(DIR, str(ident or ""))
     if not rows:
         return "That's already undone."
@@ -2061,7 +2677,15 @@ def unremove(ident):
         dj.unforget(DIR, to)
     if stuck:
         removed.add(DIR, stuck)  # still where they were: the Undo stays on the page
-    dj_run(0)
+    usb = read("usb.txt")
+    try:
+        if not (any(r["where"] != "mac" for r in rows) and usb
+                and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb))):
+            raise OSError
+        subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)  # back on the USB now; usb.sh updates the decks after its copy
+    except OSError:
+        dj_run(0)
     if stuck:
         return (f"{len(stuck)} couldn't come back: no longer in the Trash, or another file has that name now. "
                 "The Undo stays here.")
@@ -2218,6 +2842,8 @@ def dj_post(path, body):
             return "Tick what to copy first."
         if friend.progress(DIR):
             return "A copy from another USB is still running."
+        with open(os.path.join(DIR, ".copy-last.json"), "w") as f:  # (Copy again, if it stops: never copied twice)
+            json.dump({"usb": usb, "lists": ids}, f)
         p = subprocess.Popen([sys.executable, os.path.join(DIR, "friend.py"), "copy", DIR, OUT, usb],
                              start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
@@ -2229,6 +2855,18 @@ def dj_post(path, body):
         return None
     if path in ("/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/dj/put", "/api/dj/usb-ok", "/api/dj/cues"):
         return fix_post(path, body)
+    if path == "/api/dj/twins":  # the same song twice (twins.py): make one, keep both, or Undo one made
+        a, b = str(body.get("a", "")), str(body.get("b", ""))
+        if body.get("undo"):
+            said = twins.undo(DIR, OUT, str(body["undo"]))
+        elif a and b and any(q["a"] in (a, b) and q["b"] in (a, b) for q in twins.load(DIR)["ask"]):
+            twins.answer(DIR, a, b, bool(body.get("one")))
+            said = None
+        else:
+            return "That question has already been answered."
+        if not said:
+            dj_run()  # merged (or brought back) now, and the decks follow
+        return said
     if path == "/api/dj/backup":  # the USB's backups, on this Mac or in iCloud Drive (backup.py), each on its own
         usb, kept = read("usb.txt").strip(), backup.status(DIR)["sticks"]
         at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)
@@ -2363,6 +3001,24 @@ def dj_post(path, body):
         if not err and set(body) - {"gates", "comment", "commentText", "commentAsked"}:  # those are the free run's
             dj_run(0)
         return err
+    if path == "/api/dj/dead-clear":  # Clear: rekordbox's rows whose song is gone for good leave it once it's closed
+        n = dj.clear_dead(DIR, undo=bool(body.get("undo")))
+        if not n:
+            return "Nothing to clear." if not body.get("undo") else "They've already left rekordbox."
+        if not body.get("undo"):
+            dj_run(0)
+        return None
+    if path == "/api/dj/rekordbox-later":  # the banner's Later: hidden until more songs wait (waiting.py)
+        waiting.later(DIR)
+        return None
+    if path == "/api/dj/rekordbox-quit":  # the banner's Quit rekordbox: asked to quit as Cmd+Q would (it saves first);
+        if rb_running():  # when it has closed, rekordbox_closes() finishes the USB at once
+            if body.get("again"):  # (Restart rekordbox: opened again once that run is done, waiting.told)
+                waiting.again(DIR)
+            subprocess.Popen(["/usr/bin/osascript", "-e", 'tell application id "com.pioneerdj.rekordboxdj" to quit'],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        return None
     if path == "/api/dj/rekordbox":  # the song handed to rekordbox, which comes to the front. Not while the decks'
         p, rb = song_path(body.get("file", "")), rekordbox_app()  # libraries are written: rekordbox's needs it closed.
         if not p:
@@ -2377,23 +3033,62 @@ def dj_post(path, body):
         return remove_songs(body)[0]
     if path == "/api/dj/unremove":  # Undo of Remove from USB / Remove from Mac / Delete everywhere
         return unremove(body.get("id"))
-    if path == "/api/dj/unignore":  # Options, Deleted songs: Restore (its file back from the Trash if it's there; it
-        k = str(body.get("id", ""))  # may be got again from the next sync)
-        back = [r for r in removed.load(DIR) if r["where"] != "usb"
-                and (ignore.key(r.get("link", "")) or "name:" + ignore.fold(r.get("name", ""))) == k]
-        said = None
-        for r in back:
-            said = unremove("rel:" + r["rel"]) or said
-        return said if (ignore.remove(DIR, k) or back) else "That song isn't on the list any more."
+    if path == "/api/dj/unignore":  # Options, Deleted songs: Restore (the main page's Skipped tab does the same)
+        return unskip(body.get("id"))
     if path == "/api/dj/smart":  # smart cues: added to ticked songs, renamed, moved, taken off (smartedit.py)
         return smart_do(body)
+    if path == "/api/dj/grid":  # the Cue Editor's GRID: your beat grid for a song, Undo, Reset (gridedit.py)
+        return usbedit.grid(DIR, body) if usbedit.mine(body.get("file")) else grid_save(body)
     if path == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues as you left them (cueedit.py)
-        return pad_save(body)
+        return usbedit.save(DIR, body) if usbedit.mine(body.get("file")) else pad_save(body)
     if path == "/api/dj/show":  # a song's file in Finder (for a kind of file the browser can't play)
         p = song_path(body.get("file", ""))
         if not p:
             return "That file isn't on your Mac any more."
         subprocess.Popen(["open", "-R", p], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return None
+    if path == "/api/dj/health-fix":  # the health banner's one button, and each problem's own on the Health card
+        return health_fix(body)
+    if path == "/api/dj/problem-fix":  # the banner's one button, for any PROBLEM line (plain() says what it does)
+        return problem_fix(body)
+    if path == "/api/dj/health-get":  # "Get a good copy" on a song of his the health check found doesn't play through
+        rel, p = str(body.get("file", "")), song_path(body.get("file", ""))
+        if not p:
+            return "That file isn't on your Mac any more."
+        try:
+            with open(os.path.join(DIR, "health.json")) as f:
+                h = json.load(f)
+        except (OSError, ValueError):
+            h = {}
+        items = [i for i in h.get("items") or [] if i.get("fix") == "ask" and i.get("file") == rel]
+        if not items:
+            return "The health check doesn't list that song as not playing through."
+        if not soulseek_ready():
+            return "Sign in to Soulseek on The Crate's main page first: that's where good copies come from."
+        import health
+        if not health.want_good(DIR, OUT, p):
+            return "The Crate doesn't know this song's real length, so it won't guess a copy."
+        for i in items:  # (the card says so at once; the next health check says the same)
+            i["fix"], i["do"] = "fixable", ""
+        health.write(os.path.join(DIR, "health.json"), h)
+        search_again()
+        return None
+    if path == "/api/dj/swap-ok":  # "Use it anyway": a new copy that couldn't be lined up surely replaces the song,
+        import swap                 # his cues and grid where they were (swap.py)
+        rel = str(body.get("file", ""))
+        if not swap.allow(DIR, rel):
+            return "Nothing is waiting to replace that song any more."
+        try:
+            with open(os.path.join(DIR, "health.json")) as f:
+                h = json.load(f)
+            for i in h.get("items") or []:
+                if i.get("swap") == rel:
+                    i["fix"], i["do"] = "fixable", ""
+            import health
+            health.write(os.path.join(DIR, "health.json"), h)
+        except (OSError, ValueError):
+            pass
+        search_again() if soulseek_ready() else dj_run()  # (both places that swap: soulseek.prepare, dj.better)
         return None
     if path == "/api/dj/better":  # a song below gig quality: Soulseek is asked for a better copy, and the file you
         key = str(body.get("key", ""))  # have stays to play until one lands (dj.better swaps them); off: stop looking
@@ -2498,9 +3193,101 @@ def dj_post(path, body):
     return None
 
 
+# Start-up: the port opens first and answers at once; the pages show the loading screen (alive.js) until the
+# first round of their own answers has been worked out (get_ready), at most READY_MAX seconds.
+BOOT = "%d-%d" % (os.getpid(), time.time() * 1000)  # this run: an open page that sees another one reloads itself
+READY_MAX = 20
+_ready = threading.Event()
+LOADING = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Crate</title><link rel="icon" type="image/svg+xml" href="/icon.svg"><meta name="color-scheme" content="dark light">
+<style>html, body { margin: 0; background: #0c0c12; } @media (prefers-color-scheme: light) { html, body { background: #f6f5f9; } }</style>
+</head><body><script>%s</script><script>crateWait()</script></body></html>"""
+
+
+def loading_page():
+    """The loading screen, whole in one answer (its script inlined), so the service worker can keep it for when
+    The Crate isn't running at all."""
+    with open(os.path.join(DIR, "alive.js"), encoding="utf-8") as f:
+        return (LOADING % f.read().replace("</script", "<\\/script")).encode()
+
+
+def service_worker():
+    """crate-sw.js with the loading screen's fingerprint in it, so a changed screen replaces the one kept."""
+    import hashlib
+    with open(os.path.join(DIR, "crate-sw.js"), encoding="utf-8") as f:
+        return f.read().replace("__V__", hashlib.sha1(loading_page()).hexdigest()[:12]).encode()
+
+
+def booted(html):
+    """A page says which run of The Crate served it, so alive.js notices a restart even before its first request."""
+    return html.replace(b'<script src="/alive.js"></script>',
+                        b'<script>window.crateBoot = "%s";</script><script src="/alive.js"></script>' % BOOT.encode(), 1)
+
+
+def get_ready():
+    """What used to run before the port opened, then one round of both pages' answers (state, dj_state), so the
+    caches behind them (song lengths, the club check, the decks' rows) are warm before the loading screen goes.
+    A step that fails is logged and never keeps the pages waiting; nor does a slow one, past READY_MAX."""
+    timer = threading.Timer(READY_MAX, _ready.set)
+    timer.daemon = True
+    timer.start()
+    try:
+        steps = []  # the two quick starters first (each only sets off a timer or a process), then the slow reads
+        if os.path.exists(dj.PY) and not os.path.exists(os.path.join(DIR, tempo.NOTE)):
+            steps.append(lambda: dj_run(5))  # the tempos have never been settled here (tempo.py): done once now
+        if os.path.exists(AGAIN):  # a file thrown back just before the page restarted still gets its search
+            steps.append(lambda: search_again(new=False))
+        steps += [lambda: (_qfill(folder_songs(song_folders())), _qsave()), state, dj_state]
+        for step in steps:
+            try:
+                step()
+            except Exception as e:
+                print(f"start-up step failed: {e!r}", file=sys.stderr)
+    finally:
+        timer.cancel()
+        _ready.set()
+
+
+def main():
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # the port is open from here: pages get the loading screen
+    threading.Thread(target=watch_downloads, daemon=True).start()
+    threading.Thread(target=rekordbox_closes, daemon=True).start()
+    threading.Thread(target=cloud_loop, daemon=True).start()  # (does nothing until a Mac is connected)
+    if cloud.waiting(DIR):  # (a Connect started before a restart: its code is still good, so its wait goes on)
+        threading.Thread(target=lambda: cloud.connect_wait(DIR) and _cloud_now.set(), daemon=True).start()
+    # Soulseek files kept before the right-song check existed are looked at once (the page marks the odd ones).
+    threading.Thread(target=soulseek.check_all, args=(DIR, SLSK), daemon=True).start()
+    threading.Thread(target=get_ready, daemon=True).start()
+    server.serve_forever()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def end_headers(self):
+        self.send_header("X-Crate-Boot", BOOT)  # (alive.js: a new run means The Crate restarted)
+        super().end_headers()
+
+    def page(self):
+        """The path without its query: a page asked with one (/dj?cue=<file>#cues, the main page's "Open in Cue
+        Editor") is still that page."""
+        return self.path.split("?", 1)[0]
+
+    def starting(self):
+        """While The Crate gets ready, its pages are the loading screen, which reloads itself when it's done. The
+        screen itself, its service worker and whether it's ready are always answered."""
+        if self.path == "/api/ready":
+            return self.send(200, {"ready": _ready.is_set(), "boot": BOOT})
+        if self.path == "/loading" or (self.page() in ("/", "/dj") and not _ready.is_set()):
+            return self.send(200, loading_page(), "text/html; charset=utf-8")
+        if self.path == "/alive.js":
+            with open(os.path.join(DIR, "alive.js"), "rb") as f:
+                return self.send(200, f.read(), "text/javascript; charset=utf-8")
+        if self.path == "/crate-sw.js":
+            return self.send(200, service_worker(), "text/javascript; charset=utf-8")
+        return False
 
     def send(self, code, body, kind="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -2511,7 +3298,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    PHONE_PATHS = ("/play", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico")
+    # (the decks' playlists and the songs' covers are read only: the phone's list shows them as the Cue Editor's box)
+    PHONE_PATHS = ("/play", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico", "/api/dj/playlists", "/art")
 
     def host_ok(self):
         """This Mac (localhost), every page; your iPhone through Tailscale's own proxy (phone.py: the one tailnet name
@@ -2526,9 +3314,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error": "wrong host"})
         if self.path == "/m" or self.path.startswith("/m/"):  # The Crate on the iPhone (phone.py)
             return self.phone_get()
-        if self.path == "/":
+        if self.starting() is not False:
+            return
+        if self.page() == "/":
             with open(os.path.join(DIR, "index.html"), "rb") as f:
-                return self.send(200, f.read(), "text/html; charset=utf-8")
+                return self.send(200, booted(f.read()), "text/html; charset=utf-8")
         if self.path in ("/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico"):
             svg = self.path == "/icon.svg"
             with open(os.path.join(DIR, "icon.svg" if svg else "icon.png"), "rb") as f:
@@ -2537,7 +3327,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, state())
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
-        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js"):  # Check new downloads; the ⋯ menu beside
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
@@ -2546,9 +3336,9 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(DIR, f), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8" if f == "tour.js"
                                  else "text/html; charset=utf-8")
-        if self.path == "/dj":  # the DJ library page: genres, tempo, key, and the decks' libraries
+        if self.page() == "/dj":  # the DJ library page: genres, tempo, key, and the decks' libraries
             with open(os.path.join(DIR, "dj.html"), "rb") as f:
-                return self.send(200, f.read(), "text/html; charset=utf-8")
+                return self.send(200, booted(f.read()), "text/html; charset=utf-8")
         if self.path == "/api/dj":
             return self.send(200, dj_state())
         if self.path == "/api/review":  # Check new downloads: maybe the wrong file, and names to tidy
@@ -2562,13 +3352,51 @@ class Handler(BaseHTTPRequestHandler):
             return self.play()
         if self.path.split("?")[0] == "/wave":  # a song's waveform, for the player (this page only, as /play)
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            p = song_path((q.get("f") or [""])[0])
+            f = (q.get("f") or [""])[0]
+            p = usbedit.path(DIR, f) if usbedit.mine(f) else song_path(f)
             got = p and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none") and waveform.get(DIR, p, (q.get("fine") or [""])[0] == "1")
             return self.send(200, got) if got else self.send(404, {"error": "no waveform"})
+        if self.path.split("?")[0] == "/art":  # a song's cover, small, for the Cue Editor's playlist rows (as /wave)
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            p = song_path((q.get("f") or [""])[0])
+            got = p and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none") and covers.thumb(DIR, p)
+            if not got:
+                return self.send(404, {"error": "no cover"})
+            with open(got, "rb") as f:
+                b = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "private, max-age=600")
+            self.end_headers()
+            return self.wfile.write(b)
+        if self.path == "/api/dj/playlists":  # the Cue Editor's playlist box (and the phone's): the decks' playlists, in order
+            if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
+                return self.send(403, {"error": "wrong origin"})
+            g, lib = genres.load(DIR), dj.library(DIR, OUT)
+            lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
+            return self.send(200, {"lists": [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]})
+        if self.path == "/api/dj/usbsongs":  # the Cue Editor's picker: the USB's songs The Crate didn't download
+            if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+                return self.send(403, {"error": "wrong origin"})
+            return self.send(200, usbedit.songs(DIR))
         if self.path.split("?")[0] == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues and beat grid
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
+            if usbedit.mine(rel):  # a song on the USB The Crate didn't download (usbedit.py)
+                got = usbedit.cues(DIR, rel)
+                return self.send(200, got) if got else self.send(404, {"error": "not found"})
             return self.send(200, pad_cues(rel)) if song_path(rel) else self.send(404, {"error": "not found"})
+        if self.path.split("?")[0] == "/api/dj/grid":  # the Cue Editor's GRID: a song's beat grid as it stands now
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            rel = (q.get("f") or [""])[0]
+            if usbedit.mine(rel):
+                got = usbedit.grid_now(DIR, rel)
+                return self.send(200, got) if got else self.send(404, {"error": "not found"})
+            if not song_path(rel):
+                return self.send(404, {"error": "not found"})
+            gr, edited = song_grid(rel, pad_shift(rel))
+            return self.send(200, {"grid": gr, "gridEdited": edited, "gridUndo": gridedit.can_undo(DIR, rel)})
         if self.path.split("?")[0] == "/api/dj/smartfor":  # the Cue Editor's Replace: the song's smart cues, A-H
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
@@ -2590,7 +3418,8 @@ class Handler(BaseHTTPRequestHandler):
         """A song of the music folder, for the page's player: this page only, and in parts (Range), so a long WAV
         starts at once and can be skipped through."""
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        p = song_path((q.get("f") or [""])[0])
+        f = (q.get("f") or [""])[0]
+        p = usbedit.path(DIR, f) if usbedit.mine(f) else song_path(f)  # (or a USB song in the Cue Editor)
         if not p or self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
             return self.send(404, {"error": "not found"})
         size = os.path.getsize(p)
@@ -2608,7 +3437,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 return self.end_headers()
         self.send_response(206 if part else 200)
-        self.send_header("Content-Type", TYPES[os.path.splitext(p)[1].lower()])
+        self.send_header("Content-Type", TYPES.get(os.path.splitext(p)[1].lower(), "audio/mp4"))
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "no-store")
@@ -2651,7 +3480,8 @@ class Handler(BaseHTTPRequestHandler):
             p = song_path(rel)
             if not p:
                 return self.send(404, {"error": "not found"})
-            return self.send(200, {"f": rel, "cues": pad_cues(rel), "wave": waveform.get(DIR, p, True)})
+            wave = None if q.get("wave") == ["0"] else phone.lite(waveform.get(DIR, p, True))  # (0: cues only)
+            return self.send(200, {"f": rel, "cues": pad_cues(rel), "wave": wave})
         if path == "/m/aac":
             p = song_path(rel)
             got = p and phone.aac(p)
@@ -2944,7 +3774,14 @@ class Handler(BaseHTTPRequestHandler):
             if open_for_setup(str(body.get("what", ""))):
                 return self.send(404, {"error": "not found"})
         elif self.path == "/api/signin":  # the sign-in link was used, or the page is back in front
-            _login["soon"] = time.time() + 300
+            ask_signin()
+        elif self.path == "/api/same-song":  # "Same song?" Yes: the Mac's copy counts as got; No: never asked again
+            p = song_path(body.get("file", ""))
+            err = "That song isn't on this Mac." if not p else freedl.answer(DIR, str(body.get("link", "")), p, bool(body.get("yes")))
+            if err:
+                return self.send(400, {"error": err})
+            if body.get("yes"):
+                freedl.have(DIR, OUT)
         elif self.path == "/api/take":  # "Use this file": the file turned away for its length is this song
             got = freedl.take(DIR, OUT, str(body.get("link", "")))
             if isinstance(got, str):
@@ -2960,6 +3797,10 @@ class Handler(BaseHTTPRequestHandler):
             better_back(file)  # (a better copy asked for on the Library Manager page keeps its own list)
             dj_run(0)  # the decks' playlists follow, and its copy on the USB goes too (now, or when the USB is next in)
             search_again()  # and Soulseek is asked for another copy now, not at the next sync
+        elif self.path == "/api/unskip":  # Undo of "Don't get this song" or "Wrong or bad file" (skipped.py)
+            err = unskip(body.get("id"))
+            if err:
+                return self.send(400, {"error": err})
         elif self.path == "/api/song":  # the ⋯ menu on the main page: Mark OK, its Undo, Delete
             err = song_do(body)
             if err:
@@ -3021,6 +3862,24 @@ _watch = threading.Event()  # set by a Free Download click or the page coming ba
 def watching():
     """The still-to-get tracks whose Free Download was clicked in the last few minutes."""
     return list(freedl.claims(DIR))
+
+
+def fetching():
+    """The songs still to get whose Free Download was clicked in the last day, newest click first, for the top of
+    Left to find: {link: {"age": seconds since the click, "state": ...}}. "wait" while Downloads is watched for it
+    (freedl.CLAIM_MINS), "fail" when a file came in for it after the click and wasn't kept (why: inboxWhy), "out"
+    when nothing came in time. A song taken in leaves to-buy.tsv, and so this list (the page shows it Done)."""
+    now, why = time.time(), freedl.load_json(DIR, freedl.WHY)
+    todo = {p[1] for p in (l.split("\t") for l in read("to-buy.tsv").splitlines()) if len(p) > 1}
+    got = {}
+    for k, t in sorted(freedl.kept(DIR).items(), key=lambda x: -x[1]):
+        if k not in todo:
+            continue
+        w = why.get(k)
+        state = ("fail" if isinstance(w, dict) and w.get("at", 0) >= t
+                 else "wait" if now - t < freedl.CLAIM_MINS * 60 else "out")
+        got[k] = {"age": max(0, round(now - t)), "state": state}
+    return got
 
 
 def newer(a, b):
@@ -3091,6 +3950,11 @@ def watch_downloads():
                 f.write(f"{time.strftime('%F %R')}  Downloads pickup FAILED: {e!r}\n")
         if got:
             picked_up(got)
+        try:  # a song to get already in the music folder as another copy (moved by hand, a Liked Song): got
+            freedl.have(DIR, OUT)
+        except Exception as e:
+            with open(os.path.join(DIR, "free.log"), "a") as f:
+                f.write(f"{time.strftime('%F %R')}  library check FAILED: {e!r}\n")
 
 
 def cloud_extra(rel):
@@ -3099,8 +3963,8 @@ def cloud_extra(rel):
     if not p:
         return None
     sc, shift = song_cues(rel), pad_shift(rel)
-    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
-    return {"path": p, "shift": shift, "grid": cueedit.grid(g, shift) if g else None, "smart": sc["smart"],
+    gr, _ = song_grid(rel, shift)
+    return {"path": p, "shift": shift, "grid": gr, "smart": sc["smart"],
             "wave": lambda: waveform.get(DIR, p, True)}
 
 
@@ -3156,15 +4020,4 @@ def picked_up(got):
 
 
 if __name__ == "__main__":
-    threading.Thread(target=watch_downloads, daemon=True).start()
-    threading.Thread(target=rekordbox_closes, daemon=True).start()
-    threading.Thread(target=cloud_loop, daemon=True).start()  # (does nothing until a Mac is connected)
-    if cloud.waiting(DIR):  # (a Connect started before a restart: its code is still good, so its wait goes on)
-        threading.Thread(target=lambda: cloud.connect_wait(DIR) and _cloud_now.set(), daemon=True).start()
-    # Soulseek files kept before the right-song check existed are looked at once (the page marks the odd ones).
-    threading.Thread(target=soulseek.check_all, args=(DIR, SLSK), daemon=True).start()
-    if os.path.exists(dj.PY) and not os.path.exists(os.path.join(DIR, tempo.NOTE)):
-        dj_run(5)  # the tempos have never been settled here (tempo.py): done once now, with no button
-    if os.path.exists(AGAIN):  # a file thrown back just before the page restarted still gets its search
-        search_again(new=False)
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    main()

@@ -56,7 +56,7 @@ def rows(text):
 def update(d):
     """The record with what this sync saw added (a name SoundCloud changed since is the new one)."""
     rec = load(d)
-    new = {**rows(_read(d, MORE)), **rows(_read(d, ".listing"))}
+    new = {**rows(_read(d, MORE)), **rows(_read(d, ".listing")), **rows(_read(d, ".listing.part"))}
     if any(rec.get(k) != v for k, v in new.items()):
         rec.update(new)
         save(d, rec)

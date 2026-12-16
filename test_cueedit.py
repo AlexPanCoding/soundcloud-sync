@@ -144,6 +144,23 @@ class Queue(unittest.TestCase):
         self.assertEqual(cueedit.changed(e), {"hot:A": None, "hot:B": B})
         self.assertEqual(cueedit.view(self.dir, "a.mp3", {"hot:A": A}), {"hot:B": B})
 
+    def test_a_memory_cue_added_then_another_edit_keeps_it(self):
+        """A memory cue added (iPhone), then another change before the run: the cue is still an addition."""
+        M = {"ms": 39052, "color": "#28e214"}
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A}, {"hot:A": A, "mem:39052": M})
+        # the next save starts from what the Cue Editor shows now (the waiting memory cue included)
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A, "mem:39052": M}, {"hot:A": B, "mem:39052": M})
+        e = cueedit.pending(self.dir)["a.mp3"]
+        self.assertEqual(cueedit.changed(e), {"hot:A": B, "mem:39052": M})
+        self.assertEqual(cueedit.view(self.dir, "a.mp3", {"hot:A": A}), {"hot:A": B, "mem:39052": M})
+
+    def test_a_memory_cue_added_in_a_library_since_can_still_be_deleted(self):
+        M = {"ms": 7000, "color": "#28e214"}
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
+        # rekordbox got mem:7000 meanwhile; the next save deletes it
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A, "mem:7000": M}, {"hot:A": A})
+        self.assertEqual(cueedit.changed(cueedit.pending(self.dir)["a.mp3"]), {"hot:A": A, "mem:7000": None})
+
     def test_take_leaves_a_newer_edit(self):
         cueedit.queue(self.dir, "a.mp3", {}, {"hot:A": A})
         t = cueedit.pending(self.dir)["a.mp3"]["t"]
@@ -177,7 +194,7 @@ class Through(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_sync(self, places, keep=True, is_open=lambda: False):
-        cues.gather = lambda src, usb, rels, mac_db, op, problems: (places, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, op, problems, dir=None, **k: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3"], smart="off", keep=keep, is_open=is_open)
 
     def places(self, have, writable=True):
@@ -205,7 +222,7 @@ class Through(unittest.TestCase):
                              ["Drop", "Breakdown", "Build-up", "Drop 2", "Build-up 2", "Drop 3"], p.name)
             self.assertEqual(got["hot:C"]["ms"], B["ms"])
         self.assertEqual(cueedit.pending(self.dir), {})
-        cues.gather = lambda src, usb, rels, mac_db, op, problems: (ps, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, op, problems, dir=None, **k: (ps, [], [])
         cues.undo(self.dir, self.src, "", is_open=lambda: False)
         self.assertEqual(ps[0].cues("a.mp3")["hot:B"]["name"], "Drop")
 
@@ -298,7 +315,7 @@ class Through(unittest.TestCase):
         for keep in (False, True):
             ps = self.places({})
             cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
-            cues.gather = lambda src, usb, rels, mac_db, op, problems: (ps, [], [])
+            cues.gather = lambda src, usb, rels, mac_db, op, problems, dir=None, **k: (ps, [], [])
             cues.sync(self.dir, self.src, "", rels=["a.mp3"], smart="all", keep=keep, is_open=lambda: False)
             self.assertEqual(ps[0].cues("a.mp3"), {"hot:A": A}, keep)
 

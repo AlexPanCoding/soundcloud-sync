@@ -1,0 +1,617 @@
+"""The health check (health.py), on scratch folders only: the real music folder, USB, Trash and rekordbox are never
+touched. Run in the analyser's Python (it plays songs through with ffmpeg when the Mac has it, else afinfo)."""
+import json, os, re, shutil, struct, tempfile, unittest, wave
+from unittest import mock
+
+import cues, health, usbcopy
+
+
+def song(path, secs=1, tone=0):
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(8000)
+        w.writeframes(b"".join(struct.pack("<h", (i * (37 + tone)) % 20000 - 10000) for i in range(8000 * secs)))
+
+
+def junk(path):
+    with open(path, "wb") as f:
+        f.write(b"\xff\xfb" + os.urandom(1500))
+
+
+class Health(unittest.TestCase):
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+        self.dir, self.src, self.vol = (os.path.join(self.t, x) for x in ("app", "music", "Volumes"))
+        self.usb = os.path.join(self.vol, "Stick")
+        self.crate = os.path.join(self.usb, "SoundCloud Sync")
+        for d in (self.dir, self.src, self.crate):
+            os.makedirs(d)
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Stick")
+        self.trashed = []
+        p = [mock.patch("usb_ask.ready", lambda d, u: True),
+             mock.patch("aiff.trash", self.trash),
+             mock.patch.object(health, "MASTER", os.path.join(self.t, "no-master.db"))]
+        for x in p:
+            x.start()
+            self.addCleanup(x.stop)
+
+    def tearDown(self):
+        shutil.rmtree(self.t, ignore_errors=True)
+
+    def trash(self, dir, path, why):
+        to = os.path.join(self.t, "Trash", os.path.basename(path))
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        shutil.move(path, to)
+        self.trashed.append(path)
+        return to
+
+    def go(self, **kw):
+        kw.setdefault("rb_open", False)
+        return health.run(self.dir, self.src, self.vol, master_db=os.path.join(self.t, "no-master.db"), workers=2, **kw)
+
+    def test_a_good_song_plays_and_junk_does_not(self):
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.src, "b.mp3"))
+        self.assertEqual(health.decode(os.path.join(self.src, "a.wav")), "")
+        self.assertTrue(health.decode(os.path.join(self.src, "b.mp3")))
+
+    def test_everything_whole_is_counted_and_nothing_listed(self):
+        song(os.path.join(self.src, "a.wav"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), self.crate)
+        out = self.go()
+        self.assertEqual(out["counts"], {"checked": 2, "broken": 0, "fixed": 0, "fixable": 0})
+        self.assertEqual(out["items"], [])
+        with open(os.path.join(self.dir, "health.json")) as f:
+            self.assertEqual(json.load(f)["counts"]["checked"], 2)
+
+    def test_a_usb_copy_that_wont_play_gets_the_macs_good_copy_and_goes_to_the_usbs_trash(self):
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        usbcopy.put(self.dir, self.crate, os.path.join(self.crate, "a.wav"), "a.wav")  # (The Crate's own copy)
+        out = self.go(read_only=True)
+        self.assertEqual(out["counts"]["fixable"], 1)
+        self.assertEqual(out["counts"]["fixed"], 0)
+        with open(os.path.join(self.src, "a.wav"), "rb") as f:
+            good = f.read()
+        out = self.go()
+        self.assertEqual(out["counts"]["fixed"], 1)
+        with open(os.path.join(self.crate, "a.wav"), "rb") as f:
+            self.assertEqual(f.read(), good)
+        self.assertEqual(os.listdir(os.path.join(self.usb, ".Trashes", str(os.getuid()))), ["a.wav"])
+
+    def test_a_mac_song_that_wont_play_gets_the_usbs_good_copy_the_bad_one_to_the_trash(self):
+        song(os.path.join(self.crate, "a.wav"))
+        junk(os.path.join(self.src, "a.wav"))
+        out = self.go()
+        self.assertEqual(out["counts"]["fixed"], 1)
+        self.assertEqual(self.trashed, [os.path.join(self.src, "a.wav")])
+        self.assertEqual(health.decode(os.path.join(self.src, "a.wav")), "")
+
+    def test_nothing_is_changed_while_rekordbox_is_open(self):
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        out = self.go(rb_open=True)
+        self.assertEqual(out["counts"]["fixed"], 0)
+        self.assertEqual(out["readOnly"], "rekordbox is open")
+        self.assertTrue(health.decode(os.path.join(self.crate, "a.wav")))
+
+    def test_a_song_with_no_good_copy_here_gets_one_looked_for(self):
+        junk(os.path.join(self.src, "b.mp3"))
+        with open(os.path.join(self.dir, "soulseek.tsv"), "w") as f:  # (one The Crate fetched: test_swap has his own)
+            f.write(f"https://soundcloud.com/b/b\tb\t{os.path.join(self.src, 'b.mp3')}\n")
+        with mock.patch("soulseek.lengths", lambda d: {"https://soundcloud.com/b/b": 200.0}):
+            out = self.go()
+        self.assertEqual(out["counts"]["broken"], 1)
+        self.assertEqual(out["items"][0]["fix"], "fixable")  # (swap.py: Soulseek, the same length; test_swap.py)
+        self.assertIn("good copy", out["items"][0]["what"])
+        self.assertTrue(os.path.exists(os.path.join(self.src, "b.mp3")))  # kept to play until it's in
+
+    def test_a_second_copy_no_deck_lists_goes_to_the_usbs_trash_one_listed_stays(self):
+        song(os.path.join(self.src, "a.wav"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), self.crate)
+        os.makedirs(os.path.join(self.crate, "EDM"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), os.path.join(self.crate, "EDM", "a.wav"))
+        for at in ("a.wav", "EDM/a.wav"):
+            usbcopy.put(self.dir, self.crate, os.path.join(self.crate, at), "a.wav")
+        out = self.go(read_only=True)
+        self.assertEqual(out["counts"]["fixable"], 1)
+        out = self.go()
+        self.assertEqual(out["counts"]["fixed"], 1)
+        self.assertEqual(sum(f.endswith(".wav") for _, _, fs in os.walk(self.crate) for f in fs), 1)
+
+    def test_a_copy_he_replaced_by_hand_on_the_usb_is_his(self):
+        # (#133: a file The Crate didn't put there, or one he changed since, is never swapped or taken off)
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        out = self.go()
+        self.assertEqual(out["counts"]["fixed"], 0)
+        self.assertIn(out["items"][0]["fix"], ("yours", "ask"))  # (his press decides; "ask" when its length can't be read)
+        self.assertTrue(health.decode(os.path.join(self.crate, "a.wav")))
+
+    def test_the_macs_copy_is_offered_for_his_usb_copy_only_when_it_is_surely_the_same_song(self):
+        # (a file that only shares a name, another length, is never put over his; one too broken to read is asked)
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        for lens, act, fix in (({"crate": 10.0, "src": 200.0}, "shop", "yours"), ({"crate": 200.5, "src": 200.0}, "mac", "yours"),
+                               ({"crate": None, "src": 200.0}, "mac", "ask")):
+            with mock.patch.object(health, "secs", lambda p: lens["crate" if p.startswith(self.crate) else "src"]):
+                i = self.go()["items"][0]
+            self.assertEqual((i["act"], i["fix"]), (act, fix), lens)
+            self.assertTrue(os.path.exists(os.path.join(self.crate, "a.wav")))  # (only his press swaps it)
+
+    def test_a_second_copy_he_made_by_hand_stays(self):
+        song(os.path.join(self.src, "a.wav"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), self.crate)
+        os.makedirs(os.path.join(self.crate, "EDM"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), os.path.join(self.crate, "EDM", "a.wav"))
+        usbcopy.put(self.dir, self.crate, os.path.join(self.crate, "EDM", "a.wav"), "a.wav")  # (only this one is ours)
+        out = self.go()
+        self.assertEqual(out["counts"]["fixed"], 0)
+        self.assertEqual(out["items"][0]["fix"], "yours")
+        self.assertEqual(sum(f.endswith(".wav") for _, _, fs in os.walk(self.crate) for f in fs), 2)
+
+    def test_a_copy_outside_the_crates_folder_is_never_moved(self):
+        song(os.path.join(self.src, "a.wav"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), self.crate)
+        os.makedirs(os.path.join(self.usb, "Mine"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), os.path.join(self.usb, "Mine", "a.wav"))
+        out = self.go()
+        self.assertEqual(out["counts"]["fixed"], 0)
+        self.assertTrue(os.path.exists(os.path.join(self.usb, "Mine", "a.wav")))
+        self.assertTrue(os.path.exists(os.path.join(self.crate, "a.wav")))
+
+    def test_a_copy_of_another_time_is_not_taken_as_the_same_song(self):
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        os.utime(os.path.join(self.src, "a.wav"), (1, 1))  # (another song under the same name: The Crate's copy keeps the time)
+        out = self.go()
+        self.assertEqual(out["counts"]["fixed"], 0)
+        self.assertIn(out["items"][0]["fix"], ("yours", "ask"))  # (never swapped by itself; his press decides)
+        self.assertTrue(os.path.exists(os.path.join(self.crate, "a.wav")))
+
+    def test_a_bad_copy_stays_when_the_good_one_cannot_be_copied(self):
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        with mock.patch("shutil.copy2", side_effect=OSError(28, "No space left")):
+            self.assertFalse(health.fix_copy(self.dir, os.path.join(self.crate, "a.wav"), os.path.join(self.src, "a.wav"),
+                                             self.src, self.crate))
+        self.assertTrue(os.path.exists(os.path.join(self.crate, "a.wav")))
+        self.assertFalse(os.path.exists(os.path.join(self.usb, ".Trashes")))
+
+    def test_no_second_copy_moves_while_a_deck_library_cannot_be_read(self):
+        song(os.path.join(self.src, "a.wav"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), self.crate)
+        os.makedirs(os.path.join(self.crate, "EDM"))
+        shutil.copy2(os.path.join(self.src, "a.wav"), os.path.join(self.crate, "EDM", "a.wav"))
+        os.makedirs(os.path.join(self.usb, "PIONEER", "rekordbox"))
+        with open(os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db"), "wb") as f:
+            f.write(b"not a database" * 100)
+        out = self.go()
+        self.assertEqual(sum(f.endswith(".wav") for _, _, fs in os.walk(self.crate) for f in fs), 2)
+        self.assertFalse(any(i["fix"] == "fixed" for i in out["items"]))
+
+    def test_rekordbox_opening_part_way_stops_the_writes(self):
+        song(os.path.join(self.src, "a.wav"))
+        junk(os.path.join(self.crate, "a.wav"))
+        opened, real = [], health.decode
+        with mock.patch("cues.running", lambda: bool(opened)), \
+                mock.patch.object(health, "decode", lambda p, t=None: opened.append(p) or real(p, t)):
+            self.assertFalse(cues.running())  # (closed when the check starts, opened while songs play)
+            out = health.run(self.dir, self.src, self.vol, master_db=os.path.join(self.t, "no-master.db"), workers=2)
+        self.assertEqual(out["counts"]["fixed"], 0)
+        self.assertTrue(health.decode(os.path.join(self.crate, "a.wav")))
+
+    def test_a_song_that_fails_is_looked_at_again_next_time(self):
+        junk(os.path.join(self.src, "b.mp3"))
+        calls = []
+        real = health.decode
+        with mock.patch.object(health, "decode", lambda p, t=None: calls.append(p) or real(p, t)):
+            self.go(read_only=True)
+            self.go(read_only=True)
+        self.assertEqual(len(calls), 2)
+
+    def anlz(self, broken=False):
+        import test_anlz_mend as t
+        dat, ext = t.made()
+        a = os.path.join(self.usb, "PIONEER", "USBANLZ", "P000", "00000001")
+        os.makedirs(a)
+        for n, d in (("ANLZ0000.DAT", t.broken(dat) if broken else dat), ("ANLZ0000.EXT", ext)):
+            with open(os.path.join(a, n), "wb") as f:
+                f.write(d)
+
+    def test_a_broken_analysis_file_of_any_song_on_the_usb_is_mended(self):
+        self.anlz(broken=True)  # (no deck library lists it as The Crate's: mended all the same, nothing for him to do)
+        out = self.go(read_only=True)
+        self.assertEqual(out["parts"]["Analysis files"], [2, 1])
+        self.assertEqual([i["fix"] for i in out["items"]], ["fixable"])
+        self.assertNotIn("Analyze", json.dumps(out))
+        out = self.go()
+        self.assertEqual([i["fix"] for i in out["items"]], ["fixed"])
+        import health as h
+        self.assertEqual(h.anlz_check(os.path.join(self.usb, "PIONEER", "USBANLZ", "P000", "00000001",
+                                                   "ANLZ0000.DAT")), "")
+
+    def test_a_broken_analysis_file_of_the_crates_own_song_is_mended_cues_kept(self):
+        self.anlz(broken=True)
+        song(os.path.join(self.crate, "a.wav"))
+        os.makedirs(os.path.join(self.usb, "PIONEER", "rekordbox"))
+        open(os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db"), "w").close()
+        rows = [(os.path.join(self.crate, "a.wav"), self.usb + "/PIONEER/USBANLZ/P000/00000001/ANLZ0000.DAT")]
+        dat = os.path.join(self.usb, "PIONEER", "USBANLZ", "P000", "00000001", "ANLZ0000.DAT")
+        with mock.patch.object(health, "onelibrary", lambda f, u: ("", rows)):
+            out = self.go(read_only=True)
+            self.assertEqual([i["fix"] for i in out["items"] if i["part"] == "Analysis files"], ["fixable"])
+            with mock.patch("cues.anlz_backup", lambda *a: None):
+                out = self.go()
+        self.assertEqual([i["fix"] for i in out["items"] if i["part"] == "Analysis files"], ["fixed"])
+        with open(dat, "rb") as f:
+            data = f.read()
+        self.assertTrue(cues.anlz_ok(data))
+        self.assertEqual(sorted(cues.anlz_cues(data)), ["hot:A", "hot:B", "hot:C", "mem:500"])
+
+    def test_whole_analysis_files_pass(self):
+        self.anlz()
+        out = self.go()
+        self.assertEqual(out["parts"]["Analysis files"], [2, 0])
+
+    def test_a_tag_after_an_mp3_s_sound_is_not_a_broken_song(self):
+        import subprocess as sp
+        f = os.path.join(self.src, "a.mp3")
+        for end, mid, want in ((b"APETAGEX" + b"\0" * 24, False, ""), (b"APETAGEX" + b"\0" * 24, True, "Header missing"),
+                               (b"\xff\xfb" * 64, False, "Header missing")):
+            with open(f, "wb") as o:
+                o.write(b"ID3\3\0\0\0\0\0\0" + b"\xff\xfb\x90\x00" * 2000 + end)
+
+            def run(cmd, **k):
+                if "format=duration" in cmd:
+                    return sp.CompletedProcess(cmd, 0, "200.0\n", "")
+                cut = "-t" in cmd  # (the run that stops 3 s before the end)
+                return sp.CompletedProcess(cmd, 0, "", "[mp3float @ 0x1] Header missing\n" if mid or not cut else "")
+            with mock.patch.object(health.subprocess, "run", run):
+                self.assertEqual(health.decode(f, "/x/ffmpeg"), want and "[mp3float @ 0x1] Header missing")
+
+    def test_rekordbox_s_list_of_the_usb_is_not_an_analysis_file(self):
+        self.anlz()
+        with open(os.path.join(self.usb, "PIONEER", "USBANLZ", "USBMNG.DAT"), "wb") as f:
+            f.write(b"PMNG" + b"\0" * 60)  # (its own kind of file, not PMAI)
+        out = self.go()
+        self.assertEqual(out["parts"]["Analysis files"], [2, 0])
+
+    def test_a_failure_an_older_check_kept_is_looked_at_again(self):
+        song(os.path.join(self.src, "a.wav"))
+        p = os.path.join(self.src, "a.wav")
+        st = os.stat(p)
+        with open(os.path.join(self.dir, "health-cache.json"), "w") as f:
+            json.dump({p: {"k": [st.st_size, st.st_mtime_ns, st.st_ino], "t": 0, "play": "Header missing"}}, f)
+        self.assertEqual(self.go()["counts"]["broken"], 0)
+
+    def test_a_song_is_played_through_once_until_it_changes(self):
+        song(os.path.join(self.src, "a.wav"))
+        calls = []
+        real = health.decode
+        with mock.patch.object(health, "decode", lambda p, t=None: calls.append(p) or real(p, t)):
+            self.go()
+            self.go()
+            self.assertEqual(len(calls), 1)
+            song(os.path.join(self.src, "a.wav"), 2)
+            self.go()
+            self.assertEqual(len(calls), 2)
+
+    def test_a_serato_crate_cut_off_is_caught(self):
+        s = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(s)
+        with open(os.path.join(s, "The Crate.crate"), "wb") as f:
+            f.write(b"vrsn" + struct.pack(">I", 400) + b"\0" * 10)
+        out = self.go()
+        self.assertEqual(out["parts"]["Deck libraries"], [1, 1])
+
+    def test_an_engine_library_row_for_a_missing_song_is_listed_one_streamed_on_the_deck_is_not(self):
+        import sqlite3
+        d = os.path.join(self.usb, "Engine Library", "Database2")
+        os.makedirs(d)
+        c = sqlite3.connect(os.path.join(d, "m.db"))
+        c.execute("CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT)")
+        c.executemany("INSERT INTO Track (path) VALUES (?)", [("../SoundCloud Sync/gone.mp3",),
+                                                              ("../../../data/downloads/x.m4a",)])
+        c.commit(), c.close()
+        out = self.go()
+        rows = [i for i in out["items"] if i["part"] == "Library rows"]
+        self.assertEqual([os.path.basename(i["where"]) for i in rows], ["gone.mp3"])
+
+    def test_a_run_already_going_is_left(self):
+        import fcntl
+        with open(os.path.join(self.dir, ".health.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIsNone(health.once(self.dir, self.src, True))
+
+    def test_the_look_only_run_writes_nothing_to_the_log(self):
+        junk(os.path.join(self.src, "b.mp3"))
+        self.go(read_only=True)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "dj.log")))
+        self.go()
+        with open(os.path.join(self.dir, "dj.log")) as f:
+            self.assertIn("HEALTH PROBLEM", f.read())
+        self.go()  # (still broken: on the card, not said loud again)
+        with open(os.path.join(self.dir, "dj.log")) as f:
+            self.assertEqual(f.read().count("HEALTH PROBLEM"), 1)
+
+
+
+def rd(path):
+    with open(path) as f:
+        return f.read()
+
+
+ACTABLE = ["run", "quit", "clear", "get", "swap", "bad", "mac", "repair", "again", "rbrestore", "rbopen"]
+
+
+class Banner(unittest.TestCase):
+    def test_the_health_line_never_hides_a_deck_problem(self):
+        import app
+        deck = "2026-12-15 10:00 ENGINE PROBLEM: the USB's Engine library is locked"
+        hl = "2026-12-15 10:05 HEALTH PROBLEM: 1 newly broken (x: y), see Health check on the page"
+        self.assertEqual(app.dj_problem([deck, hl]), deck)
+        self.assertEqual(app.dj_problem([hl]), hl)
+        self.assertEqual(app.dj_problem([hl, "2026-12-15 11:00 health check: 9 checked, all whole"]), "")
+
+    def setUp(self):
+        import app
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        for p in (mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "rb_running", lambda: False)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def health(self, *items):
+        with open(os.path.join(self.dir, "health.json"), "w") as f:
+            json.dump({"items": list(items)}, f)
+
+    HL = ("2026-12-15 17:08:52 HEALTH PROBLEM: 18 newly broken (rekordbox on the USB lists a song that isn't there: "
+          "Volumes/Lexar/SoundCloud Sync/No genre yet/Billy Gillies - DNA (Loving You) [feat. Hannah Boleyn] "
+          "[Levity Remix].mp3), see Health check on the page")
+
+    def test_the_banner_says_what_is_wrong_plainly_from_the_check_itself(self):
+        import app
+        # the line that showed "[feat. Hannah Boleyn] [Levity Remix].mp3), see Health check on the page"
+        rows = [{"part": "Library rows", "what": "rekordbox on the USB lists a song that isn't there", "fix": "fixable",
+                 "act": "run", "where": f"/Volumes/Lexar/SoundCloud Sync/s{n}.mp3"} for n in range(18)]
+        self.health(*rows)
+        p = app.plain(self.HL)
+        self.assertEqual(p["say"], "18 rows in your DJ libraries point to songs that moved or are gone")
+        self.assertEqual((p["go"], p["do"], p["label"]), ("health", "fix", "Put it right"))
+        self.health({"part": "Songs on this Mac", "what": "doesn't play through ([mp3float @ 0x7811029500] Header "
+                     "missing)", "fix": "ask", "act": "get", "file": "Dr. Fresch - Frostbite.mp3",
+                     "where": "/Users/michael/Music/SoundCloud Sync/Dr. Fresch - Frostbite.mp3"})
+        self.assertEqual(app.plain(self.HL)["say"], "\u201cDr. Fresch - Frostbite\u201d doesn't play through on this Mac")
+        self.health(rows[0], {"part": "Songs twice on the USB", "what": "x", "fix": "fixable", "act": "quit",
+                              "where": "/Volumes/L/SoundCloud Sync/a (b).mp3"},
+                    {"part": "Songs twice on the USB", "what": "x", "fix": "fixable", "act": "quit",
+                     "where": "/Volumes/L/SoundCloud Sync/c.mp3"})
+        p = app.plain(self.HL)
+        self.assertEqual(p["say"], "2 songs are on your USB twice, like \u201ca (b)\u201d, and 1 more thing to put right")
+        self.assertEqual(p["label"], "Quit rekordbox and put it right")
+
+    def test_nothing_left_to_press_no_banner(self):
+        import app
+        self.health({"part": "Library rows", "what": "x", "where": "/a.mp3", "fix": "yours", "act": ""},
+                    {"part": "Library rows", "what": "x", "where": "/b.mp3", "fix": "fixable", "act": "wait"},
+                    {"part": "Library rows", "what": "x", "where": "/c.mp3", "fix": "fixable", "act": "goahead"},
+                    {"part": "Library rows", "what": "x", "where": "/d.mp3", "fix": "fixed", "act": "run"})
+        self.assertIsNone(app.plain(self.HL))
+        self.assertEqual(app.plains({"problem": self.HL}), {})
+
+    def test_a_song_with_no_good_copy_anywhere_opens_its_search(self):
+        import app
+        self.health({"part": "Songs on this Mac", "what": "doesn't play through", "fix": "yours", "act": "shop",
+                     "name": "A & B - Song", "where": "/m/A & B - Song.mp3"})
+        p = app.plain(self.HL)
+        self.assertEqual(p["label"], "Find it to buy")
+        self.assertEqual(p["shop"], "https://bandcamp.com/search?q=A%20%26%20B%20-%20Song")
+        # (the page opens the search itself; the press marks it done, so the banner goes)
+        self.assertIsNone(app.health_fix({}))
+        self.assertIsNone(app.plain(self.HL))
+        self.assertIn("Bandcamp", json.loads(rd(os.path.join(self.dir, "health.json")))["items"][0]["do"])
+        self.health({"part": "Songs on this Mac", "what": "doesn't play through", "fix": "yours", "act": "shop",
+                     "name": "A & B - Song", "where": "/m/A & B - Song.mp3"})
+        with open(os.path.join(self.dir, "dj.log"), "w") as f:
+            f.write(self.HL + "\n")
+        with mock.patch.object(app, "dj_state", lambda: {"problem": self.HL}):
+            self.assertIsNone(app.problem_fix({"line": self.HL}))  # (the banner's button: no error left on the page)
+
+    def test_every_kind_of_problem_line_reads_plainly_and_has_a_button_that_does_it(self):
+        import app
+        lines = {"ENGINE PROBLEM: the USB's Engine library is locked (database is locked)": ("decks", "again"),
+                 "REKORDBOX USB PROBLEM: 2 songs left the USB (/Volumes/X/SoundCloud Sync/a (b).mp3)": ("decks", "again"),
+                 "REKORDBOX PROBLEM: OperationalError disk I/O error": ("decks", "again"),
+                 "SERATO PROBLEM: PermissionError [Errno 13]": ("decks", "again"),
+                 "USB CUES PROBLEM: Song (Mix).mp3: rekordbox on the USB is open": ("decks", "again"),
+                 "SMART CUES LEARN PROBLEM: CalledProcessError": ("decks", "again"),
+                 "BACKUP PROBLEM: the USB's rekordbox library looks damaged (exportLibrary.db)": ("backup", "repair"),
+                 "BACKUP PROBLEM: your own cloud needs you to sign in again (token expired)": ("backup", "signin"),
+                 "BACKUP PROBLEM: no room on this Mac": ("backup", "backup"),
+                 "COPY PROBLEM from Friend: OSError": ("other", "copy"), "USB PROBLEM: copy stopped": ("decks", "usb"),
+                 "USB MP3 PROBLEM: a.flac: no room": ("songs", "again"), "MP3 PROBLEM: couldn't get LAME": ("songs", "again"),
+                 "NAMES PROBLEM: ValueError": ("songs", "again"), "A PROBLEM nobody named": ("decks", "again")}
+        for kind in app.SAYS:  # (every kind the page knows is in the list above)
+            self.assertTrue(any(l.startswith(kind + " PROBLEM") or (" " + kind + " PROBLEM") in " " + l for l in lines)
+                            or kind in ("HEALTH", "AIFF", "MP3", "DETAILS", "TWINS", "ANALYSER", "TEMPO", "ANALYSIS",
+                                        "GRID", "RECOGNISE"), kind)
+            if kind != "HEALTH":
+                self.assertIn(app.SAYS[kind][2], app.DOES, kind)
+        for line, (go, do) in lines.items():
+            p = app.plain("2026-12-15 10:00 " + line)
+            self.assertEqual((p["go"], p["do"]), (go, do), line)
+            self.assertEqual(p["label"], app.DOES[do], line)
+            for raw in ("PROBLEM", "/", "@ 0x", "see Health check", "Errno", "Error"):
+                self.assertNotIn(raw, p["say"], line)
+            self.assertNotIn("(", p["say"].replace("(Mix)", "").replace("(b)", ""), line)
+        self.assertEqual(app.plain("2026-12-15 10:00 USB CUES PROBLEM: Song (Mix).mp3: x")["say"],
+                         "Some cue edits didn't reach your USB: \u201cSong (Mix)\u201d")
+        self.assertEqual(app.plain("2026-12-15 10:00 MP3 PROBLEM: x")["say"], "A song didn't become a 320 MP3")
+        self.assertEqual(app.plain("2026-12-15 10:00 USB MP3 PROBLEM: x")["say"],
+                         "Songs on your USB didn't all become 320 MP3s")
+        # rekordbox open: the button says it asks rekordbox to quit first (problem_fix does)
+        with mock.patch.object(app, "rb_running", lambda: True):
+            self.assertEqual(app.plain("2026-12-15 10:00 REKORDBOX PROBLEM: x")["label"], "Quit rekordbox and try again")
+            self.assertEqual(app.plain("2026-12-15 10:00 ENGINE PROBLEM: x")["label"], "Try again")
+            self.assertEqual(app.labels_now({"clear": "a", "get": "b"})["clear"], "Quit rekordbox and take them out")
+
+    def test_the_health_banner_never_shows_log_text_whatever_the_check_found(self):
+        import app, health
+        parts = ["Songs on this Mac", "Songs on the USB", "Songs twice on the USB", "Library rows", "Analysis files",
+                 "Deck libraries", "Something new"]
+        for part in parts:
+            for act in ACTABLE:
+                for n in (1, 3):
+                    self.health(*[{"part": part, "what": "x ([mp3float @ 0x1] Header missing): /a/b", "fix": "ask",
+                                   "act": act, "where": f"/Volumes/L/SoundCloud Sync/x{k}.mp3"} for k in range(n)])
+                    p = app.plain(self.HL)
+                    for raw in ("PROBLEM", "/", "@ 0x", "see Health check", "Header", ".mp3"):
+                        self.assertNotIn(raw, p["say"], (part, act, n))
+                    self.assertTrue(p["label"], (part, act))
+
+    def test_every_health_button_does_its_fix(self):
+        import app, health
+        self.assertEqual(set(ACTABLE) | {"goahead", "shop"}, set(health.ACTS))
+        src = rd(health.__file__)  # (every act health.py gives an item is one of ACTS, or a note, or under way)
+        calls, at = [], src.find("rep.bad(")
+        while at >= 0:  # (each rep.bad(...) call whole, by its brackets)
+            depth, k = 0, at + 7
+            while True:
+                depth += {"(": 1, ")": -1}.get(src[k], 0)
+                if depth == 0:
+                    break
+                k += 1
+            calls.append(src[at:k + 1])
+            at = src.find("rep.bad(", k)
+        self.assertGreater(len(calls), 15)
+        seen = set()
+        for c in calls:
+            for act in re.findall(r'"([a-z]*)"', c):
+                if act not in ("fixable", "fixed", "yours", "ask", "song", "analysis") and act not in app.HEALTH_SAYS:
+                    seen.add(act)
+        self.assertLessEqual(seen, set(health.ACTS) | {"", "wait"})
+        self.assertTrue({"get", "shop", "clear", "rbopen", "repair"} <= seen, seen)
+        did = []
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Lexar")
+        stand = (mock.patch.object(app.dj, "forget", lambda d, w: did.append(("forget", w))),
+                 mock.patch.object(health, "want_good", lambda d, o, p: did.append(("get", p)) or True),
+                 mock.patch.object(health, "agree", lambda d, w: did.append(("mac", w))),
+                 mock.patch.object(app.soulseek, "bad", lambda *a: did.append(("bad", a[2])) or True),
+                 mock.patch.object(app, "better_back", lambda f: None),
+                 mock.patch.object(app, "song_path", lambda f: "/m/" + f if f else None),
+                 mock.patch.object(app, "soulseek_ready", lambda: True),
+                 mock.patch.object(app, "search_again", lambda: did.append(("search",))),
+                 mock.patch.object(app, "dj_run", lambda w: did.append(("run",))),
+                 mock.patch.object(app, "rekordbox_app", lambda: "/stand-in/rekordbox.app"),
+                 mock.patch.object(app.subprocess, "Popen", lambda a, **k: did.append(("open", a[-1]))),
+                 mock.patch.dict(os.environ, {"VOLUMES": self.dir}),
+                 mock.patch.object(app.backup, "status", lambda d, at="": {"mine": "Lexar old", "sticks": [
+                     {"name": "Lexar", "snaps": [{"id": "2026-12-12", "ok": True}]},
+                     {"name": "Lexar old", "snaps": [{"id": "2026-12-14", "ok": False}, {"id": "2026-12-13", "ok": True}]}]}))
+        os.makedirs(os.path.join(self.dir, "Lexar", "PIONEER"))
+        real_post = app.dj_post
+        posted = lambda path, body: did.append((path, body)) if path in ("/api/dj/backup", "/api/dj/rekordbox-quit") \
+            else real_post(path, body)
+        import swap
+        for p in stand + (mock.patch.object(app, "dj_post", posted),
+                          mock.patch.object(swap, "allow", lambda d, f: did.append(("swap", f)) or True)):
+            p.start()
+            self.addCleanup(p.stop)
+        items = [{"part": "Library rows", "what": "x", "fix": "fixable" if a in ("run", "quit") else "ask", "act": a,
+                  "where": f"/gone/{a}.mp3" if a != "repair" else os.path.join(self.dir, "Lexar", "PIONEER", "x.db"),
+                  "file": f"{a}.mp3", "swap": "new.mp3"} for a in ACTABLE]
+        with open(os.path.join(self.dir, "health.json"), "w") as f:
+            json.dump({"usb": "Lexar", "items": items}, f)
+        self.assertIsNone(app.health_fix({}))
+        h = json.loads(rd(os.path.join(self.dir, "health.json")))
+        self.assertTrue(all(i["act"] == "wait" and i["do"].startswith("On its way") for i in h["items"]), h["items"])
+        self.assertEqual(h["acts"], {})
+        self.assertIsNone(app.plain(self.HL))  # (the banner goes at once)
+        for want in (("forget", "/gone/clear.mp3"), ("get", "/m/get.mp3"),
+                     ("swap", "new.mp3"), ("bad", "bad.mp3"), ("mac", "/gone/mac.mp3"),
+                     ("/api/dj/backup", {"restore": {"name": "Lexar old", "day": "2026-12-13"}}),
+                     ("open", "/stand-in/rekordbox.app"), ("search",)):
+            self.assertIn(want, did)
+        self.assertEqual(app.health_fix({}), "Nothing to put right any more.")
+
+    def test_a_backup_goes_back_only_onto_the_stick_that_was_checked(self):
+        import app
+        sent = []
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Lexar")
+        st = lambda d, at="": {"mine": "Lexar", "sticks": [{"name": "Lexar", "snaps": [{"id": "d1", "ok": True}]}]}
+        lib = os.path.join(self.dir, "Lexar", "PIONEER", "rekordbox", "exportLibrary.db")
+        with mock.patch.dict(os.environ, {"VOLUMES": self.dir}), mock.patch.object(app.backup, "status", st), \
+                mock.patch.object(app, "dj_post", lambda p, b: sent.append(b)):
+            self.assertIn("Plug the USB in", app.repair_usb(lib, "Lexar"))  # (not plugged in)
+            os.makedirs(os.path.dirname(lib))
+            self.assertIn("another USB", app.repair_usb(lib, "Kingston"))  # (the check looked at another stick)
+            self.assertIn("another USB", app.repair_usb("/Volumes/Kingston/PIONEER/x.db", "Lexar"))
+            self.assertEqual(sent, [])
+            self.assertIsNone(app.repair_usb(lib, "Lexar"))
+        self.assertEqual(sent, [{"restore": {"name": "Lexar", "day": "d1"}}])
+
+    def test_one_problem_on_the_health_card_has_its_own_button(self):
+        import app
+        self.health({"part": "Library rows", "what": "x", "fix": "fixable", "act": "run", "where": "/a.mp3"},
+                    {"part": "Library rows", "what": "x", "fix": "fixable", "act": "run", "where": "/b.mp3"})
+        with mock.patch.object(app, "dj_run", lambda w: None):
+            self.assertIsNone(app.health_fix({"where": "/a.mp3"}))
+        h = json.loads(rd(os.path.join(self.dir, "health.json")))
+        self.assertEqual([i["act"] for i in h["items"]], ["wait", "run"])
+        self.assertEqual(h["acts"], {"run": 1})
+
+    def test_the_banner_button_does_the_line_it_shows_and_then_says_it_is_under_way(self):
+        import app
+        line = "2026-12-15 10:00 ENGINE PROBLEM: the USB's Engine library is locked"
+        ran = []
+        p = mock.patch.object(app, "dj_state", lambda: {"problem": app.dj_problem(rd(
+            os.path.join(self.dir, "dj.log")).splitlines()) if os.path.exists(os.path.join(self.dir, "dj.log")) else ""})
+        p.start()
+        self.addCleanup(p.stop)
+        with mock.patch.object(app, "dj_run", lambda w: ran.append(w)):
+            self.assertEqual(app.problem_fix({"line": line}), "That problem isn't in the log any more.")
+            with open(os.path.join(self.dir, "dj.log"), "w") as f:
+                f.write("2026-12-15 09:00 started\n" + line + "\n")
+            self.assertIsNone(app.problem_fix({"line": line}))
+        self.assertEqual(ran, [0])
+        self.assertEqual(rd(os.path.join(self.dir, ".problem-pressed")), line)
+        with mock.patch.object(app, "dj_post", lambda p, b: ran.append((p, b))):
+            with open(os.path.join(self.dir, "dj.log"), "a") as f:
+                f.write("2026-12-15 10:01 BACKUP PROBLEM: no room on this Mac\n")
+            self.assertIsNone(app.problem_fix({"line": "2026-12-15 10:01 BACKUP PROBLEM: no room on this Mac"}))
+        self.assertEqual(ran[-1], ("/api/dj/backup", {"now": True}))
+
+    def test_every_banner_on_both_pages_has_a_button_and_no_go_and_look(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        dj = rd(os.path.join(here, "dj.html"))
+        self.assertIn("fixProblem(S.problem)", dj)
+        self.assertNotIn("openCard(", dj)
+        self.assertNotIn("listed in health.json", dj)
+        main = rd(os.path.join(here, "index.html"))
+        fn = main[main.index("function problemFix(p) {"):]
+        fn = fn[:fn.index("\n}\n")]
+        self.assertTrue(fn.rstrip().splitlines()[-1].lstrip().startswith("return [el('button'"), fn)  # (any line: a button)
+        self.assertIn("p === CHECKING || flash ? [] : problemFix(p)", main)  # (paintSign: all but the sign-in check)
+        import app  # (and every line app.problem says is plain: no log text)
+        src = rd(app.__file__)
+        body = src[src.index("def problem():"):src.index("# path -> (mtime")]
+        for said in re.findall(r'return \(?f?"([^"]+)"', body):
+            self.assertNotIn("PROBLEM", said)
+
+    def test_a_deck_row_never_shows_the_health_line(self):
+        import app
+        log = ["2026-12-15 18:40 Serato on \"Lexar\": 12 crates", "2026-12-15 18:42 HEALTH PROBLEM: 2 newly broken (Serato on "
+               "the USB lists a song that isn't there: Volumes/Lexar/a.mp3), see Health check on the page"]
+        self.assertEqual(app.last_line(log, "Serato on", "SERATO PROBLEM"), log[0])
+
+    def test_the_page_gets_a_plain_line_for_every_problem_it_shows(self):
+        import app
+        out = {"problem": "t ENGINE PROBLEM: x", "lastEngine": "t ENGINE PROBLEM: x", "lastSerato": "t Serato on X: ok",
+               "fix": {"lastAiff": "t AIFF PROBLEM: a.flac"}, "backup": {"last": "t BACKUP PROBLEM: y"}}
+        self.assertEqual(set(app.plains(out)), {"t ENGINE PROBLEM: x", "t AIFF PROBLEM: a.flac", "t BACKUP PROBLEM: y"})
+
+if __name__ == "__main__":
+    unittest.main()

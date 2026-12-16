@@ -93,11 +93,37 @@ def exported(usb, names):
                 data = f.read()
         except OSError:
             return None
+        has = _finder(data)
         def there(name):
             forms = {name, unicodedata.normalize("NFC", name), unicodedata.normalize("NFD", name)}
-            return any(n.encode("utf-16-le") in data or (n.isascii() and n.encode() in data) for n in forms)
+            return any(has(n.encode("utf-16-le"), "utf-16-le", n) or (n.isascii() and has(n.encode(), "ascii", n))
+                       for n in forms)
         _seen.update(key=key, n=sum(there(n) for n in names))
     return _seen["n"], st.st_mtime
+
+
+def _finder(data):
+    """`b in data` for many file names at once, the same answer in a fraction of the time (one pass per extension,
+    not one pass of the whole export per song: ~2 s for 1,200 songs on every start before). A name sits in the data
+    only where its extension ends, so the slices ending there are looked up instead."""
+    ends, cuts = {}, {}
+
+    def has(b, enc, name):
+        ext = os.path.splitext(name)[1]
+        tail = ext.encode(enc) if len(ext) > 1 else b""
+        if not tail or not b.endswith(tail):
+            return b in data
+        if tail not in ends:
+            at, i = [], data.find(tail)
+            while i >= 0:
+                at.append(i + len(tail))
+                i = data.find(tail, i + 1)
+            ends[tail] = at
+        k = (tail, len(b))
+        if k not in cuts:
+            cuts[k] = {data[e - len(b):e] for e in ends[tail] if e >= len(b)}
+        return b in cuts[k]
+    return has
 
 
 def kept(dir, name):

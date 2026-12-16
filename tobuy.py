@@ -38,6 +38,33 @@ if sys.argv[1:2] == ["--unread"]:
         pass
     sys.exit(0)
 
+if sys.argv[1:2] == ["--keep"]:
+    # The sync fills a working copy (PART) one track a second; LISTING is only swapped once the pass is over, so the
+    # page, the decks and every genre and pick keyed by a track's link never see half a playlist. A track this pass
+    # didn't list (SoundCloud refused it) keeps its last row while it's still in the playlist and still to get.
+    playlist, archive, listing, part = sys.argv[2:6]
+    def lines(path):
+        try:
+            with open(path, errors="replace") as fh:
+                return [l if l.endswith("\n") else l + "\n" for l in fh if l.strip()]
+        except OSError:
+            return []
+    def tid(l):
+        try:
+            return str(json.loads(l).get("id") or "")
+        except ValueError:
+            return ""
+    new = lines(part)
+    seen = {tid(l) for l in new}
+    inlist = {l.split()[0] for l in lines(playlist)}
+    have = {l.split()[-1] for l in lines(archive)}
+    kept = [l for l in lines(listing) if tid(l) and tid(l) in inlist - have - seen]
+    tmp = listing + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.writelines(new + kept)
+    os.replace(tmp, listing)
+    sys.exit(0)
+
 # The gates and hosts artists use to give a track away. Only the artist's own description is read.
 FREE = re.compile(
     r"https?://(?:www\.)?(?:hypeddit\.com|hypeddit\.co|hype\.to|hyperfollow\.com|toneden\.io|fanlink\.to|fanlink\.tv|"
@@ -136,12 +163,23 @@ try:  # fetched from the artist's free-download link or taken from Downloads (fr
         have |= {g[0] for g in (l.rstrip("\n").split("\t") for l in f) if len(g) == 3}
 except OSError:
     pass
+try:  # already in the music folder as another copy (freedl.have): counts only while that file is there
+    with open(os.path.join(os.path.dirname(os.path.abspath(out_path)), "library.tsv")) as f:
+        have |= {g[0] for g in (l.rstrip("\n").split("\t") for l in f) if len(g) == 3 and os.path.isfile(g[2])}
+except OSError:
+    pass
 try:  # got from Soulseek (soulseek.py); the artist's own file still replaces it when it comes (sync.sh pass 1)
     with open(os.path.join(os.path.dirname(os.path.abspath(out_path)), "soulseek.tsv")) as f:
         have |= {l.split("\t")[0] for l in f if l.count("\t") == 2}
 except OSError:
     pass
 
+buttons = {}  # Free Download button links already read (--buttons): kept in the list from the start, so the page never
+try:  # shows them gone while this sync re-reads SoundCloud (they used to come back only after --buttons ran)
+    with open(os.path.join(os.path.dirname(os.path.abspath(out_path)), "buttons.tsv")) as f:
+        buttons = {p[0]: p[1] for p in (l.rstrip("\n").split("\t") for l in f) if len(p) == 3 and p[1]}
+except OSError:
+    pass
 clean = lambda s: re.sub(r"\s+", " ", str(s or "")).strip()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ignore
@@ -160,7 +198,13 @@ for line in sys.stdin:
     # A link straight to the file (freedl.py fetches those) beats a gate or a link page.
     links.sort(key=lambda u: not DIRECT.search(u))
     rows.append("\t".join([clean(f"{t.get('uploader', '')} - {t.get('title', '')}"), clean(t.get("webpage_url")),
-                           links[0] if links else "", str(round(t.get("duration") or 0) or "")]))
+                           links[0] if links else buttons.get(clean(t.get("webpage_url")), ""),
+                           str(round(t.get("duration") or 0) or "")]))
 
-with open(out_path, "w") as f:
-    f.write("\n".join(rows) + ("\n" if rows else ""))
+# Whole or not at all (the page reads it every 3 s), under the lock the Downloads pickup also takes.
+import fcntl
+with open(os.path.join(os.path.dirname(os.path.abspath(out_path)), ".to-buy.lock"), "a") as lk:
+    fcntl.flock(lk, fcntl.LOCK_EX)
+    with open(out_path + ".tmp", "w") as f:
+        f.write("\n".join(rows) + ("\n" if rows else ""))
+    os.replace(out_path + ".tmp", out_path)

@@ -69,7 +69,8 @@ class Smart(unittest.TestCase):
     def test_finds_the_drops(self):
         r = smartcues.points(self.wav)
         got = [(p["s"], p["label"]) for p in r["points"]]
-        self.assertTrue(all(l.split(" ")[0] in smartcues.COLORS for _, l in got), got)
+        self.assertTrue(all(l.split(" ")[0] in smartcues.COLORS for _, l in got[1:]), got)
+        self.assertEqual(got[0][1], "Start")  # (1.1 Bars, always)
         self.assertFalse(any(l in ("Chorus", "Verse") for _, l in got))
         for s, name in starts():
             if name == "Drop":
@@ -108,6 +109,29 @@ class Smart(unittest.TestCase):
         self.assertEqual(left, 0)
         self.assertEqual(add["hot:B"]["ms"], 30000)  # the first empty pad, in time order
 
+    def test_free_pads_go_to_what_matters_most(self):
+        """With some pads his, the free ones go by importance (cues.IMPORTANCE), not by time."""
+        pts = [{"s": 0.0, "label": "Start"}, {"s": 20.0, "label": "Intro"}, {"s": 40.0, "label": "Build-up 1"},
+               {"s": 60.0, "label": "Drop 1"}, {"s": 90.0, "label": "Breakdown"}, {"s": 120.0, "label": "Build-up 2"},
+               {"s": 140.0, "label": "Drop 2"}, {"s": 150.0, "label": "Drop 2 Hit"}, {"s": 200.0, "label": "Outro"}]
+        mine = [(f"hot:{x}", {"ms": 300000 + i * 5000}) for i, x in enumerate(cues.LETTERS[:4])]  # 4 pads his
+        add, left = cues.smart_fill(pts, mine, lambda s: int(s * 1000), 1875, memory=True)
+        hot = {k: v["ms"] for k, v in add.items() if k.startswith("hot:")}
+        self.assertEqual(hot, {"hot:E": 0, "hot:F": 40000, "hot:G": 60000, "hot:H": 140000})  # 1.1 Bars, Drop 1,
+        # Build-up 1, Drop 2 chosen, on the pads in time order
+        self.assertEqual(left, 5)
+        self.assertEqual(sorted(k for k in add if k.startswith("mem:")),
+                         sorted(f"mem:{ms}" for ms in (20000, 90000, 120000, 150000, 200000)))
+        self.assertEqual([cues.importance({"label": x}) for x in ("Drop", "Build-up", "Drop 1 Hit", "Intro",
+                                                                  "Breakdown 1", "Start", "Drop 1", "Drop 2", None)],
+                         [1, 2, 7, 8, 6, 0, 1, 3, 8])
+        put = []
+        ided = [dict(p, id=f"p{n}") for n, p in enumerate(pts)]
+        add, _ = cues.smart_fill(ided, mine, lambda s: int(s * 1000), 1875, memory=True, put=put)
+        self.assertEqual([v["ms"] for v in add.values()], [int(ided[int(i[1:])]["s"] * 1000) for i in put])
+        add, _ = cues.smart_fill(pts, [], lambda s: int(s * 1000), 1875, memory=True)
+        self.assertEqual([v["ms"] for v in add.values()][:3], [0, 20000, 40000])  # no pad his: time order
+
     def test_full_pads(self):
         pts = [{"s": 10.0, "label": "Drop"}, {"s": 60.0, "label": "Outro"}]
         full = [(f"hot:{x}", {"ms": 100000 + i * 5000}) for i, x in enumerate(cues.LETTERS)]
@@ -129,9 +153,10 @@ class Smart(unittest.TestCase):
         self.assertEqual(serato._entries(serato._blob(e)), e)
 
     def test_serato_usb_in_place(self):
-        """On a Serato USB only the copies there get the points, in their tag's spare room (same size, same time);
-        your own pads stay; a copy with no room is skipped; the Mac's file isn't touched; a second run adds nothing."""
-        import place, shutil
+        """On a Serato USB only the copies there get the points, in their tag's spare room, swapped in whole: same
+        size, its time moved on (so the backups see it) and still The Crate's own copy on record; your own pads stay;
+        a copy with no room is left exactly as it was; the Mac's file isn't touched; a second run adds nothing."""
+        import place, shutil, usbcopy
         d, src, usb = (os.path.join(self.tmp.name, n) for n in ("app", "lib", "usb"))
         for p in (d, src, os.path.join(usb, "_Serato_")):
             os.makedirs(p, exist_ok=True)
@@ -146,7 +171,10 @@ class Smart(unittest.TestCase):
         serato.add_cues(os.path.join(folder, "a.wav"), {})  # a tag with spare room, as Serato leaves one
         mine = {5: {"ms": 777, "name": "Mine", "color": "#000000"}}
         serato.add_cues(os.path.join(folder, "b.wav"), mine)
+        for n in ("a.wav", "b.wav", "c.wav"):
+            usbcopy.put(d, folder, os.path.join(folder, n), n)  # (The Crate's own copies)
         before = {n: os.stat(os.path.join(folder, n)) for n in ("a.wav", "b.wav", "c.wav")}
+        c = open(os.path.join(folder, "c.wav"), "rb").read()
         mac = open(os.path.join(src, "a.wav"), "rb").read()
         pts = {"points": [{"s": 1.0, "label": "Intro"}, {"s": 3.0, "label": "Drop"}], "bar": 1.0, "lead": 0}
         data = {"songs": {n: dict(pts) for n in ("a.wav", "b.wav", "c.wav")}}
@@ -160,7 +188,14 @@ class Smart(unittest.TestCase):
         self.assertEqual(serato.cues(os.path.join(folder, "c.wav")), {})  # no spare room: left as it was
         for n, st in before.items():
             now = os.stat(os.path.join(folder, n))
-            self.assertEqual((now.st_size, now.st_mtime_ns), (st.st_size, st.st_mtime_ns))
+            self.assertEqual(now.st_size, st.st_size)
+            if n == "c.wav":
+                self.assertEqual(now.st_mtime_ns, st.st_mtime_ns)
+            else:
+                self.assertGreaterEqual(now.st_mtime_ns, st.st_mtime_ns + 2 * 10 ** 9)  # (FAT keeps time to 2 s)
+            self.assertTrue(usbcopy.mine(d, folder, os.path.join(folder, n)), n)  # (still swapped, filed, taken off)
+        self.assertEqual(open(os.path.join(folder, "c.wav"), "rb").read(), c)
+        self.assertEqual(sorted(f for f in os.listdir(folder) if f.startswith(".")), [])  # (no copy, no ._ left)
         self.assertEqual(open(os.path.join(src, "a.wav"), "rb").read(), mac)
         self.assertEqual(sorted((m[0], m[2], m[3]) for m in marks), [("a.wav", 2, 0), ("b.wav", 1, 0),
                                                                      ("c.wav", 0, 2)])
@@ -213,7 +248,7 @@ class Aim(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_sync(self, places, smart="all", keep=False, bars=False, look=None):
-        cues.gather = lambda src, usb, rels, mac_db, is_open, problems: (places, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart=smart, keep=keep,
                          is_open=lambda: False, bars=bars, look=look)
 
@@ -610,7 +645,7 @@ class Upgrade(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_sync(self, places):
-        cues.gather = lambda src, usb, rels, mac_db, is_open, problems: (places, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
         return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=False,
                          is_open=lambda: False, bars=True)
 
@@ -919,7 +954,7 @@ class Upgrade(unittest.TestCase):
                 song.pop(k, None)
             song["v"] = smartcues.VERSION
         smartcues.save(self.dir, data)
-        cues.gather = lambda src, usb, rels, mac_db, is_open, problems: (places, [], [])
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
         go = lambda budget: cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart="all", keep=True,
                                       is_open=lambda: False, bars=True, budget=budget)
         places = [mac]

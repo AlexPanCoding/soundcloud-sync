@@ -123,8 +123,9 @@ def sweep(d, out):
     return moved
 
 
-def add(d, link="", name="", file=""):
-    """Ignores a song. True when it is on the list now."""
+def add(d, link="", name="", file="", trash=""):
+    """Ignores a song. True when it is on the list now. Its line on the to-get list, and where its file went in the
+    Trash, are kept for the Undo (skipped.py)."""
     k = key(link)
     if not k and not fold(name):
         return False
@@ -133,8 +134,19 @@ def add(d, link="", name="", file=""):
         if any((k and r.get("key") == k) or (not k and not r.get("key") and fold(r.get("name")) == fold(name))
                for r in rows):
             return True
-        rows.append({"link": str(link or "").strip(), "key": k, "name": str(name or "").strip(),
-                     "file": str(file or ""), "when": time.strftime("%F %R")})
+        row = {"link": str(link or "").strip(), "key": k, "name": str(name or "").strip(),
+               "file": str(file or ""), "when": time.strftime("%F %R")}
+        try:
+            with open(os.path.join(d, "to-buy.tsv")) as f:
+                cut = [(l.rstrip("\n").split("\t") + [""])[:2] + [l.rstrip("\n")] for l in f]
+            line = [l for n, ln, l in cut if (key(ln) == k if k else fold(n) == fold(name))]
+        except OSError:
+            line = []
+        if line:
+            row["line"] = line[0]
+        if trash:
+            row["trash"] = str(trash)
+        rows.append(row)
         save(d, rows)
     prune(d)
     return True

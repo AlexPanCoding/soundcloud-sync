@@ -10,14 +10,18 @@ The library is the SQLite file <USB>/Engine Library/Database2/m.db that the deck
     (tempo.py says which tempo); on rows the deck analysed, or where you changed the grid on a deck, only the genre
     (the deck's own tempo, key, grid, cues and loops are never touched). Which analyses are The Crate's is kept on
     the Mac (dj-engine-grids.json: a fingerprint of each grid it wrote);
-  - keeps one playlist folder, "The Crate", in step. Nothing outside that folder is read or changed.
+  - keeps one playlist folder, "The Crate", in step. Nothing outside that folder is read or changed. What The Crate
+    put in each list is kept on the Mac (ledger.py), so a song you added to or took out of a list, a list you
+    reordered or deleted, stays as you left it: The Crate only adds its new songs and takes out only its own.
 Never touches the music files, and never takes a track out, with one exception: a row in The Crate's own folder
-whose file has left the USB (a song you threw back), which a deck would only show as missing. Before any change
+whose file The Crate itself took off the USB (a song you threw back; usbcopy.py), which a deck would only show as
+missing. A file you moved or renamed there is found by its size (and name) and its row follows it, cues and all;
+one that can't be found keeps its row, with a PROBLEM line in the log. Before any change
 the library file is copied to the Mac (dj-backups/, the last 20 kept). Works only on the library version it knows
 (3.x); anything else is left alone with a line in the log. Standard library only."""
 import hashlib, json, math, os, shutil, sqlite3, struct, time, unicodedata, zlib
 
-import beats, layout, naming, place
+import beats, layout, ledger, naming, place, usbcopy
 
 FOLDER = "The Crate"
 # Engine's numbers for the 24 keys.
@@ -84,6 +88,16 @@ def analysed(g, key, overview):
     Engine's clock; overview: anlz.engine_overview's bytes ("" for none)."""
     rate, samples = float(g["rate"]), int(g["samples"])
     track = struct.pack(">dqi6d", rate, samples, KEYS.get(key or "", 0), *LOUD, 0, 0, 0)
+    beat, cue = beat_blob(g, rate, samples)
+    cues = struct.pack(">q", 8) + (b"\0" + struct.pack(">d", -1) + bytes(4)) * 8 + struct.pack(">dBd", cue, 0, cue)
+    loops = struct.pack("<q", 8) + (b"\0" + struct.pack("<dd", -1, -1) + bytes(6)) * 8
+    return {"trackData": pack(track), "beatData": pack(beat), "overviewWaveFormData": pack(overview) if overview else None,
+            "quickCues": pack(cues), "loops": loops}
+
+
+def beat_blob(g, rate, samples):
+    """(Engine's beat grid of a song, unzipped, and the time of its first beat in samples) for a grid (beats.py, on
+    Engine's clock): two markers, 4 beats before the first and the first past the end, beat 0 on a downbeat."""
     ticks = beats.times(g, "engine")
     P = 60 / g["bpm"] * rate
     if ticks:
@@ -94,11 +108,26 @@ def analysed(g, key, overview):
         cue = t0
     else:
         grid, cue = struct.pack(">q", 0), 0.0
-    beat = struct.pack(">ddB", rate, float(samples), 1) + grid + grid + bytes(9)
-    cues = struct.pack(">q", 8) + (b"\0" + struct.pack(">d", -1) + bytes(4)) * 8 + struct.pack(">dBd", cue, 0, cue)
-    loops = struct.pack("<q", 8) + (b"\0" + struct.pack("<dd", -1, -1) + bytes(6)) * 8
-    return {"trackData": pack(track), "beatData": pack(beat), "overviewWaveFormData": pack(overview) if overview else None,
-            "quickCues": pack(cues), "loops": loops}
+    return struct.pack(">ddB", rate, float(samples), 1) + grid + grid + bytes(9), cue
+
+
+def beat_read(blob):
+    """(tempo, the time of a downbeat in seconds on Engine's clock) from a beatData blob; None when there's no grid,
+    or one whose tempo changes along the song (more than two markers)."""
+    try:
+        raw = zlib.decompress(blob[4:])
+        rate = struct.unpack(">d", raw[:8])[0]
+        o = 25 + 24 * struct.unpack(">q", raw[17:25])[0]  # (the second grid: the one the deck plays, moved on it)
+        n = struct.unpack(">q", raw[o:o + 8])[0]
+        if n != 2 or not rate:
+            return None
+        (p1, i1, _, _), (p2, i2, _, _) = (struct.unpack("<dqii", raw[o + 8 + 24 * k:o + 32 + 24 * k]) for k in range(2))
+        if i2 <= i1 or p2 <= p1:
+            return None
+        spb = (p2 - p1) / (i2 - i1)
+        return 60 * rate / spb, (p1 - i1 * spb) / rate  # (beat 0 is a downbeat: beat_blob)
+    except (TypeError, ValueError, struct.error, zlib.error):
+        return None
 
 
 def print_of(blob):
@@ -170,9 +199,99 @@ def genres_there(usb, songs):
     return out
 
 
+def names_there(usb, songs):
+    """The artist and title the USB's Engine library shows for each Crate track now: {rel: [artist, title]}. None
+    when the USB has no Engine library. Reads only (rownames.py)."""
+    db = db_path(usb)
+    if not os.path.isfile(db):
+        return None
+    con = sqlite3.connect(db, timeout=20)
+    try:
+        have = {nfc(p): [a or "", t or ""] for p, a, t in con.execute("SELECT path, artist, title FROM Track") if p}
+    finally:
+        con.close()
+    out, roots = {}, [place.web(usb)] + place.others(usb)
+    for s in songs:
+        n = s.get("at") or s["rel"]
+        p = next((p for p in (nfc(f"../{m}/{n}") for m in roots) if p in have), "")
+        if p:
+            out[s["rel"]] = have[p]
+    return out
+
+
 FILL = ("length", "bpm", "bpmAnalyzed", "year", "bitrate", "title", "artist", "album", "comment", "label", "remixer",
         "key")  # kept up to date only until the deck has analysed the track
 EMPTY = ("title", "artist", "album", "year")  # after that, only where the library holds nothing
+
+
+def said(missing):
+    """The rows kept although their file is gone from the USB: said once, when it is first seen."""
+    if not missing:
+        return ""
+    n = len(missing)
+    return (f"; PROBLEM: {n} song{'' if n == 1 else 's'} in The Crate's folder on the USB {'is' if n == 1 else 'are'} "
+            f"gone and couldn't be found by size (moved off the USB or deleted by hand?): "
+            f"{'its row stays' if n == 1 else 'their rows stay'} in the library and playlists: "
+            + ", ".join(os.path.basename(m) for m in missing[:5]) + ("..." if n > 5 else ""))
+
+
+def chain(rows):
+    """A linked list ([(id, next id)]) in its order."""
+    nxt = dict(rows)
+    start = set(nxt) - set(nxt.values())
+    out, at = [], next(iter(start), 0) if len(start) == 1 else (min(nxt) if nxt else 0)
+    while at in nxt and at not in out:
+        out.append(at)
+        at = nxt[at]
+    return out + sorted(set(nxt) - set(out))  # (a broken chain: the rest after, never lost)
+
+
+def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None):
+    """The lists inside The Crate's folder, in step with what he did there (ledger.plan). Only the differences are
+    written: a song in or out, the order of the songs or the lists. Returns how many lists the folder holds."""
+    rows = con.execute("SELECT id, nextListId, title FROM Playlist WHERE parentListId=?", (top,)).fetchall()
+    title = {i: nfc(t) for i, _, t in rows}
+    order = chain([(i, n) for i, n, _ in rows])
+    by_name = {title[i]: i for i in order}
+    members = {}
+    for lid in order:
+        ents = con.execute("SELECT id, nextEntityId, trackId FROM PlaylistEntity WHERE listId=?", (lid,)).fetchall()
+        tid = {e: t for e, _, t in ents}
+        members[lid] = [(e, tid[e]) for e in chain([(e, n) for e, n, _ in ents])]
+    current = [(title[i], [t for _, t in members[i]]) for i in order]
+    final, delete = ledger.plan(lib, current, wanted, fresh, hold, forget, swap)
+    for name in delete:  # a list The Crate made that holds nothing of his any more
+        con.execute("DELETE FROM Playlist WHERE id=?", (by_name.pop(name),))  # (its rows go with it: the schema's rule)
+    for name, keys in final:
+        keys = [int(k) for k in keys]
+        if name not in by_name:
+            by_name[name] = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, "
+                                        "lastEditTime, isExplicitlyExported) VALUES (?, ?, 1, 0, ?, 1)",
+                                        (name, top, now)).lastrowid
+            members[by_name[name]] = []
+        lid = by_name[name]
+        was = members[lid]
+        if [t for _, t in was] == keys:
+            continue
+        ent = {t: e for e, t in was}
+        for e, t in was:
+            if t not in keys:
+                con.execute("DELETE FROM PlaylistEntity WHERE id=?", (e,))
+        for t in keys:
+            if t not in ent:
+                ent[t] = con.execute("INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId, "
+                                     "membershipReference) VALUES (?, ?, ?, 0, 0)", (lid, t, uuid)).lastrowid
+        chain_ = [ent[t] for t in keys]
+        for e, n in zip(chain_, chain_[1:] + [0]):
+            con.execute("UPDATE PlaylistEntity SET nextEntityId=? WHERE id=? AND nextEntityId IS NOT ?", (n, e, n))
+        con.execute("UPDATE Playlist SET lastEditTime=? WHERE id=?", (now, lid))
+    want_order = [by_name[n] for n, _ in final]
+    rows = con.execute("SELECT id, nextListId FROM Playlist WHERE parentListId=?", (top,)).fetchall()
+    if chain(rows) != want_order and set(want_order) == {i for i, _ in rows}:
+        # (each list's next one, unique per folder: first moved out of the way, then set)
+        con.executemany("UPDATE Playlist SET nextListId=? WHERE id=?", [(-i, i) for i in want_order])
+        con.executemany("UPDATE Playlist SET nextListId=? WHERE id=?", zip(want_order[1:] + [0], want_order))
+    return len(final)
 
 
 def write(usb, songs, lists, backups):
@@ -184,6 +303,7 @@ def write(usb, songs, lists, backups):
     music = place.web(usb)  # The Crate's folder on this USB (place.py: yours to pick)
     on_usb = [(s, os.path.join(place.folder(usb), s.get("at") or s["rel"])) for s in songs]
     on_usb = [(s, p) for s, p in on_usb if os.path.isfile(p)]
+    coming = {s["rel"] for s in songs}  # library songs, on the USB or still to come
     label = os.path.basename(usb.rstrip("/"))
     saved = backup(db, backups, label)
     con = sqlite3.connect(db, timeout=20, isolation_level=None)
@@ -194,12 +314,16 @@ def write(usb, songs, lists, backups):
             raise RuntimeError(f"this Engine library is version {info[1] if info else '?'}; The Crate knows version 3 "
                                "and left it alone")
         uuid = info[0]
+        app = os.path.dirname(os.path.abspath(backups))  # the app's folder (the lists' and the USB's records)
+        key = f"engine@{uuid}"
+        lib = ledger.one(app, key)
         con.execute("BEGIN IMMEDIATE")
         before = con.total_changes
         now = int(time.time())
         kept = marks(backups)
         was_kept = set(kept)
         have, ours = {}, set()  # (ours: the rows whose analysis is The Crate's, not a deck's)
+        sizes = dict(con.execute("SELECT id, fileBytes FROM Track"))
         for i, p, a, d in con.execute("SELECT t.id, t.path, t.isAnalyzed, p.beatData FROM Track t "
                                       "LEFT JOIN PerformanceData p ON p.trackId = t.id"):
             if p:
@@ -208,6 +332,7 @@ def write(usb, songs, lists, backups):
                 if mine:
                     ours.add(i)
         ids, added, by_deck, ready = {}, 0, 0, 0
+        fresh, forget, hold = set(), set(), set()
 
         def analyse(tid, s, fresh):
             """The Crate's analysis into the row: all of it on a row no deck has analysed, only the grid, length and
@@ -243,6 +368,11 @@ def write(usb, songs, lists, backups):
             old = nfc(f"../{music}/{s['was']}") if s.get("was") else ""
             if r["path"] not in have and old not in have:  # filed into another folder on the USB (layout.py)
                 old = same.get(s["rel"]) or layout.old(by, s, r["path"], there)
+            if r["path"] not in have and old not in have:  # moved or renamed by hand: the one lost row of its size
+                live, inside = set(ids.values()), nfc(f"../{music}/")
+                lost = [p for p, (tid, _) in have.items() if p.startswith(inside) and tid not in live
+                        and sizes.get(tid) == r["fileBytes"] and not there(p)]
+                old = lost[0] if len(lost) == 1 else old
             if old in have and r["path"] not in have:  # the file moved: the same track, cues and all, at its new place
                 # (or became another kind of file with the same sound: a FLAC that is now an AIFF, aiff.py)
                 con.execute("UPDATE Track SET path=?, filename=?, fileType=?, fileBytes=?, bitrate=COALESCE(?, bitrate) "
@@ -263,7 +393,8 @@ def write(usb, songs, lists, backups):
                 diff = {c: r[c] for c, o in zip(cols, old) if r[c] != o and not (r[c] in (None, "") and o in (None, ""))
                         and not (c not in ("genre", "bpm", "bpmAnalyzed") and r[c] in (None, ""))  # (a tempo
                         # The Crate isn't sure of any more is taken back: the deck finds its own on load)
-                        and not (done and c in EMPTY and o not in (None, "", 0) and c not in fixed)}
+                        and not (done and c in EMPTY and o not in (None, "", 0) and c not in fixed)
+                        and c not in (s.get("hand") or ())}  # a name you typed in Engine DJ stays (rownames.py)
                 if diff:
                     con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in diff)} WHERE id=?", (*diff.values(), tid))
                 continue
@@ -278,71 +409,78 @@ def write(usb, songs, lists, backups):
                       "composer": "", "albumArt": ""})
             cur = con.execute(f"INSERT INTO Track ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", tuple(r.values()))
             ids[s["rel"]] = cur.lastrowid
+            fresh.add(cur.lastrowid)
             added += 1
             ready += analyse(cur.lastrowid, s, True)
-        # A row in The Crate's own folder whose file has left the USB (a song you threw back) goes too, the same as
-        # in the USB's rekordbox library: a deck would only show it as a missing file. Only rows of that folder, never
-        # a song of your own or a friend's, and only while the folder and some of its songs are seen on the USB.
-        gone = 0
+        # A row in The Crate's own folder whose file The Crate itself took off the USB (a song you threw back) goes
+        # too, the same as in the USB's rekordbox library: a deck would only show it as a missing file. A file that
+        # left some other way (moved, renamed or deleted by hand) is looked for by its size and name and its row
+        # follows it; one not found keeps its row and its playlists (said once in the log). Only rows of that
+        # folder, never a song of your own or a friend's, and only while the folder and some of its songs are seen.
+        gone, followed, missing, swap = 0, 0, [], {}
         if on_usb and os.path.isdir(place.folder(usb)):
-            live, inside = set(ids.values()), nfc(f"../{music}/")
+            live, inside, found, stays = set(ids.values()), nfc(f"../{music}/"), None, None
             for p, (tid, _) in list(have.items()):
                 if tid in live or not p.startswith(inside) or there(p):
                     continue
-                con.execute("DELETE FROM PlaylistEntity WHERE trackId=? AND databaseUuid=?", (tid, uuid))
-                con.execute("DELETE FROM Track WHERE id=?", (tid,))  # (its cues and grid go with it: the schema's own rule)
-                del have[p]
-                gone += 1
-        # The Crate's folder of playlists: made once, then each list inside it kept in step.
+                at = p[len(inside):]
+                if usbcopy.took(app, place.folder(usb), at):
+                    if stays is None:
+                        import twins
+                        stays = twins.handed(app)
+                    keep = twins.stay(stays, at, sizes.get(tid))
+                    if keep in coming and keep not in ids:  # one of the same song twice whose kept copy isn't on
+                        hold.add(tid)  # the USB yet: its row waits for it, so nothing you gave it is lost
+                        continue
+                    k = ids.get(keep)
+                    if k and k != tid:  # one of the same song twice: its places pass to the copy that stays (same
+                        con.execute("UPDATE PlaylistEntity SET trackId=? WHERE trackId=? AND databaseUuid=? AND "  # spot)
+                                    "listId NOT IN (SELECT listId FROM PlaylistEntity WHERE trackId=? AND "
+                                    "databaseUuid=?)", (k, tid, uuid, k, uuid))
+                        con.execute("UPDATE Track SET rating=(SELECT rating FROM Track WHERE id=?) WHERE id=? AND "
+                                    "coalesce(rating, 0)=0", (tid, k))
+                        swap[tid] = k
+                    con.execute("DELETE FROM PlaylistEntity WHERE trackId=? AND databaseUuid=?", (tid, uuid))
+                    con.execute("DELETE FROM Track WHERE id=?", (tid,))  # (its cues and grid go with it: the schema's rule)
+                    del have[p]
+                    forget.add(tid)
+                    gone += 1
+                    continue
+                if found is None:
+                    found = usbcopy.files(place.folder(usb))
+                    taken = {q[len(inside):] for q in have if q.startswith(inside)}
+                to = usbcopy.find(found, sizes.get(tid), os.path.basename(at), taken)
+                if to:
+                    q = nfc(f"../{music}/{to}")
+                    con.execute("UPDATE Track SET path=?, filename=? WHERE id=?", (q, os.path.basename(to), tid))
+                    have[q] = have.pop(p)
+                    taken.add(to)
+                    hold.add(tid)  # (its lists stay as they are until the song is seen there again)
+                    followed += 1
+                    continue
+                hold.add(tid)
+                missing.append(at)
+        new_missing = sorted(set(missing) - set(lib.get("missing", [])))
+        lib["missing"] = sorted(missing)
+        # The Crate's folder of playlists: made once (not again if you deleted it), then each list inside it kept in
+        # step with what you did there (ledger.py): your additions, removals, order and deleted lists stay.
+        wanted = [(nfc(n), [ids[s["rel"]] for s in items if s["rel"] in ids]) for n, items in lists]
+        wanted = [(n, t) for n, t in wanted if t]
         top = con.execute("SELECT id FROM Playlist WHERE title=? AND parentListId=0", (FOLDER,)).fetchone()
         if top:
             top = top[0]
-        else:
+        elif "lists" not in lib:
             top = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
                               "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (FOLDER, now)).lastrowid
-        mine = {t: i for i, t in con.execute("SELECT id, title FROM Playlist WHERE parentListId=?", (top,))}
-        wanted = [(nfc(n), [ids[s["rel"]] for s in items if s["rel"] in ids]) for n, items in lists]
-        wanted = [(n, t) for n, t in wanted if t]
-        # The order of the lists is part of what's kept: if it changed, the folder's lists are made again.
-        order = []
-        nxt = {i: n for i, n in con.execute("SELECT id, nextListId FROM Playlist WHERE parentListId=?", (top,))}
-        first = set(nxt) - set(nxt.values())
-        at = next(iter(first), 0)
-        while at and at in nxt and len(order) <= len(nxt):
-            order.append(at)
-            at = nxt[at]
-        titles = {i: t for t, i in mine.items()}
-        if [titles.get(i) for i in order] != [n for n, _ in wanted]:
-            for i in mine.values():
-                con.execute("DELETE FROM PlaylistEntity WHERE listId=?", (i,))
-                con.execute("DELETE FROM Playlist WHERE id=?", (i,))
-            mine = {}
-            for n, _ in wanted:
-                mine[n] = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
-                                      "isExplicitlyExported) VALUES (?, ?, 1, 0, ?, 1)", (n, top, now)).lastrowid
-        for n, track_ids in wanted:
-            lid = mine[n]
-            rows = con.execute("SELECT id, trackId, nextEntityId FROM PlaylistEntity WHERE listId=?", (lid,)).fetchall()
-            by_next = {r[0]: r for r in rows}
-            start = set(by_next) - {r[2] for r in rows}
-            cur_order, at = [], next(iter(start), 0)
-            while at in by_next and len(cur_order) <= len(rows):
-                cur_order.append(by_next[at][1])
-                at = by_next[at][2]
-            if cur_order == track_ids:
-                continue
-            con.execute("DELETE FROM PlaylistEntity WHERE listId=?", (lid,))
-            new = [con.execute("INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId, "
-                               "membershipReference) VALUES (?, ?, ?, 0, 0)", (lid, t, uuid)).lastrowid for t in track_ids]
-            con.executemany("UPDATE PlaylistEntity SET nextEntityId=? WHERE id=?", zip(new[1:], new[:-1]))
-            con.execute("UPDATE Playlist SET lastEditTime=? WHERE id=?", (now, lid))
+        lists_now = lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap) if top else 0
         changed = con.total_changes - before
         if kept != was_kept:
             remember(backups, kept)  # (before the change is kept: a fingerprint too many does no harm, one missing would)
         if not changed:
             con.execute("ROLLBACK")
-            os.remove(saved)  # nothing changed: no need for the copy
-            return ""
+            os.remove(saved)  # nothing changed: no need for the copy (The Crate's own backup, made just above)
+            ledger.keep(app, key, lib)  # (what is missing, and the first look's record)
+            return said(new_missing).lstrip("; ")
         bad = con.execute("PRAGMA foreign_key_check").fetchall()
         if bad:
             con.execute("ROLLBACK")
@@ -353,13 +491,15 @@ def write(usb, songs, lists, backups):
             con.close()
             shutil.copy2(saved, db)
             raise RuntimeError("the library didn't pass its check after the change; put back as it was")
+        ledger.keep(app, key, lib)  # what The Crate put where, once it is in the library (never before)
         try:  # macOS leaves a "._m.db" note beside a file it wrote on a USB; the deck has no use for it
             os.remove(os.path.join(os.path.dirname(db), "._m.db"))
         except OSError:
             pass
         total = len(ids)
         return (f"{total} tracks in the library ({added} new, {ready} analysed by The Crate, {by_deck} by the deck), "
-                f"{len(wanted)} playlists in \"{FOLDER}\"" + (f"; {gone} taken out (no longer on the USB)" if gone else ""))
+                f"{lists_now} playlists in \"{FOLDER}\"" + (f"; {gone} taken out (no longer on the USB)" if gone else "")
+                + (f"; {followed} followed to where you moved or renamed them" if followed else "") + said(new_missing))
     except Exception:
         if con.in_transaction:
             con.execute("ROLLBACK")

@@ -10,11 +10,12 @@ specification, and this was not tried in Serato itself: the songs are in a plain
 which Serato reads through its Files panel.)
 
 Only The Crate's own crates are written ("The Crate" and the ones inside it); every other crate, and Serato's own
-database on the drive, is left alone. A crate that already lists the same songs in the same order is left as it
-is, so the columns and the sorting you set in Serato stay. The songs stay in their one folder on the USB
+database on the drive, is left alone. A crate he made inside "The Crate", a song he put in or took out of one of
+The Crate's crates, and a crate of The Crate's he deleted all stay as he left them (ledger.py); a crate is written
+only when its songs change, and then only its track lines, so the columns and the sorting set in Serato stay. The songs stay in their one folder on the USB
 ("SoundCloud Sync", or where place.py says); nothing is copied or moved. Standard library only.
 
-  write(usb, songs, lists)    usb: where the USB is mounted; songs and lists as dj.py makes them
+  write(usb, songs, lists, app)  usb: where the USB is mounted; songs and lists as dj.py makes them; app: The Crate's folder
 
 Serato keeps a song's cues in the song file, in its "Serato Markers2" tag (an ID3 GEOB frame in an MP3, AIFF or
 WAV): "\x01\x01", then base64 (a line break every 72 letters, no "=" at the end, zeros to 470 bytes at least) of
@@ -65,44 +66,134 @@ def safe(name):
     return out.strip(" .") or "Playlist"
 
 
-def write(usb, songs, lists):
-    """Returns what it did, or "" when the crates were already in step."""
+def library(usb, old=False):
+    """Which Serato library this is, for its record (ledger.py): this stick's (usbcopy.ident(): its name changed in
+    Finder, it is the same stick), and this _Serato_ folder's (made again by Serato, or the stick formatted, it is a
+    new library: The Crate's folder of crates is made afresh). `old`: the name it had before (by the stick's name
+    and size), read once and moved over."""
+    import usbcopy
+    try:
+        born = repr(os.stat(os.path.join(usb, "_Serato_")).st_birthtime)
+    except (OSError, AttributeError):
+        born = "new"
+    at = place.folder(usb)
+    return f"serato@{usbcopy.volume(at) if old else usbcopy.ident(at)}@{born}"
+
+
+GONE = "gone:"  # a crate line whose file The Crate took off the USB: it goes
+
+
+def write(usb, songs, lists, app=None):
+    """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
+    what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
+    crates, and a crate of The Crate's he deleted all stay as he left them."""
     music = place.web(usb)  # The Crate's folder on this USB (place.py)
     path = lambda rel: music + "/" + unicodedata.normalize("NFC", rel).replace(os.sep, "/")
     at = {s["rel"]: s.get("at") or s["rel"] for s in songs}  # the folder each sits in on this USB (layout.py)
     there = {s["rel"] for s in songs if s["rel"].lower().endswith(KINDS)
              and os.path.isfile(os.path.join(place.folder(usb), at[s["rel"]]))}
     folder = os.path.join(usb, "_Serato_", "Subcrates")
-    want = {FOLDER + ".crate": [path(at[s["rel"]]) for s in songs if s["rel"] in there]} if there else {}
+    want = [(FOLDER + ".crate", [s["rel"] for s in songs if s["rel"] in there])] if there else []
     for name, items in lists if there else []:
         rels = [s["rel"] if isinstance(s, dict) else s for s in items]
-        want[f"{FOLDER}%%{safe(name)}.crate"] = [path(at[r]) for r in rels if r in there]
+        want.append((f"{FOLDER}%%{safe(name)}.crate", [r for r in rels if r in there]))
+    # a crate's songs by the song (rel), so a song moved between folders on the USB stays the same song;
+    # a path no song of the library sits at is kept as it is
+    # A line at a place The Crate itself moved the song from (a layout switch, a move on the Mac followed here, a
+    # FLAC made an AIFF, a name made USB-safe) is that song still: by the places it wrote before (the ledger's
+    # "paths"), else, its file gone, by a file name only one song of the library has.
+    import ledger
+    serato_dir = os.path.join(usb, "_Serato_")
+    led = os.path.join(app or serato_dir, "")
+    name, olds = library(usb), [library(usb, old=True)]
+    was = ledger.find(led, name, *olds) if app else name
+    lib = ledger.one(led, was) if app else {}
+    rel_of = {path(at[r]): r for r in at}
+    wrote_at = {p: r for p, r in lib.get("paths", {}).items() if r in at}
+    by_name = {}
+    for r in at:
+        by_name.setdefault(os.path.basename(at[r]).lower(), []).append(r)
+    roots = tuple(unicodedata.normalize("NFC", w).strip("/") + "/" for w in [music] + place.others(usb))
+    import twins, usbcopy
+    stays = []
+    handed = lambda: stays[0] if stays else stays.append(twins.handed(app)) or stays[0]
+
+    def key(p):
+        p = unicodedata.normalize("NFC", p)
+        if p in rel_of:
+            return rel_of[p]
+        if os.path.exists(os.path.join(usb, p.lstrip("/"))):
+            return "path:" + p  # (a file of his, or one no song of the library is)
+        if p in wrote_at:
+            return wrote_at[p]
+        if not p.lstrip("/").startswith(roots):  # (a line to a file outside The Crate's folder is his, gone or not)
+            return "path:" + p
+        here = p.lstrip("/")[len(roots[0]):] if p.lstrip("/").startswith(roots[0]) else ""
+        if here and app and usbcopy.took(app, place.folder(usb), here):  # The Crate itself took this file off the
+            keep = twins.stay(handed(), here)  # USB (a song you threw back), as Engine DJ and rekordbox do: one of
+            if keep in at:  # the same song twice passes its places to the copy that stays (a line waits for it
+                return keep if keep in there else "path:" + p  # while it isn't on the USB yet);
+            one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])  # a spare copy taken off while the song stays
+            if len(one) == 1 and one[0] in there:  # under its name elsewhere (layout, tidy, health) is that song;
+                return one[0]
+            return GONE  # any other goes
+        one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])
+        return one[0] if len(one) == 1 else "path:" + p
+    out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:
-        mine = [f for f in os.listdir(folder) if f == FOLDER + ".crate" or f.startswith(FOLDER + "%%")]
+        mine = sorted(f for f in os.listdir(folder) if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%")))
     except OSError:
         mine = []
-    wrote = gone = 0
+    raw, current = {}, []
     for f in mine:
-        if f not in want and f.endswith(".crate"):  # a playlist that is no more
-            os.remove(os.path.join(folder, f))
-            gone += 1
-    for f, paths in want.items():
-        file = os.path.join(folder, f)
         try:
-            with open(file, "rb") as fh:
-                same = tracks(fh.read()) == paths
+            with open(os.path.join(folder, f), "rb") as fh:
+                raw[f] = fh.read()
         except OSError:
-            same = False
-        if not same:
-            os.makedirs(folder, exist_ok=True)
-            with open(file + ".tmp", "wb") as fh:
-                fh.write(crate(paths))
-            os.replace(file + ".tmp", file)
-            wrote += 1
+            continue
+        keys = []
+        for p in tracks(raw[f]):  # (a song twice in one crate after a move: once)
+            k = key(p)
+            if k == GONE:
+                continue
+            if k.startswith("path:") or k not in keys:
+                keys.append(k)
+        current.append((f, keys))
+    seen = set(lib.get("seen", [])) if "seen" in lib else {k for _, ks in current for k in ks}
+    fresh = {r for _, rs in want for r in rs if r not in seen}  # a song no crate of The Crate's had: new here
+    hold = {r for r in at if r not in there}  # its file isn't on the USB now: its line stays where it is
+    lists_now, delete = ledger.plan(lib, current, want, fresh, hold)
+    lib["seen"] = sorted(seen | {r for _, rs in want for r in rs})
+    wrote = gone = 0
+    for f in delete:  # a crate The Crate made that has nothing left in it, nothing of his
+        os.remove(os.path.join(folder, f))
+        gone += 1
+    for f, keys in lists_now:
+        paths = [out_path(k) for k in keys]
+        if f in raw and tracks(raw[f]) == paths:
+            continue
+        os.makedirs(folder, exist_ok=True)
+        if f in raw:  # his columns and sorting stay: only the track lines change
+            body = b"".join(field(n, v) for n, v in fields(raw[f]) if n != "otrk")
+            data = body + b"".join(field("otrk", field("ptrk", text(p))) for p in paths)
+        else:
+            data = crate(paths)
+        file = os.path.join(folder, f)
+        with open(file + ".tmp", "wb") as fh:
+            fh.write(data)
+        os.replace(file + ".tmp", file)
+        wrote += 1
+    if app:
+        lib["paths"] = {**{p: r for p, r in lib.get("paths", {}).items() if r in at},
+                        **{path(at[r]): r for _, rs in lists_now for r in rs if not r.startswith("path:") and r in at}}
+        if library(usb) != name:  # (the library was made just now: its record goes under its own name)
+            name = library(usb)
+        ledger.keep(led, name, lib, was)
     if not wrote and not gone:
         return ""
+    n = len([f for f, _ in lists_now if f != FOLDER + ".crate"])
     s = lambda n: "" if n == 1 else "s"
-    return f'{len(there)} track{s(len(there))} in {len(want) - 1} crate{s(len(want) - 1)} in "{FOLDER}"' if want \
+    return f'{len(there)} track{s(len(there))} in {n} crate{s(n)} in "{FOLDER}"' if lists_now \
         else f'"{FOLDER}" taken out (no songs on the USB)'
 
 
@@ -190,6 +281,54 @@ def saved(path):
         return None
     return {f.desc: _entries(f.data) if f.desc == MARKERS else f.data
             for f in tags.getall("GEOB") if f.desc.startswith("Serato")}
+
+
+GRID = "Serato BeatGrid"
+
+
+def grid(path):
+    """The song's Serato beat grid: (tempo, a downbeat's time in seconds on Serato's clock); None for none, a file it
+    can't be in, or one whose tempo changes along the song (more than one marker)."""
+    tags = _id3(path)
+    frames = [f for f in tags.getall("GEOB") if f.desc == GRID] if tags is not None else []
+    d = frames[0].data if frames else b""
+    try:
+        if d[:2] != b"\x01\x00" or struct.unpack(">I", d[2:6])[0] != 1:
+            return None
+        pos, bpm = struct.unpack(">ff", d[6:14])
+        return (float(bpm), float(pos)) if bpm > 0 else None
+    except struct.error:
+        return None
+
+
+def set_grid(path, bpm, pos, same_size=False):
+    """Puts one steady beat grid in the song's tag (Serato's layout: one end marker, a downbeat and the tempo); the
+    rest of the tag as it was. same_size as for add_cues (NoRoom, nothing written)."""
+    from mutagen.id3 import GEOB
+    tags = _id3(path)
+    if tags is None:
+        raise ValueError("Serato keeps no beat grid in this kind of file")
+    if same_size and getattr(tags, "crate_new", False):
+        raise NoRoom(path)
+    tags.delall("GEOB:" + GRID)
+    tags.add(GEOB(encoding=0, mime="application/octet-stream", desc=GRID,
+                  data=b"\x01\x00" + struct.pack(">Iff", 1, pos, bpm) + b"\x00"))
+    def room(info):
+        if info.padding < 0:
+            raise NoRoom(path)
+        return info.padding
+    tags.save(path, v2_version=3 if getattr(tags, "version", (2, 4, 0))[1] == 3 else 4,
+              **({"padding": room} if same_size else {}))
+
+
+def tagged(path):
+    """True when the file's tag already holds something of Serato's (Serato has read the song)."""
+    try:
+        tags = _id3(path)
+    except Exception:
+        return False
+    return tags is not None and not getattr(tags, "crate_new", False) and any(
+        f.desc.startswith("Serato") for f in tags.getall("GEOB"))
 
 
 class NoRoom(Exception):

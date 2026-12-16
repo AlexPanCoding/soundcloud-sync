@@ -1,6 +1,7 @@
 /* The Crate's guided tour: one script for both pages (The Crate "/" and the Library Manager "/dj").
  *
- * - Each step highlights a real button or section and says, in a line or two, what it does and when.
+ * - Each step highlights a real button or section and says what it does in one short lead and a few points,
+ *   each button it names drawn like that button (words()).
  * - Next from the last step on "/" carries on at the first step of "/dj" (the address ends in #tour), and Back from
  *   there returns to the last step of "/".
  * - A step whose element isn't on screen on this setup (no USB, nothing synced yet) is skipped, or shown with a short
@@ -29,48 +30,51 @@
     return e && (h ? [h, e] : e);
   };
 
+  // Each step: one short lead, then a line per point (\n). {Name} a button, {!Name} the red one, {^Name} a Cue Editor or
+  // switch button, {#Name} a tab, {@Key} a key: drawn like the real thing (words() below).
   const STEPS = {
     home: [
-      { title: 'Welcome to The Crate', text: 'Paste a playlist, pick your USB, press Sync Now. The rest is optional, under More.' },
-      { target: () => q('#start'), title: 'Your checklist', text: 'Each step ticks itself when it\'s done. Hide it any time; Setup under the title brings it back.' },
-      { target: field('#url'), title: 'Add a playlist', text: 'Paste a SoundCloud, Spotify or Apple Music link and press Add. Copied your Spotify Liked Songs? Paste those here too. Tap a saved playlist to sync it.' },
+      { title: 'Welcome to The Crate', text: 'Your SoundCloud playlist as real files, on your Mac and your DJ USB.\nPaste a playlist link\nPick your USB\nPress {!Sync Now}. Everything else is optional, under {More}' },
+      { target: () => q('#start'), title: 'Your checklist', text: 'Your first steps. Each one ticks itself when it\'s done.\n{Hide} puts the list away\n{Setup} under the title brings it back' },
+      { target: field('#url'), title: 'Add a playlist', text: 'Paste a SoundCloud, Spotify or Apple Music link, then press {Add}.\nSpotify Liked Songs work too: copy them, paste them here\nTap a saved playlist to sync it' },
       { target: () => { const e = q('#profile'); return e && e.closest('details'); }, title: 'Or find yours on SoundCloud',
-        text: 'Open this and type your SoundCloud name to list every playlist you have. It uses the sign-in already in your browser.' },
-      { target: field('#usb'), title: 'Your DJ USB', text: 'Pick it and new songs copy over after every sync and whenever you plug it in. It only adds, never deletes.' },
-      { target: () => q('#sync'), title: 'Sync Now', text: 'Gets new songs right away, then updates your USB and DJ lists. The first one takes a while.' },
-      { target: () => q('#q'), title: 'Your tracks', text: 'Search both lists. On the left, what\'s on your Mac. On the right, what\'s left to find, with free links and shops. The ⋯ beside a song holds its actions. ✨ Have Claude download them gets the free ones in one click.' },
-      { target: field('#scplUsb'), open: () => q('#moreSetup'), title: 'More: USB to SoundCloud', text: 'Turns the folders on a USB into private SoundCloud playlists. It never uploads files or changes the USB.' },
-      { target: field('#slskUser'), open: () => q('#moreSetup'), title: 'Soulseek', text: 'Finds what SoundCloud won\'t give you, lossless or a real 320 kbps (fakes go back). Sign in once; it only ever downloads.' },
-      { target: field('#syncTime'), open: () => q('#moreSetup'), title: 'Daily sync', text: 'Pick the time. Keep your Mac on then; if it\'s asleep, it syncs when it wakes.' },
+        text: 'Type your SoundCloud name to see all your playlists.\nIt uses the SoundCloud sign-in already in your browser' },
+      { target: field('#usb'), title: 'Your DJ USB', text: 'Pick your USB once.\nNew songs copy over after every sync, and when you plug it in\nIt only adds songs, never deletes' },
+      { target: () => q('#sync'), title: 'Sync Now', text: 'Gets new songs right away.\nThen updates your USB and your DJ apps\nThe first sync takes a while' },
+      { target: () => q('#q'), title: 'Your tracks', text: 'Search all your songs here.\nLeft: songs already on your Mac\nRight: songs still to get, with free links and shops\n{⋯} beside a song: everything you can do with it\n{✨ Have Claude download them}: gets the free ones' },
+      { target: field('#scplUsb'), open: () => q('#moreSetup'), title: 'More: USB to SoundCloud', text: 'Turns the folders on a USB into private SoundCloud playlists.\nIt never uploads your files or changes the USB' },
+      { target: field('#slskUser'), open: () => q('#moreSetup'), title: 'Soulseek', text: 'Finds the songs SoundCloud won\'t let you download.\nOnly lossless, or a real 320 kbps MP3; fakes are thrown back\nSign in once; it only downloads' },
+      { target: field('#syncTime'), open: () => q('#moreSetup'), title: 'Daily sync', text: 'Pick when it syncs each day.\nLeave your Mac on then; if it\'s asleep, it syncs when it wakes' },
       { target: () => q('#djOpen'), title: 'Next: the Library Manager', next: 'Show me',
-        text: 'Your songs get tempo, key and genres, and go onto your decks. That\'s the other half of the tour.' },
+        text: 'The other half of the tour.\nYour songs get tempo, key and genres\nThen they go onto your DJ apps and USB' },
     ],
     dj: [
-      { title: 'The Library Manager', text: 'Every song with its tempo, key and genres, put onto your decks by itself after each sync.' },
-      { target: () => q('.strip'), title: 'At a glance', text: 'Songs, genres and whether your decks are up to date, in one line. Click it to see each deck; it opens by itself when something needs you.' },
+      { title: 'The Library Manager', text: 'Every song with its tempo, key and genres.\nAfter each sync they go onto your DJ apps by themselves' },
+      { target: () => q('.strip'), title: 'At a glance', text: 'Songs, genres, and whether your DJ apps are up to date.\nClick it to see each app\nIt opens by itself when something needs you' },
       { target: section('#decks'), open: () => q('#deckFold'), ready: () => q('#decks') && q('#decks').children.length,
-        note: 'Your decks (Engine DJ, rekordbox, Serato) show here once songs are synced and a USB is chosen.',
-        title: 'Your decks', text: 'Where your songs stand in each DJ app. They update by themselves; your own playlists are never touched.' },
+        note: 'Engine DJ, rekordbox and Serato show here once songs are synced and a USB is picked.',
+        title: 'Your decks', text: 'Your songs in each DJ app: rekordbox, Engine DJ, Serato.\nThey update by themselves\nYour own playlists are never touched' },
       { target: () => q('#smartBar'), title: 'Smart cues',
-        text: 'Intro, Build-up, Drop, Breakdown and Outro set for you, each on a bar\'s first beat and named with it, like Drop 1 (37.1). Off, New songs or All songs picks which songs get them. A song with cues of your own is never touched.' },
+        text: 'The Crate sets cues for you: Intro, Build-up, Drop, Breakdown, Outro.\nThe number is the bar: Drop (37.1) starts on bar 37\nWhich songs: {^Off} / {^New songs} / {^All songs}\nSongs you cued yourself are never touched' },
       { target: () => q('#smartBar'), title: 'Make them yours',
-        text: 'In the Cue Editor, on a deck: press Learn on a song you cued your way, and songs with no cues get cued like it. Smart cues, Replace all cues puts them on that one song in place of yours, only when you pick it; Undo brings yours back.' },
-      { target: section('#folders'), open: () => q('#moreUsb'), title: 'USB folders', text: 'Folded under "USB folders, checks & backup". One folder, or EDM and Other, or by genre. It asks before moving anything, and One folder puts it all back.' },
-      { target: () => q('#club'), open: () => q('#moreUsb'), title: 'Club check', text: 'Tells you what a club\'s decks need from your USB before a gig.' },
-      { target: () => q('#backup'), open: () => q('#moreUsb'), title: 'Backup & repair', text: 'Your USB\'s libraries and any song only it has are backed up each time you plug it in, to iCloud. Lost or broken USB? Repair a new one and it all comes back.' },
-      { target: () => q('#other'), open: () => q('#moreUsb'), title: 'Copy from another USB', text: 'A friend\'s USB shows up here. Tick what you want; it\'s only read, never changed.' },
-      { target: section('#pills'), title: 'Genres', text: 'Each genre is a playlist on your decks. Tap one to see its songs; your pick always wins.' },
+        text: 'Teach The Crate how you cue, in the {#Cue Editor}.\nCue one song your way, then press {^Learn from my cues}\nSongs with no cues then get cued the same way\n{^Fill empty pads} adds to free pads; {^Replace all cues…} asks first\n{^↶}: undo' },
+      { target: section('#folders'), open: () => q('#moreUsb'), title: 'USB folders', text: 'Where songs go on your USB, under {USB folders, checks & backup}.\n{One folder}: all songs together\n{EDM and Other} or {By genre}: a folder each\nIt asks before moving anything; {One folder} puts it all back' },
+      { target: () => q('#club'), open: () => q('#moreUsb'), title: 'Club check', text: 'Before a gig: will a club\'s decks play your USB?\nIt only looks, never changes anything' },
+      { target: () => q('#backup'), open: () => q('#moreUsb'), title: 'Backup & repair', text: 'Your USB is backed up each time you plug it in.\nIts DJ libraries, and any song only it has, go to iCloud\nLost or broken USB? Plug in a new one, press {Repair this USB}' },
+      { target: () => q('#other'), open: () => q('#moreUsb'), title: 'Copy from another USB', text: 'Plug in a friend\'s USB to copy songs from it.\nTick the playlists or folders you want\nTheir USB is only read, never changed' },
+      { target: section('#pills'), title: 'Genres', text: 'Each genre is a playlist in your DJ apps.\nTap one to see its songs\nChange a song\'s genre: your pick always wins' },
       { target: () => { const e = q('#doAiff'); return e && e.closest('.doit'); }, title: 'Fix up songs',
-        text: 'Tick songs, then Convert to AIFF, Add cover & details, or Put on USB. Every change has Undo on its row.' },
-      { target: () => q('#q'), title: 'Find a song', text: 'Search by song, artist, genre, key or format. Press ▶ on a song to hear it.' },
-      { target: () => q('#tabCues'), title: 'Cue Editor', text: 'Fix the smart cues The Crate set, and your own, in seconds. Unlike rekordbox, Add before or Add after slots a cue in and bumps the rest down a letter, names and colours kept. One save reaches rekordbox, your USB, Engine DJ and Serato.' },
-      { tab: 'cues', target: () => q('#ceDecks'), title: 'Two decks', text: 'Load a song on each: search, or pick a playlist. Space plays and stops. Tap an empty pad to set a cue where you are; tap a full one to jump to it. Quantize (on) puts each cue on the beat.' },
-      { tab: 'cues', target: () => q('#ceTools'), title: 'Edit a cue', text: 'Pick a pad, then rename it (double-click or Enter), pick its colour, or drag it on the waveform. Drag a pad to reorder; deleting one closes the gap. All 8 full? Delete or move one before adding.' },
-      { tab: 'cues', target: () => q('#ceSmart'), title: 'Smart cues here', text: 'The same Off, New songs or All songs switch. Bass music can fool them: move or rename any here. Rename or recolour the parts in Options.' },
-      { target: () => q('#run'), title: 'Update decks now', text: 'Sends new songs, genres, tempo and key to your USB and rekordbox. rekordbox has to be closed.' },
-      { target: () => q('#optsOpen'), title: 'Options', text: 'Every switch lives here, Soulseek Best or Fast included. Each can be changed back.' },
+        text: 'Tick songs, then pick a fix. Each one\'s {Undo} is in the song\'s {⋯}.\n{Convert to AIFF}: plays on older club decks\n{Add cover & details}: fills in missing artwork and tags\n{Put on USB}: copies them now' },
+      { target: () => q('#q'), title: 'Find a song', text: 'Search by song, artist, genre, key or file type.\nPress {▶} on a song to hear it' },
+      { target: () => q('#tabCues'), title: 'Cue Editor', text: 'Fix any cue, smart or your own.\n{^Add before} / {^Add after}: adds a cue; the rest shift one pad\nOne save updates rekordbox, Engine DJ, Serato and your USB' },
+      { tab: 'cues', target: () => q('#ceDecks'), title: 'Two decks', text: 'Load a song on each deck: search, or pick a playlist.\n{@Space}: play / stop\nEmpty pad: set a cue\nFull pad: jump to it\n{^Quantize} on: cues snap to the beat' },
+      { tab: 'cues', target: () => q('#ceTools'), title: 'Edit a cue', text: 'Pick a pad, then change it.\n{^Rename} (or double-click), or pick a colour\nDrag it on the waveform to move it\nDrag pads or {^Move to}: new order. {^Delete} closes the gap\nAll 8 pads full? Delete one first' },
+      { tab: 'cues', target: () => q('#ceTools .ceGridBtn'), title: 'Beat grid', text: 'Grid a little off? Fix it as in rekordbox.\nPress {^Grid}, then {^1.1 here} on the first beat of a bar\nArrows move it; {^Narrow} / {^Widen} change the tempo\nrekordbox, Engine DJ and Serato all get it. {^Reset}: the grid it came with' },
+      { tab: 'cues', target: () => q('#ceSmart'), title: 'Smart cues here', text: 'The Crate guesses cues for you.\nSmart cues: {^Off} / {^New songs} / {^All songs}\nWrong spot? Drag the cue or rename it\nChange cue names and colours in {Options}' },
+      { target: () => q('#run'), title: 'Update decks now', text: 'Sends new songs, genres, tempo and key to your USB and DJ apps now.\nIt also happens by itself after every sync\nClose rekordbox first' },
+      { target: () => q('#optsOpen'), title: 'Options', text: 'Every setting in one place; each can be changed back.\nSmart cue names and colours, Soulseek, your USB and more' },
       { target: () => q('#faqLink'), title: 'Questions?', next: 'Done',
-        text: 'The FAQ has search and a short answer for everything. "Take the tour" replays this any time.' },
+        text: 'The {FAQ}: search it for a short answer to anything.\n{Take the tour} plays this again any time' },
     ],
   };
 
@@ -79,25 +83,54 @@
   const folded = e => { const d = e.closest('details:not([open])'); return !!d && e !== d && !(e.closest('summary') && e.closest('summary').parentElement === d); };
   const shown = e => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0 && !folded(e);
   // A step with `open` names the <details> it sits in: it counts as on screen while that is shut, and opens when the step comes up.
-  // The Library Manager has two tabs (dj.html's window.crateTab): a step with `tab: 'cues'` is in the Cue Editor,
-  // every other one in the Library. Its tab is looked at to measure the step, and brought up when the step comes up.
+  // The Library Manager has two tabs (dj.html's window.crateTab; `main.cues` is what shows the Cue Editor): a step
+  // with `tab: 'cues'` is in the Cue Editor, every other one in the Library. A step on the other tab is measured with
+  // only that class flipped for the moment (crateTab itself would stop the music and redraw); its tab is brought up
+  // when the step comes up, and again whenever the page is found on the other one (layout()), so a highlight is never
+  // drawn over the wrong tab.
+  const tabs = () => !!window.crateTab && !!q('main');
+  const tabOf = s => (s && s.tab) || 'lib';
+  const painted = () => (q('main').classList.contains('cues') ? 'cues' : 'lib');
+  const onTab = s => !tabs() || (window.crateTab() === tabOf(s) && painted() === tabOf(s));
   const inTab = (s, f) => {
-    const t = window.crateTab, want = (s && s.tab) || 'lib';
-    if (!t || t() === want) return f();
-    const was = t(); t(want);
-    try { return f(); } finally { t(was); }
+    if (!tabs() || painted() === tabOf(s)) return f();
+    const m = q('main'), was = m.classList.contains('cues');
+    m.classList.toggle('cues', tabOf(s) === 'cues');
+    try { return f(); } finally { m.classList.toggle('cues', was); }
   };
-  const seen = (s, e) => inTab(s, () => {
+  // The other tab is filled only when it comes up (the Cue Editor's Smart cues choice is empty until then), so a step
+  // there counts once its element is laid out, even with no width yet.
+  const seen = (s, e) => { const off = tabs() && painted() !== tabOf(s); return inTab(s, () => {
+    const ok = () => (off ? !!e && e.getClientRects().length > 0 && !folded(e) : shown(e));
     const d = s && s.open && s.open();
-    if (!d || d.open) return shown(e);
-    d.open = true; const ok = shown(e); d.open = false; return ok;
-  });
-  const unfold = s => { if (window.crateTab) window.crateTab((s && s.tab) || 'lib'); const d = s && s.open && s.open(); if (d) d.open = true; };
+    if (!d || d.open) return ok();
+    d.open = true; const r = ok(); d.open = false; return r;
+  }); };
+  const unfold = s => { if (!onTab(s)) window.crateTab(tabOf(s)); const d = s && s.open && s.open(); if (d) d.open = true; };
   const asList = v => (Array.isArray(v) ? v : [v]).filter(Boolean);
+  const now = s => (s.target ? asList(s.target()).filter(shown) : []);  // what a step points at, as the page is now
   function union(els) {
     let t = Infinity, l = Infinity, b = -Infinity, r = -Infinity;
     for (const e of els) { const x = e.getBoundingClientRect(); t = Math.min(t, x.top); l = Math.min(l, x.left); b = Math.max(b, x.bottom); r = Math.max(r, x.right); }
     return { top: t, left: l, bottom: b, right: r, width: r - l, height: b - t };
+  }
+  // A step's words: the lead as a paragraph, each further line a point, each {…} a chip (see STEPS). Text nodes only, never HTML.
+  const KIND = { '!': 'ui go', '^': 'ui tool', '#': 'ui tab', '@': 'ui key' };
+  function chips(box, text) {
+    let at = 0;
+    for (const m of text.matchAll(/\{([!^#@]?)([^{}]+)\}/g)) {
+      if (m.index > at) box.append(text.slice(at, m.index));
+      const c = document.createElement(m[1] === '@' ? 'kbd' : 'span'); c.className = KIND[m[1]] || 'ui'; c.textContent = m[2];
+      box.append(c); at = m.index + m[0].length;
+    }
+    if (at < text.length) box.append(text.slice(at));
+    return box;
+  }
+  function words(box, text) {
+    const [lead, ...points] = text.split('\n');
+    const ul = document.createElement('ul');
+    for (const t of points) ul.append(chips(document.createElement('li'), t));
+    box.replaceChildren(chips(document.createElement('p'), lead), ...(points.length ? [ul] : []));
   }
   // The steps that can be shown right now, with what each one points at (re-read every time: the page fills in late).
   function list() {
@@ -135,7 +168,12 @@
   .tour-body { transition: opacity .18s; }
   .tour-body.swap { opacity: 0; }
   .tour-card h2 { display: block; font-size: 18px; line-height: 1.25; margin: 0 0 4px; letter-spacing: -.01em; }
-  .tour-card p { margin: 0; color: var(--dim, #a4a2b6); }
+  .tour-text p { margin: 0; color: var(--text, #f0eef8); }
+  /* The pages style every ul and li as song rows: none of that here. */
+  .tour-card .tour-text ul { display: block; list-style: disc; margin: 6px 0 0; padding: 0 0 0 1.1em; border: 0; background: none;
+    color: var(--dim, #a4a2b6); font-size: 14.5px; }
+  .tour-card .tour-text li { display: list-item; margin: 3px 0; padding: 0 0 0 2px; border: 0; background: none; gap: 0; }
+  .tour-text li::marker { color: var(--hot, #c8102e); }
   .tour-btns { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
   .tour-btns > span { display: flex; gap: 8px; }
   .tour-card button { font: inherit; font-weight: 700; font-size: 14.5px; border-radius: 999px; cursor: pointer; padding: 9px 18px;
@@ -151,6 +189,15 @@
   .tour-offer button { font: inherit; font-size: 14px; font-weight: 700; border-radius: 999px; cursor: pointer; padding: 8px 16px; border: 1px solid var(--line, #282834);
     background: transparent; color: var(--text, #f0eef8); }
   .tour-offer button.go { background: var(--hot, #c8102e); border-color: var(--hot, #c8102e); color: #fff; }
+  /* A button or tab named in the words looks like it (here, and in the Library Manager's "How it works"): .ui a pill
+     button, .ui.go the red one, .ui.tool a Cue Editor or switch button, .ui.tab a tab. */
+  .ui { display: inline-block; font: inherit; font-size: .86em; font-weight: 600; line-height: 1.4; padding: 0 .6em; margin: 1px 0;
+    border: 1px solid #3a3a48; border-radius: 999px; background: #1d1d27; color: var(--text, #f0eef8); white-space: nowrap;
+    vertical-align: 1px; letter-spacing: 0; }
+  .ui.go { background: var(--hot, #c8102e); border-color: var(--hot, #c8102e); color: #fff; font-weight: 700; }
+  .ui.tool { border-radius: 6px; background: #23232e; }
+  .ui.key { font-family: inherit; border-radius: 5px; border-bottom-width: 2px; background: #23232e; padding: 0 .45em; }
+  .ui.tab { border: 0; border-bottom: 2px solid var(--hot, #c8102e); border-radius: 0; background: none; padding: 0 .15em; font-weight: 700; }
   @media (max-width: 699px) { .tour-card { padding: 14px 16px 12px; } .tour-card h2 { font-size: 17px; } }
   @media (prefers-reduced-motion: reduce) { .tour-spot, .tour-card, .tour-bar i, .tour-body { transition: none !important; } }`;
   document.head.appendChild(css);
@@ -167,7 +214,7 @@
     card.tabIndex = -1;
     const where = el('span', '', NAME[PAGE]), count = el('span', 'tour-count'), bar = el('div', 'tour-bar'), fill = el('i');
     bar.appendChild(fill);
-    const body = el('div', 'tour-body'), h = el('h2'), p = el('p');
+    const body = el('div', 'tour-body'), h = el('h2'), p = el('div', 'tour-text');
     h.id = 'tourTitle'; p.id = 'tourText'; card.setAttribute('aria-labelledby', 'tourTitle'); card.setAttribute('aria-describedby', 'tourText');
     body.append(h, p);
     const meta = el('div', 'tour-meta'); meta.append(where, count);
@@ -188,6 +235,11 @@
     document.addEventListener('keydown', onKey, true);
     addEventListener('resize', retrack);
     addEventListener('scroll', retrack, { passive: true });
+    // The page can change under the tour (a tab switch, the Library's redraw): the highlight follows at once.
+    T.watch = new MutationObserver(drift);
+    if (main) T.watch.observe(main, { attributes: true, attributeFilter: ['class'] });
+    T.sizes = window.ResizeObserver && main ? new ResizeObserver(drift) : null;
+    if (T.sizes) T.sizes.observe(main);
     const L = list();
     show(from === 'last' ? L[L.length - 1] : L[0], false);
   }
@@ -197,6 +249,8 @@
     document.removeEventListener('keydown', onKey, true);
     removeEventListener('resize', retrack);
     removeEventListener('scroll', retrack);
+    T.watch.disconnect();
+    if (T.sizes) T.sizes.disconnect();
     if (markSeen) tell(PAGE);
     T.root.remove();
     if (T.main) T.main.inert = false;
@@ -225,9 +279,10 @@
     const L = list(), rank = Math.max(0, L.findIndex(x => x.idx === item.idx));
     T.cur = item.idx; T.item = item;
     unfold(item.s);
+    T.at = box(now(item.s));  // (its tab coming up is not a move to follow: place() puts it there)
     const apply = () => {
       T.h.textContent = item.s.title;
-      T.p.textContent = item.text;
+      words(T.p, item.text);
       T.count.textContent = `${rank + 1} of ${L.length}`;
       T.fill.style.width = ((rank + 1) / L.length * 100) + '%';
       const last = rank === L.length - 1;
@@ -278,13 +333,17 @@
   // The highlight goes to the element (clamped to the screen); the card goes below, above or beside it.
   function layout(animate) {
     if (!T) return;
+    if (T.item && !onTab(T.item.s)) {  // the page went to its other tab under the step: bring the step's back, then place it
+      unfold(T.item.s);
+      if (onTab(T.item.s)) return void place(T.item, false);
+    }
     const vw = innerWidth, vh = innerHeight, ph = phone();
     T.root.classList.toggle('track', !animate);
     const cw = ph ? vw - 24 : Math.min(360, vw - 32);
     T.card.style.width = cw + 'px';
     const ch = cardHeight();
     // re-read the element: the page may have redrawn it since
-    const els = T.item && T.item.s.target ? asList(T.item.s.target()).filter(shown) : [];  // unfold() has opened its fold
+    const els = T.item ? now(T.item.s) : [];  // unfold() has opened its fold
     const show = T.item.els.length > 0 && els.length > 0;
     let sp;
     if (show) {
@@ -295,6 +354,7 @@
       const maxH = roomAbove ? vh - top - 8 : Math.max(80, vh - top - ch - (ph ? 24 : 44));
       sp = { top, left, width: Math.min(vw - 8, r.right + pad) - left, height: Math.min(r.bottom + pad - top, maxH, vh - top - 8) };
     } else sp = { top: vh / 2, left: vw / 2, width: 0, height: 0 };
+    T.at = box(els);
     T.spot.classList.toggle('none', !show);
     Object.assign(T.spot.style, { top: sp.top + 'px', left: sp.left + 'px', width: sp.width + 'px', height: sp.height + 'px' });
     let top, left;
@@ -315,6 +375,19 @@
   function retrack() {
     if (!T || T.settling || T.pending) return;
     T.pending = requestAnimationFrame(() => { if (T) { T.pending = 0; layout(false); } });
+  }
+  // Where the step's element is now ('' when it isn't on screen).
+  function box(els) {
+    if (!els.length) return '';
+    const r = union(els);
+    return [r.top, r.left, r.width, r.height].map(Math.round).join();
+  }
+  // The page changed (its tab, or its size): follow only when the step is off its tab or its element moved, so a glide
+  // already under way isn't cut short.
+  function drift() {
+    if (!T || !T.item) return;
+    if (!onTab(T.item.s)) return retrack();
+    if (box(now(T.item.s)) !== T.at) retrack();
   }
 
   function onKey(e) {
