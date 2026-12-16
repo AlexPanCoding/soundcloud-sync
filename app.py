@@ -1059,6 +1059,8 @@ def resync(svc=""):
 
 def problem():
     """One plain line when the last sync could not sign in or reach SoundCloud; empty when fine."""
+    if not EDITION["downloads"]:  # the app for others reads no playlist and signs in nowhere
+        return ""
     svc = playlists.service(read("playlist.txt"))
     if svc:  # a Spotify or Apple Music playlist: no SoundCloud sign-in involved
         if "couldn't read the playlist page" in read("last-run.log").lower():

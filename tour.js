@@ -34,17 +34,17 @@
   // switch button, {#Name} a tab, {@Key} a key: drawn like the real thing (words() below).
   const STEPS = {
     home: [
-      { title: 'Welcome to The Crate', text: 'Your SoundCloud playlist as real files, on your Mac and your DJ USB.\nPaste a playlist link\nPick your USB\nPress {!Sync Now}. Everything else is optional, under {More}' },
+      { title: 'Welcome to The Crate', app: 'Your songs, ready for your decks, USB and phone.\nPick your USB\nOpen the {Library Manager}: tempo, key, genres and cues\nEverything else is optional', text: 'Your SoundCloud playlist as real files, on your Mac and your DJ USB.\nPaste a playlist link\nPick your USB\nPress {!Sync Now}. Everything else is optional, under {More}' },
       { target: () => q('#start'), title: 'Your checklist', text: 'Your first steps. Each one ticks itself when it\'s done.\n{Hide} puts the list away\n{Setup} under the title brings it back' },
-      { target: field('#url'), title: 'Add a playlist', text: 'Paste a SoundCloud, Spotify or Apple Music link, then press {Add}.\nSpotify Liked Songs work too: copy them, paste them here\nTap a saved playlist to sync it' },
-      { target: () => { const e = q('#profile'); return e && e.closest('details'); }, title: 'Or find yours on SoundCloud',
+      { dl: 1, target: field('#url'), title: 'Add a playlist', text: 'Paste a SoundCloud, Spotify or Apple Music link, then press {Add}.\nSpotify Liked Songs work too: copy them, paste them here\nTap a saved playlist to sync it' },
+      { dl: 1, target: () => { const e = q('#profile'); return e && e.closest('details'); }, title: 'Or find yours on SoundCloud',
         text: 'Type your SoundCloud name to see all your playlists.\nIt uses the SoundCloud sign-in already in your browser' },
       { target: field('#usb'), title: 'Your DJ USB', text: 'Pick your USB once.\nNew songs copy over after every sync, and when you plug it in\nIt only adds songs, never deletes' },
-      { target: () => q('#sync'), title: 'Sync Now', text: 'Gets new songs right away.\nThen updates your USB and your DJ apps\nThe first sync takes a while' },
-      { target: () => q('#q'), title: 'Your tracks', text: 'Search all your songs here.\nLeft: songs already on your Mac\nRight: songs still to get, with free links and shops\n{⋯} beside a song: everything you can do with it\n{✨ Have Claude download them}: gets the free ones' },
-      { target: field('#scplUsb'), open: () => q('#moreSetup'), title: 'More: USB to SoundCloud', text: 'Turns the folders on a USB into private SoundCloud playlists.\nIt never uploads your files or changes the USB' },
-      { target: field('#slskUser'), open: () => q('#moreSetup'), title: 'Soulseek', text: 'Finds the songs SoundCloud won\'t let you download.\nOnly lossless, or a real 320 kbps MP3; fakes are thrown back\nSign in once; it only downloads' },
-      { target: field('#syncTime'), open: () => q('#moreSetup'), title: 'Daily sync', text: 'Pick when it syncs each day.\nLeave your Mac on then; if it\'s asleep, it syncs when it wakes' },
+      { dl: 1, target: () => q('#sync'), title: 'Sync Now', text: 'Gets new songs right away.\nThen updates your USB and your DJ apps\nThe first sync takes a while' },
+      { target: () => q('#q'), title: 'Your tracks', app: 'Search all your songs here.\n{⋯} beside a song: everything you can do with it', text: 'Search all your songs here.\nLeft: songs already on your Mac\nRight: songs still to get, with free links and shops\n{⋯} beside a song: everything you can do with it\n{✨ Have Claude download them}: gets the free ones' },
+      { dl: 1, target: field('#scplUsb'), open: () => q('#moreSetup'), title: 'More: USB to SoundCloud', text: 'Turns the folders on a USB into private SoundCloud playlists.\nIt never uploads your files or changes the USB' },
+      { dl: 1, target: field('#slskUser'), open: () => q('#moreSetup'), title: 'Soulseek', text: 'Finds the songs SoundCloud won\'t let you download.\nOnly lossless, or a real 320 kbps MP3; fakes are thrown back\nSign in once; it only downloads' },
+      { dl: 1, target: field('#syncTime'), open: () => q('#moreSetup'), title: 'Daily sync', text: 'Pick when it syncs each day.\nLeave your Mac on then; if it\'s asleep, it syncs when it wakes' },
       { target: () => q('#djOpen'), title: 'Next: the Library Manager', next: 'Show me',
         text: 'The other half of the tour.\nYour songs get tempo, key and genres\nThen they go onto your DJ apps and USB' },
     ],
@@ -137,8 +137,8 @@
     const out = [];
     const noDl = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // the app for others: no Soulseek (app.py no_dl)
     STEPS[PAGE].forEach((s, idx) => {
-      if (noDl && s.title === 'Soulseek') return;
-      if (noDl) s = { ...s, text: s.text.replace('Soulseek, ', '') };
+      if (noDl && s.dl) return;  // dl: a playlist, sign-in or download step, not in that app
+      if (noDl) s = { ...s, text: s.app || s.text.replace('Soulseek, ', '') };  // (app: its words there)
       if (!s.target) return out.push({ s, idx, els: [], text: s.text });
       const els = asList(s.target()).filter(e => seen(s, e));
       if (els.length && (!s.ready || s.ready())) return out.push({ s, idx, els, text: s.text });

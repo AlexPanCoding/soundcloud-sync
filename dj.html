@@ -525,7 +525,7 @@
   }
   @media (max-width: 900px) { .ceDecks { grid-template-columns: 1fr; } }
   @media (max-width: 520px) { .ceMeta { grid-column: 1 / -1; margin-top: 4px; } }
-.no-dl .dl-only { display: none !important; }  /* the app for others: no Soulseek (app.py no_dl) */
+.no-dl .dl-only, :root:not(.no-dl) .app-only { display: none !important; }  /* the app for others (app.py no_dl) */
 </style>
 <script src="/alive.js"></script>
 </head>
@@ -557,7 +557,7 @@
     <div class="faqTop"><h2 id="faqHead">How it works</h2><button class="ghost" id="faqClose" aria-label="Close">&times;</button></div>
 
     <h3>What it does</h3>
-    <p>Gets every song The Crate downloaded ready to play: it works out each song's tempo, key and genres, then puts your songs and playlists into your DJ apps. You never drag anything in.</p>
+    <p>Gets every song <span class="dl-only">The Crate downloaded</span><span class="app-only">on your Mac</span> ready to play: it works out each song's tempo, key and genres, then puts your songs and playlists into your DJ apps. You never drag anything in.</p>
 
     <h3>Where your songs show up</h3>
     <ol>
@@ -2006,9 +2006,9 @@ function drawOpts() {
   line('Phrase names and colours', '', cust);
   box.lastChild.querySelector('small').append(chips());
   if (lookOpen) box.append(lookEditor());
-  sw('Keep Liked Songs apart', 'Spotify Liked Songs stay on their own list until you give one a genre. Off: sorted like every song.', o.likedApart,
+  if (!NODL) sw('Keep Liked Songs apart', 'Spotify Liked Songs stay on their own list until you give one a genre. Off: sorted like every song.', o.likedApart,
     () => setOpt({ likedApart: !o.likedApart }, o.likedApart ? 'Liked Songs are sorted into genres now.' : 'Liked Songs stay on their own list.'));
-  if (!NODL) {  // (the app for others has no Soulseek)
+  if (!NODL) {  // (the app for others: no Soulseek, no free-download gates)
   const dl = el('select', {}, el('option', { value: '', textContent: 'Best', selected: !o.fast }), el('option', { value: '1', textContent: 'Fast', selected: !!o.fast }));
   dl.setAttribute('aria-label', 'Downloads from Soulseek');
   dl.style.flexShrink = '0';  // (its words are longer than the select: it was squeezed to "Be")
@@ -2016,7 +2016,6 @@ function drawOpts() {
   dl.onchange = () => { dlNote.textContent = dlWhat(dl.value); setOpt({ fast: !!dl.value }, dl.value ? 'Soulseek takes 320 MP3s only.' : 'Soulseek looks for lossless first.'); };
   line('Downloads from Soulseek', dlWhat(o.fast), dl);
   const dlNote = box.lastChild.querySelector('small');
-  }
   sw('Free downloads: follow, like and repost for me', 'Claude clicks them in your Chrome and starts with one click. Never signs up or types a password. Off: it asks first.', o.gates,
     () => setOpt({ gates: !o.gates }, o.gates ? 'Claude asks you first now.' : 'Claude follows, likes and reposts for you.'));
   // When a gate won't open by clicks alone: post this one line, or skip the song (app.py COMMENT_ON / COMMENT_OFF).
@@ -2027,6 +2026,7 @@ function drawOpts() {
   cm.onchange = () => { ct.hidden = !cm.value; setOpt({ comment: !!cm.value, commentAsked: true }, cm.value ? `Claude posts "${ct.value}" only when a gate needs a comment.` : 'Claude skips songs whose gate needs a comment.'); };
   ct.onchange = () => ct.value.trim() && setOpt({ commentText: ct.value.trim(), commentAsked: true }, `Claude posts "${ct.value.trim()}" only when a gate needs a comment.`);
   line('When a gate needs a comment', 'Clicks come first; most gates open with them. Only if one still wants a comment.', el('span', { style: 'display:flex;gap:6px;flex-shrink:0' }, cm, ct));
+  }
   const keep = (S.backup || {}).songs;
   sw('Back up USB-only songs', 'Songs on your USB that are not on this Mac are kept in its backup too. Off: only what your decks saved.', keep,
     () => setOpt({ songs: !keep }, keep ? 'Backups keep only what your decks saved.' : 'Songs only on the USB are backed up too.', '/api/dj/backup'));
