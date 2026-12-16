@@ -11,7 +11,7 @@ the phone changed takes the phone's, one only the Mac changed keeps the Mac's, a
 edit (the phone's time against the Mac's last change of that slot: its waiting edit or the cue runs' history). The
 other value is never lost: it is in phone-sync.json, the page says so, and one press swaps it back. Undo takes a whole
 sync back. Everything then goes on through cueedit.queue like an edit on the Mac's Cue Editor."""
-import fcntl, json, os, shutil, subprocess, sys, tempfile, time
+import base64, fcntl, json, os, shutil, subprocess, sys, tempfile, time
 
 import cues, cueedit
 
@@ -122,6 +122,30 @@ def aac(path):
         shutil.rmtree(tmp, ignore_errors=True)
         return None
     return tmp, out
+
+
+# ---- the waveform it keeps ---------------------------------------------------------------------------------------
+
+LITE = 75  # slices a second on the phone: still more than one a screen point at its close-up, half the size to keep
+
+
+def lite(w, rate=LITE):
+    """The Cue Editor's waveform (waveform.bands: FINE slices a second of 4 bytes each) made smaller for the phone,
+    which keeps one for every song in its list: each slice the loudest of the ones it covers, per band. Anything
+    else, or one already as small, comes back as it was."""
+    try:
+        k = int(w["rate"]) // rate
+        raw = base64.b64decode(w["bands"])
+    except (KeyError, TypeError, ValueError):
+        return w
+    if k < 2 or len(raw) % 4:
+        return w
+    n = len(raw) // 4
+    out = bytearray()
+    for i in range(0, n, k):
+        chunk = raw[i * 4:min(n, i + k) * 4]
+        out += bytes(max(chunk[j::4]) for j in range(4))
+    return {**w, "rate": w["rate"] / k, "n": len(out) // 4, "bands": base64.b64encode(bytes(out)).decode()}
 
 
 # ---- reviewed ----------------------------------------------------------------------------------------------------

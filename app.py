@@ -3475,7 +3475,8 @@ class Handler(BaseHTTPRequestHandler):
             p = song_path(rel)
             if not p:
                 return self.send(404, {"error": "not found"})
-            return self.send(200, {"f": rel, "cues": pad_cues(rel), "wave": waveform.get(DIR, p, True)})
+            wave = None if q.get("wave") == ["0"] else phone.lite(waveform.get(DIR, p, True))  # (0: cues only)
+            return self.send(200, {"f": rel, "cues": pad_cues(rel), "wave": wave})
         if path == "/m/aac":
             p = song_path(rel)
             got = p and phone.aac(p)

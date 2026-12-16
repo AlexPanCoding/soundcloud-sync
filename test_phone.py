@@ -207,3 +207,106 @@ class Aac(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Lite(unittest.TestCase):
+    """The phone's waveform: half the detail of the Mac's, so every song's cues fit on the phone."""
+
+    def wave(self, n, rate=150):
+        import base64
+        raw = bytes((i * 7 + j) % 256 for i in range(n) for j in range(4))
+        return {"rate": rate, "n": n, "bands": base64.b64encode(raw).decode(), "x": 1}, raw
+
+    def test_halves_and_keeps_the_peaks(self):
+        import base64
+        w, raw = self.wave(5)
+        got = phone.lite(w)
+        out = base64.b64decode(got["bands"])
+        self.assertEqual((got["rate"], got["n"], got["x"]), (75, 3, 1))
+        for i in range(3):  # each slice the loudest of the two it stands for, band by band
+            for j in range(4):
+                self.assertEqual(out[i * 4 + j], max(raw[k * 4 + j] for k in range(i * 2, min(5, i * 2 + 2))))
+
+    def test_already_small_or_odd_comes_back_as_is(self):
+        w, _ = self.wave(4, rate=75)
+        self.assertIs(phone.lite(w), w)
+        self.assertIsNone(phone.lite(None))
+        self.assertEqual(phone.lite({"rate": 150}), {"rate": 150})
+
+
+class PackRoute(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        import app
+        self.app = app
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.out = os.path.join(self.tmp, "music")
+        os.makedirs(self.out)
+        with open(os.path.join(self.out, "a.mp3"), "wb") as f:
+            f.write(b"x")
+        from unittest import mock
+        for p in (mock.patch.object(app, "DIR", self.tmp), mock.patch.object(app, "OUT", self.out),
+                  mock.patch.object(app, "pad_cues", return_value={"pads": [None] * 8, "mem": []})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def get(self, path):
+        import io
+        app = self.app
+        h = app.Handler.__new__(app.Handler)
+        h.path, h.headers, got = path, {"Host": f"localhost:{app.PORT}"}, {}
+        h.send = lambda code, reply, kind="application/json": got.update(code=code, reply=reply)
+        h.send_response = lambda code: got.update(code=code)
+        h.send_header = lambda k, v: None
+        h.end_headers = lambda: None
+        h.wfile = io.BytesIO()
+        h.do_GET()
+        return got
+
+    def test_wave_comes_lite_and_cues_only_skips_it(self):
+        import base64
+        from unittest import mock
+        full = {"rate": 150, "n": 4, "bands": base64.b64encode(bytes(range(16))).decode()}
+        with mock.patch.object(self.app.waveform, "get", return_value=full) as made:
+            got = self.get("/m/api/pack?f=a.mp3")
+            self.assertEqual((got["code"], got["reply"]["wave"]["rate"], got["reply"]["wave"]["n"]), (200, 75, 2))
+            got = self.get("/m/api/pack?f=a.mp3&wave=0")
+            self.assertEqual((got["code"], got["reply"]["wave"], made.call_count), (200, None, 1))
+            self.assertEqual(got["reply"]["cues"]["pads"], [None] * 8)
+        self.assertEqual(self.get("/m/api/pack?f=gone.mp3")["code"], 404)
+
+
+NODE_SW = r"""
+const assert = require('assert'), fs = require('fs');
+const on = {}, kept = {}, KEPT = {kept: true};
+let answer = null;  // null: the Mac never answers
+globalThis.self = {addEventListener: (k, f) => { on[k] = f; }};
+globalThis.location = {origin: 'http://100.1.2.3:4780'};
+globalThis.caches = {match: async k => kept[k] || (k === '/m/' ? KEPT : undefined), open: async () => ({put: async (k, r) => { kept[k] = r; }})};
+globalThis.fetch = () => answer ? answer() : new Promise(() => {});
+eval(fs.readFileSync(process.argv[process.argv.length - 1], 'utf8').replace('WAIT = 4000', 'WAIT = 30'));
+const open = () => new Promise(ok => on.fetch({request: {method: 'GET', url: 'http://100.1.2.3:4780/m/'}, respondWith: ok}));
+(async () => {
+  assert.strictEqual(await (await open()), KEPT);            // the Mac away: the page kept on the phone, soon
+  let late; answer = () => new Promise(ok => { late = ok; });
+  const got = await open();                                   // the Mac slow: the kept page now...
+  assert.strictEqual(got, KEPT);
+  const NEW = {ok: true, clone: () => NEW};
+  late(NEW); await new Promise(r => setTimeout(r, 10));
+  assert.strictEqual(kept['/m/'], NEW);                       // ...and its late answer kept for next time
+  answer = async () => ({ok: true, fresh: true, clone() { return this; }});
+  assert.ok((await open()).fresh);                            // the Mac there: the newest page
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+class Worker(unittest.TestCase):
+    def test_the_page_opens_when_the_mac_never_answers(self):
+        import shutil, subprocess
+        if not shutil.which("node"):
+            self.skipTest("node not on this Mac")
+        r = subprocess.run(["node", "-e", NODE_SW, "--", os.path.join(os.path.dirname(os.path.abspath(__file__)), "sw.js")],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr)
