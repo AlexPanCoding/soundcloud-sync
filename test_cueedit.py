@@ -144,6 +144,16 @@ class Queue(unittest.TestCase):
         self.assertEqual(cueedit.changed(e), {"hot:A": None, "hot:B": B})
         self.assertEqual(cueedit.view(self.dir, "a.mp3", {"hot:A": A}), {"hot:B": B})
 
+    def test_a_memory_cue_added_then_another_edit_keeps_it(self):
+        """A memory cue added (iPhone), then another change before the run: the cue is still an addition."""
+        M = {"ms": 39052, "color": "#28e214"}
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A}, {"hot:A": A, "mem:39052": M})
+        # the next save starts from what the Cue Editor shows now (the waiting memory cue included)
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A, "mem:39052": M}, {"hot:A": B, "mem:39052": M})
+        e = cueedit.pending(self.dir)["a.mp3"]
+        self.assertEqual(cueedit.changed(e), {"hot:A": B, "mem:39052": M})
+        self.assertEqual(cueedit.view(self.dir, "a.mp3", {"hot:A": A}), {"hot:A": B, "mem:39052": M})
+
     def test_take_leaves_a_newer_edit(self):
         cueedit.queue(self.dir, "a.mp3", {}, {"hot:A": A})
         t = cueedit.pending(self.dir)["a.mp3"]["t"]

@@ -178,8 +178,11 @@ def queue(dir, rel, base, want):
         data = _read(dir)
         old = data.get(rel) or {}
         first = dict(old.get("base") or {})
+        # a memory cue the waiting edit's base doesn't name wasn't in the libraries then (added since, maybe by
+        # that edit): its base is None, never the edit's own cue, or the cue would look unchanged and be lost
+        known = isinstance(old.get("base"), dict)
         for k, v in base.items():
-            first.setdefault(k, v)
+            first.setdefault(k, None if known and k.startswith("mem:") else v)
         # a waiting edit a run already carried part of the way: its slots go again even when you put them back
         # (Undo), so a library that took it gets yours back
         touch = set(old.get("touch") or []) | (set(changed(old)) if old.get("tried") else set())
