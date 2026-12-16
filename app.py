@@ -968,7 +968,7 @@ def problem():
     if svc:  # a Spotify or Apple Music playlist: no SoundCloud sign-in involved
         if "couldn't read the playlist page" in read("last-run.log").lower():
             return (f"The last sync couldn't read this {'Spotify' if svc == 'spotify' else 'Apple Music'} playlist. "
-                    "Check it's public (Share > Copy link to playlist), then press Sync now.")
+                    "Make it public in the app (Share > Copy link to playlist), then sync again.")
         return ""
     log = (read("last-run.log") + read("signin.log")).lower()
     b = browser()
@@ -982,7 +982,7 @@ def problem():
                  else "Not signed in to SoundCloud in {w}").format(w=where)
         return f"{first}, so originals can't download."
     if "unable to download" in log and "getaddrinfo" in log or "network is unreachable" in log:
-        return "The last sync couldn't reach SoundCloud (no internet). It will try again tonight."
+        return "The last sync couldn't reach SoundCloud (no internet). It tries again tonight, or now."
     return ""
 
 
@@ -1353,11 +1353,11 @@ def dj_problem(lines):
     """The newest PROBLEM line that still stands: one the same deck's later run didn't put right."""
     fine = {"ENGINE": "Engine DJ on", "REKORDBOX": "rekordbox: ", "REKORDBOX USB": 'rekordbox on "',
             "SERATO": "Serato on", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
-            "COPY": "USB copy from", "BACKUP": "backup: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "'}
+            "COPY": "USB copy from", "BACKUP": "backup: ", "USB MP3": "USB MP3: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "'}
     health = ""  # (the health check's line is said only when no deck's own problem stands: it never hides one)
     for i in range(len(lines) - 1, -1, -1):
         if "PROBLEM" in lines[i]:
-            m = re.search(r"((?:REKORDBOX )?[A-Z]+) PROBLEM", lines[i])
+            m = re.search(r"((?:REKORDBOX |USB )?[A-Z0-9]+) PROBLEM", lines[i])
             after = fine.get(m.group(1)) if m else None
             if not (after and any(after in l and "PROBLEM" not in l for l in lines[i + 1:])):
                 if m and m.group(1) == "HEALTH":
@@ -1519,8 +1519,129 @@ def health_state():
         return None
     left = [i for i in h.get("items") or [] if i.get("fix") != "fixed"]
     n = h.get("left", len(left) + (h.get("more") or 0))
+    import health
     return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts")} | \
-        {"items": left[:30], "more": max(0, n - min(len(left), 30))}
+        {"items": left[:30], "more": max(0, n - min(len(left), 30)), "labels": labels_now(health.ACTS)}
+
+
+def labels_now(acts):
+    """The health card's button words, saying so when a press will ask rekordbox to quit (health_fix)."""
+    if not any(i in acts for i in ("clear", "mac", "quit")) or not rb_running():
+        return acts
+    return acts | {"clear": "Quit rekordbox and take them out", "mac": "Quit rekordbox and put the Mac's copy there"}
+
+
+def health_fix(body):
+    """Puts right every problem the last health check listed (or the one at body["where"]), each the one way it can be
+    (health.ACTS): rows of songs gone for good leave rekordbox on this Mac (dj.forget: backed up, only while the file
+    is still nowhere), a good copy is looked for (as Get a good copy), a waiting copy is used (as Use it anyway), a
+    fetched copy that won't play goes to the Trash and is looked for anew (as Wrong or bad file), the Mac's good copy
+    replaces a USB copy of his (health.agree: done by the next check), a damaged USB library gets its last good backup
+    (backup.py restore: what is on the USB backed up first), rekordbox opens for its own Restore library. What only a
+    closed rekordbox can take waits for it, and it is asked to quit as Cmd+Q would; else the deck run, and the health
+    check after it, starts now. Each item then says it is on its way, so the banner goes at once."""
+    import health, swap
+    try:
+        with open(os.path.join(DIR, "health.json")) as f:
+            h = json.load(f)
+    except (OSError, ValueError):
+        return "Nothing to put right."
+    where = body.get("where")
+    items = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act") not in (None, "", "wait")
+             and i.get("act") != "goahead" and (not where or i.get("where") == where)]
+    # (the USB's Go ahead has its own card; "shop", a song with no good copy anywhere, is the page's Bandcamp search,
+    # opened by the page itself as the button is pressed: here it is only marked done, so the banner goes)
+    if not items:
+        return "Nothing to put right any more."
+    if all(i["act"] == "shop" for i in items):
+        for i in items:
+            i["fix"], i["act"] = "yours", "wait"
+            i["do"] = "Its search on Bandcamp opened: a copy you buy there comes in from Downloads by itself."
+        h["acts"] = health.acts([i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
+                                 and i["act"] != "wait"])
+        health.write(os.path.join(DIR, "health.json"), h)
+        return None
+    items = [i for i in items if i["act"] != "shop"]
+    quit, search, said = False, False, []
+    for i in items:
+        a, w = i["act"], i["where"]
+        if a == "clear":
+            if not os.path.exists(w):
+                dj.forget(DIR, w)
+            quit = True
+        elif a == "get":
+            p = song_path(i.get("file", ""))
+            if not p or not soulseek_ready():
+                said.append("Sign in to Soulseek on The Crate's main page first: that's where good copies come from."
+                            if p else "")
+                continue
+            if not health.want_good(DIR, OUT, p):
+                continue
+            search = True
+        elif a == "swap":
+            if not swap.allow(DIR, i.get("swap", "")):
+                continue
+            search = True
+        elif a == "bad":
+            went = soulseek.bad(DIR, SLSK, i.get("file", ""), YTDLP)
+            if not went or isinstance(went, str):
+                said.append(went or "")
+                continue
+            better_back(i.get("file", ""))
+            search = True
+        elif a == "mac":
+            health.agree(DIR, w)
+            quit = True
+        elif a == "repair":
+            err = repair_usb(w, h.get("usb") or "")
+            if err:
+                said.append(err)
+                continue
+        elif a in ("rbrestore", "rbopen"):
+            rb = rekordbox_app()
+            if not rb:
+                said.append("rekordbox isn't on this Mac.")
+                continue
+            subprocess.Popen(["/usr/bin/open", "-a", rb], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        elif a == "quit":
+            quit = True
+        i["fix"], i["act"] = "fixable", "wait"
+        i["do"] = "On its way: rekordbox is asked to quit, then The Crate puts it right." if a in (
+            "quit", "clear", "mac") and rb_running() else i.get("do") or "On its way." if a in (
+            "rbrestore", "rbopen") else "On its way."
+    done = [i for i in items if i.get("act") == "wait"]
+    if not done:
+        return next((x for x in said if x), "That can't be put right from here.")
+    h["acts"] = health.acts([i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
+                             and i["act"] != "wait"])
+    health.write(os.path.join(DIR, "health.json"), h)
+    if quit and rb_running():  # (rekordbox_closes runs the decks and the check once it has closed)
+        dj_post("/api/dj/rekordbox-quit", {})  # (as the Quit rekordbox banner: rekordbox_closes runs the rest)
+    else:
+        dj_run(0)
+    if search:
+        search_again()
+    return None
+
+
+def repair_usb(where="", checked=None):
+    """Put back the last good backup of the chosen USB's libraries (backup.py restore, what is there now backed up
+    first), only onto that very stick: plugged in, the one the health check looked at (checked) and, for a health
+    item, holding the library that failed (where). The backups are the ones kept for this stick (backup.named(): its
+    own name or the one it had before), never another USB's of the same name."""
+    usb = read("usb.txt").strip()
+    at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb) if usb else ""
+    if not at or not os.path.isdir(at):
+        return "Plug the USB in first: its libraries are put back only onto it."
+    if (checked is not None and checked != usb) or (where and not os.path.realpath(where).startswith(
+            os.path.realpath(at) + os.sep)):
+        return "That was found on another USB: plug that one in and check again."
+    mine = backup.status(DIR, at)["mine"]
+    snap = next((x for st in backup.status(DIR, at)["sticks"] if st["name"] == mine for x in st["snaps"] if x["ok"]),
+                None)
+    return dj_post("/api/dj/backup", {"restore": {"name": mine, "day": snap["id"]}}) if snap else \
+        "There is no good backup of this USB on this Mac to put back."
 
 
 def rb_dead():
@@ -1590,8 +1711,8 @@ def dj_state():
     for r in removed.load(DIR):  # one Undo per press, newest first
         b = gone.setdefault(r["id"], {"id": r["id"], "where": r["where"], "n": 0, "name": r.get("name", ""), "when": r.get("when", "")})
         b["n"] += 1
-    last = lambda *words: next((l for l in reversed(log[-40:]) if any(w in l for w in words)), "")
-    return {"songs": songs, "list": g["list"], "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
+    last = lambda *words: last_line(log, *words)
+    out = {"songs": songs, "list": g["list"], "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
             "rekordboxSoon": _rb["file"],
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
@@ -1625,6 +1746,172 @@ def dj_state():
             "health": health_state(), "rbDead": rb_dead(),
             "others": friend.volumes(), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "problem": dj_problem(log[-6:])}
+    out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
+    if out["problem"] and not out["plain"].get(out["problem"]):  # (the health check's, once nothing is left to press)
+        out["problem"] = ""
+    out["pressed"] = bool(out["problem"]) and read(".problem-pressed") == out["problem"]  # its button pressed: under way
+    return out
+
+
+def last_line(log, *words):
+    """The newest of the last 40 log lines holding any of these words: a deck's or job's own last line, never the
+    health check's, which names decks too ("Serato on the USB lists a song that isn't there")."""
+    return next((l for l in reversed(log[-40:]) if any(w in l for w in words) and "HEALTH PROBLEM" not in l), "")
+
+
+def plains(out):
+    """{log line: {say, go}} for every PROBLEM line the Library page shows (the banner, a deck's row, a job's last
+    word), so the page never echoes a log line's own text: its time, paths and brackets."""
+    lines = [v for v in [*out.values(), *out.get("fix", {}).values(), (out.get("backup") or {}).get("last")]
+             if isinstance(v, str) and "PROBLEM" in v]
+    said = {l: plain(l) for l in lines}
+    return {l: p for l, p in said.items() if p}
+
+
+# What each kind of PROBLEM line says on the page, in plain words, and the card a click opens there (dj.html).
+# Its button: what one press does (problem_fix), never "go and look": "again" runs that step again (rekordbox, when
+# it is open, is asked to quit first: its libraries are written only while it is closed), "usb" copies to the USB
+# again, "copy" the last copy from another USB, "backup" backs up now, "repair" puts back the last good backup,
+# "signin" opens your own cloud's sign-in page, "fix" puts right what the health check found (health_fix).
+SAYS = {"HEALTH": ("", "health", "fix"), "ENGINE": ("Engine DJ on your USB wasn't brought up to date", "decks", "again"),
+        "REKORDBOX USB": ("rekordbox on your USB wasn't brought up to date", "decks", "again"),
+        "REKORDBOX": ("rekordbox on this Mac wasn't brought up to date", "decks", "again"),
+        "SERATO": ("Serato on your USB wasn't brought up to date", "decks", "again"),
+        "ANALYSER": ("Tempo and key stopped partway", "decks", "again"),
+        "TEMPO": ("Tempo stopped partway", "decks", "again"),
+        "ANALYSIS": ("Some waveforms on your USB couldn't be mended", "decks", "again"),
+        "CUES": ("Some cues didn't reach every deck", "decks", "again"),
+        "GRID": ("A beat grid didn't reach every deck", "decks", "again"),
+        "LEARN": ("Learning your smart cues stopped", "decks", "again"),
+        "RECOGNISE": ("Recognising songs by their sound stopped", "decks", "again"),
+        "COPY": ("Copying from the other USB stopped", "other", "copy"),
+        "BACKUP": ("Your USB wasn't backed up", "backup", "backup"),
+        "AIFF": ("A song didn't become an AIFF", "songs", "again"), "MP3": ("A song didn't become a 320 MP3", "songs", "again"),
+        "DETAILS": ("Cover and details stopped", "songs", "again"), "NAMES": ("Fixing names stopped", "songs", "again"),
+        "TWINS": ("Joining the same song twice stopped", "songs", "again"),
+        "USB": ("Your USB wasn't brought up to date", "decks", "usb"),
+        "USB MP3": ("Songs on your USB didn't all become 320 MP3s", "songs", "again"),
+        "USB CUES": ("Some cue edits didn't reach your USB", "decks", "again")}
+DOES = {"again": "Try again", "usb": "Copy to the USB again", "copy": "Copy again", "backup": "Back up again",
+        "repair": "Repair it", "signin": "Sign in again", "fix": "Put it right"}
+SONG = re.compile(r"([^/\n]+?)\.(?:mp3|flac|aiff?|wav|m4a|aac|alac|ogg|opus)\b", re.I)
+
+
+def plain(line):
+    """A PROBLEM line from dj.log as the page says it: {say: one short plain sentence, a song by its name, never a
+    path, a time or the log's brackets; go: the card it belongs to; do: what its one button does (SAYS, DOES);
+    label: the button's words}. None for the health check's when nothing is left to press."""
+    m = re.search(r"((?:REKORDBOX |USB )?[A-Z0-9]+) PROBLEM:?\s*(.*)", line or "")
+    kind, rest = (m.group(1), m.group(2)) if m else ("", line or "")
+    song = SONG.search(rest)
+    name = song.group(1).strip() if song else ""
+    if kind == "HEALTH":
+        return health_plain()
+    say, go, do = SAYS.get(kind, ("Something stopped partway", "decks", "again"))
+    if kind == "BACKUP" and "looks damaged" in rest:
+        say, do = "Your USB's DJ library looks damaged", "repair"
+    elif kind == "BACKUP" and "own cloud" in rest and ("sign" in rest.lower() or "token" in rest.lower()):
+        say, do = "Your own cloud needs you to sign in again", "signin"
+    elif kind == "BACKUP" and "no room" in rest:
+        say = "This Mac had no room for the USB's backup"
+    quits = do == "again" and kind.startswith("REKORDBOX") and rb_running()  # (problem_fix asks it to quit first)
+    return {"say": say + (f": \u201c{name}\u201d" if name and kind != "BACKUP" else ""), "go": go, "do": do,
+            "label": "Quit rekordbox and try again" if quits else DOES[do]}
+
+
+# What a health problem is, in a few words: by the part of the check that found it.
+HEALTH_SAYS = {"Songs on this Mac": ("song on this Mac doesn't play through", "songs on this Mac don't play through"),
+               "Songs on the USB": ("song on your USB doesn't play through", "songs on your USB don't play through"),
+               "Songs twice on the USB": ("song is on your USB twice", "songs are on your USB twice"),
+               "Library rows": ("row in your DJ libraries points to a song that moved or is gone",
+                                "rows in your DJ libraries point to songs that moved or are gone"),
+               "Analysis files": ("waveform or beat grid on your USB is broken",
+                                  "waveforms or beat grids on your USB are broken"),
+               "Deck libraries": ("DJ library is damaged", "DJ libraries are damaged")}
+
+
+def health_plain():
+    """The health check's banner (health.json): what is wrong in plain words, the song by name when there is one,
+    and its one button (health_fix). None when nothing is left to press (a fix under way, a note only, or only the
+    USB's Go ahead, which has its own card at the top)."""
+    try:
+        with open(os.path.join(DIR, "health.json")) as f:
+            h = json.load(f)
+    except (OSError, ValueError):
+        return None
+    press = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
+             and i["act"] not in ("wait", "goahead")]
+    if not press:
+        return None
+    by = {}
+    for i in press:
+        by.setdefault(i.get("part", ""), []).append(i)
+    part, items = max(by.items(), key=lambda kv: len(kv[1]))
+    one, many = HEALTH_SAYS.get(part, ("problem needs putting right", "problems need putting right"))
+    first = items[0]
+    nm = first.get("name") or os.path.splitext(os.path.basename(first.get("file") or first.get("where") or ""))[0]
+    song = part.startswith("Songs") and nm
+    say = (f"{len(items):,} {many}" + (f", like \u201c{nm}\u201d" if song else "") if len(items) > 1 else
+           f"A {one}" if not song else "")
+    if song and len(items) == 1:
+        say = f"\u201c{nm}\u201d " + {"Songs on this Mac": "doesn't play through on this Mac",
+                                        "Songs on the USB": "doesn't play through on your USB",
+                                        "Songs twice on the USB": "is on your USB twice"}.get(part, one)
+    other = len(press) - len(items)
+    if other:
+        say += f", and {other:,} more {'thing' if other == 1 else 'things'} to put right"
+    acts = {i["act"] for i in press}
+    label = ("Find it to buy" if acts == {"shop"} else
+             "Quit rekordbox and put it right" if "quit" in acts or (acts & {"clear", "mac"} and rb_running())
+             else "Put back the last good backup" if acts == {"repair"} else
+             "Open rekordbox to restore its library" if acts == {"rbrestore"} else "Put it right")
+    out = {"say": say, "go": "health", "do": "fix", "label": label}
+    if acts == {"shop"}:  # (no copy anywhere that plays: the song's lossless search, in a new tab)
+        out["shop"] = "https://bandcamp.com/search?q=" + urllib.parse.quote(nm)
+    return out
+
+
+def problem_fix(body):
+    """The banner's one button (and a deck row's): does what the problem line's plain words say it does (plain()
+    "do"), for a PROBLEM line still in the log. Remembered (.problem-pressed) so the banner says it is under way
+    until the run's own next line replaces it."""
+    line = str(body.get("line", ""))
+    if "PROBLEM" not in line or line not in plains(dj_state()):  # (only a line the page shows now)
+        return "That problem isn't in the log any more."
+    p = plain(line)
+    if not p:
+        return "Nothing to put right any more."
+    do, err = p["do"], None
+    if do == "fix":
+        err = health_fix({})
+    elif do == "again":
+        if p["label"].startswith("Quit rekordbox"):  # (rekordbox_closes runs the decks once it has closed)
+            dj_post("/api/dj/rekordbox-quit", {})
+        else:
+            dj_run(0)
+    elif do == "usb":
+        subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    elif do == "copy":
+        try:
+            with open(os.path.join(DIR, ".copy-last.json")) as f:
+                last = json.load(f)
+        except (OSError, ValueError):
+            return "Pick the playlists to copy again on the other USB's card."
+        err = dj_post("/api/dj/copy", last)
+    elif do == "backup":
+        err = dj_post("/api/dj/backup", {"now": True})
+    elif do == "repair":
+        err = repair_usb()
+    elif do == "signin":
+        kind = owncloud.kind(DIR)
+        err = dj_post("/api/dj/owncloud", {"connect": kind}) if kind in owncloud.KINDS else \
+            "Pick your own cloud on the backup card first."
+    if err:
+        return err
+    with open(os.path.join(DIR, ".problem-pressed"), "w") as f:
+        f.write(line)
+    return None
 
 
 def smart_counts(data):
@@ -2445,6 +2732,8 @@ def dj_post(path, body):
             return "Tick what to copy first."
         if friend.progress(DIR):
             return "A copy from another USB is still running."
+        with open(os.path.join(DIR, ".copy-last.json"), "w") as f:  # (Copy again, if it stops: never copied twice)
+            json.dump({"usb": usb, "lists": ids}, f)
         p = subprocess.Popen([sys.executable, os.path.join(DIR, "friend.py"), "copy", DIR, OUT, usb],
                              start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
@@ -2652,6 +2941,10 @@ def dj_post(path, body):
             return "That file isn't on your Mac any more."
         subprocess.Popen(["open", "-R", p], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return None
+    if path == "/api/dj/health-fix":  # the health banner's one button, and each problem's own on the Health card
+        return health_fix(body)
+    if path == "/api/dj/problem-fix":  # the banner's one button, for any PROBLEM line (plain() says what it does)
+        return problem_fix(body)
     if path == "/api/dj/health-get":  # "Get a good copy" on a song of his the health check found doesn't play through
         rel, p = str(body.get("file", "")), song_path(body.get("file", ""))
         if not p:

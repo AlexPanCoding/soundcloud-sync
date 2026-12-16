@@ -204,6 +204,17 @@ def doubles(src, dest, rels, changed=(), d=None):
     return swapped, off, stuck
 
 
+def another(src, rel, at, base):
+    """Is the USB's place `at` (looked at for the thrown-back song rel) another library song's own copy? A place is
+    looked at by the song's file name too (where it was copied flat, or filed into a layout folder), and the same
+    song twice (twins.py) leaves a twin of that very name and size elsewhere on the Mac: the twin that stays keeps
+    its copy. Only a top-level song is copied flat or filed by its name (layout.spot)."""
+    if at == rel:
+        return False
+    mac = at if os.path.dirname(at) == OLD else base
+    return mac != rel and size(os.path.join(src, mac)) >= 0
+
+
 def tidy(d, src, dest):
     """Returns (thrown-back songs taken off the USB, songs moved in with the rest, ones that couldn't be moved,
     files swapped for the library's own, doubles taken off)."""
@@ -262,7 +273,7 @@ def tidy(d, src, dest):
         filed = [os.path.join(f, n) for f, n in spots.get(layout.cf(base), []) if f]  # in one of the layout's folders
         for at in dict.fromkeys((rel, base, os.path.join(OLD, base), *filed)):  # where it was, or where it moved to
             p = os.path.join(dest, at)
-            if size(p) == int(n):
+            if size(p) == int(n) and not another(src, rel, at, base):
                 if trash(dest, p, d):
                     off += 1
                 else:
@@ -278,7 +289,7 @@ def tidy(d, src, dest):
         filed = [os.path.join(f, n) for f, n in spots.get(layout.cf(base), []) if f]
         for at in dict.fromkeys((rel, base, *filed)):
             p = os.path.join(dest, at)
-            if size(p) == int(r["size"]):
+            if size(p) == int(r["size"]) and not another(src, rel, at, base):
                 if trash(dest, p, d):
                     off += 1
                 else:

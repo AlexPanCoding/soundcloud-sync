@@ -80,6 +80,9 @@ def library(usb, old=False):
     return f"serato@{usbcopy.volume(at) if old else usbcopy.ident(at)}@{born}"
 
 
+GONE = "gone:"  # a crate line whose file The Crate took off the USB: it goes
+
+
 def write(usb, songs, lists, app=None):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
@@ -111,6 +114,9 @@ def write(usb, songs, lists, app=None):
     for r in at:
         by_name.setdefault(os.path.basename(at[r]).lower(), []).append(r)
     roots = tuple(unicodedata.normalize("NFC", w).strip("/") + "/" for w in [music] + place.others(usb))
+    import twins, usbcopy
+    stays = []
+    handed = lambda: stays[0] if stays else stays.append(twins.handed(app)) or stays[0]
 
     def key(p):
         p = unicodedata.normalize("NFC", p)
@@ -122,6 +128,15 @@ def write(usb, songs, lists, app=None):
             return wrote_at[p]
         if not p.lstrip("/").startswith(roots):  # (a line to a file outside The Crate's folder is his, gone or not)
             return "path:" + p
+        here = p.lstrip("/")[len(roots[0]):] if p.lstrip("/").startswith(roots[0]) else ""
+        if here and app and usbcopy.took(app, place.folder(usb), here):  # The Crate itself took this file off the
+            keep = twins.stay(handed(), here)  # USB (a song you threw back), as Engine DJ and rekordbox do: one of
+            if keep in at:  # the same song twice passes its places to the copy that stays (a line waits for it
+                return keep if keep in there else "path:" + p  # while it isn't on the USB yet);
+            one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])  # a spare copy taken off while the song stays
+            if len(one) == 1 and one[0] in there:  # under its name elsewhere (layout, tidy, health) is that song;
+                return one[0]
+            return GONE  # any other goes
         one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])
         return one[0] if len(one) == 1 else "path:" + p
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
@@ -139,6 +154,8 @@ def write(usb, songs, lists, app=None):
         keys = []
         for p in tracks(raw[f]):  # (a song twice in one crate after a move: once)
             k = key(p)
+            if k == GONE:
+                continue
             if k.startswith("path:") or k not in keys:
                 keys.append(k)
         current.append((f, keys))

@@ -73,11 +73,11 @@ SKIP=(); F="$(python3 "$DIR/ignore.py" ytfilter "$DIR" 2>/dev/null)"; [ -n "$F" 
 get() { # seconds between requests, then the links
   yt-dlp "${AUTH[@]}" "${SKIP[@]}" -f download --download-archive "$DIR/archive.txt" --ignore-errors --ignore-no-formats-error \
     --no-overwrites --extractor-args "soundcloud:formats=none" --sleep-requests "$1" \
-    --print-to-file pre_process:"%()j" "$DIR/.listing" \
+    --print-to-file pre_process:"%()j" "$DIR/.listing.part" \
     --print-to-file after_move:"%(extractor_key)s %(id)s	%(filepath)s" "$DIR/.originals" \
     --embed-metadata -o "$OUT/%(uploader)s - %(title)s.%(ext)s" "${@:2}"
 }
-: >"$DIR/.originals"; : >"$DIR/.listing"
+: >"$DIR/.originals"; : >"$DIR/.listing.part"  # (.listing itself is swapped only once the pass is over: tobuy.py --keep)
 get 1 "$URL" >"$DIR/last-run.log" 2>&1
 # The playlist's own track list (one request): what the pass above should have seen.
 yt-dlp --flat-playlist --print "%(id)s %(url)s" "$URL" >"$DIR/.playlist" 2>>"$DIR/last-run.log"
@@ -101,7 +101,7 @@ grep -vxFf "$DIR/blocked-originals.txt" "$DIR/archive.txt" >"$DIR/.archive-have"
 
 # Tracks SoundCloud refused (or whose original was blocked) are asked again after a pause, slower. What it still
 # won't show is counted on the page and asked again at the next sync.
-unread() { python3 "$DIR/tobuy.py" --unread "$DIR/.playlist" "$DIR/.archive-have" "$DIR/.listing" >"$DIR/.unread"; }
+unread() { python3 "$DIR/tobuy.py" --unread "$DIR/.playlist" "$DIR/.archive-have" "$DIR/.listing.part" >"$DIR/.unread"; }
 for pause in 120 600; do
   unread; [ -s "$DIR/.unread" ] || break
   echo "SoundCloud refused $(wc -l < "$DIR/.unread" | tr -d ' ') track(s); asking again in $pause s" >>"$DIR/last-run.log"
@@ -109,10 +109,12 @@ for pause in 120 600; do
   get 3 -a "$DIR/.unread" >>"$DIR/last-run.log" 2>&1
   # A blocked original is in archive.txt, so the pass above skips it: its details only, no download.
   unread; [ -s "$DIR/.unread" ] && yt-dlp "${AUTH[@]}" --skip-download --ignore-errors --ignore-no-formats-error \
-    --extractor-args "soundcloud:formats=none" --sleep-requests 3 --print-to-file pre_process:"%()j" "$DIR/.listing" \
+    --extractor-args "soundcloud:formats=none" --sleep-requests 3 --print-to-file pre_process:"%()j" "$DIR/.listing.part" \
     --download-archive "$DIR/.archive-have" -a "$DIR/.unread" >>"$DIR/last-run.log" 2>&1
 done
 unread; wc -l < "$DIR/.unread" | tr -d ' ' >"$DIR/unread.txt"
+# The pass is over: its details replace the last ones in one step (a refused track keeps its last row).
+python3 "$DIR/tobuy.py" --keep "$DIR/.playlist" "$DIR/.archive-have" "$DIR/.listing" "$DIR/.listing.part"
 python3 "$DIR/tobuy.py" "$DIR/.archive-have" "$DIR/to-buy.tsv" <"$DIR/.listing"
 HAVE=$(wc -l < "$DIR/.archive-have" | tr -d ' ')
 fi
