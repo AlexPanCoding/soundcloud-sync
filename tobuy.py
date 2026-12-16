@@ -41,7 +41,11 @@ if sys.argv[1:2] == ["--unread"]:
 if sys.argv[1:2] == ["--keep"]:
     # The sync fills a working copy (PART) one track a second; LISTING is only swapped once the pass is over, so the
     # page, the decks and every genre and pick keyed by a track's link never see half a playlist. A track this pass
-    # didn't list (SoundCloud refused it) keeps its last row while it's still in the playlist and still to get.
+    # didn't list (SoundCloud refused it, the pass stopped early, or its original is here so yt-dlp skipped it) keeps
+    # its last row while it's still in the playlist: a row is what puts the song in its playlist on the decks, so a
+    # partial pass never takes a song out of it. When the playlist's own list couldn't be read either (PLAYLIST
+    # empty), every last row this pass didn't list is kept: a pass that saw nothing takes nothing out.
+    # (ARCHIVE is no longer read here: a song already got is still in its playlist.)
     playlist, archive, listing, part = sys.argv[2:6]
     def lines(path):
         try:
@@ -57,8 +61,12 @@ if sys.argv[1:2] == ["--keep"]:
     new = lines(part)
     seen = {tid(l) for l in new}
     inlist = {l.split()[0] for l in lines(playlist)}
-    have = {l.split()[-1] for l in lines(archive)}
-    kept = [l for l in lines(listing) if tid(l) and tid(l) in inlist - have - seen]
+    kept = []
+    for l in lines(listing):
+        t = tid(l)
+        if t and t not in seen and (not inlist or t in inlist):
+            kept.append(l)
+            seen.add(t)  # (one row per track)
     tmp = listing + ".tmp"
     with open(tmp, "w") as fh:
         fh.writelines(new + kept)
