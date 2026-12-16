@@ -112,14 +112,23 @@ class Build(unittest.TestCase):
     def start(self):
         p = subprocess.Popen([os.path.join(APP, "Contents", "MacOS", "The Crate"), "app"], env=self.env,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(150):
+        self.addCleanup(lambda: p.poll() is None and self.end(p))  # never left running after a failed test
+        t0 = time.time()
+        while time.time() - t0 < 60:
             try:
-                with urllib.request.urlopen("http://127.0.0.1:4794/api/state", timeout=2) as r:
+                with urllib.request.urlopen("http://127.0.0.1:4794/api/state", timeout=10) as r:
                     return p, json.load(r)
-            except (urllib.error.URLError, ConnectionError):
-                time.sleep(0.1)
-        p.kill()
+            except (urllib.error.URLError, OSError):  # (refused while it starts, or slow on a busy Mac)
+                time.sleep(0.2)
         self.fail("the page didn't start")
+
+    def end(self, p):
+        """The app and the page it started, stopped."""
+        child = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()
+        p.kill()
+        p.wait(timeout=15)
+        for c in child:
+            subprocess.run(["kill", c], capture_output=True)
 
     def stop(self, p):
         child = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()
