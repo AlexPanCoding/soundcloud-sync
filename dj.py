@@ -13,8 +13,8 @@ Standard library only. Tempo and key need the private Python dj-setup.sh sets up
 still reach the decks, which then analyse them on load."""
 import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
-import cueedit, dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, removed, rownames, smartedit, tempo, twins, \
-    usb_ask, usb_tidy, usbcopy, waiting
+import cueedit, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, rownames, smartedit, \
+    tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -278,6 +278,7 @@ def follow(dir, src):
     rename("grid-edits.json")  # (a beat grid you set, gridedit.py)
     rename(recognise.FILE)
     rename(WRITTEN, inner=True)
+    rename(keeplists.FILE)  # (the row and lists each song had: keeplists.py)
     import cueedit  # (a cue edit still waiting goes along: the one a swap moved over, above all)
     cueedit.follow(dir, also + list(was.items()))
     every = was
@@ -300,7 +301,8 @@ def listing(dir):
             r = json.loads(line)
         except ValueError:
             continue
-        rows.append({"url": r.get("webpage_url") or r.get("original_url") or "", "title": r.get("title") or "",
+        rows.append({"url": r.get("webpage_url") or r.get("original_url") or "", "id": str(r.get("id") or ""),
+                     "title": r.get("title") or "",
                      "uploader": r.get("uploader") or "", "genre": r.get("genre") or "", "tags": r.get("tags") or [],
                      "playlist": r.get("playlist_title") or r.get("playlist") or "",
                      "index": r.get("playlist_index") or len(rows) + 1})
@@ -379,8 +381,12 @@ def library(dir, src):
     counts = {os.path.relpath(os.path.realpath(p[2]), os.path.realpath(src))  # a library copy that counts as a
               for p in (l.split("\t") for l in read(dir, "library.tsv").splitlines()) if len(p) >= 3}  # track
     both = twins.kept(dir)  # (a file that is a Liked Song and a playlist track: the same song came in twice)
-    pairs = pair(dir, src, [r for r in rels if r not in fav or r in counts or r in both], rows)  # (a Liked Song is no
-    # playlist's track, unless freedl.have found it is one, or it is a twin kept for both: then it is paired by that record)
+    can = [r for r in rels if r not in fav or r in counts or r in both]  # (a Liked Song is no playlist's track,
+    # unless freedl.have found it is one, or it is a twin kept for both: then it is paired by that record)
+    pairs = pair(dir, src, can, rows)
+    # A file that lost its row this run (a listing cut short) keeps its last one while its link is still in the
+    # playlist, so it never leaves its playlist on the decks for that (keeplists.py)
+    keeplists.restore(dir, can, pairs, was)
     known = recognise.load(dir)  # what each track sounds like, when recognise.py has asked
     g = genres.load(dir)
     table = genres.table_of(g)
@@ -633,20 +639,32 @@ def convert(dir, src):
             log(dir, f"{name} PROBLEM: {(r.stderr.strip().splitlines() or ['it stopped'])[-1]}"[:300])
 
 
-def place(dir, songs, stick, usb="", file=False):
+HELD = ".usb-held"  # how many songs wait to move on the USB until rekordbox closes (told once per change)
+
+
+def place(dir, songs, stick, usb="", file=False, rb=None):
     """Marks each song with where it sits on the USB ("at"), for the decks' libraries there. file: first every song
     is filed into the folder the chosen layout gives it (layout.py: one folder, or by genre), inside The Crate's own
-    folder only."""
+    folder only. Not while rekordbox is open (rb: whether it is; asked when None): it keeps the USB's library open
+    and can't follow a song that moves, so the move waits until it closes."""
     if not stick:
         return
     dest = fold.folder(stick)
     try:
         if file:
             cfg = layout.load(dir)
-            moved, stuck, twice, at = layout.arrange(dest, songs, cfg, d=dir)
+            held = [] if (rb_open() if rb is None else rb) else None
+            moved, stuck, twice, at = layout.arrange(dest, songs, cfg, d=dir, held=held)
             said = layout.say(moved, stuck, twice, cfg["mode"] == "flat")
             if said:
                 log(dir, f'USB "{usb}": {said}')
+            n, told = len(held or ()), read(dir, HELD).strip()
+            if str(n) != (told or "0"):  # once per change, not every run
+                if n:
+                    log(dir, f'USB "{usb}": {n} song{"s wait" if n != 1 else " waits"} to move into {"their" if n != 1 else "its"} '
+                             f"folder until rekordbox is closed (rekordbox can't follow a song that moves while it's open)")
+                with open(os.path.join(dir, HELD), "w") as f:
+                    f.write(str(n))
             said = layout.all_songs(dest, at, cfg, ok=usb_ask.allows(dir, stick, "one"), usb=stick)[2]  # "All songs"
             if said:
                 log(dir, f'USB "{usb}": {said}')
@@ -715,6 +733,11 @@ def once(dir, src, volumes):
     deck = [s for s in songs if unicodedata.normalize("NFC", s["rel"]) not in off] + kept
     deck_lists = playlists(deck, genres.load(dir), friend.load(dir)["lists"], layout.load(dir)["other"],
                            liked.folder(dir)) if off or kept else lists
+    try:  # a SoundCloud list never loses songs it still has in one run (a listing cut short): held, said loudly
+        lists, (deck_lists,) = keeplists.hold(dir, src, songs, lists, [(deck_lists, deck)], SOUNDCLOUD,
+                                              rows=listing(dir), say=lambda m: log(dir, m))
+    except Exception as e:  # never silent: the page shows the last lines of dj.log
+        log(dir, f"LIST PROBLEM: the check that keeps playlists from shrinking stopped ({e!r})"[:300])
     # Every library's rows follow each song's name, unless you typed the name there yourself (rownames.py)
     shown, left = names_seen(dir, src, songs, deck, stick)
     try:

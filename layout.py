@@ -628,11 +628,14 @@ def gone(path):
         pass
 
 
-def arrange(dest, songs, cfg, dry=False, d=None):
+def arrange(dest, songs, cfg, dry=False, d=None, held=None):
     """Files each library song on the USB into the folder it belongs in. Returns (songs moved, ones that couldn't
     be, doubles taken off, {song: where it sits now}). dry: nothing is touched, the numbers say what would be.
     d: the app folder: then only a file The Crate put there itself, and didn't see him move, is moved or taken off
-    (usbcopy.py); a song he filed in another folder by hand, or a second copy he made, stays as he left it."""
+    (usbcopy.py); a song he filed in another folder by hand, or a second copy he made, stays as he left it.
+    held: a list while rekordbox is open: nothing on the USB moves or is taken off (rekordbox keeps the USB's
+    library open and can't follow a file that moves, so its row would point at a song that isn't there): each song
+    that would move is added to it instead and stays where it is until rekordbox closes."""
     spots, can = where(dest), plain([s["rel"] for s in songs])
     moved = stuck = twice = 0
     at = {}
@@ -664,6 +667,10 @@ def arrange(dest, songs, cfg, dry=False, d=None):
         want = folder(s.get("genres") or [], cfg)
         got = next(((f, n) for f, n in have if cf(f) == cf(want)), None)
         real = os.path.join(dest, *got) if got else ""  # the file that stays, where it is right now
+        if got is None and held is not None:  # rekordbox is open: it moves once rekordbox has closed
+            held.append(rel)
+            at[rel] = os.path.join(have[0][0], rel)
+            continue
         if got is None:
             f, n = have[0]
             a, b = os.path.join(dest, f, n), os.path.join(dest, want, rel)
@@ -686,8 +693,8 @@ def arrange(dest, songs, cfg, dry=False, d=None):
         else:
             have = [h for h in have if h != got]
         at[rel] = os.path.join(got[0], rel)
-        for f, n in have:  # the same song a second time, in another of the folders: one is enough
-            p = os.path.join(dest, f, n)
+        for f, n in have if held is None else ():  # the same song a second time, in another of the folders: one
+            p = os.path.join(dest, f, n)  # is enough (while rekordbox is open, left: its row may point at that copy)
             if usb_tidy.size(p) == usb_tidy.size(real) and (dry or usb_tidy.trash(dest, p, d)):
                 twice += 1
     if not dry:

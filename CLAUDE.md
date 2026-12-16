@@ -273,6 +273,11 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   reformatted or same-named stick is a new one; `usbcopy.follow` carries Mac moves). A library made anew (another
   rekordbox DBID, a rebuilt `_Serato_`) gets the folder again; a folder he deleted stays deleted. Liked Songs are filed once (`liked-filed.json`).
   Tests: `test_handmade`.
+- **A SoundCloud list never shrinks by accident (`keeplists.py`, `dj-sc-rows.json`; `tobuy.py --keep`):** the sync
+  keeps a track's last `.listing` row while it is still in `.playlist` (all of them when `.playlist` is empty); a file
+  whose row is missing anyway gets its last row back while its link is in `.playlist`; a list that would still lose
+  over 10% in one run keeps its last membership and logs one `LIST PROBLEM` line. No song moves between USB folders
+  while rekordbox is open (`layout.arrange(held=)`, `.usb-held`, said once). Tests: `test_list_guard`, `test_listing`.
 - **Beat grid edit (`gridedit.py`, the Cue Editor's Grid row in `cueeditor.js`, `/api/dj/grid`):** rekordbox's GRID
   EDIT: 1.1 here, shift 1 ms (Shift 10), Narrow/Widen 0.01 BPM (Shift 0.1), ×2/÷2, TAP, To cue, Reset, Undo, the
   same ⌥ keys; edited lines blue, red bar marks. Kept as (BPM, a downbeat in ms on rekordbox's clock) in
