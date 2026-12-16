@@ -31,6 +31,7 @@ SKIP = (".Trashes", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", "Thrown 
 MASTER = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
 WHERE = {}
 RECHECK = 30 * 86400
+SETTLED = 3600  # (seconds: a file on the USB no library names yet may be one rekordbox or The Crate is writing)
 LIST = 200  # (problems kept in health.json; the page shows the first few)
 # Every problem has one button that puts it right (app.health_fix): its words here. "wait" is a fix already under
 # way (nothing to press), "" a note only (nothing The Crate may do: his own files or a library outside its folder).
@@ -295,7 +296,11 @@ def pdb(path, usb):
     try:
         with open(path, "rb") as f:
             p = rekordbox_pdb.Pdb(f.read())
-        return "", [usb + nfc(t[4]) for t in rekordbox_pdb.tracks(p) if t[4]]
+        out = []
+        for t in rekordbox_pdb.tracks(p):  # (string 14 of a track row: its analysis file)
+            a = nfc(rekordbox_pdb.read(p.d, t[2] + p.u16(t[2] + 0x5E + 28))[0])
+            t[4] and out.append((usb + t[4], usb + a if a.startswith("/") else ""))
+        return "", out
     except Exception as e:
         return f"couldn't be read ({type(e).__name__}: {e})"[:200], []
 
@@ -557,7 +562,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             if os.path.isfile(f):
                 if name == "export.pdb":
                     bad, rows = pdb(f, usb)
-                    rows_of["rekordbox on the USB (older decks)"] = [(r, "") for r in rows]
+                    rows_of["rekordbox on the USB (older decks)"] = rows
                 else:
                     import backup
                     bad = "" if backup.pdb_ok(f) else "not whole pages"
@@ -636,6 +641,28 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                         rep.bad("Library rows", what, f, "yours",
                                 "The deck analyses the song again when it loads it." if kind == "analysis" else
                                 "A row of yours outside The Crate's folder: The Crate leaves it as it is.", "")
+
+    # an analysis file on the USB no rekordbox library there names (a song's second set rekordbox left behind, as
+    # ANLZ0001.DAT beside the ANLZ0000.DAT its row names) is no song's: it goes to the USB's Trash, once settled and
+    # only while rekordbox is closed (it may be writing one whose row isn't in yet), never while a library is unread
+    named = {nfc(a[:-4]).casefold() for n, rows in rows_of.items() if n.startswith("rekordbox on the USB")
+             for _, a in rows if a}
+    usb_libs = [f for _, f, _ in libs if usb and f.startswith(usb + "/PIONEER/")]
+    if named and usb_libs and not any(bad for _, f, bad in libs if f in usb_libs):
+        for p in [p for p in anlz if p.startswith(usb + "/") and nfc(p[:-4]).casefold() not in named]:
+            try:
+                settled = time.time() - os.path.getmtime(p) > SETTLED
+            except OSError:
+                continue
+            broken_anlz.pop(p, None)  # (not a song's analysis: never counted as one broken)
+            rep.tick("Stray analysis files")
+            with hold():
+                to = settled and may() and usb_tidy.trash(os.path.join(usb, "PIONEER"), p)
+            if to:
+                cache.drop(p)
+                rep.bad("Stray analysis files", "no song on the USB uses it: moved to the USB's Trash", p, "fixed")
+            else:
+                rep.bad("Stray analysis files", "no song on the USB uses it", p, "fixable")
 
     # analysis files rekordbox left broken are mended, on the USB (any song's, as rekordbox_usb.mend does) and on
     # this Mac (only while rekordbox is closed): only the cue lists made afresh from the cues the files hold, every

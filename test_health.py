@@ -1,6 +1,6 @@
 """The health check (health.py), on scratch folders only: the real music folder, USB, Trash and rekordbox are never
 touched. Run in the analyser's Python (it plays songs through with ffmpeg when the Mac has it, else afinfo)."""
-import json, os, re, shutil, struct, tempfile, unittest, wave
+import json, os, re, shutil, struct, tempfile, time, unittest, wave
 from unittest import mock
 
 import cues, health, usbcopy
@@ -337,6 +337,44 @@ class Health(unittest.TestCase):
             data = f.read()
         self.assertTrue(cues.anlz_ok(data))
         self.assertEqual(sorted(cues.anlz_cues(data)), ["hot:A", "hot:B", "hot:C", "mem:500"])
+
+    def stray(self, age=7200):
+        """A song's analysis its row names (ANLZ0000) and a broken second set beside it no library names (ANLZ0001)."""
+        import test_anlz_mend as t
+        self.anlz()
+        a = os.path.join(self.usb, "PIONEER", "USBANLZ", "P000", "00000001")
+        with open(os.path.join(a, "ANLZ0001.DAT"), "wb") as f:
+            f.write(t.broken(t.made()[0]))
+        os.utime(os.path.join(a, "ANLZ0001.DAT"), (time.time() - age,) * 2)
+        song(os.path.join(self.crate, "a.wav"))
+        os.makedirs(os.path.join(self.usb, "PIONEER", "rekordbox"))
+        open(os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db"), "w").close()
+        rows = [(os.path.join(self.crate, "a.wav"), a + "/ANLZ0000.DAT")]
+        p = mock.patch.object(health, "onelibrary", lambda f, u: ("", rows))
+        p.start()
+        self.addCleanup(p.stop)
+        return os.path.join(a, "ANLZ0001.DAT")
+
+    def test_an_analysis_file_no_library_names_goes_to_the_usbs_trash(self):
+        stray = self.stray()
+        out = self.go()
+        self.assertEqual([(i["part"], i["fix"]) for i in out["items"]], [("Stray analysis files", "fixed")])
+        self.assertFalse(os.path.exists(stray))
+        self.assertEqual(os.listdir(os.path.join(self.usb, ".Trashes", str(os.getuid()))), ["ANLZ0001.DAT"])
+        self.assertTrue(os.path.isfile(stray[:-5] + "0.DAT"))  # (the one its row names stays)
+        self.assertEqual(self.go()["items"], [])
+
+    def test_a_new_one_or_one_while_rekordbox_is_open_or_a_library_unread_stays(self):
+        for age, kw, bad in ((60, {}, ""), (7200, {"rb_open": True}, ""), (7200, {}, "couldn't be opened")):
+            with self.subTest(age=age, kw=kw, bad=bad):
+                shutil.rmtree(self.usb, ignore_errors=True)
+                os.makedirs(self.crate)
+                stray = self.stray(age)
+                rows = [(os.path.join(self.crate, "a.wav"), os.path.dirname(stray) + "/ANLZ0000.DAT")]
+                with mock.patch.object(health, "onelibrary", lambda f, u: (bad, [] if bad else rows)):
+                    out = self.go(**kw)
+                self.assertTrue(os.path.isfile(stray))
+                self.assertFalse(any(i["fix"] == "fixed" for i in out["items"] if i["part"] == "Stray analysis files"))
 
     def test_whole_analysis_files_pass(self):
         self.anlz()
