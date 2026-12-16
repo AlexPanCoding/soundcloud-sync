@@ -154,6 +154,13 @@ class Queue(unittest.TestCase):
         self.assertEqual(cueedit.changed(e), {"hot:A": B, "mem:39052": M})
         self.assertEqual(cueedit.view(self.dir, "a.mp3", {"hot:A": A}), {"hot:A": B, "mem:39052": M})
 
+    def test_a_memory_cue_added_in_a_library_since_can_still_be_deleted(self):
+        M = {"ms": 7000, "color": "#28e214"}
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": None}, {"hot:A": A})
+        # rekordbox got mem:7000 meanwhile; the next save deletes it
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A, "mem:7000": M}, {"hot:A": A})
+        self.assertEqual(cueedit.changed(cueedit.pending(self.dir)["a.mp3"]), {"hot:A": A, "mem:7000": None})
+
     def test_take_leaves_a_newer_edit(self):
         cueedit.queue(self.dir, "a.mp3", {}, {"hot:A": A})
         t = cueedit.pending(self.dir)["a.mp3"]["t"]

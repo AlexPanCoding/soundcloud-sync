@@ -171,8 +171,16 @@ async function api(path, body, wait = 20000) {
     const r = await fetch(API + path, {signal: ac.signal, ...(body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {})});
     if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status); e.status = r.status; throw e; }
     return await r.json();
-  } finally { clearTimeout(timer); }
+  } catch (e) { if (e.name === 'AbortError') e.slow = true; throw e; }  // (slow: no answer in time, maybe still there)
+  finally { clearTimeout(timer); }
 }
+const PACK_WAIT = 60000;  // a song's first waveform is worked out on the Mac
+// the Mac there at all? (an empty name: a quick "not found" when it is)
+async function ping() {
+  try { await api('/m/api/pack?wave=0', null, 8000); } catch (e) { if (!e.status) return false; }
+  online(true); return true;
+}
+const full = e => e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));
 // the phone keeps what it stores even when space runs short (asked once, at the first song or edit kept)
 let persisted = false;
 const persist = () => { if (persisted) return; persisted = true;
@@ -292,10 +300,13 @@ async function keepCues() {
       $('#store').textContent = `Keeping cues for offline: ${++n} of ${list.length}`;
       const had = at[s.f] ? await get('packs', s.f) : null;
       try {
-        const p = await api('/m/api/pack?f=' + enc(s.f) + (had && had.wave ? '&wave=0' : ''));
+        const p = await api('/m/api/pack?f=' + enc(s.f) + (had && had.wave ? '&wave=0' : ''), null, PACK_WAIT);
         if (had && had.wave && !p.wave) p.wave = had.wave;
         await savePack(p);
-      } catch (e) { if (!e.status) { online(false); break; } }  // (a song gone from the Mac: the next one)
+      } catch (e) {  // (a song gone from the Mac, or slow to work out: the next one)
+        if (full(e)) { toast('This phone is out of space for more cues.'); break; }
+        if (!e.status && !e.slow) { online(false); break; }
+      }
     }
   } finally { keeping = false; storeLine(); }
 }
@@ -338,9 +349,9 @@ let url = null;
 async function openSong(i) {
   const s = view[i]; if (!s) return;
   let pack = null;
-  try { pack = await api('/m/api/pack?f=' + enc(s.f)); await savePack(pack); online(true); }
-  catch (e) { pack = await get('packs', s.f); if (e.status !== 404) online(false); }
-  if (!pack) return toast("That song isn't on this phone.");
+  try { pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true); await savePack(pack).catch(() => {}); }
+  catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
+  if (!pack) return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i));
   idx = i;
   const q = await editsFor(s.f), last = q[q.length - 1];
   cur = {s, pack, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: clone(pack.cues.mem || []),
@@ -463,14 +474,21 @@ $('#menu').onclick = e => {
 // One entry per change made while the last one was already on its way; each starts from the one before it, so the
 // Mac can tell your change from its own (newest edit wins per pad; the other is kept, with Swap).
 async function change(fn) {
+  const was = {pads: clone(cur.pads), mem: clone(cur.mem)}, song = cur;
   fn(); drawPads(); draw();
   const f = cur.s.f, t = Date.now() / 1000, pads = clone(cur.pads), mem = clone(cur.mem),
     first = {pads: clone(cur.cues.pads), mem: clone(cur.cues.mem || [])};
-  await editTx((s, rows) => {
-    const q = rows.filter(e => e.f === f), last = q[q.length - 1];
-    if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1}));
-    else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
-  });
+  try {
+    await editTx((s, rows) => {
+      const q = rows.filter(e => e.f === f), last = q[q.length - 1];
+      if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1}));
+      else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
+    });
+  } catch (e) {  // not kept on the phone (out of space): the screen goes back to what is kept
+    if (cur === song) { cur.pads = was.pads; cur.mem = was.mem; drawPads(); draw(); }
+    const why = full(e) ? "This phone is out of space, so that change wasn't kept." : "That change wasn't kept: " + e.message;
+    return $('#drop').hidden ? toast(why) : toast(why, 'Remove songs', () => $('#drop').click());
+  }
   persist(); refreshNet(); flush();
 }
 // flush(): true when the Mac was reached (or nothing waited), false when it couldn't be
@@ -630,7 +648,8 @@ addEventListener('offline', () => online(false));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) flush(); });
 // the phone's Wi-Fi can be up while the Mac is away: what waits is tried again every half minute
 setInterval(async () => { if (document.hidden) return;
-  if ((await all('edits')).length || Object.keys(await kv('reviews', {})).length) flush();
+  if ((await all('edits')).length || Object.keys(await kv('reviews', {})).length) await flush();
+  if (!isOn) await ping();
   keepCues(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {scope: '/m/'}).catch(() => {});
 (async () => {
