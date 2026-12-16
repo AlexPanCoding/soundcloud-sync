@@ -52,7 +52,8 @@
   .stat .word { font-size: 17px; line-height: 1.3; font-weight: 600; letter-spacing: 0; }
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 8px; background: var(--dim); }
   .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); }
-  .alert { margin-top: var(--stack); padding: 14px 18px; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
+  .alert { margin-top: var(--stack); padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
+  .alert button { margin: 0; padding: 8px 16px; font-size: 15px; }
   .alert[hidden] { display: none; }
   /* Set-up that is still to do: a card of its own, never small print. */
   .setup { border: 1px solid var(--hot); border-radius: 16px; background: linear-gradient(180deg, #1f0f15, var(--panel)); padding: 22px 24px 24px; margin-bottom: 20px; }
@@ -782,6 +783,14 @@
 <script src="/songmenu.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+// A PROBLEM line as the page says it (app.plain, sent as S.plain), and what its one button does.
+const plainOf = l => (S.plain || {})[l] || { say: 'Something stopped partway', go: 'decks', label: 'Try again' };
+// Its one button does the fix itself (app.problem_fix: run again, quit rekordbox first, repair, health_fix...).
+async function fixProblem(line) {
+  const pl = plainOf(line);
+  if (pl.shop) window.open(pl.shop, '_blank', 'noopener');
+  if (await post('/api/dj/problem-fix', { line })) say(pl.shop ? 'Opened its search on Bandcamp.' : 'Putting it right now.');
+}
 function el(tag, props = {}, ...kids) {
   const e = Object.assign(document.createElement(tag), props);
   kids.forEach(k => e.append(k));
@@ -1554,18 +1563,26 @@ function draw() {
     dn.textContent = [S.rbOpen ? 'rekordbox waits until it\'s closed' : '', S.usb && !S.usbIn ? 'USB not plugged in' : ''].filter(Boolean).join(' · ');
   }
   $('run').disabled = S.busy;
-  // One short line: no time stamp, no PROBLEM word; what's in brackets is on hover.
-  const a = $('alert'), pr = S.problem ? S.problem.replace(/^\S+ \S+\s+/, '').replace(/PROBLEM:?\s*/, '') : '';
-  a.hidden = !S.problem; a.textContent = pr.replace(/\s*\([^)]*\)/g, ''); a.title = pr;
+  // One short plain line (app.plain: a song by its name, never a path or the log's own words) and one button that
+  // opens the card where it's put right. The log line itself is on hover.
+  const a = $('alert'), pl = plainOf(S.problem);
+  a.hidden = !S.problem;
+  const key = (S.problem || '') + (S.pressed ? ' pressed' : '');
+  if (a.dataset.p !== key) a.dataset.p = key, a.title = S.problem ? S.problem.replace(/^\S+ \S+\s+/, '') : '',
+    a.replaceChildren(el('span', { textContent: S.pressed ? 'Putting it right: ' + pl.say.charAt(0).toLowerCase() + pl.say.slice(1) : pl.say }),
+      S.pressed ? '' : el('button', { textContent: pl.label || 'Put it right', onclick: () => fixProblem(S.problem) }));
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');
-  const short = l => what(l).replace(/PROBLEM:?\s*/, '').split(/;| \(/)[0];  // the gist; the whole line is on hover
+  const short = l => /PROBLEM/.test(l) ? plainOf(l).say : what(l).split(/;| \(/)[0];  // the gist; the whole line is on hover
   const light = l => /PROBLEM/.test(l) ? ' warn' : /was left alone|leaves it alone/.test(l) ? '' : ' ok';
   const dk = $('decks'); dk.textContent = '';
   const deck = (name, where, l, idle, dot, extra) => { const r = el('div', { className: 'row' },
     el('span', { className: 'dot' + (l ? light(l) : dot || '') }), el('b', {}, name, el('small', { textContent: where })),
-    el('span', { className: 'say', title: l ? what(l) : '' }, l ? short(l) : idle, extra || ''), el('time', { textContent: l ? when(l) : '' })); dk.append(r); return r; };
+    el('span', { className: 'say', title: l ? what(l) : '' }, l ? short(l) : idle, extra || '',
+      // a problem on a deck's row: its own one button, the same as the banner's (app.problem_fix)
+      l && /PROBLEM/.test(l) && plainOf(l).label ? el('span', {}, '  ', el('button', { className: 'ghost mini', textContent: plainOf(l).label, onclick: () => fixProblem(l) })) : ''),
+    el('time', { textContent: l ? when(l) : '' })); dk.append(r); return r; };
   const stick = S.usb ? 'on "' + S.usb + '"' : 'on your USB';
   const away = !S.usb ? 'No USB chosen yet' : !S.usbIn ? 'Not plugged in' : '';
   if (!S.analyser) deck('Tempo and key', 'on this Mac', '', 'Not set up yet: the next sync does it', ' warn').dataset.setup = 1;
@@ -1629,16 +1646,19 @@ function draw() {
         'It never erases or formats anything, and writes nothing while rekordbox is open (analysis files aside, the way the minute mend does).']));
     hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (left ? ' warn' : ' ok') }),
       el('div', {}, left ? 'Some things need a look' : 'Everything plays and reads', el('small', { textContent: 'Last looked ' + when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + (H.readOnly ? ' (look only: ' + H.readOnly + ')' : '') }))));
+    // each problem with its own one button (health.ACTS, sent as H.labels): it does the fix, never "go and look";
+    // "wait" is a fix under way, no act a note only (his own file or row The Crate never changes)
+    // ("goahead": the USB's own Go ahead, as on its card; "shop": its Bandcamp search opens, and the row is marked done)
+    const fixOne = i => i.act === 'goahead' ? post('/api/dj/usb-ok', { yes: true }).then(ok => ok && say('Go ahead given: The Crate brings this USB up to date now.'))
+      : (i.act === 'shop' && window.open('https://bandcamp.com/search?q=' + encodeURIComponent(i.name || ''), '_blank', 'noopener'),
+        post('/api/dj/health-fix', { where: i.where }).then(ok => ok && say(i.act === 'get' || i.act === 'bad' ? 'Looking for a good copy. Your file stays until it is in.'
+        : i.act === 'swap' ? 'Swapping it in on the next run. Check its cues once.' : i.act === 'shop' ? 'Opened its search on Bandcamp.' : 'On its way.')));
     (H.items || []).slice(0, 8).forEach(i => hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (i.fix === 'fixable' ? '' : ' warn') }),
-      el('div', {}, i.where.split('/').pop() + ': ' + i.what, el('small', { textContent: i.fix === 'fixable' ? 'The Crate puts this right on its next run.' : i.do || '' }),
-        // a song of his (bought, placed by hand, edited) that doesn't play through: a good copy only on his word
-        i.fix === 'ask' && i.file ? el('div', { className: 'fix' }, link('Get a good copy', () => post('/api/dj/health-get', { file: i.file })
-          .then(ok => ok && say('Looking for a good copy. Your file stays until it is in.')))) : '',
-        // a new copy that couldn't be lined up surely with a song that has cues: swapped only on his word
-        i.fix === 'ask' && i.swap ? el('div', { className: 'fix' }, link('Use it anyway', () => post('/api/dj/swap-ok', { file: i.swap })
-          .then(ok => ok && say('Swapping it in on the next run. Check its cues once.')))) : ''))));
+      el('div', { title: i.where }, (i.name || i.where.split('/').pop().replace(/\.[a-z0-9]{2,4}$/i, '')) + ': ' + i.what.replace(/\s*\(\[[^\]]*\][^)]*\)/g, ''),
+        el('small', { textContent: i.act === 'wait' ? (i.do || 'On its way.') : i.do || '' }),
+        i.act && i.act !== 'wait' && (H.labels || {})[i.act] ? el('div', { className: 'fix' }, el('button', { textContent: H.labels[i.act], onclick: () => fixOne(i) })) : ''))));
     const more = (H.items || []).length - 8 + (H.more || 0);
-    if (more > 0) hc.append(el('small', { textContent: 'And ' + num(more) + ' more, listed in health.json beside the app.' }));
+    if (more > 0) hc.append(el('small', { textContent: 'And ' + num(more) + ' more: Put it right in the banner takes care of them too.' }));
   }
   // rows in rekordbox on this Mac whose song is gone for good (rekordbox.py, dj.dead): one Clear for the lot, Undo
   // until rekordbox has been closed and they've gone
@@ -1754,7 +1774,7 @@ function draw() {
     const bar = el('progress', { max: S.copy.total || 1, value: S.copy.done });
     ot.append(bar);
   } else if (S.lastFriend) ot.append(el('div', { className: 'head' }, el('b', {}, 'Last copy from another USB',
-    el('small', { textContent: S.lastFriend.replace(/^\S+ \S+\s+/, '').replace(/^USB copy from /, 'From ').replace(/^COPY PROBLEM from /, 'It stopped: from ') + ' (' + when(S.lastFriend) + ')' }))));
+    el('small', { textContent: S.lastFriend.replace(/^\S+ \S+\s+/, '').replace(/^USB copy from /, 'From ').replace(/^COPY PROBLEM from .*/, () => plainOf(S.lastFriend).say) + ' (' + when(S.lastFriend) + ')' }))));
   offered.forEach(u => {
     const isOpen = openUsb === u.usb && !S.copy, every = u.lists.find(l => l.kind === 'all');
     const lists = u.lists.filter(l => l.kind !== 'all'), songsOn = every ? every.count : lists.reduce((n, l) => n + l.count, 0);
@@ -1896,7 +1916,7 @@ function drawDoit(rows, songs) {
   if (f.usbMp3) d.append(el('span', { className: 'spin' }), 'USB songs to 320 MP3: ' + num(f.usbMp3[0]) + ' of ' + num(f.usbMp3[1]) + '. ');
   if (f.details) d.append(el('span', { className: 'spin' }), 'Looking up covers and details: ' + num(f.details[0]) + ' of ' + num(f.details[1]) + '.');
   // a job that has just ended says how it went
-  const said = l => (l || '').replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');
+  const said = l => /PROBLEM/.test(l || '') ? plainOf(l).say : (l || '').replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');
   if (jobs.aiff && !f.aiff && f.lastAiff) say('AIFF: ' + said(f.lastAiff), /PROBLEM/.test(f.lastAiff));
   if (jobs.mp3 && !f.mp3Busy && f.lastMp3) say('MP3: ' + said(f.lastMp3), /PROBLEM/.test(f.lastMp3));
   if (jobs.usbMp3 && !f.usbMp3 && f.lastUsbMp3) say('USB: ' + said(f.lastUsbMp3), /PROBLEM/.test(f.lastUsbMp3));

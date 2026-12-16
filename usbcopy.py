@@ -211,7 +211,10 @@ def moved(d, dest, a, b, rel=None):
         data = load(d)
         s = stick(data, dest)
         e = s["files"].pop(inside(dest, a), None)
+        back = s["trashed"].pop(inside(dest, b), None)  # a song lives there again: no deck row there may go now
         if e is None:
+            if back is not None:
+                save(d, data)
             return
         if rel:
             e["rel"] = nfc(rel)
