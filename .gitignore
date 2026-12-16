@@ -226,6 +226,8 @@ usb-edits.json.lock
 usb-clock.json
 thrown-back.json
 thrown-back.json.tmp
+mac/build/
+edition.json
 cloud.json
 cloud.json.tmp
 cloud-token

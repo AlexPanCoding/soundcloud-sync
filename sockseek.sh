@@ -3,6 +3,8 @@
 # checked, into ~/.local/share (nothing outside your home folder, no password). Safe to run again: install.sh runs it,
 # and sync.sh runs it every time, so a Mac where it's missing or out of date gets it on its next sync.
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# The Mac app for sale never downloads from SoundCloud or Soulseek (edition.json, see edition.py).
+[ -e "${0:A:h}/edition.json" ] && ! grep -Eq '"downloads"[[:space:]]*:[[:space:]]*true' "${0:A:h}/edition.json" && exit 0
 SOCKSEEK_VER=3.0.6
 if [ "$(uname -m)" = arm64 ]; then SOCKSEEK_OS=osx-arm64 SOCKSEEK_SHA=b7b9602b3ea0d8724b2a4dd1370c97f2f1f7175f901e7088dad714352c4926d9
 else SOCKSEEK_OS=osx-x64 SOCKSEEK_SHA=6211374e1fca1f0b0bb4bfc6395e493c5969416e116a976f87bac4bdb99320fd; fi

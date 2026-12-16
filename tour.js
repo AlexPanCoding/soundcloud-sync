@@ -34,22 +34,22 @@
   // switch button, {#Name} a tab, {@Key} a key: drawn like the real thing (words() below).
   const STEPS = {
     home: [
-      { title: 'Welcome to The Crate', text: 'Your SoundCloud playlist as real files, on your Mac and your DJ USB.\nPaste a playlist link\nPick your USB\nPress {!Sync Now}. Everything else is optional, under {More}' },
+      { title: 'Welcome to The Crate', app: 'Your songs, ready for your decks, USB and phone.\nPick your USB\nOpen the {Library Manager}: tempo, key, genres and cues\nEverything else is optional', text: 'Your SoundCloud playlist as real files, on your Mac and your DJ USB.\nPaste a playlist link\nPick your USB\nPress {!Sync Now}. Everything else is optional, under {More}' },
       { target: () => q('#start'), title: 'Your checklist', text: 'Your first steps. Each one ticks itself when it\'s done.\n{Hide} puts the list away\n{Setup} under the title brings it back' },
-      { target: field('#url'), title: 'Add a playlist', text: 'Paste a SoundCloud, Spotify or Apple Music link, then press {Add}.\nSpotify Liked Songs work too: copy them, paste them here\nTap a saved playlist to sync it' },
-      { target: () => { const e = q('#profile'); return e && e.closest('details'); }, title: 'Or find yours on SoundCloud',
+      { dl: 1, target: field('#url'), title: 'Add a playlist', text: 'Paste a SoundCloud, Spotify or Apple Music link, then press {Add}.\nSpotify Liked Songs work too: copy them, paste them here\nTap a saved playlist to sync it' },
+      { dl: 1, target: () => { const e = q('#profile'); return e && e.closest('details'); }, title: 'Or find yours on SoundCloud',
         text: 'Type your SoundCloud name to see all your playlists.\nIt uses the SoundCloud sign-in already in your browser' },
-      { target: field('#usb'), title: 'Your DJ USB', text: 'Pick your USB once.\nNew songs copy over after every sync, and when you plug it in\nIt only adds songs, never deletes' },
-      { target: () => q('#sync'), title: 'Sync Now', text: 'Gets new songs right away.\nThen updates your USB and your DJ apps\nThe first sync takes a while' },
-      { target: () => q('#q'), title: 'Your tracks', text: 'Search all your songs here.\nLeft: songs already on your Mac\nRight: songs still to get, with free links and shops\n{⋯} beside a song: everything you can do with it\n{✨ Have Claude download them}: gets the free ones' },
-      { target: field('#scplUsb'), open: () => q('#moreSetup'), title: 'More: USB to SoundCloud', text: 'Turns the folders on a USB into private SoundCloud playlists.\nIt never uploads your files or changes the USB' },
-      { target: field('#slskUser'), open: () => q('#moreSetup'), title: 'Soulseek', text: 'Finds the songs SoundCloud won\'t let you download.\nOnly lossless, or a real 320 kbps MP3; fakes are thrown back\nSign in once; it only downloads' },
-      { target: field('#syncTime'), open: () => q('#moreSetup'), title: 'Daily sync', text: 'Pick when it syncs each day.\nLeave your Mac on then; if it\'s asleep, it syncs when it wakes' },
+      { target: field('#usb'), title: 'Your DJ USB', app: 'Pick your USB once.\nNew songs copy over each night, and when you plug it in\nIt only adds songs, never deletes', text: 'Pick your USB once.\nNew songs copy over after every sync, and when you plug it in\nIt only adds songs, never deletes' },
+      { dl: 1, target: () => q('#sync'), title: 'Sync Now', text: 'Gets new songs right away.\nThen updates your USB and your DJ apps\nThe first sync takes a while' },
+      { target: () => q('#q'), title: 'Your tracks', app: 'Search all your songs here.\n{⋯} beside a song: everything you can do with it', text: 'Search all your songs here.\nLeft: songs already on your Mac\nRight: songs still to get, with free links and shops\n{⋯} beside a song: everything you can do with it\n{✨ Have Claude download them}: gets the free ones' },
+      { dl: 1, target: field('#scplUsb'), open: () => q('#moreSetup'), title: 'More: USB to SoundCloud', text: 'Turns the folders on a USB into private SoundCloud playlists.\nIt never uploads your files or changes the USB' },
+      { dl: 1, target: field('#slskUser'), open: () => q('#moreSetup'), title: 'Soulseek', text: 'Finds the songs SoundCloud won\'t let you download.\nOnly lossless, or a real 320 kbps MP3; fakes are thrown back\nSign in once; it only downloads' },
+      { dl: 1, target: field('#syncTime'), open: () => q('#moreSetup'), title: 'Daily sync', text: 'Pick when it syncs each day.\nLeave your Mac on then; if it\'s asleep, it syncs when it wakes' },
       { target: () => q('#djOpen'), title: 'Next: the Library Manager', next: 'Show me',
         text: 'The other half of the tour.\nYour songs get tempo, key and genres\nThen they go onto your DJ apps and USB' },
     ],
     dj: [
-      { title: 'The Library Manager', text: 'Every song with its tempo, key and genres.\nAfter each sync they go onto your DJ apps by themselves' },
+      { title: 'The Library Manager', app: 'Every song with its tempo, key and genres.\nEach night they go onto your DJ apps by themselves', text: 'Every song with its tempo, key and genres.\nAfter each sync they go onto your DJ apps by themselves' },
       { target: () => q('.strip'), title: 'At a glance', text: 'Songs, genres, and whether your DJ apps are up to date.\nClick it to see each app\nIt opens by itself when something needs you' },
       { target: section('#decks'), open: () => q('#deckFold'), ready: () => q('#decks') && q('#decks').children.length,
         note: 'Engine DJ, rekordbox and Serato show here once songs are synced and a USB is picked.',
@@ -71,7 +71,7 @@
       { tab: 'cues', target: () => q('#ceTools'), title: 'Edit a cue', text: 'Pick a pad, then change it.\n{^Rename} (or double-click), or pick a colour\nDrag it on the waveform to move it\nDrag pads or {^Move to}: new order. {^Delete} closes the gap\nAll 8 pads full? Delete one first' },
       { tab: 'cues', target: () => q('#ceTools .ceGridBtn'), title: 'Beat grid', text: 'Grid a little off? Fix it as in rekordbox.\nPress {^Grid}, then {^1.1 here} on the first beat of a bar\nArrows move it; {^Narrow} / {^Widen} change the tempo\nrekordbox, Engine DJ and Serato all get it. {^Reset}: the grid it came with' },
       { tab: 'cues', target: () => q('#ceSmart'), title: 'Smart cues here', text: 'The Crate guesses cues for you.\nSmart cues: {^Off} / {^New songs} / {^All songs}\nWrong spot? Drag the cue or rename it\nChange cue names and colours in {Options}' },
-      { target: () => q('#run'), title: 'Update decks now', text: 'Sends new songs, genres, tempo and key to your USB and DJ apps now.\nIt also happens by itself after every sync\nClose rekordbox first' },
+      { target: () => q('#run'), title: 'Update decks now', app: 'Sends new songs, genres, tempo and key to your USB and DJ apps now.\nIt also happens by itself each night\nClose rekordbox first', text: 'Sends new songs, genres, tempo and key to your USB and DJ apps now.\nIt also happens by itself after every sync\nClose rekordbox first' },
       { target: () => q('#optsOpen'), title: 'Options', text: 'Every setting in one place; each can be changed back.\nSmart cue names and colours, Soulseek, your USB and more' },
       { target: () => q('#faqLink'), title: 'Questions?', next: 'Done',
         text: 'The {FAQ}: search it for a short answer to anything.\n{Take the tour} plays this again any time' },
@@ -135,7 +135,10 @@
   // The steps that can be shown right now, with what each one points at (re-read every time: the page fills in late).
   function list() {
     const out = [];
+    const noDl = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // the app for others: no Soulseek (app.py no_dl)
     STEPS[PAGE].forEach((s, idx) => {
+      if (noDl && s.dl) return;  // dl: a playlist, sign-in or download step, not in that app
+      if (noDl) s = { ...s, text: s.app || s.text.replace('Soulseek, ', '') };  // (app: its words there)
       if (!s.target) return out.push({ s, idx, els: [], text: s.text });
       const els = asList(s.target()).filter(e => seen(s, e));
       if (els.length && (!s.ready || s.ready())) return out.push({ s, idx, els, text: s.text });

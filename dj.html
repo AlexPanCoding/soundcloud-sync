@@ -525,6 +525,7 @@
   }
   @media (max-width: 900px) { .ceDecks { grid-template-columns: 1fr; } }
   @media (max-width: 520px) { .ceMeta { grid-column: 1 / -1; margin-top: 4px; } }
+.no-dl .dl-only, :root:not(.no-dl) .app-only { display: none !important; }  /* the app for others (app.py no_dl) */
 </style>
 <script src="/alive.js"></script>
 </head>
@@ -556,7 +557,7 @@
     <div class="faqTop"><h2 id="faqHead">How it works</h2><button class="ghost" id="faqClose" aria-label="Close">&times;</button></div>
 
     <h3>What it does</h3>
-    <p>Gets every song The Crate downloaded ready to play: it works out each song's tempo, key and genres, then puts your songs and playlists into your DJ apps. You never drag anything in.</p>
+    <p>Gets every song <span class="dl-only">The Crate downloaded</span><span class="app-only">on your Mac</span> ready to play: it works out each song's tempo, key and genres, then puts your songs and playlists into your DJ apps. You never drag anything in.</p>
 
     <h3>Where your songs show up</h3>
     <ol>
@@ -583,7 +584,7 @@
     <p>Each genre is a playlist on your decks. A song's genre comes from the file, from SoundCloud, or from its sound. Your own pick here always wins.</p>
 
     <h3>Song recognition</h3>
-    <p>Listens to each song and looks it up by its sound. That fills in missing genres and warns you when a Soulseek file is really another song. Needs a free AcoustID key, once. Only a sound fingerprint leaves your Mac, never the song.</p>
+    <p>Listens to each song and looks it up by its sound. That fills in missing genres and warns you when a <span class="dl-only">Soulseek </span>file is really another song. Needs a free AcoustID key, once. Only a sound fingerprint leaves your Mac, never the song.</p>
 
     <h3>Club check</h3>
     <p>Tells you what a club's decks need from your USB before a gig. Older Pioneer decks (CDJ-3000, CDJ-2000NXS2) read an older list on the USB: The Crate keeps that one up too, once rekordbox has exported to the USB one time.</p>
@@ -677,7 +678,7 @@
   <section class="setup" id="setup" hidden aria-labelledby="setupHead">
     <span class="badge">Set-up &middot; one step left</span>
     <h2 id="setupHead">Turn on song recognition</h2>
-    <p>The Crate listens to each song and looks it up by its sound. That fills in missing genres and warns you when a Soulseek file is really another song. Free, about a minute, done once.</p>
+    <p>The Crate listens to each song and looks it up by its sound. That fills in missing genres and warns you when a <span class="dl-only">Soulseek </span>file is really another song. Free, about a minute, done once.</p>
     <ol>
       <li><span>Get your free key from AcoustID</span> <a class="ghost lib" href="https://acoustid.org/new-application" target="_blank" rel="noopener">Get the key &nearr;</a>
         <small>Sign in there, type any name and version (like The Crate, 1), and copy the API key it shows you.</small></li>
@@ -1424,8 +1425,9 @@ function removeItems(song) {
 }
 
 const leaves = () => S.usb ? ' It leaves your decks and your USB too.' : ' It leaves your decks too.';
-const badItem = song => ({ label: 'Wrong or bad file', yes: 'Throw back', ask: 'Throw it back? It goes to the Trash, this file is never taken again, and Soulseek is asked for another copy.' + leaves(),
-  run: () => throwAway(song, 'In the Trash. Soulseek is being asked for another copy.') });
+const NODL = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // the app for others: no Soulseek (app.py no_dl)
+const badItem = song => ({ label: 'Wrong or bad file', yes: 'Throw back', ask: (NODL ? 'Throw it back? It goes to the Trash and this file is never taken again.' : 'Throw it back? It goes to the Trash, this file is never taken again, and Soulseek is asked for another copy.') + leaves(),
+  run: () => throwAway(song, NODL ? 'In the Trash.' : 'In the Trash. Soulseek is being asked for another copy.') });
 // a Cue Editor deck's ⋯ (cueeditor.js): the same lines as here
 const deckItems = song => song.only === 'usb' ? removeItems(song) : [badItem(song), ...removeItems(song)];
 
@@ -1442,7 +1444,7 @@ function menu(song) {
     song.ok ? { label: 'Marked OK · Undo', hint: 'Its warnings come back, as before you marked it', run: () => post('/api/dj/song', { file: song.file, do: 'unok' }) }
       : { label: 'Mark OK', hint: 'This song is fine as it is: no check flags it or throws it back again', run: () => post('/api/dj/song', { file: song.file, do: 'ok' }) },
     song.better ? { label: 'Stop looking for a better copy', run: () => post('/api/dj/better', { key: song.key, off: true }) }
-      : song.low && (own ? { label: 'Find a better copy', hint: 'Soulseek is asked; you keep this file until the better one lands', run: () => post('/api/dj/better', { key: song.key }) }
+      : !NODL && song.low && (own ? { label: 'Find a better copy', hint: 'Soulseek is asked; you keep this file until the better one lands', run: () => post('/api/dj/better', { key: song.key }) }
         : { label: 'Find a better copy', yes: 'Look for one', ask: 'This is SoundCloud\'s own file, so it goes to the Trash now and Soulseek is asked for a better one.' + usb,
             run: () => throwAway(song, 'In the Trash. Soulseek is being asked for a better copy.') }),
     song.deep && { label: 'Make a 24-bit copy', hint: 'No difference you can hear. The original goes to the Trash; Undo brings it back.', yes: 'Make it',
@@ -2004,7 +2006,7 @@ function drawOpts() {
   line('Phrase names and colours', '', cust);
   box.lastChild.querySelector('small').append(chips());
   if (lookOpen) box.append(lookEditor());
-  sw('Keep Liked Songs apart', 'Spotify Liked Songs stay on their own list until you give one a genre. Off: sorted like every song.', o.likedApart,
+  if (!NODL) sw('Keep Liked Songs apart', 'Spotify Liked Songs stay on their own list until you give one a genre. Off: sorted like every song.', o.likedApart,
     () => setOpt({ likedApart: !o.likedApart }, o.likedApart ? 'Liked Songs are sorted into genres now.' : 'Liked Songs stay on their own list.'));
   // The Crate cloud (cloud.py): the phone works with this Mac off. Connect shows a code to type on the cloud's page.
   const C = S.cloud || {}, gbs = b => (b / 1e9).toFixed(b < 1e10 ? 1 : 0) + ' GB';
@@ -2026,6 +2028,7 @@ function drawOpts() {
   line('Cloud', C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
     (C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '. Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your cues on the phone with this Mac off. Off until you connect.'), cl);
+  if (!NODL) {  // (the app for others: no Soulseek, no free-download gates)
   const dl = el('select', {}, el('option', { value: '', textContent: 'Best', selected: !o.fast }), el('option', { value: '1', textContent: 'Fast', selected: !!o.fast }));
   dl.setAttribute('aria-label', 'Downloads from Soulseek');
   dl.style.flexShrink = '0';  // (its words are longer than the select: it was squeezed to "Be")
@@ -2043,6 +2046,7 @@ function drawOpts() {
   cm.onchange = () => { ct.hidden = !cm.value; setOpt({ comment: !!cm.value, commentAsked: true }, cm.value ? `Claude posts "${ct.value}" only when a gate needs a comment.` : 'Claude skips songs whose gate needs a comment.'); };
   ct.onchange = () => ct.value.trim() && setOpt({ commentText: ct.value.trim(), commentAsked: true }, `Claude posts "${ct.value.trim()}" only when a gate needs a comment.`);
   line('When a gate needs a comment', 'Clicks come first; most gates open with them. Only if one still wants a comment.', el('span', { style: 'display:flex;gap:6px;flex-shrink:0' }, cm, ct));
+  }
   const keep = (S.backup || {}).songs;
   sw('Back up USB-only songs', 'Songs on your USB that are not on this Mac are kept in its backup too. Off: only what your decks saved.', keep,
     () => setOpt({ songs: !keep }, keep ? 'Backups keep only what your decks saved.' : 'Songs only on the USB are backed up too.', '/api/dj/backup'));

@@ -4,17 +4,21 @@
 # playlist goes straight to the Soulseek and shop-link steps (those services only stream).
 # It never records the stream: Go+ covers streaming, not keeping files.
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+[ -n "${CRATE_PY:-}" ] && export PATH="${CRATE_PY:h}:$PATH"  # the Mac app: its own Python first, never Homebrew's
 DIR="${0:A:h}"
 OUT="$HOME/Music/SoundCloud Sync"
+# The Mac app for sale (edition.json, see edition.py) never downloads from SoundCloud or Soulseek: songs come from the
+# user's own files and purchases (the Downloads pickup), and the rest (safety check, decks, USB) runs as ever.
+DL=1; [ -e "$DIR/edition.json" ] && ! grep -Eq '"downloads"[[:space:]]*:[[:space:]]*true' "$DIR/edition.json" && DL=""
 URL="${1:-$(cat "$DIR/playlist.txt" 2>/dev/null)}"
-[ -z "$URL" ] && { echo "No playlist link yet. Add it in the app."; exit 1; }
+[ -z "$URL" ] && [ -n "$DL" ] && { echo "No playlist link yet. Add it in the app."; exit 1; }
 # .running holds the sync's process number; one left by a sync that was killed (no clean exit) is ignored.
 kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && { echo "A sync is already running."; exit 0; }
 echo $$ >"$DIR/.running"; touch "$DIR/archive.txt"; trap 'rm -f "$DIR/.running"' EXIT
 mkdir -p "$OUT"
 
 # Keep the downloader current by itself (SoundCloud changes often): at most once a week.
-if [ -z "$(find "$DIR/.updated" -mtime -7 2>/dev/null)" ]; then
+if [ -n "$DL" ] && [ -z "$(find "$DIR/.updated" -mtime -7 2>/dev/null)" ]; then
   { if command -v uv >/dev/null && uv tool list 2>/dev/null | grep -q '^yt-dlp '; then uv tool upgrade yt-dlp
     elif command -v brew >/dev/null && brew list yt-dlp >/dev/null 2>&1; then brew upgrade yt-dlp
     else yt-dlp -U; fi; } >>"$DIR/update.log" 2>&1  # however it was installed (install.sh's own copy: -U)
@@ -22,7 +26,7 @@ if [ -z "$(find "$DIR/.updated" -mtime -7 2>/dev/null)" ]; then
 fi
 # The virus scanner's list of known viruses: fresh every day (ClamAV's servers limit how often).
 zsh "$DIR/clamav.sh" >>"$DIR/update.log" 2>&1  # installs it if missing; refreshes the list at most daily
-zsh "$DIR/sockseek.sh" >>"$DIR/update.log" 2>&1  # the Soulseek downloader, if missing or out of date
+[ -n "$DL" ] && zsh "$DIR/sockseek.sh" >>"$DIR/update.log" 2>&1  # the Soulseek downloader, if missing or out of date
 
 # A Spotify or Apple Music playlist: those services only stream, so nothing downloads from them. playlists.py reads
 # the track list from the playlist's public page and writes the to-get list; Soulseek, Downloads and the shop links
@@ -37,7 +41,7 @@ if [ -n "$STREAM" ]; then
   echo 0 >"$DIR/unread.txt"
   HAVE=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["count"])' "$DIR/.service" 2>/dev/null || echo 0)
   HAVE=$(( HAVE - $(cat "$DIR/to-buy.tsv" 2>/dev/null | wc -l) ))
-else
+elif [ -n "$DL" ]; then
 # Original files only download for a signed-in account: the SoundCloud sign-in already in his browser
 # (Chrome unless he picked another in the app; an empty browser.txt means none). macOS lets yt-dlp read it
 # only when this runs through Crate Helper with Full Disk Access on.
@@ -117,6 +121,9 @@ unread; wc -l < "$DIR/.unread" | tr -d ' ' >"$DIR/unread.txt"
 python3 "$DIR/tobuy.py" --keep "$DIR/.playlist" "$DIR/.archive-have" "$DIR/.listing" "$DIR/.listing.part"
 python3 "$DIR/tobuy.py" "$DIR/.archive-have" "$DIR/to-buy.tsv" <"$DIR/.listing"
 HAVE=$(wc -l < "$DIR/.archive-have" | tr -d ' ')
+else  # downloads off: SoundCloud isn't read at all
+  echo "This version of The Crate doesn't download from SoundCloud." >"$DIR/last-run.log"
+  touch "$DIR/to-buy.tsv"; HAVE=0
 fi
 # Songs he never wants (ignore.py) come off the to-get list, whichever list wrote them.
 python3 "$DIR/ignore.py" prune "$DIR" >>"$DIR/last-run.log" 2>&1
@@ -124,17 +131,17 @@ python3 "$DIR/ignore.py" sweep "$DIR" "$OUT" >>"$DIR/last-run.log" 2>&1  # the s
 # Songs already in the music folder as another copy (a Spotify Liked Song, one moved into a folder): got.
 python3 "$DIR/freedl.py" have "$DIR" "$OUT" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/free.log"
 # The Free Download button under each track still to get (yt-dlp doesn't report it): its link joins the list.
-python3 "$DIR/tobuy.py" --buttons "$DIR" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/free.log"
+[ -n "$DL" ] && python3 "$DIR/tobuy.py" --buttons "$DIR" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/free.log"
 # The artist's own free download, when the description links straight to a file (Dropbox, Drive...): top quality only.
-python3 "$DIR/freedl.py" "$DIR" "$OUT" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/free.log"
+[ -n "$DL" ] && python3 "$DIR/freedl.py" "$DIR" "$OUT" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/free.log"
 # Tracks bought or unlocked by hand (Beatport, Hypeddit, Laylo...) waiting in Downloads.
 python3 "$DIR/freedl.py" inbox "$DIR" "$OUT" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/free.log"
 
 echo "$(date '+%F %R')  have: $HAVE  to buy: $(wc -l < "$DIR/to-buy.tsv" | tr -d ' ')" | tee -a "$DIR/history.log"
 # Your Spotify Liked Songs join the list a batch at a time: EDM first, newest first, only what fits on the Mac.
-python3 "$DIR/liked.py" add "$DIR" "$OUT" >>"$DIR/liked.log" 2>&1 || echo "$(date '+%F %R')  Liked Songs FAILED: see the lines above" >>"$DIR/liked.log"
+[ -n "$DL" ] && { python3 "$DIR/liked.py" add "$DIR" "$OUT" >>"$DIR/liked.log" 2>&1 || echo "$(date '+%F %R')  Liked Songs FAILED: see the lines above" >>"$DIR/liked.log"; }
 # Last fallback for whatever is still to get: Soulseek, through sockseek (download-only).
-"$DIR/soulseek.sh"
+[ -n "$DL" ] && "$DIR/soulseek.sh"
 python3 "$DIR/liked.py" file "$DIR" "$OUT" >>"$DIR/liked.log" 2>&1 || echo "$(date '+%F %R')  Liked Songs FAILED to file away: see the lines above" >>"$DIR/liked.log"
 # The list for the USB, after every source had its turn (a track on the Mac is never on it).
 awk -F'\t' '{ print $1 "  " ($3 != "" ? "FREE: " $3 : $2) }' "$DIR/to-buy.tsv" > "$OUT/To Buy.txt"

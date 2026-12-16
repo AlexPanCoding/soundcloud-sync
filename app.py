@@ -8,10 +8,11 @@ import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, s
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
 import aiff, club, covers, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cloud, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
+import backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
+EDITION = edition.load(DIR)  # the Mac app for sale: no SoundCloud or Soulseek downloads, updates through the app
 SLSK = OUT  # soulseek.sh's downloads land in the music folder, with everything else
 PORT = int(os.environ.get("CRATE_PORT", 4780))  # another port only for trying a copy side by side
 HOSTS = {f"localhost:{PORT}", f"127.0.0.1:{PORT}"}
@@ -585,13 +586,25 @@ def reload_jobs():
 
 
 _upd = {"at": 0.0, "behind": 0, "busy": False}
-VERSION = subprocess.run(["git", "-C", DIR, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+def version():
+    """This copy's version, so the page reloads itself after an update: the app's build id (an app copy has no git,
+    and on a Mac without Apple's developer tools running git would only ask to install them), else the commit."""
+    if EDITION["app"]:
+        try:
+            with open(os.path.join(DIR, ".build-id")) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+    return subprocess.run(["git", "-C", DIR, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+VERSION = version()
 
 
 def update_check():
     """How many steps The Crate is behind GitHub's main, looked up at most once an hour while the page is open (in
     the background: the page never waits on it). 0 when this copy isn't on main or can't step forward cleanly."""
-    if _upd["busy"] or time.time() - _upd["at"] < 3600:
+    if EDITION["app"] or _upd["busy"] or time.time() - _upd["at"] < 3600:  # (the app: Sparkle looks)
         return
     _upd.update(busy=True, at=time.time())
 
@@ -680,6 +693,8 @@ def search_again(new=True):
     """A file was just thrown back: Soulseek is asked for another copy right away (soulseek-now.sh), not at the next
     sync. The note (.soulseek-again) is the queue: while a sync or an earlier search is still going, it waits, and
     the search starts the moment that one is done, so files can be thrown back one after another."""
+    if not EDITION["downloads"]:
+        return  # the app for sale has no Soulseek (its scripts aren't in it)
     if new:
         if not soulseek_ready():
             return  # no Soulseek sign-in yet: the first sync after it looks
@@ -714,7 +729,10 @@ def search_again(new=True):
 
 
 def soulseek_ready():
-    """True once a Soulseek sign-in is saved (reads only the item's name, never the password)."""
+    """True once a Soulseek sign-in is saved (reads only the item's name, never the password). Never in the app for
+    sale, even with a sign-in left from a git install: it has no Soulseek."""
+    if not EDITION["downloads"]:
+        return False
     if time.time() - _slsk["at"] > 60:
         try:
             r = subprocess.run(["security", "find-generic-password", "-s", "soundcloud-sync-soulseek"],
@@ -1041,6 +1059,8 @@ def resync(svc=""):
 
 def problem():
     """One plain line when the last sync could not sign in or reach SoundCloud; empty when fine."""
+    if not EDITION["downloads"]:  # the app for others reads no playlist and signs in nowhere
+        return ""
     svc = playlists.service(read("playlist.txt"))
     if svc:  # a Spotify or Apple Music playlist: no SoundCloud sign-in involved
         if "couldn't read the playlist page" in read("last-run.log").lower():
@@ -1284,6 +1304,7 @@ def state():
                     if isinstance(v, dict) and time.time() - v.get("at", 0) < freedl.JUST_SECS],
         "soulseekReady": soulseek_ready(), "soulseekUser": _slsk["user"],
         # the last run's sign-in was turned down (soulseek.sh logs "Soulseek PROBLEM" with the reason)
+        "edition": EDITION,
         "soulseekBad": bool(slsklog) and bool(re.search(r"PROBLEM.*(login|pass)", slsklog[-1], re.I)),
         "lastSoulseek": slsklog[-1] if slsklog else "",
         "lastRun": history[-1] if history else "", "lastUsb": usblog[-1] if usblog else "",
@@ -3219,8 +3240,15 @@ def service_worker():
         return f.read().replace("__V__", hashlib.sha1(loading_page()).hexdigest()[:12]).encode()
 
 
+def no_dl(html):
+    """The app for others (edition.json, downloads off) marks each page <html class="no-dl">, so nothing on it offers
+    Soulseek: its parts carry class dl-only, and the scripts read the same mark."""
+    return html if EDITION["downloads"] else html.replace(b'<html lang="en">', b'<html lang="en" class="no-dl">', 1)
+
+
 def booted(html):
     """A page says which run of The Crate served it, so alive.js notices a restart even before its first request."""
+    html = no_dl(html)
     return html.replace(b'<script src="/alive.js"></script>',
                         b'<script>window.crateBoot = "%s";</script><script src="/alive.js"></script>' % BOOT.encode(), 1)
 
@@ -3334,8 +3362,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/tour.js", "/faq") or self.path.startswith("/faq?"):  # the tour, and the searchable FAQ page
             f = "tour.js" if self.path == "/tour.js" else "faq.html"
             with open(os.path.join(DIR, f), "rb") as fh:
-                return self.send(200, fh.read(), "text/javascript; charset=utf-8" if f == "tour.js"
-                                 else "text/html; charset=utf-8")
+                return self.send(200, fh.read() if f == "tour.js" else no_dl(fh.read()),
+                                 "text/javascript; charset=utf-8" if f == "tour.js" else "text/html; charset=utf-8")
         if self.page() == "/dj":  # the DJ library page: genres, tempo, key, and the decks' libraries
             with open(os.path.join(DIR, "dj.html"), "rb") as f:
                 return self.send(200, booted(f.read()), "text/html; charset=utf-8")
@@ -3615,6 +3643,8 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 return self.send(400, {"error": err})
         elif self.path == "/api/soulseek":
+            if not EDITION["downloads"]:
+                return self.send(400, {"error": "This version of The Crate doesn't use Soulseek."})
             err = soulseek_login(str(body.get("user", "")).strip(), str(body.get("pass", "")))
             if err:
                 return self.send(400, {"error": err})
@@ -3755,13 +3785,16 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(t + "\n")
             apply_sync_time()
         elif self.path == "/api/sync":
-            if not read("playlist.txt"):
+            if not read("playlist.txt") and EDITION["downloads"]:
                 return self.send(400, {"error": "Add your playlist link first."})
             # its own session: restarting the page (an update) never stops a sync or a copy halfway
             subprocess.Popen([os.path.join(DIR, "sync.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
             time.sleep(0.4)
         elif self.path == "/api/update":  # Update: the newest version (update.sh), on its own as it restarts the page
+            if EDITION["app"]:  # the app's own Check for Updates (Sparkle) does it
+                subprocess.run(["open", "thecrate://update"], capture_output=True)
+                return self.send(200, {"ok": True})
             if sync_running() or usb_copy() or dj.busy(DIR):
                 return self.send(409, {"error": "Busy right now. Update again once it's done."})
             if not updating():
