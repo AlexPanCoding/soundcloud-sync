@@ -34,6 +34,7 @@ FROM = "soulseek-from.tsv"  # where each kept file came from: file, peer, the pe
 OLD = "From Soulseek"  # the folder inside the music folder that Soulseek files had to themselves, before
 MOVED = "soulseek-moved.tsv"  # each file flatten() moved: where it was, where it is now
 BETTER = "better.tsv"  # songs you asked a better copy of (friend.py): looked for like the to-get list
+THROWN = "thrown-back.json"  # each file you threw back on the page, for its Undo (skipped.py): link, when, bytes, was, trash
 USB_THROWN = "usb-thrown.tsv"  # each file you threw back on the page: where it was, its bytes (usb_tidy.py)
 CHECKED = "soulseek-checked.json"  # each kept file, looked at once: file -> [bytes, time, why it looks wrong or "",
 #   1 once a FLAC was also played through to its end (damaged), 1 once its sound was looked at for a fake (audio.fake)]
@@ -849,15 +850,38 @@ def throw_back(d, path, link, who, why, src=None, usb=False):
     except OSError:
         return False
     peer, remote = src or load_from(d).get(path, ("", ""))
-    if not trash(d, path):
+    to = trash(d, path)
+    if not to:
         return False
     if usb:
         with open(os.path.join(d, USB_THROWN), "a") as f:
             f.write(f"{path}\t{size}\n")
+    now = int(time.time())
     with open(os.path.join(d, WRONG), "a") as f:
-        f.write("\t".join([link, str(int(time.time())), str(size), peer, remote, who,
+        f.write("\t".join([link, str(now), str(size), peer, remote, who,
                            re.sub(r"\s+", " ", why).strip()]) + "\n")
-    return True
+    if who == "you":  # (its Undo on the page: where it was and where in the Trash it went)
+        dump(d, THROWN, (thrown(d) + [{"link": link, "when": now, "size": size, "was": path, "trash": to}])[-300:])
+    return to
+
+
+def thrown(d):
+    """The files you threw back, oldest first, as throw_back noted them (and note_thrown added to)."""
+    try:
+        with open(os.path.join(d, THROWN)) as f:
+            rows = json.load(f)
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def note_thrown(d, to, **more):
+    """Adds what else a throw-back changed (its name, the record it took off) to its note, for the Undo."""
+    rows = thrown(d)
+    for r in rows:
+        if r.get("trash") == to:
+            r.update(more)
+    dump(d, THROWN, rows)
 
 
 def banned(d):
@@ -1030,6 +1054,7 @@ def add_lines(d, name, new):
     if new:
         with open(os.path.join(d, name), "a") as f:
             f.writelines(x + "\n" for x in new)
+    return new
 
 
 def bad_other(d, path, ytdlp):
@@ -1051,16 +1076,19 @@ def bad_other(d, path, ytdlp):
                     "Try again when you're online.")
     secs = round(inside(path)[0])  # its real length: this file is the playlist's version
     link, name = (mine[0][0], mine[0][1]) if mine else track[:2] if track else ("", "")
-    if not throw_back(d, path, link, "you", OTHER, ("", ""), usb=True):
+    to = throw_back(d, path, link, "you", OTHER, ("", ""), usb=True)
+    if not to:
         return 0, []
     if mine:
         tmp = os.path.join(d, "free.tsv.tmp")
         with open(tmp, "w") as f:
             f.writelines("\t".join(r) + "\n" for r in free if r[2] != path)
         os.replace(tmp, os.path.join(d, "free.tsv"))
-        add_lines(d, "free-tried.txt", free_links(d, link))
+        note_thrown(d, to, name=name, free=mine[0], tried=add_lines(d, "free-tried.txt", free_links(d, link)))
     elif track:
-        add_lines(d, "blocked-originals.txt", [track[2]])
+        note_thrown(d, to, name=name, blocked=add_lines(d, "blocked-originals.txt", [track[2]]))
+    else:
+        note_thrown(d, to, name=os.path.splitext(os.path.basename(path))[0])
     return 1, ([(link, name, secs)] if link else [])
 
 
@@ -1079,17 +1107,23 @@ def bad(d, slsk, file="", ytdlp="yt-dlp", damaged_only=False):
     with locked(d):
         for link, name, path in load_got(d):
             mine = os.path.normpath(path) == want if file else path in marked
-            if mine and os.path.exists(path) and throw_back(
-                    d, path, link, "you" if file else "check",
-                    ("you marked it wrong or bad" + (": " + marked[path] if path in marked else "")) if file
-                    else marked[path], usb=True):
+            to = mine and os.path.exists(path) and throw_back(
+                d, path, link, "you" if file else "check",
+                ("you marked it wrong or bad" + (": " + marked[path] if path in marked else "")) if file
+                else marked[path], usb=True)
+            if to:
                 back.append((link, name))
+                if file:
+                    note_thrown(d, to, name=name, got=[link, name, path])
             else:
                 kept.append([link, name, path])
         if file and not back and os.path.isfile(want):
             if want in finished(slsk).values() or want in finished(os.path.join(slsk, OLD)).values():
                 # Soulseek's, though its track has left the playlists: nothing to look for again
-                return int(throw_back(d, want, "", "you", "you marked it wrong or bad", usb=True))
+                to = throw_back(d, want, "", "you", "you marked it wrong or bad", usb=True)
+                if to:
+                    note_thrown(d, to, name=os.path.splitext(os.path.basename(want))[0])
+                return 1 if to else 0
             went = bad_other(d, want, ytdlp)
             if isinstance(went, str) or not went[1]:
                 return went if isinstance(went, str) else went[0]

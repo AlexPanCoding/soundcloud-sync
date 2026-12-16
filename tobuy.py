@@ -147,6 +147,12 @@ try:  # got from Soulseek (soulseek.py); the artist's own file still replaces it
 except OSError:
     pass
 
+buttons = {}  # Free Download button links already read (--buttons): kept in the list from the start, so the page never
+try:  # shows them gone while this sync re-reads SoundCloud (they used to come back only after --buttons ran)
+    with open(os.path.join(os.path.dirname(os.path.abspath(out_path)), "buttons.tsv")) as f:
+        buttons = {p[0]: p[1] for p in (l.rstrip("\n").split("\t") for l in f) if len(p) == 3 and p[1]}
+except OSError:
+    pass
 clean = lambda s: re.sub(r"\s+", " ", str(s or "")).strip()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ignore
@@ -165,7 +171,13 @@ for line in sys.stdin:
     # A link straight to the file (freedl.py fetches those) beats a gate or a link page.
     links.sort(key=lambda u: not DIRECT.search(u))
     rows.append("\t".join([clean(f"{t.get('uploader', '')} - {t.get('title', '')}"), clean(t.get("webpage_url")),
-                           links[0] if links else "", str(round(t.get("duration") or 0) or "")]))
+                           links[0] if links else buttons.get(clean(t.get("webpage_url")), ""),
+                           str(round(t.get("duration") or 0) or "")]))
 
-with open(out_path, "w") as f:
-    f.write("\n".join(rows) + ("\n" if rows else ""))
+# Whole or not at all (the page reads it every 3 s), under the lock the Downloads pickup also takes.
+import fcntl
+with open(os.path.join(os.path.dirname(os.path.abspath(out_path)), ".to-buy.lock"), "a") as lk:
+    fcntl.flock(lk, fcntl.LOCK_EX)
+    with open(out_path + ".tmp", "w") as f:
+        f.write("\n".join(rows) + ("\n" if rows else ""))
+    os.replace(out_path + ".tmp", out_path)

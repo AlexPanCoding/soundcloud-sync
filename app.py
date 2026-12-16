@@ -5,7 +5,7 @@ Listens on 127.0.0.1 only. Every write checks the Host and Origin headers, so an
 in the browser cannot press the buttons.
 """
 import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
-import audio, freedl, ignore, links, playlists, safety, soulseek, tour
+import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
 import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import backup, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
@@ -1268,7 +1268,7 @@ def state():
         "signIn": sign_in_status(browser()),
         "profile": acct.get("profile", ""), "browser": browser(),
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
-        "have": have, "buy": buy, "sameSong": same_song(), "watching": watching(), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
+        "have": have, "buy": buy, "sameSong": same_song(), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
@@ -2242,17 +2242,48 @@ def song_do(body):
             size = os.path.getsize(p)
         except OSError:
             return "That file isn't on your Mac any more."
-        if not soulseek.trash(DIR, p, "deleted"):
+        to = soulseek.trash(DIR, p, "deleted")
+        if not to:
             return "That file couldn't be moved to the Trash."
         with open(os.path.join(DIR, soulseek.USB_THROWN), "a") as f:
             f.write(f"{p}\t{size}\n")
         dj.forget(DIR, p)
     said = None
-    if do == "ignore" and not ignore.add(DIR, link, os.path.splitext(os.path.basename(file))[0], file):
+    if do == "ignore" and not ignore.add(DIR, link, os.path.splitext(os.path.basename(file))[0], file, to):
         said = "Moved to the Trash, but it couldn't go on the never-get list (no link and no name to know it by)."
     better_back(file, gone=True)  # a better copy being looked for: looked for no more
     dj_run(0)  # the decks' playlists follow, and its copy on the USB goes (now, or when the USB is next in)
     return said
+
+
+def unskip(ident):
+    """Undo of "Don't get this song" ("ig:<id>", or a bare id from Options on /dj) or of "Wrong or bad file"
+    ("tb:<when>:<bytes>"), from the toast, the main page's Skipped tab and Options (skipped.py). The file comes back
+    from the Trash when it's there and the song is still to get; else the song is back on the to-get list and looked
+    for at once. Error line or None."""
+    ident = str(ident or "")
+    if ident.startswith("tb:"):
+        err, how = skipped.unthrow(DIR, OUT, ident)
+    else:
+        k = ident[3:] if ident.startswith("ig:") else ident
+        back = [r for r in removed.load(DIR) if r["where"] != "usb"
+                and (ignore.key(r.get("link", "")) or "name:" + ignore.fold(r.get("name", ""))) == k]
+        for r in back:  # a Remove from Mac or Delete everywhere: its own Undo brings the file back
+            said = unremove("rel:" + r["rel"])
+            if said:  # not back: the song stays skipped, and its Undo stays
+                return said
+        err, how, p = skipped.unignore(DIR, OUT, k)
+        if back:
+            err = None  # unremove took it off the never-get list already
+        if p:
+            dj.unforget(DIR, p)
+    if err:
+        return err
+    if how == "back":
+        dj_run(0)  # into the decks' playlists again, and onto the USB at its next copy
+    elif how == "again":
+        search_again()
+    return None
 
 
 def remove_songs(body):
@@ -2711,14 +2742,8 @@ def dj_post(path, body):
         return remove_songs(body)[0]
     if path == "/api/dj/unremove":  # Undo of Remove from USB / Remove from Mac / Delete everywhere
         return unremove(body.get("id"))
-    if path == "/api/dj/unignore":  # Options, Deleted songs: Restore (its file back from the Trash if it's there; it
-        k = str(body.get("id", ""))  # may be got again from the next sync)
-        back = [r for r in removed.load(DIR) if r["where"] != "usb"
-                and (ignore.key(r.get("link", "")) or "name:" + ignore.fold(r.get("name", ""))) == k]
-        said = None
-        for r in back:
-            said = unremove("rel:" + r["rel"]) or said
-        return said if (ignore.remove(DIR, k) or back) else "That song isn't on the list any more."
+    if path == "/api/dj/unignore":  # Options, Deleted songs: Restore (the main page's Skipped tab does the same)
+        return unskip(body.get("id"))
     if path == "/api/dj/smart":  # smart cues: added to ticked songs, renamed, moved, taken off (smartedit.py)
         return smart_do(body)
     if path == "/api/dj/grid":  # the Cue Editor's GRID: your beat grid for a song, Undo, Reset (gridedit.py)
@@ -3004,7 +3029,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, state())
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
-        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js"):  # Check new downloads; the ⋯ menu beside
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
@@ -3473,6 +3498,10 @@ class Handler(BaseHTTPRequestHandler):
             better_back(file)  # (a better copy asked for on the Library Manager page keeps its own list)
             dj_run(0)  # the decks' playlists follow, and its copy on the USB goes too (now, or when the USB is next in)
             search_again()  # and Soulseek is asked for another copy now, not at the next sync
+        elif self.path == "/api/unskip":  # Undo of "Don't get this song" or "Wrong or bad file" (skipped.py)
+            err = unskip(body.get("id"))
+            if err:
+                return self.send(400, {"error": err})
         elif self.path == "/api/song":  # the ⋯ menu on the main page: Mark OK, its Undo, Delete
             err = song_do(body)
             if err:
@@ -3534,6 +3563,24 @@ _watch = threading.Event()  # set by a Free Download click or the page coming ba
 def watching():
     """The still-to-get tracks whose Free Download was clicked in the last few minutes."""
     return list(freedl.claims(DIR))
+
+
+def fetching():
+    """The songs still to get whose Free Download was clicked in the last day, newest click first, for the top of
+    Left to find: {link: {"age": seconds since the click, "state": ...}}. "wait" while Downloads is watched for it
+    (freedl.CLAIM_MINS), "fail" when a file came in for it after the click and wasn't kept (why: inboxWhy), "out"
+    when nothing came in time. A song taken in leaves to-buy.tsv, and so this list (the page shows it Done)."""
+    now, why = time.time(), freedl.load_json(DIR, freedl.WHY)
+    todo = {p[1] for p in (l.split("\t") for l in read("to-buy.tsv").splitlines()) if len(p) > 1}
+    got = {}
+    for k, t in sorted(freedl.kept(DIR).items(), key=lambda x: -x[1]):
+        if k not in todo:
+            continue
+        w = why.get(k)
+        state = ("fail" if isinstance(w, dict) and w.get("at", 0) >= t
+                 else "wait" if now - t < freedl.CLAIM_MINS * 60 else "out")
+        got[k] = {"age": max(0, round(now - t)), "state": state}
+    return got
 
 
 def newer(a, b):

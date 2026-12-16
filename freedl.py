@@ -388,10 +388,22 @@ def claims(d):
             if isinstance(t, (int, float)) and now - t < CLAIM_MINS * 60}
 
 
+KEPT_SECS = 86400  # a click is remembered a day, so the page can say it timed out (only CLAIM_MINS count for pickup)
+
+
+def kept(d):
+    """{link: when} for every Free Download click of the last day: the ones past CLAIM_MINS no longer pick up a
+    file, but the page keeps the song on top as "nothing came" until another try (app.fetching)."""
+    now = time.time()
+    return {k: t for k, t in load_json(d, CLAIMS).items()
+            if isinstance(t, (int, float)) and now - t < KEPT_SECS}
+
+
 def claim(d, link):
     """The Free Download link was just clicked: the next file to land in Downloads may be this track."""
     with locked(d, ".inbox-claims.lock"):
-        c = claims(d)
+        c = kept(d)
+        c.pop(link, None)  # a new try goes last, so the newest click is first on the page
         c[link] = time.time()
         save_json(d, CLAIMS, c)
 
@@ -541,7 +553,7 @@ def inbox_(d, out, folder, days):
     record(d, got)
     if got and clicked:  # picked up: stop watching for these
         with locked(d, ".inbox-claims.lock"):
-            save_json(d, CLAIMS, {k: t for k, t in claims(d).items() if k not in {g[0] for g in got}})
+            save_json(d, CLAIMS, {k: t for k, t in kept(d).items() if k not in {g[0] for g in got}})
     note_why(d, why, {g[0] for g in got} | ({k for k in clicked} - {r[1] for r in rows}), turned)
     if got:
         safety.check(d, out)
@@ -581,7 +593,7 @@ def take(d, out, link, folder=os.path.expanduser("~/Downloads")):
         record(d, got)
         note_why(d, {}, {link})
         with locked(d, ".inbox-claims.lock"):
-            save_json(d, CLAIMS, {k: t for k, t in claims(d).items() if k != link})
+            save_json(d, CLAIMS, {k: t for k, t in kept(d).items() if k != link})
         safety.check(d, out)
         return got
 

@@ -211,6 +211,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   to-get list, Soulseek, free downloads, Spotify Liked Songs and a friend's USB skip it (`ignore.prune`,
   `Ignored.has`, also by its "artist - title"); the same song come in under another link goes to the Trash (`sweep`,
   each sync). Delete everywhere and Remove from Mac put it there; Restore brings its file back from the Trash too.
+  Undo (`skipped.py`, `app.unskip`, one path for the toast, the main page's Skipped tab and Restore): a skip gets its
+  own to-get line back (`line` in `ignored.json`); a thrown-back file (`thrown-back.json`) comes back from the Trash with
+  its records, never over a newer copy, else the song is looked for again; never twice on the list.
 - **Remove from USB / Remove from Mac / Delete everywhere (`removed.py`, `removed.json`; ⋯ menu and the ticked-songs
   bar on `/dj`, one confirm line and one Undo per press, the list in Options):** "usb": its same-size copy goes to the
   USB's Trash (`usb_tidy`) and `usb.sh` never copies it again (`removed.py filter`); kept on the Mac. "mac": the file
