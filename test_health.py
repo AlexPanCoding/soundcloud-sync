@@ -1,6 +1,6 @@
 """The health check (health.py), on scratch folders only: the real music folder, USB, Trash and rekordbox are never
 touched. Run in the analyser's Python (it plays songs through with ffmpeg when the Mac has it, else afinfo)."""
-import json, os, re, shutil, struct, tempfile, unittest, wave
+import json, os, re, shutil, struct, tempfile, time, unittest, wave
 from unittest import mock
 
 import cues, health, usbcopy
@@ -10,6 +10,16 @@ def song(path, secs=1, tone=0):
     with wave.open(path, "wb") as w:
         w.setnchannels(1), w.setsampwidth(2), w.setframerate(8000)
         w.writeframes(b"".join(struct.pack("<h", (i * (37 + tone)) % 20000 - 10000) for i in range(8000 * secs)))
+
+
+def noise(path, secs=10, seed=1):
+    """A song whose sound can be lined up (swap.offset): noise, the same for the same seed."""
+    import random
+    r = random.Random(seed)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(22050)
+        w.writeframes(bytes(r.getrandbits(8) for _ in range(2 * 22050 * secs)))
 
 
 def junk(path):
@@ -30,7 +40,9 @@ class Health(unittest.TestCase):
         self.trashed = []
         p = [mock.patch("usb_ask.ready", lambda d, u: True),
              mock.patch("aiff.trash", self.trash),
-             mock.patch.object(health, "MASTER", os.path.join(self.t, "no-master.db"))]
+             mock.patch.object(health, "MASTER", os.path.join(self.t, "no-master.db")),
+             mock.patch.object(health, "soundcloud_again", lambda d, link, into: "")]  # (never the network)
+        p.append(mock.patch("soulseek.trash", lambda d, path, word="": self.trash(d, path, word)))  # (nor the Trash)
         for x in p:
             x.start()
             self.addCleanup(x.stop)
@@ -106,6 +118,83 @@ class Health(unittest.TestCase):
         self.assertIn("good copy", out["items"][0]["what"])
         self.assertTrue(os.path.exists(os.path.join(self.src, "b.mp3")))  # kept to play until it's in
 
+    def damaged(self, rel="Artist - Song.wav", seed=1):
+        """A song The Crate fetched that doesn't play through (its decode says so), its true length known."""
+        mac = os.path.join(self.src, rel)
+        noise(mac, seed=seed)
+        with open(os.path.join(self.dir, "soulseek.tsv"), "w") as f:
+            f.write(f"https://soundcloud.com/a/song\tArtist - Song\t{mac}\n")
+        real = health.decode
+        p = [mock.patch.object(health, "decode", lambda q, tool=None: "Header missing" if q == mac else real(q, tool)),
+             mock.patch("soulseek.lengths", lambda d: {"https://soundcloud.com/a/song": 10.0})]
+        for x in p:
+            x.start()
+            self.addCleanup(x.stop)
+        return mac
+
+    def swap_in(self):
+        import dj
+        with mock.patch.object(dj, "log", lambda d, m: None):
+            dj.better(self.dir, self.src)
+
+    def test_a_damaged_song_takes_the_same_recording_found_on_the_usb_and_is_swapped_in(self):
+        mac = self.damaged()
+        his = os.path.join(self.usb, "Contents", "Artist", "UnknownAlbum", "07 - Artist - Song.wav")
+        noise(his)  # (his own rekordbox export of the same recording: read, never moved)
+        noise(os.path.join(self.usb, "Contents", "Artist", "UnknownAlbum", "08 - Artist - Song Two.wav"), seed=5)
+        out = self.go()
+        item = [i for i in out["items"] if i["where"] == mac][0]
+        self.assertEqual((item["fix"], item.get("act")), ("fixable", "wait"))
+        good = os.path.join(self.src, "Artist - Song (good copy).wav")
+        self.assertTrue(os.path.isfile(good))
+        self.assertTrue(os.path.isfile(his))
+        self.swap_in()
+        self.assertEqual(self.trashed, [mac])  # the damaged one to the Trash, the good copy in its place
+        self.assertTrue(os.path.isfile(good))
+        import friend
+        self.assertEqual(friend.wanted(self.dir), [])
+
+    def test_the_copy_the_twins_check_trashed_comes_back_for_a_damaged_song(self):
+        import twins
+        mac = self.damaged()
+        gone = os.path.join(self.t, "Trash", "Artist - Song - Spotify (same song as another file).wav")
+        noise(gone)
+        rec = twins.load(self.dir)
+        rec["merged"].append({"keep": "Artist - Song.wav", "gone": "Spotify Liked Songs/Artist - Song.wav",
+                              "link": "", "trash": gone, "size": os.path.getsize(gone), "at": 1})
+        twins.save(self.dir, rec)
+        self.go()
+        good = os.path.join(self.src, "Artist - Song (good copy).wav")
+        with open(good, "rb") as f, open(gone, "rb") as g:
+            self.assertEqual(f.read(), g.read())
+
+    def test_another_recording_with_the_same_name_is_never_taken(self):
+        mac = self.damaged()
+        noise(os.path.join(self.usb, "Contents", "Artist", "07 - Artist - Song.wav"), seed=9)  # (another master)
+        self.go()
+        self.assertFalse(os.path.exists(os.path.join(self.src, "Artist - Song (good copy).wav")))
+        import friend
+        self.assertEqual([w[6] for w in friend.wanted(self.dir)], ["Artist - Song.wav"])  # looked for elsewhere
+        self.assertTrue(os.path.isfile(mac))
+
+    def test_soundclouds_original_is_fetched_again_once_a_week(self):
+        self.damaged()
+        calls = []
+
+        def again(d, link, into):
+            calls.append(link)
+            os.makedirs(into, exist_ok=True)
+            noise(os.path.join(into, "123.wav"))
+            return os.path.join(into, "123.wav")
+        with mock.patch.object(health, "soundcloud_again", again):
+            self.go()
+        self.assertEqual(calls, ["https://soundcloud.com/a/song"])
+        self.assertTrue(os.path.isfile(os.path.join(self.src, "Artist - Song (good copy).wav")))
+        self.assertEqual(os.listdir(os.path.join(self.dir, ".good-copies")), [])  # (its download: to the Trash)
+        with mock.patch.object(health, "soundcloud_again", again):
+            self.go()
+        self.assertEqual(len(calls), 1)  # (a good copy is coming: not asked again)
+
     def test_a_second_copy_no_deck_lists_goes_to_the_usbs_trash_one_listed_stays(self):
         song(os.path.join(self.src, "a.wav"))
         shutil.copy2(os.path.join(self.src, "a.wav"), self.crate)
@@ -118,6 +207,100 @@ class Health(unittest.TestCase):
         out = self.go()
         self.assertEqual(out["counts"]["fixed"], 1)
         self.assertEqual(sum(f.endswith(".wav") for _, _, fs in os.walk(self.crate) for f in fs), 1)
+
+    def exported_twice(self):
+        """A made-up user's rekordbox export: the same song twice in /Contents, each copy in its own playlist."""
+        import rekordbox_usb
+        from sqlalchemy import text
+        os.makedirs(os.path.join(self.usb, "Contents", "X"))
+        song(os.path.join(self.usb, "Contents", "X", "1405 - a.wav"))
+        shutil.copy2(os.path.join(self.usb, "Contents", "X", "1405 - a.wav"),
+                     os.path.join(self.usb, "Contents", "X", "1665 - a.wav"))
+        lib = os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db")
+        rekordbox_usb.fresh(lib, "Stick", 1)
+        db = rekordbox_usb.opened(lib)
+        try:
+            for c, n in ((1, "1405"), (2, "1665")):
+                db.session.execute(text("INSERT INTO content (content_id, title, path) VALUES (:c, 'a', :p)"),
+                                   {"c": c, "p": f"/Contents/X/{n} - a.wav"})
+                db.session.execute(text("INSERT INTO playlist_content VALUES (:c, :c, 1)"), {"c": c})
+            db.session.commit()
+        finally:
+            db.close()
+        p = mock.patch("usb_dedupe.open_now", lambda: "")  # (this Mac's own rekordbox never counts in a test)
+        p.start()
+        self.addCleanup(p.stop)
+        return lib
+
+    def test_his_exported_song_twice_becomes_one_his_playlists_follow(self):
+        lib = self.exported_twice()
+        out = self.go(rb_open=True)  # (rekordbox open: listed, his button is Quit rekordbox, nothing moves)
+        twice = [i for i in out["items"] if i["part"] == "Songs twice on the USB"]
+        self.assertEqual([(i["fix"], i["act"]) for i in twice], [("fixable", "quit")])
+        self.assertEqual(len(os.listdir(os.path.join(self.usb, "Contents", "X"))), 2)
+        out = self.go()
+        twice = [i for i in out["items"] if i["part"] == "Songs twice on the USB"]
+        self.assertEqual([i["fix"] for i in twice], ["fixed"])
+        self.assertEqual(os.listdir(os.path.join(self.usb, "Contents", "X")), ["1405 - a.wav"])
+        self.assertEqual(health.onelibrary(lib, self.usb)[1], [(os.path.join(self.usb, "Contents", "X", "1405 - a.wav"), "")])
+        self.assertEqual([i for i in self.go()["items"] if i["part"] == "Songs twice on the USB"], [])
+
+    def test_a_usb_with_everything_whole_is_gig_ready_a_broken_song_on_it_is_not(self):
+        song(os.path.join(self.crate, "a.wav"))
+        junk(os.path.join(self.src, "b.mp3"))  # (the Mac doesn't count)
+        g = self.go()["gig"]
+        self.assertEqual((g["ready"], g["left"], g["usb"]), (True, 0, "Stick"))
+        self.assertTrue(g["say"].startswith("Stick is gig ready"))
+        junk(os.path.join(self.crate, "c.mp3"))
+        g = self.go()["gig"]
+        self.assertEqual((g["ready"], g["left"]), (False, 1))
+        self.assertEqual(g["say"], "Stick isn't gig ready yet: 1 thing to put right")
+        os.remove(os.path.join(self.dir, "usb.txt"))
+        self.assertIsNone(self.go()["gig"])
+
+    def test_a_playlist_not_the_same_in_every_library_or_a_copy_rekordbox_made_is_listed(self):
+        found = {"rekordbox": {"Pop": 6, "Pop (1)": 6, "JL \U0001f409": 222, "Rock": 2},
+                 "Engine DJ": {"Pop": 6, "JL \U0001f409": 222, "Rock": 1}, "Serato": {"Pop": 6, "JL \U0001f409": 222}}
+        self.assertEqual(health.list_check(found), [
+            ("a second copy of \u201cPop\u201d rekordbox made while it had the USB open", "Pop (1)"),
+            ("not the same in every deck library (2 in rekordbox, 1 in Engine DJ, none in Serato)", "Rock")])
+        song(os.path.join(self.crate, "a.wav"))
+        with mock.patch.object(health, "crate_lists", lambda usb: found):
+            out = self.go()
+        lists = [i for i in out["items"] if i["part"] == "Playlists"]
+        self.assertEqual([(os.path.basename(i["where"]), i["fix"], i["act"]) for i in lists],
+                         [("Pop (1)", "fixable", "run"), ("Rock", "fixable", "run")])
+        self.assertEqual(out["gig"]["left"], 2)
+
+    def test_the_crates_lists_are_read_from_each_library_on_a_made_up_usb(self):
+        import serato, sqlite3
+        from test_handmade import ENGINE
+        lib = self.exported_twice()
+        import rekordbox_usb
+        from sqlalchemy import text
+        db = rekordbox_usb.opened(lib)
+        try:
+            db.session.execute(text("INSERT INTO playlist (playlist_id, sequenceNo, name, attribute, playlist_id_parent)"
+                                    " VALUES (10, 1, 'The Crate', 1, 0), (1, 1, 'Pop', 0, 10), (2, 2, 'Pop (1)', 0, 10)"))
+            db.session.commit()
+        finally:
+            db.close()
+        m = os.path.join(self.usb, "Engine Library", "Database2", "m.db")
+        os.makedirs(os.path.dirname(m))
+        c = sqlite3.connect(m)
+        c.executescript(ENGINE)
+        c.execute("INSERT INTO Playlist (id, title, parentListId, isPersisted, nextListId) VALUES "
+                  "(1, 'The Crate', 0, 1, 0)")
+        c.execute("INSERT INTO Playlist (id, title, parentListId, isPersisted, nextListId) VALUES (2, 'Pop', 1, 1, 0)")
+        c.execute("INSERT INTO Track (id, path) VALUES (1, '../Contents/X/1405 - a.wav')")
+        c.execute("INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId) VALUES (2, 1, 'u', 0)")
+        c.commit()
+        c.close()
+        os.makedirs(os.path.join(self.usb, "_Serato_", "Subcrates"))
+        with open(os.path.join(self.usb, "_Serato_", "Subcrates", "The Crate%%Pop.crate"), "wb") as f:
+            f.write(serato.crate(["Contents/X/1405 - a.wav", "Contents/X/1665 - a.wav"]))
+        self.assertEqual(health.crate_lists(self.usb), {"rekordbox": {"Pop": 1, "Pop (1)": 1}, "Engine DJ": {"Pop": 1},
+                                                        "Serato": {"Pop": 2}})
 
     def test_a_copy_he_replaced_by_hand_on_the_usb_is_his(self):
         # (#133: a file The Crate didn't put there, or one he changed since, is never swapped or taken off)
@@ -248,6 +431,44 @@ class Health(unittest.TestCase):
             data = f.read()
         self.assertTrue(cues.anlz_ok(data))
         self.assertEqual(sorted(cues.anlz_cues(data)), ["hot:A", "hot:B", "hot:C", "mem:500"])
+
+    def stray(self, age=7200):
+        """A song's analysis its row names (ANLZ0000) and a broken second set beside it no library names (ANLZ0001)."""
+        import test_anlz_mend as t
+        self.anlz()
+        a = os.path.join(self.usb, "PIONEER", "USBANLZ", "P000", "00000001")
+        with open(os.path.join(a, "ANLZ0001.DAT"), "wb") as f:
+            f.write(t.broken(t.made()[0]))
+        os.utime(os.path.join(a, "ANLZ0001.DAT"), (time.time() - age,) * 2)
+        song(os.path.join(self.crate, "a.wav"))
+        os.makedirs(os.path.join(self.usb, "PIONEER", "rekordbox"))
+        open(os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db"), "w").close()
+        rows = [(os.path.join(self.crate, "a.wav"), a + "/ANLZ0000.DAT")]
+        p = mock.patch.object(health, "onelibrary", lambda f, u: ("", rows))
+        p.start()
+        self.addCleanup(p.stop)
+        return os.path.join(a, "ANLZ0001.DAT")
+
+    def test_an_analysis_file_no_library_names_goes_to_the_usbs_trash(self):
+        stray = self.stray()
+        out = self.go()
+        self.assertEqual([(i["part"], i["fix"]) for i in out["items"]], [("Stray analysis files", "fixed")])
+        self.assertFalse(os.path.exists(stray))
+        self.assertEqual(os.listdir(os.path.join(self.usb, ".Trashes", str(os.getuid()))), ["ANLZ0001.DAT"])
+        self.assertTrue(os.path.isfile(stray[:-5] + "0.DAT"))  # (the one its row names stays)
+        self.assertEqual(self.go()["items"], [])
+
+    def test_a_new_one_or_one_while_rekordbox_is_open_or_a_library_unread_stays(self):
+        for age, kw, bad in ((60, {}, ""), (7200, {"rb_open": True}, ""), (7200, {}, "couldn't be opened")):
+            with self.subTest(age=age, kw=kw, bad=bad):
+                shutil.rmtree(self.usb, ignore_errors=True)
+                os.makedirs(self.crate)
+                stray = self.stray(age)
+                rows = [(os.path.join(self.crate, "a.wav"), os.path.dirname(stray) + "/ANLZ0000.DAT")]
+                with mock.patch.object(health, "onelibrary", lambda f, u: (bad, [] if bad else rows)):
+                    out = self.go(**kw)
+                self.assertTrue(os.path.isfile(stray))
+                self.assertFalse(any(i["fix"] == "fixed" for i in out["items"] if i["part"] == "Stray analysis files"))
 
     def test_whole_analysis_files_pass(self):
         self.anlz()

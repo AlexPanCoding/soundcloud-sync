@@ -87,8 +87,10 @@ def trash(dest, p, d=None):
         try:
             os.makedirs(folder, exist_ok=True)
             to = os.path.join(folder, os.path.basename(p))
-            if os.path.exists(to):
-                to = os.path.join(folder, f"{name} {time.strftime('%Y-%m-%d %H%M%S')}{ext}")
+            n = 1
+            while os.path.exists(to):  # (never over one already there)
+                to = os.path.join(folder, f"{name} {time.strftime('%Y-%m-%d %H%M%S')}{f' {n}' if n > 1 else ''}{ext}")
+                n += 1
             shutil.move(p, to)
             if os.path.isfile(shadow(p)):
                 shutil.move(shadow(p), shadow(to))
