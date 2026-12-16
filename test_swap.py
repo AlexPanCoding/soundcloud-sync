@@ -334,7 +334,7 @@ class Damaged(unittest.TestCase):
         with open(os.path.join(self.dir, "cues-state.json"), "w") as f:
             json.dump({"tracks": {"A - Song.mp3": {"truth": {"hot:A": {"ms": 1000}}}}}, f)
         new = self.arrive()
-        with mock.patch.object(swap, "offset", lambda a, b, tool=None: 0.0):
+        with mock.patch.object(swap, "offset", lambda a, b, tool=None, drift=0.0: 0.0):
             dj.better(self.dir, self.src)
         self.assertEqual(self.trashed, [self.bad])
         self.assertEqual(friend.wanted(self.dir), [])
@@ -348,7 +348,7 @@ class Damaged(unittest.TestCase):
         with open(os.path.join(self.dir, "cues-state.json"), "w") as f:
             json.dump({"tracks": {"A - Song.mp3": {"truth": {"hot:A": {"ms": 1000}}}}}, f)
         new = self.arrive()
-        with mock.patch.object(swap, "offset", lambda a, b, tool=None: None):
+        with mock.patch.object(swap, "offset", lambda a, b, tool=None, drift=0.0: None):
             dj.better(self.dir, self.src)
             self.assertEqual(self.trashed, [])
             self.assertTrue(os.path.exists(self.bad))
@@ -371,19 +371,19 @@ class Damaged(unittest.TestCase):
         new = self.arrive()
         with open(os.path.join(self.dir, "safety-ok.tsv"), "w") as f:
             f.write("A - Song.mp3\t1\nA - Song (1).wav\t1\n")
-        with mock.patch.object(swap, "offset", lambda a, b, tool=None: None):
+        with mock.patch.object(swap, "offset", lambda a, b, tool=None, drift=0.0: None):
             dj.better(self.dir, self.src)
         self.assertEqual(dj.tracks(self.dir, self.src), ["A - Song.mp3"])
         self.assertEqual(usb_tidy.checked(self.dir, self.src), ["A - Song.mp3"])  # (what aiff.py and mp3.py convert)
         self.assertEqual(removed.filter_list(self.dir, ["./A - Song.mp3\n", "./A - Song (1).wav\n"], self.src),
                          ["./A - Song.mp3\n"])
         with mock.patch.object(health, "decode", lambda p, tool=None: self.fail("played again")), \
-                mock.patch.object(swap, "offset", lambda a, b, tool=None: self.fail("lined up again")):
+                mock.patch.object(swap, "offset", lambda a, b, tool=None, drift=0.0: self.fail("lined up again")):
             dj.better(self.dir, self.src)
         self.assertEqual(len(friend.wanted(self.dir)), 1)
         swap.allow(self.dir, "A - Song.mp3")
         self.assertEqual(dj.tracks(self.dir, self.src), ["A - Song.mp3", "A - Song (1).wav"])
-        with mock.patch.object(swap, "offset", lambda a, b, tool=None: None):
+        with mock.patch.object(swap, "offset", lambda a, b, tool=None, drift=0.0: None):
             dj.better(self.dir, self.src)
         self.assertEqual(self.trashed, [self.bad])
         self.assertEqual(dj.follow(self.dir, self.src).get("A - Song (1).wav"), "A - Song.mp3")
@@ -415,7 +415,7 @@ class Damaged(unittest.TestCase):
         noise(flac)
         with open(os.path.join(self.dir, "soulseek.tsv"), "a") as f:
             f.write(f"better:A - Song.mp3\tA - Song\t{flac}\n")
-        with mock.patch.object(swap, "offset", lambda a, b: 0.05), mock.patch.object(health, "decode", lambda p: ""):
+        with mock.patch.object(swap, "offset", lambda a, b, drift=0.0: 0.05), mock.patch.object(health, "decode", lambda p: ""):
             dj.better(self.dir, self.src)
         self.assertIn("A - Song.flac", cueedit.pending(self.dir))
         aiff = os.path.join(self.src, "A - Song.aiff")  # (what aiff.py does: the FLAC to the Trash, noted)
@@ -439,7 +439,7 @@ class Damaged(unittest.TestCase):
         gridedit.put(self.dir, "A - Song.mp3", 125.0, 300.0)
         new = self.arrive()
         tries = []
-        with mock.patch.object(swap, "offset", lambda a, b: 0.05), mock.patch.object(health, "decode", lambda p: ""), \
+        with mock.patch.object(swap, "offset", lambda a, b, drift=0.0: 0.05), mock.patch.object(health, "decode", lambda p: ""), \
                 mock.patch.object(soulseek, "trash", lambda d, path, why="": (tries.append(path), None)[1]
                                   if len(tries) < 1 else self.trash(d, path, why)):
             dj.better(self.dir, self.src)
@@ -493,7 +493,7 @@ class Original(unittest.TestCase):
 
     def prepare(self, bad=()):
         with mock.patch.object(health, "decode", lambda p, tool=None: "error at 1:02" if p in bad else ""), \
-                mock.patch.object(swap, "offset", lambda a, b: 0.0):
+                mock.patch.object(swap, "offset", lambda a, b, drift=0.0: 0.0):
             soulseek.prepare(self.dir, self.src)
 
     def test_a_good_original_replaces_the_soulseek_copy(self):
@@ -512,12 +512,12 @@ class Original(unittest.TestCase):
         with open(os.path.join(self.dir, "cues-state.json"), "w") as f:
             json.dump({"tracks": {"A - Song (slsk).wav": {"truth": {"hot:A": {"ms": 1000}}}}}, f)
         with mock.patch.object(health, "decode", lambda p, tool=None: ""), \
-                mock.patch.object(swap, "offset", lambda a, b: None):
+                mock.patch.object(swap, "offset", lambda a, b, drift=0.0: None):
             soulseek.prepare(self.dir, self.src)
         self.assertEqual(self.trashed, [])
         self.assertIn("A - Song.wav", swap.pending(self.dir))
         with mock.patch.object(health, "decode", lambda p, tool=None: self.fail("played again")), \
-                mock.patch.object(swap, "offset", lambda a, b: self.fail("lined up again")):
+                mock.patch.object(swap, "offset", lambda a, b, drift=0.0: self.fail("lined up again")):
             soulseek.prepare(self.dir, self.src)
         self.assertEqual([g[2] for g in soulseek.load_got(self.dir)], [self.copy])
 
