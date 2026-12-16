@@ -303,6 +303,10 @@ class FriendsPage(unittest.TestCase):
             self.assertTrue(start < src.index(opt) < end, opt)
         self.assertEqual(src[start:end].count("{"), src[start:end].count("}"))  # the block closes before the backup
         self.assertIn("  if (!NODL) sw('Keep Liked Songs apart',", src)
+        cloud = src.index("  // The Crate cloud (cloud.py)")  # friends use the phone through the cloud: it stays
+        self.assertLess(src.index("line('Cloud',", cloud), start)
+        self.assertNotIn("NODL", src[cloud:start])
+        self.assertEqual(src[cloud:start].count("{"), src[cloud:start].count("}"))  # not inside any guard
         self.assertIn("!NODL && song.low && (own ? { label: 'Find a better copy'", src)
 
 

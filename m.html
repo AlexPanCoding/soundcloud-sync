@@ -169,6 +169,7 @@ async function api(path, body, wait = 20000) {
   const ac = new AbortController(), timer = setTimeout(() => ac.abort(), wait);
   try {
     const r = await fetch(API + path, {signal: ac.signal, ...(body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {})});
+    if (r.status === 401) location.href = API + '/signin?next=/m/';  // (the cloud: signed out)
     if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status); e.status = r.status; throw e; }
     return await r.json();
   } catch (e) { if (e.name === 'AbortError') e.slow = true; throw e; }  // (slow: no answer in time, maybe still there)
@@ -204,10 +205,13 @@ async function refreshNet() {
 document.addEventListener('click', e => { if (e.target.closest('[data-sync]')) syncNow(); });
 async function syncNow() {
   if (await flush()) return;
-  toast("The Mac can't be reached right now.", 'Try again', syncNow);
+  toast(`${cap(HOME)} can't be reached right now.`, 'Try again', syncNow);
 }
 
 // ---- the list ----------------------------------------------------------------------------------------------------
+// the songs come from the Mac over Tailscale, or from The Crate cloud (it says so: cloud: true)
+let HOME = 'the Mac';
+const cap = w => w[0].toUpperCase() + w.slice(1);
 let songs = [], view = [], likedName = 'Liked Songs', taken = {}, idx = -1, cur = null;
 let lists = null;  // the decks' playlists in their order, songs in each list's order (as the Cue Editor's box; kept for offline)
 const needs = s => s.smart && !s.ok;
@@ -215,7 +219,7 @@ async function loadSongs() {
   let d = null;
   try { d = await api('/m/api/songs'); await put('kv', d, 'songs'); online(true); }
   catch (e) { d = await kv('songs', null); online(false); }
-  songs = d ? d.songs : []; likedName = d ? d.liked : likedName;
+  songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) HOME = 'the cloud';
   const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
   for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
   taken = await kv('taken', {});
@@ -338,7 +342,7 @@ $('#take').onclick = async () => {
   if (bad) toast(`${bad} song${bad > 1 ? "s" : ""} couldn't be taken.`);
 };
 $('#drop').onclick = async () => {
-  if (!confirm('Remove the songs kept on this phone? Songs with cue edits not yet sent stay until the Mac has them.')) return;
+  if (!confirm('Remove the songs kept on this phone? Songs with cue edits not yet sent stay until ' + HOME + ' has them.')) return;
   const keep = new Set((await all('edits')).map(e => e.f)), c = await caches.open(AUDIO);  // a song with edits stays
   for (const f of Object.keys(taken)) if (!keep.has(f)) { await c.delete(aacUrl(f)); delete taken[f]; }  // (its cues stay: small)
   await put('kv', taken, 'taken'); render();
@@ -525,7 +529,7 @@ async function send() {
       for (const c of r.conflicts) ns.push({id: c.id, key: c.key, f: c.f, mine: c.mine, t: name(c.f)});
       for (const e of q) if (r.bad.includes(e.id)) ns.push({id: e.id, f: e.f, bad: true, t: name(e.f)});
       await put('kv', ns, 'notices'); notes();
-      if (r.undo.length) toast('Cues sent to the Mac.', 'Undo', async () => {
+      if (r.undo.length) toast('Cues sent to ' + HOME + '.', 'Undo', async () => {
         try { for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); } toast('Put back.'); }
         catch (e) { toast(e.message); } });
     }
@@ -542,7 +546,7 @@ async function takePacks(packs) {
 async function notes() {
   const ns = await kv('notices', []);
   $('#notes').innerHTML = ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
-      ? `Cues on “${esc(n.t)}” couldn't reach the Mac (song gone?).`
+      ? `Cues on “${esc(n.t)}” couldn't reach ${HOME} (song gone?).`
       : `${n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too: kept the ${n.mine ? "phone's" : "Mac's"} (newer).`}</span>
       ${n.bad ? '' : `<button data-swap="${i}">Swap</button>`}<button data-x="${i}" aria-label="Dismiss">✕</button></div>`).join('');
 }
@@ -551,7 +555,7 @@ $('#notes').onclick = async e => {
   const ns = await kv('notices', []), i = +(b.dataset.swap ?? b.dataset.x), n = ns[i]; if (!n) return;
   if (b.dataset.swap !== undefined) {
     try { const u = await api('/m/api/swap', {id: n.id, key: n.key}); await takePacks(u.packs); toast('Swapped.'); }
-    catch (err) { return toast(err.status ? err.message : 'Swap needs the Mac: try again online.'); }
+    catch (err) { return toast(err.status ? err.message : 'Swap needs ' + HOME + ': try again online.'); }
   }
   ns.splice(i, 1); await put('kv', ns, 'notices'); notes();
 };

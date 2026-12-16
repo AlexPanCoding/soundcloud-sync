@@ -8,7 +8,7 @@ import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, s
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
 import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
+import backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1829,7 +1829,7 @@ def dj_state():
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
             "rbWait": waiting.view(DIR, rb_open),
-            "options": dj.options(DIR), "learn": learn_state(),
+            "options": dj.options(DIR), "learn": learn_state(), "cloud": cloud.status(DIR),
             "removed": sorted(gone.values(), key=lambda b: b["id"], reverse=True)[:30],
             "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
                          "when": r.get("when", "")} for r in reversed(ignore.load(DIR))], "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
@@ -3015,6 +3015,8 @@ def dj_post(path, body):
             dj_run(0)
             return None
         return "bad request"
+    if path == "/api/dj/cloud":  # The Crate cloud (cloud.py): connect this Mac with a code, on/off, send now, leave
+        return cloud_post(body)
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
         if not err and set(body) - {"gates", "comment", "commentText", "commentAsked"}:  # those are the free run's
@@ -3279,6 +3281,9 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # the port is open from here: pages get the loading screen
     threading.Thread(target=watch_downloads, daemon=True).start()
     threading.Thread(target=rekordbox_closes, daemon=True).start()
+    threading.Thread(target=cloud_loop, daemon=True).start()  # (does nothing until a Mac is connected)
+    if cloud.waiting(DIR):  # (a Connect started before a restart: its code is still good, so its wait goes on)
+        threading.Thread(target=lambda: cloud.connect_wait(DIR) and _cloud_now.set(), daemon=True).start()
     # Soulseek files kept before the right-song check existed are looked at once (the page marks the odd ones).
     threading.Thread(target=soulseek.check_all, args=(DIR, SLSK), daemon=True).start()
     threading.Thread(target=get_ready, daemon=True).start()
@@ -3396,9 +3401,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/dj/playlists":  # the Cue Editor's playlist box (and the phone's): the decks' playlists, in order
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
                 return self.send(403, {"error": "wrong origin"})
-            g, lib = genres.load(DIR), dj.library(DIR, OUT)
-            lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
-            return self.send(200, {"lists": [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]})
+            return self.send(200, {"lists": deck_lists()})
         if self.path == "/api/dj/usbsongs":  # the Cue Editor's picker: the USB's songs The Crate didn't download
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -3983,6 +3986,66 @@ def watch_downloads():
         except Exception as e:
             with open(os.path.join(DIR, "free.log"), "a") as f:
                 f.write(f"{time.strftime('%F %R')}  library check FAILED: {e!r}\n")
+
+
+def deck_lists():
+    """The decks' playlists in their order, each with its songs' paths (the Cue Editor's box, the phone's filter)."""
+    g, lib = genres.load(DIR), dj.library(DIR, OUT)
+    lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
+    return [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]
+
+
+def cloud_extra(rel):
+    """What cloud.run sends of a song beside its cues: its file, clock shift, grid, smart cues and waveform."""
+    p = song_path(rel)
+    if not p:
+        return None
+    sc, shift = song_cues(rel), pad_shift(rel)
+    gr, _ = song_grid(rel, shift)
+    return {"path": p, "shift": shift, "grid": gr, "smart": sc["smart"],
+            "wave": lambda: phone.lite(waveform.get(DIR, p, True))}  # (the phone's half-detail one, as over Tailscale)
+
+
+_cloud_now = threading.Event()
+
+
+def cloud_once():
+    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists):
+        dj_run(8)  # the phone's edits, on to every library as a save in the Cue Editor
+
+
+def cloud_loop():
+    """The Crate cloud, when on: the phone's edits in and what changed out, every 10 minutes or on "Send now"."""
+    while True:
+        _cloud_now.wait(600)
+        _cloud_now.clear()
+        try:
+            cloud_once()
+        except Exception as e:  # never stop the page; the error goes to cloud.log and the Options line
+            with open(os.path.join(DIR, "cloud.log"), "a") as f:
+                f.write(f"{time.strftime('%F %R')}  CLOUD PROBLEM: {e!r}\n")
+
+
+def cloud_post(body):
+    op = body.get("op")
+    try:
+        if op == "connect":
+            cloud.connect_start(DIR, body.get("url") or None)
+            threading.Thread(target=lambda: cloud.connect_wait(DIR) and _cloud_now.set(), daemon=True).start()
+        elif op in ("on", "off"):
+            with cloud.change(DIR) as c:
+                c["on"] = op == "on"
+            if op == "on":
+                _cloud_now.set()
+        elif op == "now":
+            _cloud_now.set()
+        elif op == "leave":
+            cloud.disconnect(DIR)
+        else:
+            return "bad request"
+    except cloud.CloudError as e:
+        return str(e)
+    return None
 
 
 def picked_up(got):
