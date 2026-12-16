@@ -145,7 +145,20 @@ def opened(db_file):
     import logging
     logging.disable(logging.WARNING)
     from pyrekordbox.onelibrary import OneLibrary
-    return OneLibrary(db_file)
+    lib = OneLibrary(db_file)
+    shut = lib.close
+
+    def close():
+        """pyrekordbox closes only the session: its engine keeps the sqlite connection open until Python's garbage
+        collector gets to it, and that late close can fold the -wal into the library at any moment, even after a
+        failed write's backup has been put back. So the connection is shut here and now."""
+        try:
+            if lib.session is not None:
+                shut()
+        finally:
+            lib.engine.dispose()
+    lib.close = close
+    return lib
 
 
 def mac(job, master=None):
