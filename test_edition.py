@@ -179,6 +179,14 @@ class Page(unittest.TestCase):
                 else:
                     self.fail("the page didn't start: " + p.stderr.read1().decode(errors="replace"))
                 self.assertEqual(s["edition"], {"app": True, "downloads": False})
+                for _ in range(300):  # (until it's ready, "/" and "/dj" are the loading screen)
+                    if json.load(urllib.request.urlopen(base + "/api/ready", timeout=2))["ready"]:
+                        break
+                    time.sleep(0.1)
+                for page in ("/", "/dj", "/faq"):  # every page is marked, so none of it offers Soulseek (app.py no_dl)
+                    html = urllib.request.urlopen(base + page, timeout=5).read().decode()
+                    self.assertIn('<html lang="en" class="no-dl">', html, page)
+                    self.assertIn(".no-dl .dl-only", html, page)
 
                 def post(path, body):
                     req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",

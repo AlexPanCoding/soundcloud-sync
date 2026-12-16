@@ -135,7 +135,10 @@
   // The steps that can be shown right now, with what each one points at (re-read every time: the page fills in late).
   function list() {
     const out = [];
+    const noDl = document.documentElement.classList.contains('no-dl');  // the app for others: no Soulseek (app.py no_dl)
     STEPS[PAGE].forEach((s, idx) => {
+      if (noDl && s.title === 'Soulseek') return;
+      if (noDl) s = { ...s, text: s.text.replace('Soulseek, ', '') };
       if (!s.target) return out.push({ s, idx, els: [], text: s.text });
       const els = asList(s.target()).filter(e => seen(s, e));
       if (els.length && (!s.ready || s.ready())) return out.push({ s, idx, els, text: s.text });

@@ -335,6 +335,7 @@
   .setup > *, .cols > * { min-width: 0; }  /* a long row wraps instead of pushing the card off the screen */
   @media (max-width: 820px) { main { padding: 32px 16px 72px; } .setup, .setup.more, .cols { grid-template-columns: 1fr; } .setup.more > :first-child { grid-row: auto; } h1 { font-size: 40px; } .brand img { width: 44px; height: 44px; }
     .row { flex-wrap: wrap; } .row input, .row .pre { min-width: 150px; } }
+.no-dl .dl-only { display: none !important; }  /* the app for others: no Soulseek (app.py no_dl) */
 </style>
 <script src="/alive.js"></script>
 </head>
@@ -372,12 +373,12 @@
       <li><b>SoundCloud</b>: the artist's original file</li>
       <li><b>Free download links</b> in the description or behind the track's Free Download button</li>
       <li><b>The Downloads folder on your Mac</b>: anything you bought</li>
-      <li><b>Soulseek</b>: download only, never shares your files</li>
+      <li class="dl-only"><b>Soulseek</b>: download only, never shares your files</li>
     </ol>
     <p>Not found? You get shop links. Spotify and Apple Music only stream, so those use steps 3 and 4.</p>
 
     <h3>Quality</h3>
-    <p>Lossless or a real 320 kbps only (fakes are sent back), never a recorded stream. Soulseek files must match the track's length, so you get the same mix.</p>
+    <p>Lossless or a real 320 kbps only (fakes are sent back), never a recorded stream.<span class="dl-only"> Soulseek files must match the track's length, so you get the same mix.</span></p>
 
     <h3>Your USB and decks</h3>
     <p>Songs go into one folder on the USB, <b>SoundCloud Sync</b>, and into a playlist folder called <b>The Crate</b> in Engine DJ, rekordbox and Serato. Your own files, folders and playlists are never moved, renamed or deleted. A USB that already has things on it is asked about first.</p>
@@ -392,10 +393,10 @@
     <p>For SoundCloud only. It uses the sign-in already in your browser, and macOS keeps that locked. macOS has no smaller switch for that one folder, so it's called Full Disk Access. The Crate only reads the sign-in, and it only ever goes to SoundCloud.</p>
 
     <h3>What it uses</h3>
-    <p>Free, open-source tools on your Mac: <b>yt-dlp</b> (SoundCloud), <b>sockseek</b> (Soulseek), <b>ClamAV</b> (virus scan). No account, no AI, nothing uploaded.</p>
+    <p>Free, open-source tools on your Mac: <b>yt-dlp</b> (SoundCloud), <span class="dl-only"><b>sockseek</b> (Soulseek), </span><b>ClamAV</b> (virus scan). No account, no AI, nothing uploaded.</p>
 
-    <h3>Why does it take so long?</h3>
-    <p>Soulseek limits searches, so a big playlist takes a few hours the first time. After that, only new tracks.</p>
+    <h3 class="dl-only">Why does it take so long?</h3>
+    <p class="dl-only">Soulseek limits searches, so a big playlist takes a few hours the first time. After that, only new tracks.</p>
 
     <h3>Do I keep it open?</h3>
     <p>No. Keep your Mac on at sync time and plug in your USB whenever.</p>
@@ -468,7 +469,7 @@
     </div>
   </section>
   <details class="fold" id="moreSetup">
-    <summary><b>More</b><span id="moreSum">USB to SoundCloud · Soulseek · Auto sync</span></summary>
+    <summary><b>More</b><span id="moreSum">USB to SoundCloud · Auto sync</span></summary>
     <section class="setup more">
     <div class="field">
       <div class="lab"><label for="scplUsb"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>USB to SoundCloud</label>
@@ -556,6 +557,8 @@
 <script src="/fetching.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+const NODL = document.documentElement.classList.contains('no-dl');  // the app for others: no Soulseek (app.py no_dl)
+if (NODL) document.querySelector('[data-v="wait"] span').textContent = 'Still to get';
 const LOSSLESS = ['WAV', 'FLAC', 'AIF', 'AIFF'];
 let busy = false;
 
@@ -704,7 +707,7 @@ function steps(s) {
     signin && { done: s.scLogin === 'ok', title: `Sign in to SoundCloud in ${bn}`,
       how: s.scLogin === 'checking' ? CHECKING : 'Originals need you signed in.',
       btn: 'Sign in to SoundCloud', link: true },
-    { done: s.soulseekReady && !s.soulseekBad, title: 'Sign in to Soulseek (recommended)',
+    !NODL && { done: s.soulseekReady && !s.soulseekBad, title: 'Sign in to Soulseek (recommended)',
       how: 'Finds what the services won\'t give. Free.',
       btn: 'Go to Soulseek', go: to('slskUser') },
     { done: s.safety.virusScan, title: 'Virus scanner',
@@ -1171,14 +1174,14 @@ function draw() {
       ...(x.file ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: x.link }).catch(e => alert(e.message)) }, 'Use this file')] : [])))];
   $('viewNote').replaceChildren(...got, ...(view === 'skip' ? []
     : view === 'wait'
-    ? [line('', !s.soulseekReady ? 'Sign in to Soulseek above to look for these.' : 'The next sync looks for these.')]
+    ? [line('', NODL ? 'Buy one, or drop the file in Downloads.' : !s.soulseekReady ? 'Sign in to Soulseek above to look for these.' : 'The next sync looks for these.')]
     : view === 'miss'
     ? [el('div', { className: 'key' }, ...MISS.map(([k, label]) => {
         const b = el('button', { className: k }, label, el('b', { textContent: count(missBy(miss, k), missBy(missAll, k)) }));
         b.setAttribute('aria-pressed', missView === k);
         b.onclick = () => { missView = k; try { localStorage.setItem('crateMiss', k); } catch (e) {} draw(); };
         return b; })),
-      line('', 'Not on Soulseek in top quality yet. Buy one, or drop the file in Downloads.')]
+      line('', (NODL ? '' : 'Not on Soulseek in top quality yet. ') + 'Buy one, or drop the file in Downloads.')]
     : s.helperRun ? [...runNote(s, s.helperRun, line), ...(freeMsg ? [line('need', freeMsg)] : [])]
     : [line('', 'Tap Free Download and leave the file in Downloads. It moves in by itself.'),
       // Claude or Codex can do the clicking. Claude set up and allowed to follow, like and repost starts with one
@@ -1235,7 +1238,7 @@ function sameSong(l) {
     el('button', { className: 'ghost', onclick: () => call('/api/same-song', { link: t.link, file: t.file, yes: false }) }, 'No'))));
 }
 // Not found, split two ways: shared on Soulseek but the sharers were away (it'll likely come), or not there at all.
-const MISS = [['all', 'All'], ['near', 'Sharers away'], ['far', 'Not on Soulseek']];
+const MISS = NODL ? [] : [['all', 'All'], ['near', 'Sharers away'], ['far', 'Not on Soulseek']];  // (none without Soulseek)
 const missBy = (l, k) => k === 'all' ? l : l.filter(t => (/^On Soulseek/.test(t.why) ? 'near' : 'far') === k);
 let missView = 'all';
 try { missView = localStorage.getItem('crateMiss') || 'all'; } catch (e) {}
@@ -1314,14 +1317,14 @@ function paintSetup(s) {
   $('slskForm').hidden = slskGood && !slskEdit;
   $('slskName').textContent = s.soulseekUser || 'your account';
   // The folded "More" line says where its cards stand, so closed it is still a status.
-  $('moreSum').textContent = ['USB to SoundCloud', slskGood ? 'Soulseek: ' + (s.soulseekUser || 'signed in') : 'Soulseek: not signed in',
-    s.syncTime ? 'Auto sync ' + s.syncTime : 'Auto sync'].join(' · ');
+  $('moreSum').textContent = ['USB to SoundCloud', !NODL && (slskGood ? 'Soulseek: ' + (s.soulseekUser || 'signed in') : 'Soulseek: not signed in'),
+    s.syncTime ? 'Auto sync ' + s.syncTime : 'Auto sync'].filter(Boolean).join(' · ');
   $('slskStatus').replaceChildren(el('span', { className: 'dot warn' }), document.createTextNode(
     s.soulseekBad ? 'Soulseek turned down the saved sign-in. Sign in again.'
       : slskGood ? 'Signed in as ' + (s.soulseekUser || 'your account') + '. Sign in below to switch accounts.' : 'Not signed in yet.'));
   if (slskGood && slskEdit) $('slskStatus').firstChild.className = 'dot ok';
   $('foot').textContent = [s.lastRun && 'Last sync ' + s.lastRun, s.lastUsb && 'USB ' + s.lastUsb,
-    s.soulseekReady ? s.lastSoulseek && 'Soulseek ' + s.lastSoulseek.replace(/^\S+ \S+\s+/, '')
+    NODL ? '' : s.soulseekReady ? s.lastSoulseek && 'Soulseek ' + s.lastSoulseek.replace(/^\S+ \S+\s+/, '')
       : 'Soulseek not set up yet (sign in above)',
     'Safety check on' + (s.safety.virusScan ? ' + virus scan' : '') +
       (s.safety.blocked ? ' (' + s.safety.blocked + ' blocked, in the Quarantine folder)' : '')].filter(Boolean).join('  ·  ');

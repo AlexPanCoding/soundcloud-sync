@@ -68,6 +68,7 @@
   .more a { color: var(--lib); }
   @media (max-width: 820px) { main { padding: 32px 16px 72px; } h1 { font-size: 40px; } .brand img { width: 44px; height: 44px; } summary { font-size: 16px; } }
   @media (prefers-reduced-motion: reduce) { summary::after { transition: none; } details.flash { animation: none; } }
+.no-dl .dl-only { display: none !important; }  /* the app for others: no Soulseek (app.py no_dl) */
 </style>
 </head>
 <body>
@@ -228,6 +229,14 @@ const FAQ = [
   { t: 'privacy', id: 'tools', q: 'What does it use?', k: 'yt-dlp sockseek clamav essentia mutagen pyrekordbox open source',
     a: '<p>Free, open-source tools on your Mac: <b>yt-dlp</b> (SoundCloud), <b>sockseek</b> (Soulseek), <b>ClamAV</b> (virus scan), <b>Essentia</b> (tempo and key), <b>Mutagen</b> (song details), <b>pyrekordbox</b> (rekordbox libraries) and Chromaprint with AcoustID and MusicBrainz (recognition). No AI, no account.</p>' },
 ];
+// The app for others (app.py no_dl) has no Soulseek: no answer that offers it, and no Soulseek topic.
+if (document.documentElement.classList.contains('no-dl')) {
+  for (let i = FAQ.length - 1; i >= 0; i--) {
+    FAQ[i].a = FAQ[i].a.replace(/<li>(?:(?!<\/li>).)*(?:soulseek|sockseek)(?:(?!<\/li>).)*<\/li>/gi, '');  // a list keeps its other steps
+    if (FAQ[i].t === 'soulseek' || /soulseek|sockseek/i.test(FAQ[i].q + ' ' + FAQ[i].a + ' ' + (FAQ[i].k || ''))) FAQ.splice(i, 1);
+  }
+  TOPICS.splice(TOPICS.findIndex(t => t[0] === 'soulseek'), 1);
+}
 
 const $ = id => document.getElementById(id);
 const norm = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');

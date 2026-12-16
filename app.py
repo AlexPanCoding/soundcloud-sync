@@ -3236,8 +3236,15 @@ def service_worker():
         return f.read().replace("__V__", hashlib.sha1(loading_page()).hexdigest()[:12]).encode()
 
 
+def no_dl(html):
+    """The app for others (edition.json, downloads off) marks each page <html class="no-dl">, so nothing on it offers
+    Soulseek: its parts carry class dl-only, and the scripts read the same mark."""
+    return html if EDITION["downloads"] else html.replace(b'<html lang="en">', b'<html lang="en" class="no-dl">', 1)
+
+
 def booted(html):
     """A page says which run of The Crate served it, so alive.js notices a restart even before its first request."""
+    html = no_dl(html)
     return html.replace(b'<script src="/alive.js"></script>',
                         b'<script>window.crateBoot = "%s";</script><script src="/alive.js"></script>' % BOOT.encode(), 1)
 
@@ -3348,8 +3355,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/tour.js", "/faq") or self.path.startswith("/faq?"):  # the tour, and the searchable FAQ page
             f = "tour.js" if self.path == "/tour.js" else "faq.html"
             with open(os.path.join(DIR, f), "rb") as fh:
-                return self.send(200, fh.read(), "text/javascript; charset=utf-8" if f == "tour.js"
-                                 else "text/html; charset=utf-8")
+                return self.send(200, fh.read() if f == "tour.js" else no_dl(fh.read()),
+                                 "text/javascript; charset=utf-8" if f == "tour.js" else "text/html; charset=utf-8")
         if self.page() == "/dj":  # the DJ library page: genres, tempo, key, and the decks' libraries
             with open(os.path.join(DIR, "dj.html"), "rb") as f:
                 return self.send(200, booted(f.read()), "text/html; charset=utf-8")
