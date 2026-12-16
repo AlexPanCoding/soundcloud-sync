@@ -236,14 +236,18 @@ def phrased(song, step=None):
             label = ("Build-up " + nxt.split(" ")[1]) if nxt and " " in nxt else ("Build-up" if not st["number"] and ups == 1 else f"Build-up {ups}")
         out.append((x, label))
     if len(out) > PADS:  # (the pads are 8: the ones that matter most, in time order)
-        one = lambda lab: lab if lab in ("Start", "Outro") or any(c.isdigit() for c in lab) else lab + " 1"
-        rank = lambda lab: FIRST.index(one(lab)) if one(lab) in FIRST else len(FIRST)
         out = [out[i] for i in sorted(sorted(range(len(out)), key=lambda i: (rank(out[i][1]), i))[:PADS])]
 
     def t(x):
         i = max(0, min(int(np.floor(x)), len(at) - 2))
         return at[i] + (x - i) * (at[i + 1] - at[i])
     return [{"s": round(max(t(x), 0.0), 3), "label": label} for x, label in out]
+
+
+def rank(lab):
+    """Where a cue comes in FIRST (a first one counts with or without its number; Start, Intro and Outro have none)."""
+    one = lab if lab in ("Start", "Intro", "Outro") or any(c.isdigit() for c in lab) else lab + " 1"
+    return FIRST.index(one) if one in FIRST else len(FIRST)
 
 
 def label(F, cuts, sure=None, step=None):
