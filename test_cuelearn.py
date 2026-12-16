@@ -553,6 +553,12 @@ class Phrased(unittest.TestCase):
                                              (73.0, "Outro")])
         self.assertNotIn("Intro", [l for _, l in self.labels(song, nine=False)])
 
+    def test_intro_keeps_its_place_when_pads_are_short(self):
+        """Over 8 cues, the 9.1 Intro ranks after Build-up 2 (FIRST), above a second Breakdown or a third Drop."""
+        self.assertLess(smartcues.rank("Intro"), smartcues.rank("Breakdown 2"))
+        self.assertLess(smartcues.rank("Intro"), smartcues.rank("Drop 3"))
+        self.assertGreater(smartcues.rank("Intro"), smartcues.rank("Build-up 2"))
+
     def test_lines_follow_drops_off_1_1(self):
         """Only rekordbox's drops move the lines, and only when most of them land off 1.1's: a tie stays on 1.1."""
         F = np.zeros((96, 4))
