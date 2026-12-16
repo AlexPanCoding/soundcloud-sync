@@ -1,8 +1,9 @@
 // The Crate.app's own program (mac/build-app.sh compiles it). Two jobs:
 //
 //   The Crate              the menu-bar app: puts this version's code in ~/Library/Application Support/The Crate,
-//                          keeps the three background jobs pointed at this app, opens the page, and checks for
-//                          updates (Sparkle, signed with the key in Info.plist).
+//                          keeps the three background jobs pointed at this app, opens the page, and updates
+//                          itself (Sparkle, signed with the key in Info.plist): it looks every hour and, when
+//                          there's a new version, downloads it and installs it at once, without asking.
 //   The Crate app|sync|usb the background jobs themselves (launchd starts them, as Crate Helper does for a git
 //                          install): the page (app.py on the app's own Python), the sync, the copy to the USB.
 //
@@ -16,8 +17,13 @@ import Sparkle
 
 let fm = FileManager.default
 let home = fm.homeDirectoryForCurrentUser.path
-// CRATE_HOME: another folder, only for trying a build side by side (the tests); never registers jobs then.
-let trial = ProcessInfo.processInfo.environment["CRATE_HOME"]
+// CRATE_HOME: another folder, only for trying a build side by side (the tests); never registers jobs then. A build
+// with another bundle id (a local try of updates, build-app.sh CRATE_BUNDLE_ID) is a trial too, in its own folder, so
+// it never touches the real app's jobs even when Sparkle reopens it without CRATE_HOME.
+let realID = "com.thecrate.TheCrate"
+let bundleID = Bundle.main.bundleIdentifier ?? realID
+let trialEnv = ProcessInfo.processInfo.environment["CRATE_HOME"]
+let trial = trialEnv ?? (bundleID == realID ? nil : home + "/Library/Application Support/" + bundleID)
 let support = trial ?? home + "/Library/Application Support/The Crate"
 let payload = Bundle.main.resourcePath! + "/crate"
 let labels = ["app": "com.thecrate.app", "sync": "com.thecrate.sync", "usb": "com.thecrate.usb"]
@@ -114,6 +120,7 @@ func runJob(_ job: String) -> Int32 {
     let pybin = (python() as NSString).deletingLastPathComponent
     env["PATH"] = pybin + ":" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
     env["CRATE_PY"] = python()  // aiff.py's helpers run on it too (a Mac without Apple's developer tools has none)
+    env["CRATE_APP"] = Bundle.main.bundlePath  // what Full Disk Access is turned on for (app.py: the Get started list)
     let cenv = env.map { strdup("\($0)=\($1)") } + [nil]
     let cargs = args.map { strdup($0) } + [nil]
     for s in [SIGTERM, SIGINT, SIGHUP] { signal(s) { sig in if child > 0 { kill(child, sig) } } }
@@ -183,6 +190,7 @@ func launchctl(_ a: [String]) -> Int32 {
 }
 
 final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+    let sparkle = Updates()
     var item: NSStatusItem!
     #if canImport(Sparkle)
     var updater: SPUStandardUpdaterController?
@@ -210,7 +218,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         #if canImport(Sparkle)
         let info = Bundle.main.infoDictionary ?? [:]
         if !((info["SUFeedURL"] as? String) ?? "").isEmpty && !((info["SUPublicEDKey"] as? String) ?? "").isEmpty {
-            updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+            updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: sparkle, userDriverDelegate: nil)
         }
         #endif
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -223,7 +231,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         m.addItem(NSMenuItem(title: "Quit The Crate (the page keeps running)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         for i in m.items { i.target = i.action == #selector(NSApplication.terminate(_:)) ? NSApp : self }
         item.menu = m
-        if copied { openPage() }  // first open, or a new version: the page
+        if copied && trial == nil { openPage() }  // first open, or a new version: the page (never for a trial copy)
     }
 
     func stop(_ why: String) -> Never {
@@ -260,6 +268,32 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return true
     }
 }
+
+/// Sparkle's side: a new version found on the hourly look is downloaded in the background (SUAutomaticallyUpdate)
+/// and installed at once rather than when the app quits (this menu-bar app rarely quits), then the app opens again
+/// and puts the new code in place (install(), the page restarted). A CRATE_HOME trial is updated but not opened
+/// again (it would open without CRATE_HOME): it installs when it quits.
+#if canImport(Sparkle)
+final class Updates: NSObject, SPUUpdaterDelegate {
+    func updater(_ u: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock install: @escaping () -> Void) -> Bool {
+        log("installing version \(item.displayVersionString) (build \(item.versionString)) now")
+        install()
+        return true
+    }
+    func updaterShouldRelaunchApplication(_ u: SPUUpdater) -> Bool { trialEnv == nil }
+    func updater(_ u: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        log("found version \(item.displayVersionString) (build \(item.versionString))")
+    }
+    func updaterDidNotFindUpdate(_ u: SPUUpdater) { log("up to date") }
+    func updater(_ u: SPUUpdater, didAbortWithError e: Error) {
+        let why = (e as NSError).userInfo[NSUnderlyingErrorKey].map { " (\($0))" } ?? ""
+        log("update stopped: \(e.localizedDescription)\(why)")
+    }
+}
+#else
+final class Updates: NSObject {}
+#endif
 
 let argv = CommandLine.arguments
 if argv.count >= 2 && !argv[1].hasPrefix("-") {

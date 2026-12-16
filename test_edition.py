@@ -1,11 +1,12 @@
-"""Checks for the Mac app for sale's switch (edition.py, edition.json): no SoundCloud or Soulseek downloads, updates
-through the app. Standard library only:
+"""Checks for the Mac app's switch (edition.py, edition.json). The friends' app, as it ships now, shows everything
+(Michael, Dec 15); the hiding (no SoundCloud or Soulseek downloads, updates through the app) stays, switched off, for
+a paid edition later: the Scripts and PaidEdition checks keep it working. Standard library only:
 
     python3 -m unittest test_edition
 
 The scripts run from a copy in a temp folder, with a temp home and stand-ins for every outside program (yt-dlp,
 sockseek, curl, python3, launchctl...) that only note they were called. Nothing of yours is touched."""
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -89,7 +90,7 @@ class Scripts(unittest.TestCase):
             return []
 
     def test_soulseek_steps_do_nothing(self):
-        for name in ("soulseek.sh", "soulseek-now.sh", "sockseek.sh"):
+        for name in ("soulseek.sh", "soulseek-now.sh", "sockseek.sh", "ytdlp.sh"):
             r = self.run_script(name)
             self.assertEqual(r.returncode, 0, (name, r.stderr))
         self.assertEqual(self.called(), [])
@@ -130,8 +131,48 @@ class Scripts(unittest.TestCase):
             self.assertIn("Check for Updates", f.read())
 
 
+class FreshMac(unittest.TestCase):
+    """The friends' app on a Mac that never ran the installer: ytdlp.sh gets the downloader, pinned and checked."""
+    run_script, called, tearDown = Scripts.run_script, Scripts.called, Scripts.tearDown
+
+    def setUp(self):
+        Scripts.setUp(self)
+        with open(os.path.join(self.dir, "edition.json"), "w") as f:
+            f.write('{"app": true, "downloads": true}')
+        self.ytdlp = os.path.join(self.home, ".local", "bin", "yt-dlp")
+
+    def test_a_downloader_already_there_is_kept(self):
+        r = self.run_script("ytdlp.sh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.called(), [])  # no download
+
+    def test_a_download_that_fails_its_checksum_is_never_installed(self):
+        os.remove(self.ytdlp)
+        path = os.path.join(self.dir, "ytdlp.sh")  # this Mac's own Homebrew yt-dlp left out of its reach
+        with open(path) as f:
+            src = f.read().replace('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
+                                   'export PATH="$HOME/.local/bin:$PATH"', 1)
+        with open(path, "w") as f:
+            f.write(src)
+        with open(os.path.join(self.home, ".local", "bin", "curl"), "w") as f:  # "downloads" the wrong file
+            f.write('#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\necho not-yt-dlp > "$2"\n')
+        r = self.run_script("ytdlp.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("checksum", r.stdout)
+        self.assertFalse(os.path.exists(self.ytdlp))
+
+    def test_the_page_gets_the_downloaders_itself(self):
+        with open(os.path.join(HERE, "app.py")) as f:
+            src = f.read()
+        self.assertIn('if EDITION["app"] and EDITION["downloads"] and not os.environ.get("CRATE_NO_TOOLS"):', src)
+        self.assertIn('def tools(which=("ytdlp.sh", "sockseek.sh")):', src)
+        self.assertIn('tools(("sockseek.sh",))  # a fresh Mac', src)
+        self.assertIn('tools(("ytdlp.sh",))  # a fresh Mac', src)
+
+
 class Page(unittest.TestCase):
-    """app.py's side: the page is told, the Soulseek sign-in is refused, Update asks the app."""
+    """app.py's side, on a running page in a temp copy with a temp home: the friends' app (everything shows, a
+    friend's own Soulseek sign-in works) and a paid edition (later: the Soulseek sign-in refused, Update asks the app)."""
 
     def test_app_py_reads_the_switch(self):
         with open(os.path.join(HERE, "app.py")) as f:
@@ -142,82 +183,125 @@ class Page(unittest.TestCase):
             page = f.read()
         self.assertIn("$('slskField').hidden = !!s.edition && !s.edition.downloads", page)
 
-    def test_the_running_page(self):
+    def serve(self, edition_json, port):
+        """A copy of the code as the app has it, its page started on `port` with a stranger's empty home. Gives
+        (base url, temp folder); stand-ins: open, security (the Keychain) and sockseek note what they're given."""
         tmp = tempfile.mkdtemp()
-        try:
-            d = os.path.join(tmp, "crate")
-            shutil.copytree(HERE, d, ignore=shutil.ignore_patterns(".git", "cloud", "mac", "docs", "node_modules",
-                                                                   "*.log", ".waves", "dj-backups", "__pycache__"))
-            for f in os.listdir(d):  # only the code: none of this copy's own records
-                if f.endswith((".json", ".tsv", ".txt")) and f not in ("dj-requirements.txt",
-                                                                       "dj-beatthis-requirements.txt"):
-                    os.remove(os.path.join(d, f))
-            with open(os.path.join(d, "edition.json"), "w") as f:
-                f.write('{"app": true, "downloads": false}')
-            home = os.path.join(tmp, "home")
-            os.makedirs(home)
-            bin_ = os.path.join(tmp, "bin")
-            os.makedirs(bin_)
-            opened = os.path.join(tmp, "opened.txt")
-            with open(os.path.join(bin_, "open"), "w") as f:
-                f.write(f'#!/bin/sh\necho "$*" >> "{opened}"\n')
-            os.chmod(os.path.join(bin_, "open"), 0o755)
-            port = "4793"
-            env = {**os.environ, "HOME": home, "CRATE_PORT": port, "PATH": bin_ + ":" + os.environ["PATH"],
-                   "REKORDBOX_DB": os.path.join(tmp, "none.db"), "REKORDBOX_APP": os.path.join(tmp, "none")}
-            p = subprocess.Popen([sys.executable, os.path.join(d, "app.py")], env=env, cwd=d,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(shutil.rmtree, tmp)
+        d = os.path.join(tmp, "crate")
+        shutil.copytree(HERE, d, ignore=shutil.ignore_patterns(".git", "cloud", "mac", "docs", "node_modules",
+                                                               "*.log", ".waves", "dj-backups", "__pycache__"))
+        for f in os.listdir(d):  # only the code: none of this copy's own records
+            if f.endswith((".json", ".tsv", ".txt")) and f not in ("dj-requirements.txt",
+                                                                   "dj-beatthis-requirements.txt"):
+                os.remove(os.path.join(d, f))
+        with open(os.path.join(d, "edition.json"), "w") as f:
+            f.write(edition_json)
+        home = os.path.join(tmp, "home")
+        bin_ = os.path.join(tmp, "bin")
+        os.makedirs(os.path.join(home, ".local", "bin"))
+        os.makedirs(bin_)
+        log = os.path.join(tmp, "calls.txt")
+        stubs = {os.path.join(bin_, "open"): 'echo "open $*" >> "%s"' % log,
+                 # the Keychain: nothing saved yet (find and delete fail), add reads its command from stdin
+                 os.path.join(bin_, "security"): 'echo "security $* $(cat)" >> "%s"\n'
+                                                 'case "$1" in find-*|delete-*) exit 44;; esac' % log,
+                 os.path.join(home, ".local", "bin", "sockseek"): 'echo "sockseek $*" >> "%s"\necho "1 result"' % log}
+        for path, body in stubs.items():
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\n" + body + "\n")
+            os.chmod(path, 0o755)
+        env = {**os.environ, "HOME": home, "CRATE_PORT": port, "PATH": bin_ + ":" + os.environ["PATH"],
+               "CRATE_NO_TOOLS": "1", "CRATE_APP": os.path.join(tmp, "Applications", "The Crate.app"),
+               "REKORDBOX_DB": os.path.join(tmp, "none.db"), "REKORDBOX_APP": os.path.join(tmp, "none")}
+        p = subprocess.Popen([sys.executable, os.path.join(d, "app.py")], env=env, cwd=d,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+        def stop():
+            p.terminate()
+            p.wait(timeout=10)
+            p.stderr.close()
+        self.addCleanup(stop)
+        import time, urllib.request, urllib.error
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(100):
             try:
-                import time, urllib.request, urllib.error
-                base = f"http://127.0.0.1:{port}"
-                for _ in range(100):
-                    try:
-                        s = json.load(urllib.request.urlopen(base + "/api/state", timeout=10))
-                        break
-                    except (urllib.error.URLError, OSError):  # (refused while it starts, or slow on a busy Mac)
-                        time.sleep(0.1)
-                else:
-                    self.fail("the page didn't start: " + p.stderr.read1().decode(errors="replace"))
-                self.assertEqual(s["edition"], {"app": True, "downloads": False})
-                self.assertEqual(s["problem"], "")  # no SoundCloud sign-in or Full Disk Access line, ever
-                for _ in range(300):  # (until it's ready, "/" and "/dj" are the loading screen)
-                    if json.load(urllib.request.urlopen(base + "/api/ready", timeout=10))["ready"]:
-                        break
-                    time.sleep(0.1)
-                for page in ("/", "/dj", "/faq"):  # every page is marked, so none of it offers Soulseek (app.py no_dl)
-                    html = urllib.request.urlopen(base + page, timeout=5).read().decode()
-                    self.assertIn('<html lang="en" class="no-dl">', html, page)
-                    self.assertIn(".no-dl .dl-only", html, page)
+                urllib.request.urlopen(base + "/api/state", timeout=10)
+                break
+            except (urllib.error.URLError, OSError):  # (refused while it starts, or slow on a busy Mac)
+                time.sleep(0.1)
+        else:
+            self.fail("the page didn't start: " + p.stderr.read1().decode(errors="replace"))
+        for _ in range(300):  # (until it's ready, "/" and "/dj" are the loading screen)
+            if json.load(urllib.request.urlopen(base + "/api/ready", timeout=10))["ready"]:
+                break
+            time.sleep(0.1)
+        return base, tmp
 
-                def post(path, body):
-                    req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
-                                                 headers={"Content-Type": "application/json", "Origin": base})
-                    try:
-                        return urllib.request.urlopen(req, timeout=5).status
-                    except urllib.error.HTTPError as e:
-                        return e.code
-                self.assertEqual(post("/api/soulseek", {"user": "a", "pass": "b"}), 400)
-                self.assertEqual(post("/api/update", {}), 200)
-                with open(opened) as f:
-                    self.assertIn("thecrate://update", f.read())
-            finally:
-                p.terminate()
-                p.wait(timeout=10)
-                p.stderr.close()
-        finally:
-            shutil.rmtree(tmp)
+    @staticmethod
+    def get(url):
+        import urllib.request
+        return urllib.request.urlopen(url, timeout=10).read().decode()
+
+    @staticmethod
+    def post(base, path, body):
+        import urllib.request, urllib.error
+        req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Origin": base})
+        try:
+            r = urllib.request.urlopen(req, timeout=30)
+            return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def test_the_friends_app_shows_everything(self):
+        base, tmp = self.serve('{"app": true, "downloads": true}', "4796")
+        s = json.loads(self.get(base + "/api/state"))
+        self.assertEqual(s["edition"], {"app": True, "downloads": True})
+        self.assertEqual(s["fdaName"], "The Crate")  # Full Disk Access is for the app itself, not Crate Helper
+        for page in ("/", "/dj", "/faq"):  # marked as the app, never with the hiding class
+            html = self.get(base + page)
+            self.assertIn('<html lang="en" class="is-app">', html, page)
+        # A stranger's first run: nothing of anyone else's (no playlist, no sign-in, no saved Soulseek name).
+        self.assertFalse(s.get("playlist"))
+        self.assertFalse(s["soulseekReady"])
+        mine = re.compile(r"(?i)/Users/michael|michaeltran|tran0829|Lexar")
+        self.assertNotRegex(json.dumps({k: v for k, v in s.items() if k != "volumes"}), mine)  # (disks plugged in here)
+        # The friend's own Soulseek sign-in: checked with their name, saved in their Keychain.
+        code, out = self.post(base, "/api/soulseek", {"user": "friend42", "pass": "pw-of-friend"})
+        self.assertEqual(code, 200, out)
+        with open(os.path.join(tmp, "calls.txt")) as f:
+            calls = f.read()
+        self.assertIn("--user friend42 --pass pw-of-friend", calls)
+        self.assertRegex(calls, r'security -i add-generic-password -U -s \S+ -a "friend42" .*-w "pw-of-friend"')
+        self.assertNotRegex(calls, mine)
+
+    def test_a_paid_edition_hides_downloads(self):
+        base, tmp = self.serve('{"app": true, "downloads": false}', "4793")
+        s = json.loads(self.get(base + "/api/state"))
+        self.assertEqual(s["edition"], {"app": True, "downloads": False})
+        self.assertEqual(s["problem"], "")  # no SoundCloud sign-in or Full Disk Access line, ever
+        for page in ("/", "/dj", "/faq"):  # every page is marked, so none of it offers Soulseek (app.py no_dl)
+            html = self.get(base + page)
+            self.assertIn('<html lang="en" class="no-dl is-app">', html, page)
+            self.assertIn(".no-dl .dl-only", html, page)
+        self.assertEqual(self.post(base, "/api/soulseek", {"user": "a", "pass": "b"})[0], 400)
+        self.assertEqual(self.post(base, "/api/update", {})[0], 200)
+        with open(os.path.join(tmp, "calls.txt")) as f:
+            self.assertIn("thecrate://update", f.read())
 
 
-class FriendsPage(unittest.TestCase):
-    """The app for others shows only what works there: the Library Manager, cues and the Cue Editor, the USB copy
-    and checks, and the phone. Nothing that adds a playlist, downloads, or signs in to SoundCloud or Soulseek."""
+class PaidEdition(unittest.TestCase):
+    """A paid edition (later, with billing; switched off now) shows only what works there: the Library Manager, cues
+    and the Cue Editor, the USB copy and checks, and the phone. Nothing that adds a playlist, downloads, or signs in
+    to SoundCloud or Soulseek. The friends' app shows all of it (Page above)."""
 
     def src(self, name):
         with open(os.path.join(HERE, name), encoding="utf-8") as f:
             return f.read()
 
     def hidden_ids(self, html):
-        """Each id on the page, and whether it sits inside a dl-only element (hidden in the app for others)."""
+        """Each id on the page, and whether it sits inside a dl-only element (hidden in a paid edition)."""
         from html.parser import HTMLParser
         VOID = {"input", "img", "br", "hr", "meta", "link", "source", "wbr", "col", "area", "base", "embed", "track"}
         out, stack = {}, []
@@ -243,10 +327,10 @@ class FriendsPage(unittest.TestCase):
         ids = self.hidden_ids(html)
         for i in ("sync", "signWord", "nBuy", "url", "profile", "browser", "moreSetup", "scplUsb", "slskUser",
                   "syncTime", "nowBox", "same", "buy", "unread", "viewNote"):
-            self.assertTrue(ids.get(i), "#" + i + " shows in the app for others")
+            self.assertTrue(ids.get(i), "#" + i + " shows in a paid edition")
         for i in ("djOpen", "usb", "copy", "have", "q", "start", "alert"):
             self.assertIn(i, ids)
-            self.assertFalse(ids[i], "#" + i + " is hidden in the app for others")
+            self.assertFalse(ids[i], "#" + i + " is hidden in a paid edition")
         self.assertIn('<span class="dl-only">SoundCloud, Spotify and Apple Music playlists, straight to your USB.</span>',
                       html)
         self.assertIn(":root:not(.no-dl) .app-only", html)
@@ -296,7 +380,7 @@ class FriendsPage(unittest.TestCase):
 
     def test_the_library_manager_hides_download_options(self):
         src = self.src("dj.html")
-        start = src.index("  if (!NODL) {  // (the app for others: no Soulseek, no free-download gates)")
+        start = src.index("  if (!NODL) {  // (a paid edition: no Soulseek, no free-download gates)")
         end = src.index("  const keep = (S.backup || {}).songs;")
         for opt in ("Downloads from Soulseek", "Free downloads: follow, like and repost for me",
                     "When a gate needs a comment"):

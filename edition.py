@@ -1,11 +1,15 @@
 """Which version of The Crate this copy is: the personal one (a git install, no edition.json) or the Mac app
 (mac/build-app.sh writes edition.json into the app's copy).
 
-  {"app": true, "downloads": false}   the Mac app for sale: never downloads from SoundCloud or Soulseek, and
-                                      updates come through the app (Sparkle), not git
-  {"app": true, "downloads": true}    the Mac app built for personal use (CRATE_DOWNLOADS=1 at build time)
+  {"app": true, "downloads": true}    the Mac app as it ships now (friends', CRATE_EDITION=friends, the default):
+                                      everything a git install has (SoundCloud sign-in, Sync Now, Left to find,
+                                      free links, Liked Songs, Auto sync, Soulseek); updates come through the app
+                                      (Sparkle), not git
+  {"app": true, "downloads": false}   a paid edition, for later (CRATE_EDITION=paid): the hiding switched on, so it
+                                      never downloads from SoundCloud or Soulseek and the page hides all of it
+                                      (Michael, Dec 15: hidden again only once billing and payments are added)
 
-A file that is there but can't be read counts as the shop version (downloads off): it fails closed. The shell scripts
+A file that is there but can't be read counts as downloads off: it fails closed. The shell scripts
 (sync.sh, soulseek.sh, soulseek-now.sh, sockseek.sh) ask the same with one grep line each: a file that doesn't say
 "downloads": true means off. update.sh leaves any app copy to the app's own updater."""
 import json, os, sys

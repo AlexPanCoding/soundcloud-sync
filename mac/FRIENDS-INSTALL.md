@@ -7,7 +7,8 @@ You need a Mac on macOS 12 or later, Apple silicon (M1 or newer) or Intel.
 
 ## Install
 
-1. Double-click **The Crate.dmg**.
+1. Download **TheCrate.dmg**: https://github.com/MichaelTranB/soundcloud-sync/releases/latest/download/TheCrate.dmg
+   (or use the copy Michael sent you), then double-click it.
 2. Drag **The Crate** onto the **Applications** folder in that window.
 3. Eject the disk image (the eject button beside "The Crate" in Finder's sidebar).
 
@@ -35,9 +36,11 @@ its nightly sync, which keep running when the app's window isn't open. Leave the
 
 ## Good to know
 
+- Everything is in this copy: paste your own SoundCloud playlist link, sign in with your own SoundCloud account in
+  your browser, and make your own Soulseek name on the page. The tour on the page walks you through it.
+- For SoundCloud, the page asks for **Full Disk Access** for **The Crate** (so it can use your browser's sign-in).
+- The Crate updates itself: it checks about once an hour and installs a new version by itself. Nothing to do.
 - Your music stays yours: The Crate keeps its own files in `~/Library/Application Support/The Crate`.
-- This copy doesn't download music from the internet. Songs come from your own files and your Downloads folder.
-- Updates don't come automatically yet: Michael sends a new DMG; install it the same way (replace the old app).
 
 ## If it still won't open
 

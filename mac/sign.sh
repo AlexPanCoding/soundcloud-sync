@@ -12,10 +12,14 @@
 # ever typed here. `sign.sh --adhoc <app>` only signs ad hoc (what build-app.sh does for this Mac).
 #
 #   mac/sign.sh --friends   no Apple Developer account: the ad hoc build as "The Crate.dmg", with FRIENDS-INSTALL.md
-#                           inside (macOS asks once, in Privacy & Security, before it opens). Never a downloads build.
+#                           inside (macOS asks once, in Privacy & Security, before it opens). Only the friends'
+#                           edition: everything shows (SoundCloud, Soulseek and all); a paid build is refused.
+#
+# CRATE_OUT: the build folder (default mac/build), as build-app.sh.
 set -euo pipefail
 MAC="${0:A:h}"
-SP="$MAC/build/Sparkle"  # build-app.sh unpacks it fresh from the checked download
+OUT="${CRATE_OUT:-$MAC/build}"
+SP="$OUT/Sparkle"  # build-app.sh unpacks it fresh from the checked download
 
 sign_all() {  # identity app
   local id="$1" app="$2" C="$2/Contents" opts=(--force --sign "$1")
@@ -47,16 +51,16 @@ make_dmg() {  # extra files...
 }
 
 if [ "${1:-}" = --adhoc ]; then sign_all - "$2"; exit 0; fi
-OUT="$MAC/build"; APP="$OUT/The Crate.app"
+APP="$OUT/The Crate.app"
 [ -d "$APP" ] || { echo "Build it first: mac/build-app.sh" >&2; exit 1; }
 
 if [ "${1:-}" = --friends ]; then
-  # Only ever the app for others: downloads off and no Soulseek script inside, checked again here.
+  # Only ever the friends' edition: everything a git install has (Michael, Dec 15), checked again here.
   CODE="$APP/Contents/Resources/crate"
-  grep -q '"downloads": false' "$CODE/edition.json" || { echo "This build keeps downloads: not for friends." >&2; exit 1; }
-  () { setopt localoptions extendedglob
-    local seek=("$CODE"/(#i)*(sock|soul)seek*.(sh|zsh|command)(N))
-    [ ${#seek} -eq 0 ] || { echo "Soulseek is in this build: ${seek:t}" >&2; exit 1; } }
+  grep -q '"downloads": true' "$CODE/edition.json" || { echo "This is a paid build (things hidden): not for friends." >&2; exit 1; }
+  for f in soulseek.sh sockseek.sh ytdlp.sh; do
+    [ -f "$CODE/$f" ] || { echo "$f is missing from this build: not for friends." >&2; exit 1; }
+  done
   codesign --verify --strict --deep "$APP"
   RM="$OUT/How to open The Crate.md"; cp "$MAC/FRIENDS-INSTALL.md" "$RM"
   make_dmg "$RM"; /usr/bin/trash "$RM"

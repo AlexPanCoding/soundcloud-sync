@@ -135,7 +135,7 @@
   // The steps that can be shown right now, with what each one points at (re-read every time: the page fills in late).
   function list() {
     const out = [];
-    const noDl = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // the app for others: no Soulseek (app.py no_dl)
+    const noDl = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // a paid edition: no Soulseek (app.py no_dl)
     STEPS[PAGE].forEach((s, idx) => {
       if (noDl && s.dl) return;  // dl: a playlist, sign-in or download step, not in that app
       if (noDl) s = { ...s, text: s.app || s.text.replace('Soulseek, ', '') };  // (app: its words there)

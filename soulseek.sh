@@ -4,7 +4,7 @@
 # sockseek only downloads; it shares nothing. When the artist's own file arrives later, the Soulseek copy on
 # the Mac is removed (usb.sh never deletes, so the USB keeps what it already has).
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-# The Mac app for sale never downloads from SoundCloud or Soulseek (edition.json, see edition.py).
+# A paid edition of the Mac app (later) never downloads from SoundCloud or Soulseek (edition.json, see edition.py).
 [ -e "${0:A:h}/edition.json" ] && ! grep -Eq '"downloads"[[:space:]]*:[[:space:]]*true' "${0:A:h}/edition.json" && exit 0
 # A background job on a Mac may only have 256 files open at once (launchctl limit maxfiles): sockseek's searches
 # and downloads go past that, and it stopped with "Too many open files" before every song was looked for.

@@ -335,7 +335,7 @@
   .setup > *, .cols > * { min-width: 0; }  /* a long row wraps instead of pushing the card off the screen */
   @media (max-width: 820px) { main { padding: 32px 16px 72px; } .setup, .setup.more, .cols { grid-template-columns: 1fr; } .setup.more > :first-child { grid-row: auto; } h1 { font-size: 40px; } .brand img { width: 44px; height: 44px; }
     .row { flex-wrap: wrap; } .row input, .row .pre { min-width: 150px; } }
-/* The app for others (app.py no_dl) shows only what works there: no playlists, downloads or sign-ins. */
+/* A paid edition (later) (app.py no_dl) shows only what works there: no playlists, downloads or sign-ins. */
 .no-dl .dl-only, :root:not(.no-dl) .app-only { display: none !important; }
 .no-dl .cols, .no-dl .setup { grid-template-columns: 1fr; }
 </style>
@@ -560,7 +560,7 @@
 <script src="/fetching.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const NODL = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // the app for others: no Soulseek (app.py no_dl)
+const NODL = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // a paid edition: no Soulseek (app.py no_dl)
 if (NODL) document.querySelector('[data-v="wait"] span').textContent = 'Still to get';
 const LOSSLESS = ['WAV', 'FLAC', 'AIF', 'AIFF'];
 let busy = false;
@@ -635,7 +635,7 @@ function paintAsk(u) {
 // damaged USB's Repair. A sign-in just confirmed says so for a moment, then the banner goes.
 let signedFlash = 0;
 function paintSign(s) {
-  if (NODL) return;  // the app for others signs in nowhere
+  if (NODL) return;  // a paid edition signs in nowhere
   const a = $('alert'), was = a.dataset.p || '';
   if (!s.problem && s.scLogin === 'ok' && (was === CHECKING || SIGNIN_RE.test(was))) {
     signedFlash = Date.now() + 4000; setTimeout(() => last && paintSign(last), 4100);
@@ -660,7 +660,7 @@ let version = '', updateAsked = false;
 function render(s) {
   if (window.crateFetch) s.buy = crateFetch.keepFree(s.buy, freeSeen, s.running);
   if (window.crateRbWait) crateRbWait(s.rbWait);
-  $('slskField').hidden = !!s.edition && !s.edition.downloads;  // the Mac app for sale doesn't use Soulseek
+  $('slskField').hidden = !!s.edition && !s.edition.downloads;  // a paid edition doesn't use Soulseek
   if (version && s.version && s.version !== version) return location.reload();  // updated: the new page
   version = s.version || version;
   const up = $('update'); up.hidden = !s.update && !s.updating && !(updateAsked && !s.updateSaid);
@@ -696,7 +696,7 @@ function render(s) {
 // the one place it needs. Hidden once everything is done (or when hidden by hand; "Setup" up top brings it back).
 function steps(s) {
   const sc = !s.playlist || s.saved.some(p => !SERVICE[host(p.url)]);  // SoundCloud playlists need its sign-in
-  const signin = !NODL && sc && s.browser !== 'none';  // (the app for others never reads SoundCloud)
+  const signin = !NODL && sc && s.browser !== 'none';  // (a paid edition never reads SoundCloud)
   const bn = { chrome: 'Chrome', safari: 'Safari', brave: 'Brave', firefox: 'Firefox', edge: 'Edge' }[s.browser] || 'your browser';
   const to = (id, block) => () => { const e = $(id); if (e.closest('details')) e.closest('details').open = true; e.scrollIntoView({ block: block || 'center', behavior: 'smooth' }); e.focus({ preventScroll: true }); };
   return [
@@ -705,7 +705,7 @@ function steps(s) {
       btn: 'Paste a link', go: to('url') },
     signin && { done: s.signIn === 'ok', title: s.signIn === 'missing' ? 'Pick the browser you use for SoundCloud' : 'Turn on Full Disk Access',
       how: s.signIn === 'missing' ? `${bn} isn't on this Mac. Pick another below.`
-        : s.helper ? `Drag "Crate Helper" into the list and switch it on, so The Crate can read your ${bn} SoundCloud sign-in. It only reads it.`
+        : s.helper ? `Drag "${s.fdaName || 'Crate Helper'}" into the list and switch it on, so The Crate can read your ${bn} SoundCloud sign-in. It only reads it.`
         : 'The helper is missing: install the Xcode command line tools, then run the install line again.',
       btn: s.signIn === 'missing' ? 'Pick the browser' : 'Open the setting', go: s.signIn === 'missing' ? to('browser') : () => openStep('fda') },
     signin && { done: s.scLogin === 'ok', title: `Sign in to SoundCloud in ${bn}`,

@@ -68,7 +68,7 @@
   .more a { color: var(--lib); }
   @media (max-width: 820px) { main { padding: 32px 16px 72px; } h1 { font-size: 40px; } .brand img { width: 44px; height: 44px; } summary { font-size: 16px; } }
   @media (prefers-reduced-motion: reduce) { summary::after { transition: none; } details.flash { animation: none; } }
-.no-dl .dl-only { display: none !important; }  /* the app for others: no Soulseek (app.py no_dl) */
+.no-dl .dl-only { display: none !important; }  /* a paid edition: no Soulseek (app.py no_dl) */
 </style>
 </head>
 <body>
@@ -122,7 +122,7 @@ const FAQ = [
     a: '<p>No. Keep your Mac on and plugged in at your <b>Auto sync</b> time (3:10am to start). If it\'s asleep, it syncs when it wakes. Plug in your USB whenever.</p>' },
   { t: 'sync', id: 'retake-tour', q: 'How do I take the tour again?', k: 'tutorial guide walkthrough help replay',
     a: '<p>Press <b>Take the tour</b> at the top of The Crate or the Library Manager. It walks through both pages. The Crate remembers you\'ve seen it in its own folder, so it won\'t start by itself again.</p>' },
-  { t: 'sync', id: 'uninstall', q: 'How do I remove it?', k: 'uninstall delete remove',
+  { t: 'sync', id: 'uninstall', mac: '<p>Quit The Crate from its icon in the menu bar, then drag it from Applications to the Trash. To stop its background jobs too, switch The Crate off in System Settings &gt; General &gt; Login Items &amp; Extensions. Your music stays in Music &gt; SoundCloud Sync.</p>', q: 'How do I remove it?', k: 'uninstall delete remove',
     a: '<p>Paste <code>zsh ~/TheCrate/uninstall.sh</code> into Terminal. Your music stays in Music &gt; SoundCloud Sync.</p>' },
   { t: 'sync', id: 'windows', q: 'Does it work on Windows?', k: 'pc linux platform',
     a: '<p>Not yet. It\'s Mac only: it uses macOS for background jobs, audio checks and the Keychain.</p>' },
@@ -220,7 +220,7 @@ const FAQ = [
     a: '<p>No account with us, and nothing comes to us. USB backups and lossless originals go only to your own iCloud Drive (or your own cloud, if you pick one). Your Soulseek password stays in the Keychain, and your SoundCloud sign-in only ever goes to SoundCloud.</p><p>If you use them, song recognition sends a sound fingerprint (never the song) to AcoustID, and cover & details look songs up by title and artist on SoundCloud, Apple Music and MusicBrainz.</p>' },
   { t: 'privacy', id: 'safe-files', q: 'Are the files safe?', k: 'virus clamav quarantine malware scan',
     a: '<p>Every file is checked before it counts or goes on your USB: real audio (name, contents, and macOS can play it) and clean in the free ClamAV virus scanner. Anything else goes to <b>Quarantine</b> and can\'t run.</p>' },
-  { t: 'privacy', id: 'full-disk-access', dl: 1, q: 'Why does it ask for Full Disk Access?', k: 'permission macos helper crate helper sign-in browser',
+  { t: 'privacy', id: 'full-disk-access', dl: 1, mac: '<p>For SoundCloud only. Your browser keeps your SoundCloud sign-in in a folder macOS locks, and this lets The Crate use it, so you get the original files without typing a password into The Crate. The button opens System Settings: drag <b>The Crate</b> from your Applications folder into the list and switch it on.</p>', q: 'Why does it ask for Full Disk Access?', k: 'permission macos helper crate helper sign-in browser',
     a: '<p>For SoundCloud only. Your browser keeps your SoundCloud sign-in in a folder macOS locks, and this lets The Crate use it, so you get the original files without typing a password into The Crate. The button opens System Settings: drag <b>Crate Helper</b> into the list and switch it on.</p>' },
   { t: 'privacy', id: 'sharing', q: 'Does it share my music on Soulseek?', k: 'upload seed share peer',
     a: '<p>No. It only downloads.</p>' },
@@ -229,7 +229,7 @@ const FAQ = [
   { t: 'privacy', id: 'tools', app: '<p>Free, open-source tools on your Mac: <b>ClamAV</b> (virus scan), <b>Essentia</b> (tempo and key), <b>Mutagen</b> (song details), <b>pyrekordbox</b> (rekordbox libraries) and Chromaprint with AcoustID and MusicBrainz (recognition). No AI, no account.</p>', q: 'What does it use?', k: 'yt-dlp sockseek clamav essentia mutagen pyrekordbox open source',
     a: '<p>Free, open-source tools on your Mac: <b>yt-dlp</b> (SoundCloud), <b>sockseek</b> (Soulseek), <b>ClamAV</b> (virus scan), <b>Essentia</b> (tempo and key), <b>Mutagen</b> (song details), <b>pyrekordbox</b> (rekordbox libraries) and Chromaprint with AcoustID and MusicBrainz (recognition). No AI, no account.</p>' },
 ];
-// The app for others (app.py no_dl) has no Soulseek: no answer that offers it, and no Soulseek topic.
+// A paid edition (later) (app.py no_dl) has no Soulseek: no answer that offers it, and no Soulseek topic.
 if (typeof document !== 'undefined' && document.documentElement?.classList?.contains('no-dl')) {
   for (let i = FAQ.length - 1; i >= 0; i--) {
     if (FAQ[i].dl || FAQ[i].t === 'liked') { FAQ.splice(i, 1); continue; }  // playlists, downloads, sign-ins: not in that app
@@ -239,6 +239,11 @@ if (typeof document !== 'undefined' && document.documentElement?.classList?.cont
   }
   for (const t of ['soulseek', 'liked']) TOPICS.splice(TOPICS.findIndex(x => x[0] === t), 1);
   TOPICS.find(x => x[0] === 'sync')[1] = 'Getting started';
+}
+
+// The Mac app (app.py no_dl: class is-app) installs as an app, not from Terminal: its own answers where they differ.
+if (typeof document !== 'undefined' && document.documentElement?.classList?.contains('is-app')) {
+  for (const f of FAQ) if (f.mac) f.a = f.mac;
 }
 
 const $ = id => document.getElementById(id);
