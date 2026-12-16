@@ -9,6 +9,7 @@
 # taken off, both to that Trash as well (usb_tidy.py). Songs that aren't from this library are left alone.
 # Before any of that, what the decks saved on the USB is backed up to this Mac (backup.py: it only reads the USB).
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+[ -n "${CRATE_PY:-}" ] && export PATH="${CRATE_PY:h}:$PATH"  # the Mac app: its own Python first, never Homebrew's
 DIR="${0:A:h}"
 SRC="${SRC:-$HOME/Music/SoundCloud Sync}"   # both overridable for tests
 NAME="$(cat "$DIR/usb.txt" 2>/dev/null)"

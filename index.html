@@ -489,7 +489,7 @@
         </div>
       </details>
     </div>
-    <div class="field" id="slskField">
+    <div class="field dl-only" id="slskField">
       <div class="lab"><label for="slskUser"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8"/></svg>Soulseek</label>
         <button class="q" data-help="hSlsk" aria-expanded="false" aria-label="How Soulseek is used">?</button></div>
       <div class="help" id="hSlsk" hidden>
@@ -692,7 +692,7 @@ function render(s) {
 // the one place it needs. Hidden once everything is done (or when hidden by hand; "Setup" up top brings it back).
 function steps(s) {
   const sc = !s.playlist || s.saved.some(p => !SERVICE[host(p.url)]);  // SoundCloud playlists need its sign-in
-  const signin = sc && s.browser !== 'none';
+  const signin = !NODL && sc && s.browser !== 'none';  // (the app for others never reads SoundCloud)
   const bn = { chrome: 'Chrome', safari: 'Safari', brave: 'Brave', firefox: 'Firefox', edge: 'Edge' }[s.browser] || 'your browser';
   const to = (id, block) => () => { const e = $(id); if (e.closest('details')) e.closest('details').open = true; e.scrollIntoView({ block: block || 'center', behavior: 'smooth' }); e.focus({ preventScroll: true }); };
   return [
@@ -908,7 +908,7 @@ function shopLinks(t) {
     ...(/^https?:\/\//.test(t.free) ? [el('a', notFree(t) ? { title: 'The artist\'s link (not free: see the note above)', href: t.free, target: '_blank', rel: 'noopener', textContent: 'Artist\'s link' }
       : { className: 'free', title: 'The artist\'s own free download (often asks you to follow or repost first)', href: t.free, target: '_blank', rel: 'noopener', textContent: 'Free Download',
       onclick: e => fetchNow(t, e.target.closest('li')) })] : []),
-    el('a', { href: t.link, target: '_blank', rel: 'noopener', title: SERVICE[host(t.link)] ? 'The song on ' + SERVICE[host(t.link)] + ' (it only streams: the file comes from Soulseek or a shop)' : 'The track on SoundCloud: look for a Download or Buy link under it', textContent: SERVICE[host(t.link)] || 'SoundCloud' }),
+    el('a', { href: t.link, target: '_blank', rel: 'noopener', title: SERVICE[host(t.link)] ? 'The song on ' + SERVICE[host(t.link)] + ' (it only streams: the file comes from ' + (NODL ? 'a shop)' : 'Soulseek or a shop)') : 'The track on SoundCloud: look for a Download or Buy link under it', textContent: SERVICE[host(t.link)] || 'SoundCloud' }),
     el('span', { className: 'shops', title: 'Searches in each shop. Not every track is sold everywhere: try Bandcamp and Beatport first', textContent: 'Buy:' }),
     el('a', { href: search('https://bandcamp.com/search?q=', t.name), target: '_blank', rel: 'noopener', textContent: 'Bandcamp' }),
     el('a', { href: search('https://www.beatport.com/search?q=', t.name), target: '_blank', rel: 'noopener', textContent: 'Beatport' }),

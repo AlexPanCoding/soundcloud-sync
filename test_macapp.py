@@ -39,6 +39,7 @@ class Sources(unittest.TestCase):
             src = f.read()
         for want in ("Privacy & Security", "Open Anyway", "https://support.apple.com/"):
             self.assertIn(want, src)
+        self.assertNotRegex(src.lower(), "soulseek|sockseek")  # it goes inside the friends' DMG
 
 
 @unittest.skipUnless(os.environ.get("CRATE_BUILD_TEST") == "1", "set CRATE_BUILD_TEST=1 to build the app (downloads)")

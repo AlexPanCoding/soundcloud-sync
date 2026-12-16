@@ -4,6 +4,7 @@
 # playlist goes straight to the Soulseek and shop-link steps (those services only stream).
 # It never records the stream: Go+ covers streaming, not keeping files.
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+[ -n "${CRATE_PY:-}" ] && export PATH="${CRATE_PY:h}:$PATH"  # the Mac app: its own Python first, never Homebrew's
 DIR="${0:A:h}"
 OUT="$HOME/Music/SoundCloud Sync"
 # The Mac app for sale (edition.json, see edition.py) never downloads from SoundCloud or Soulseek: songs come from the

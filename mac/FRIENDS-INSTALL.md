@@ -1,7 +1,7 @@
 # Installing The Crate (friends' copy)
 
-This copy of The Crate is signed by Michael but not yet checked by Apple ("notarized"), so the first time you open it
-your Mac asks you to confirm. You do this once; after that it opens like any other app.
+This copy of The Crate isn't signed with an Apple Developer ID or checked by Apple ("notarized") yet, so the first
+time you open it your Mac asks you to confirm. You do this once; after that it opens like any other app.
 
 You need a Mac on macOS 12 or later, Apple silicon (M1 or newer) or Intel.
 
@@ -15,6 +15,8 @@ The app only runs from your Applications folder: opened straight from the disk i
 
 ## Open it the first time
 
+These steps are for macOS 15 Sequoia or later. On macOS 12 to 14, see the note at the end of this section.
+
 1. Open your **Applications** folder and double-click **The Crate**. Your Mac says it can't verify the app: click
    **Done** (not Move to Trash).
 2. Choose **Apple menu > System Settings**, then click **Privacy & Security** in the sidebar.
@@ -23,6 +25,10 @@ The app only runs from your Applications folder: opened straight from the disk i
 4. Enter your Mac's login password, then click **OK**.
 5. If your Mac asks once more, click **Open**.
 
+On macOS 12 to 14: in step 1 the button is **OK**, and in step 2 it's **System Preferences > Security & Privacy**
+(General tab) on macOS 12, or **System Settings > Privacy & Security** on macOS 13 and 14. Or, on those versions,
+Control-click The Crate in Applications, choose **Open**, then click **Open**.
+
 The Crate then opens its page in your web browser and puts a small icon in the menu bar at the top of the screen
 (its menu has **Open The Crate**). macOS may also show a "Background Items Added" notice: that's The Crate's page and
 its nightly sync, which keep running when the app's window isn't open. Leave them on.
@@ -30,8 +36,7 @@ its nightly sync, which keep running when the app's window isn't open. Leave the
 ## Good to know
 
 - Your music stays yours: The Crate keeps its own files in `~/Library/Application Support/The Crate`.
-- This copy doesn't download music from SoundCloud or Soulseek. Songs come from your own files and your Downloads
-  folder.
+- This copy doesn't download music from the internet. Songs come from your own files and your Downloads folder.
 - Updates don't come automatically yet: Michael sends a new DMG; install it the same way (replace the old app).
 
 ## If it still won't open
