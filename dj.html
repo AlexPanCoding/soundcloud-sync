@@ -1646,6 +1646,11 @@ function draw() {
       notes2('health', ['After each run, every song is played through to the end, and every analysis file and deck library on this Mac and your USB is read the way the decks read it.',
         'What The Crate can put right it does: a broken analysis file of its own songs (cues kept), a song copy that no longer plays when the other copy does, a second copy no deck lists. The old file goes to the Trash first.',
         'It never erases or formats anything, and writes nothing while rekordbox is open (analysis files aside, the way the minute mend does).']));
+    // gig ready (health.gig): the USB alone, as the decks read it; its one button is the banner's Put it right
+    const G = H.gig;
+    if (G) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (G.ready ? ' ok' : ' warn') }),
+      el('div', {}, G.say, G.ready ? '' : el('div', { className: 'fix' }, el('button', { textContent: 'Put it right',
+        onclick: () => post('/api/dj/health-fix', {}).then(ok => ok && say('On its way.')) })))));
     hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (left ? ' warn' : ' ok') }),
       el('div', {}, left ? 'Some things need a look' : 'Everything plays and reads', el('small', { textContent: 'Last looked ' + when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + (H.readOnly ? ' (look only: ' + H.readOnly + ')' : '') }))));
     // each problem with its own one button (health.ACTS, sent as H.labels): it does the fix, never "go and look";

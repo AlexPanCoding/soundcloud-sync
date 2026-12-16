@@ -208,6 +208,100 @@ class Health(unittest.TestCase):
         self.assertEqual(out["counts"]["fixed"], 1)
         self.assertEqual(sum(f.endswith(".wav") for _, _, fs in os.walk(self.crate) for f in fs), 1)
 
+    def exported_twice(self):
+        """A made-up user's rekordbox export: the same song twice in /Contents, each copy in its own playlist."""
+        import rekordbox_usb
+        from sqlalchemy import text
+        os.makedirs(os.path.join(self.usb, "Contents", "X"))
+        song(os.path.join(self.usb, "Contents", "X", "1405 - a.wav"))
+        shutil.copy2(os.path.join(self.usb, "Contents", "X", "1405 - a.wav"),
+                     os.path.join(self.usb, "Contents", "X", "1665 - a.wav"))
+        lib = os.path.join(self.usb, "PIONEER", "rekordbox", "exportLibrary.db")
+        rekordbox_usb.fresh(lib, "Stick", 1)
+        db = rekordbox_usb.opened(lib)
+        try:
+            for c, n in ((1, "1405"), (2, "1665")):
+                db.session.execute(text("INSERT INTO content (content_id, title, path) VALUES (:c, 'a', :p)"),
+                                   {"c": c, "p": f"/Contents/X/{n} - a.wav"})
+                db.session.execute(text("INSERT INTO playlist_content VALUES (:c, :c, 1)"), {"c": c})
+            db.session.commit()
+        finally:
+            db.close()
+        p = mock.patch("usb_dedupe.open_now", lambda: "")  # (this Mac's own rekordbox never counts in a test)
+        p.start()
+        self.addCleanup(p.stop)
+        return lib
+
+    def test_his_exported_song_twice_becomes_one_his_playlists_follow(self):
+        lib = self.exported_twice()
+        out = self.go(rb_open=True)  # (rekordbox open: listed, his button is Quit rekordbox, nothing moves)
+        twice = [i for i in out["items"] if i["part"] == "Songs twice on the USB"]
+        self.assertEqual([(i["fix"], i["act"]) for i in twice], [("fixable", "quit")])
+        self.assertEqual(len(os.listdir(os.path.join(self.usb, "Contents", "X"))), 2)
+        out = self.go()
+        twice = [i for i in out["items"] if i["part"] == "Songs twice on the USB"]
+        self.assertEqual([i["fix"] for i in twice], ["fixed"])
+        self.assertEqual(os.listdir(os.path.join(self.usb, "Contents", "X")), ["1405 - a.wav"])
+        self.assertEqual(health.onelibrary(lib, self.usb)[1], [(os.path.join(self.usb, "Contents", "X", "1405 - a.wav"), "")])
+        self.assertEqual([i for i in self.go()["items"] if i["part"] == "Songs twice on the USB"], [])
+
+    def test_a_usb_with_everything_whole_is_gig_ready_a_broken_song_on_it_is_not(self):
+        song(os.path.join(self.crate, "a.wav"))
+        junk(os.path.join(self.src, "b.mp3"))  # (the Mac doesn't count)
+        g = self.go()["gig"]
+        self.assertEqual((g["ready"], g["left"], g["usb"]), (True, 0, "Stick"))
+        self.assertTrue(g["say"].startswith("Stick is gig ready"))
+        junk(os.path.join(self.crate, "c.mp3"))
+        g = self.go()["gig"]
+        self.assertEqual((g["ready"], g["left"]), (False, 1))
+        self.assertEqual(g["say"], "Stick isn't gig ready yet: 1 thing to put right")
+        os.remove(os.path.join(self.dir, "usb.txt"))
+        self.assertIsNone(self.go()["gig"])
+
+    def test_a_playlist_not_the_same_in_every_library_or_a_copy_rekordbox_made_is_listed(self):
+        found = {"rekordbox": {"Pop": 6, "Pop (1)": 6, "JL \U0001f409": 222, "Rock": 2},
+                 "Engine DJ": {"Pop": 6, "JL \U0001f409": 222, "Rock": 1}, "Serato": {"Pop": 6, "JL \U0001f409": 222}}
+        self.assertEqual(health.list_check(found), [
+            ("a second copy of \u201cPop\u201d rekordbox made while it had the USB open", "Pop (1)"),
+            ("not the same in every deck library (2 in rekordbox, 1 in Engine DJ, none in Serato)", "Rock")])
+        song(os.path.join(self.crate, "a.wav"))
+        with mock.patch.object(health, "crate_lists", lambda usb: found):
+            out = self.go()
+        lists = [i for i in out["items"] if i["part"] == "Playlists"]
+        self.assertEqual([(os.path.basename(i["where"]), i["fix"], i["act"]) for i in lists],
+                         [("Pop (1)", "fixable", "run"), ("Rock", "fixable", "run")])
+        self.assertEqual(out["gig"]["left"], 2)
+
+    def test_the_crates_lists_are_read_from_each_library_on_a_made_up_usb(self):
+        import serato, sqlite3
+        from test_handmade import ENGINE
+        lib = self.exported_twice()
+        import rekordbox_usb
+        from sqlalchemy import text
+        db = rekordbox_usb.opened(lib)
+        try:
+            db.session.execute(text("INSERT INTO playlist (playlist_id, sequenceNo, name, attribute, playlist_id_parent)"
+                                    " VALUES (10, 1, 'The Crate', 1, 0), (1, 1, 'Pop', 0, 10), (2, 2, 'Pop (1)', 0, 10)"))
+            db.session.commit()
+        finally:
+            db.close()
+        m = os.path.join(self.usb, "Engine Library", "Database2", "m.db")
+        os.makedirs(os.path.dirname(m))
+        c = sqlite3.connect(m)
+        c.executescript(ENGINE)
+        c.execute("INSERT INTO Playlist (id, title, parentListId, isPersisted, nextListId) VALUES "
+                  "(1, 'The Crate', 0, 1, 0)")
+        c.execute("INSERT INTO Playlist (id, title, parentListId, isPersisted, nextListId) VALUES (2, 'Pop', 1, 1, 0)")
+        c.execute("INSERT INTO Track (id, path) VALUES (1, '../Contents/X/1405 - a.wav')")
+        c.execute("INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId) VALUES (2, 1, 'u', 0)")
+        c.commit()
+        c.close()
+        os.makedirs(os.path.join(self.usb, "_Serato_", "Subcrates"))
+        with open(os.path.join(self.usb, "_Serato_", "Subcrates", "The Crate%%Pop.crate"), "wb") as f:
+            f.write(serato.crate(["Contents/X/1405 - a.wav", "Contents/X/1665 - a.wav"]))
+        self.assertEqual(health.crate_lists(self.usb), {"rekordbox": {"Pop": 1, "Pop (1)": 1}, "Engine DJ": {"Pop": 1},
+                                                        "Serato": {"Pop": 2}})
+
     def test_a_copy_he_replaced_by_hand_on_the_usb_is_his(self):
         # (#133: a file The Crate didn't put there, or one he changed since, is never swapped or taken off)
         song(os.path.join(self.src, "a.wav"))
