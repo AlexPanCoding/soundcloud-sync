@@ -172,15 +172,15 @@ class Page(unittest.TestCase):
                 base = f"http://127.0.0.1:{port}"
                 for _ in range(100):
                     try:
-                        s = json.load(urllib.request.urlopen(base + "/api/state", timeout=2))
+                        s = json.load(urllib.request.urlopen(base + "/api/state", timeout=10))
                         break
-                    except (urllib.error.URLError, ConnectionError):
+                    except (urllib.error.URLError, OSError):  # (refused while it starts, or slow on a busy Mac)
                         time.sleep(0.1)
                 else:
                     self.fail("the page didn't start: " + p.stderr.read1().decode(errors="replace"))
                 self.assertEqual(s["edition"], {"app": True, "downloads": False})
                 for _ in range(300):  # (until it's ready, "/" and "/dj" are the loading screen)
-                    if json.load(urllib.request.urlopen(base + "/api/ready", timeout=2))["ready"]:
+                    if json.load(urllib.request.urlopen(base + "/api/ready", timeout=10))["ready"]:
                         break
                     time.sleep(0.1)
                 for page in ("/", "/dj", "/faq"):  # every page is marked, so none of it offers Soulseek (app.py no_dl)
