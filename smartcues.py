@@ -18,7 +18,7 @@ import numpy as np
 
 import beats
 
-VERSION = 4   # raise it to work the songs not cued yet out again after a change here (cued ones: only redo(),
+VERSION = 5   # raise it to work the songs not cued yet out again after a change here (cued ones: only redo(),
 # and once smartedit.upgrade(): songs cued before smartedit.FIX)
 NAMES = ("Intro", "Build-up", "Drop", "Breakdown", "Outro")
 # rekordbox's phrase kinds in its "high" mood (the one it picks for EDM): 1 Intro, 2 Up, 3 Down, 5 Chorus, 6 Outro.
@@ -34,14 +34,16 @@ MIDLOW = {1: "Intro", 10: "Outro"}
 # number: "Drop 1", "Drop 2" (else "Drop", "Drop 2"). grid: "phrase" puts every cue on the 8-bar lines counted
 # from 1.1 (phrased(), as Michael cues: 1.1 Bars, Build-up 8 bars before its Drop, a late hit kept as "Drop 1 Hit",
 # the eight that matter most when there are more), "free" where each part starts (the setter before Dec 15); full:
-# dB under the song's full bass an 8-bar block still counts as a drop. cuelearn.py learns them from songs you cued.
+# dB under the song's full bass an 8-bar block still counts as a drop; nine: an Intro cue on 9.1 when the intro runs on
+# past it (Michael, Dec 15: "the intro would start at 9.1, so we can mark it at 9.1"; Learn's style keeps it, never
+# turns it off). cuelearn.py learns them from songs you cued.
 STEP = {"bass": 4.0, "loud": 4.0, "high": 4.0, "on8": 0.7, "on4": 1.3, "drop_bass": 3.0, "drop_loud": 2.5,
         "on16": 0.7, "gap": 4, "kick_drop": 99.0, "names": "ends", "cuts": "rb", "intro": "first", "outro": 0,
-        "snap": 0.0, "number": False, "grid": "phrase", "full": 3.0}
+        "snap": 0.0, "number": False, "grid": "phrase", "full": 3.0, "nine": True}
 # which cues get the 8 hot cue pads when a song has more (the rest are left off): Michael's order; a cue with no
 # number counts as the first ("Drop" as "Drop 1"). 1.1 Bars is always there (his ask, Dec 14), whatever the Learn
 # style "start" says: that style is for the free grid
-FIRST = ("Start", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Outro", "Breakdown 1", "Drop 1 Hit", "Drop 2 Hit",
+FIRST = ("Start", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Intro", "Outro", "Breakdown 1", "Drop 1 Hit", "Drop 2 Hit",
          "Drop 3", "Build-up 3", "Breakdown 2", "Drop 3 Hit", "Breakdown 3")
 PADS = 8
 from smartedit import COLORS, FIX, edited, upgrade  # noqa: E402,F401 (each kind's colour; cued before the fix)
@@ -120,15 +122,21 @@ def _change(F, x):
 
 
 def phase(F, parts, a0=0.0):
-    """Bars after 1.1 that the 8-bar lines start at (0-7): rekordbox's first phrase after the intro where it starts on
-    a downbeat (a 4-bar pickup puts the lines on 5, 13, 21...), else the lines where the sound changes most (bar 1's
-    unless another is clearly more)."""
-    for x, _ in parts[1:]:
+    """Bars after 1.1 that the 8-bar lines start at (0-7): 1.1's own (1, 9, 17, 25...), as Michael counts, unless the
+    drops land off them: where rekordbox calls parts drops (each one after a part that isn't), the line most of them
+    start on, 1.1's on a tie (a 4-bar pickup with its drops on 21, 61 puts the lines on 5, 13, 21). Its other phrases
+    never move the lines: on "23 (Whethan Remix)" they start on 4, 12, 20 with the drops on 25 and 65, and the lines
+    from 4 put Build-up 1 on 20.1 (Dec 15: "build up would probably be at 17.1"). No drops named: the lines where the
+    sound changes most (bar 1's unless another is clearly more)."""
+    on, prev = [], None
+    for x, name in parts:
         d = x - a0
-        if d >= 2:
-            if abs(d - round(d)) <= 0.15:
-                return int(round(d)) % 8
-            break
+        if name in ("Drop", "Chorus") and prev not in ("Drop", "Chorus") and d >= 2 and abs(d - round(d)) <= 0.15:
+            on.append(int(round(d)) % 8)
+        prev = name
+    if on:
+        most = max(on.count(r) for r in set(on))
+        return 0 if on.count(0) == most else min(r for r in set(on) if on.count(r) == most)
     sc = [sum(_change(F, a0 + r + 8 * k) for k in range(len(F) // 8 + 1)) for r in range(8)]
     r = int(np.argmax(sc))
     return r if sc[r] > 1.25 * sc[0] else 0
@@ -137,7 +145,7 @@ def phase(F, parts, a0=0.0):
 def blocks(F, a0, r, full=3.0):
     """The song in 8-bar blocks from the line a0 + r: [{"L": bar it starts (0 = 1.1), "full": the bass is in (within
     full dB of the song's own), "hit": the bar a late drop really hits (the first bars of the block hold back), "dead":
-    the fade at the end}]. After a late hit the lines go on from it when the sound changes there more."""
+    the fade at the end, or the last few bars (under 8) once the full sound is over}]. After a late hit the lines go on from it when the sound changes there more."""
     n, bass, loud = len(F), F[:, 1], F[:, 0]
     if not np.isfinite(loud.max()) or loud.max() < -60:  # (silent: nothing to call a drop)
         return [{"L": a0 + r + 8 * k, "full": False, "hit": None, "dead": False} for k in range(max(0, int((n - 2 - a0 - r) // 8) + 1))]
@@ -154,7 +162,8 @@ def blocks(F, a0, r, full=3.0):
                     break
         j = i + (hit or 0)
         lv = float(np.median(bass[j:min(j + 8, n)]))
-        out.append({"L": L, "full": lv >= top - full, "hit": L + hit if hit else None, "dead": lv < top - 35})
+        tail = n - L < 8 and lv < top - full  # (the last few bars after the full sound: no room to mix out there)
+        out.append({"L": L, "full": lv >= top - full, "hit": L + hit if hit else None, "dead": lv < top - 35 or tail})
         nxt = L + 8
         if hit and sum(_change(F, L + hit + 8 * k) for k in (1, 2, 3)) > 1.25 * sum(_change(F, L + 8 * k) for k in (1, 2, 3)):
             nxt = L + hit + 8
@@ -211,6 +220,8 @@ def phrased(song, step=None):
         elif not drops:
             if len(run) >= 2 or run[0]["L"] - a0 >= 8:
                 pts.append((run[-1]["L"], "Build-up"))
+            if st["nine"] and k == 0 and len(run) >= 3:  # (the intro's next phrase, 9.1, when the Build-up is later)
+                pts.append((run[1]["L"], "Intro"))
         elif len(run) >= 2:
             pts.append((run[0]["L"], nm("Breakdown")))
             pts.append((run[-1]["L"], "Build-up"))
@@ -479,6 +490,8 @@ def learnt(dir):
         st["number"] = True
     if style.get("start"):  # a "1.1 Bars" cue on the first downbeat, as you put one
         st["start"] = True
+    if style.get("nine"):  # an Intro on 9.1 (on by default too: STEP)
+        st["nine"] = True
     return st
 
 
