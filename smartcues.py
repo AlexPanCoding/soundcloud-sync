@@ -611,8 +611,8 @@ def ruled(have, got, step=None):
     would lose a drop): each Drop (and its Hit) stays where it is; the Build-up before it moves to the 8 bars
     before it; the Intro goes on 9.1 when the first drop is 24 bars in or more (1.1 then the Start); a Breakdown
     from got (the fresh look) is added between two drops only where got hears both drops there too (within 2 bars).
-    Only the cues The Crate put; no cue is taken off and names stay; points still waiting for a Fill stay unless
-    one is within 2 bars of a cue. Returns points for remap(), as points() would
+    Only the cues The Crate put; no cue is taken off and names stay; points an older look left waiting for a Fill
+    (never on a deck) go, as in a redo. Returns points for remap(), as points() would
     (new ones wait for a Fill), or None."""
     import smartedit
     st = {**STEP, **(step or {})}
@@ -635,8 +635,6 @@ def ruled(have, got, step=None):
             b = max(ups, key=x)
             if not near(x(d) - 8, b):
                 b["s"] = round(d["s"] - 8 * size, 3)
-    wait = [{k: v for k, v in p.items() if k in ("s", "label", "name")} for p in smartedit.ids(have)
-            if p["id"] not in mine and not any(abs(x(p) - x(q)) < 2 for q in pts)]  # (still waiting for a Fill)
     new = []
     if drops and st["nine"] and x(drops[0]) >= 23.5 and not near(8):
         one = next((p for p in pts if abs(x(p)) < 0.5 and head(p) in ("Intro", "Start")), None)
@@ -664,7 +662,6 @@ def ruled(have, got, step=None):
             q["label"] = f"Breakdown {k}" if st["number"] or k > 1 else "Breakdown"
     nine = [q for q in new if q["label"] in ("Start", "Intro")]  # (always: a Fill puts what has no pad on a memory cue)
     new = nine + [q for q in new if q not in nine][:max(PADS - len(pts) - len(nine), 0)]
-    new += [q for q in wait if not any(abs(x(q) - x(n)) < 2 for n in new)]
     out = {"points": sorted(pts + new, key=lambda q: q["s"]), "bar": have["bar"], "lead": have.get("lead", 0)}
     out.update({k: have[k] for k in ("down", "from") if k in have})
     return out
