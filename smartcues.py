@@ -171,6 +171,47 @@ def blocks(F, a0, r, full=3.0):
     return out
 
 
+def _named(bl, a0):
+    """How many drops the blocks name: a full one after one that isn't, or a first one 8 bars or more after 1.1."""
+    return sum(1 for i, b in enumerate(bl) if b["full"] and (not bl[i - 1]["full"] if i else b["L"] - a0 >= 8))
+
+
+def flat(bl, a0):
+    """The bass tells no parts apart: no drop, or one whose full sound runs on for three quarters of a song of 6
+    blocks or more (to its outro)."""
+    k = _named(bl, a0)
+    if k == 0:
+        return True
+    first = next(i for i, b in enumerate(bl) if b["full"] and (i or b["L"] - a0 >= 8))
+    run = next((j for j in range(first, len(bl)) if not bl[j]["full"]), len(bl)) - first
+    return k == 1 and len(bl) >= 6 and run >= 0.75 * len(bl)
+
+
+def relit(F, bl, parts, a0, full=3.0):
+    """The drops from another sign when the bass tells no parts apart (flat: it reads the same all through, a song
+    mastered loud from its first bar, as ALLEYCVT's "Take It Off"): rekordbox's Drop and Chorus phrases when it has them (a block
+    is full when most of its bars lie in one), else the highs and the loudness together (a block within twice full
+    dB of the song's own, when the song has 6 dB between its parts at all). Returns the blocks, "full" set again and
+    no late hits, or bl as it was when neither tells the parts apart either."""
+    n = len(F)
+    if not bl:
+        return bl
+    drops = [(x, parts[i + 1][0] if i + 1 < len(parts) else n) for i, (x, nm) in enumerate(parts) if nm in ("Drop", "Chorus")]
+    if drops:
+        cover = lambda L: sum(max(0.0, min(L + 8, e) - max(L, x)) for x, e in drops)  # noqa: E731
+        out = [{**b, "full": cover(b["L"]) > 4, "hit": None} for b in bl]
+        if _named(out, a0) and not flat(out, a0):
+            return out
+    D = np.maximum(F[:, :3], F[:, :3].max(0) - 40)
+    e = D[:, 0] + D[:, 2]
+    lv = [float(np.median(e[int(np.ceil(b["L"] - 1e-6)):min(int(np.ceil(b["L"] - 1e-6)) + 8, n)])) for b in bl]
+    top, low = float(np.percentile(lv, 85)), float(np.percentile(lv, 15))
+    if top - low < 6:
+        return bl
+    out = [{**b, "full": v >= top - 2 * full, "hit": None} for b, v in zip(bl, lv)]
+    return out if _named(out, a0) and not flat(out, a0) else bl
+
+
 def phrased(song, step=None):
     """The cues on the 8-bar lines counted from 1.1, as Michael cues his songs: 1.1 Bars; each Drop where the bass
     comes in on a line, a late hit kept exactly as "Drop 1 Hit"; the Build-up the 8 bars before it (none before the
@@ -186,6 +227,8 @@ def phrased(song, step=None):
     bl = [b for b in blocks(F, a0, phase(F, parts, a0), st["full"])]
     while bl and bl[-1]["dead"]:
         bl.pop()
+    if flat(bl, a0):  # (the bass tells no parts apart: rekordbox's phrases or the highs may)
+        bl = relit(F, bl, parts, a0, st["full"])
     runs = []
     for b in bl:
         if runs and runs[-1][0] == b["full"]:
@@ -563,6 +606,70 @@ def remap(have, got):
     return got
 
 
+def ruled(have, got, step=None):
+    """Michael's rule (Dec 15) on a song's smart cues as they are, for a song a fresh look would hear worse (it
+    would lose a drop): each Drop (and its Hit) stays where it is; the Build-up before it moves to the 8 bars
+    before it; the Intro goes on 9.1 when the first drop is 24 bars in or more (1.1 then the Start); a Breakdown
+    from got (the fresh look) is added between two drops only where got hears both drops there too (within 2 bars).
+    Only the cues The Crate put; no cue is taken off and names stay; points still waiting for a Fill stay unless
+    one is within 2 bars of a cue. Returns points for remap(), as points() would
+    (new ones wait for a Fill), or None."""
+    import smartedit
+    st = {**STEP, **(step or {})}
+    size = float(have.get("bar") or 0)
+    mine = smartedit.placed(have)
+    pts = [{k: v for k, v in p.items() if k in ("s", "label", "name")} for p in smartedit.ids(have) if p["id"] in mine]
+    if size <= 0 or not pts:
+        return None
+    first = smartedit.down(have)
+    while first - size >= -0.02:
+        first -= size
+    x = lambda p: (p["s"] - first) / size  # noqa: E731 (0 = 1.1)
+    head = lambda p: p["label"].split(" ")[0]  # noqa: E731
+    drops = sorted((p for p in pts if head(p) == "Drop" and not p["label"].endswith("Hit")), key=x)
+    near = lambda b, but=None: any(abs(x(q) - b) < 1 and q is not but for q in pts)  # noqa: E731
+    for i, d in enumerate(drops):
+        lo = x(drops[i - 1]) if i else -1.0
+        ups = [p for p in pts if head(p) == "Build-up" and lo + 0.5 < x(p) < x(d) - 0.5]
+        if ups and x(d) - 8 > lo + 0.5:
+            b = max(ups, key=x)
+            if not near(x(d) - 8, b):
+                b["s"] = round(d["s"] - 8 * size, 3)
+    wait = [{k: v for k, v in p.items() if k in ("s", "label", "name")} for p in smartedit.ids(have)
+            if p["id"] not in mine and not any(abs(x(p) - x(q)) < 2 for q in pts)]  # (still waiting for a Fill)
+    new = []
+    if drops and st["nine"] and x(drops[0]) >= 23.5 and not near(8):
+        one = next((p for p in pts if abs(x(p)) < 0.5 and head(p) in ("Intro", "Start")), None)
+        if one is not None and head(one) == "Intro":  # (that cue moves to 9.1 and 1.1 is the Start, as points())
+            one["s"] = round(first + 8 * size, 3)
+            new.append({"s": round(first, 3), "label": "Start"})
+        else:
+            new.append({"s": round(first + 8 * size, 3), "label": "Intro"})
+    heard = [(p["s"] - first) / size for p in got.get("points") or [] if head(p) == "Drop" and
+             not p["label"].endswith("Hit")]
+    for p in got.get("points") or []:
+        b = (p["s"] - first) / size
+        lo = [d for d in drops if x(d) < b - 7.5]
+        hi = [d for d in drops if x(d) > b + 7.5]
+        if head(p) != "Breakdown" or not lo or not hi or near(b) or \
+                any(head(q) == "Breakdown" and x(lo[-1]) < x(q) < x(hi[0]) for q in pts + new):
+            continue
+        if all(any(abs(h - x(d)) <= 2 for h in heard) for d in (lo[-1], hi[0])):
+            new.append({"s": round(first + round(b) * size, 3) if abs(b - round(b)) < 0.05 else p["s"],
+                        "label": "Breakdown"})
+    k = sum(1 for q in pts if head(q) == "Breakdown")
+    for q in sorted(new, key=lambda q: q["s"]):
+        if q["label"] == "Breakdown":
+            k += 1
+            q["label"] = f"Breakdown {k}" if st["number"] or k > 1 else "Breakdown"
+    nine = [q for q in new if q["label"] in ("Start", "Intro")]  # (always: a Fill puts what has no pad on a memory cue)
+    new = nine + [q for q in new if q not in nine][:max(PADS - len(pts) - len(nine), 0)]
+    new += [q for q in wait if not any(abs(x(q) - x(n)) < 2 for n in new)]
+    out = {"points": sorted(pts + new, key=lambda q: q["s"]), "bar": have["bar"], "lead": have.get("lead", 0)}
+    out.update({k: have[k] for k in ("down", "from") if k in have})
+    return out
+
+
 KEEP = ("placed", "noroom", "asked", "kept", "gone", "off", "rev", "srev")  # what stays when a song is worked out again
 MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate put move with it
 
@@ -573,12 +680,12 @@ def cued(song):
     return bool(song.get("placed") or song.get("put") or song.get("done"))
 
 
-def redo(dir, src, rel, pssi=None, data=None):
+def redo(dir, src, rel, pssi=None, data=None, hold=False):
     """Works one song out again now, with the settings learnt, because you asked (the Cue Editor, after "are you
     sure"): the smart cues The Crate put move and are renamed to the new parts (remap; ones you edited on the page
     too), ones with no new part are taken off at the next update; cues you set yourself are never touched. Returns
     the song's new entry (saved), or None when the file can't be read or has no parts (a cued song then stays as
-    it was)."""
+    it was). hold: its cues stay and only the rule moves them (ruled()), for a song a fresh look would hear worse."""
     data = data or load(dir)
     have = data["songs"].get(rel) or {}
     path = os.path.join(src, rel)
@@ -591,6 +698,21 @@ def redo(dir, src, rel, pssi=None, data=None):
         got = points(path, pssi, step, **on(grids(dir).get(rel), path))
     except Exception:
         return None
+    if hold:  # (its drops stay: Michael's rule on the cues as they are, ruled())
+        got = ruled(have, got, step) if cued(have) else None
+        if got is None:
+            return None
+        got = remap(have, got)
+        if len(got.get("gone") or []) > len(have.get("gone") or []):  # (never: every cue it had is in got)
+            return None
+        keep = {k: v for k, v in have.items() if k in KEEP + MOVE}
+        gs = gridtag(grids(dir).get(rel), path)
+        song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi), "gs": gs}
+        if step:  # (no "pst": a Replace works the song out afresh)
+            song["st"] = json.dumps(step, sort_keys=True)
+        data["songs"][rel] = song
+        save(dir, data)
+        return song
     if cued(have) and not got["points"]:  # (nothing found: its cues stay as they are, still known as ours)
         return None
     keep = {k: v for k, v in have.items() if k in KEEP}

@@ -553,6 +553,42 @@ class Phrased(unittest.TestCase):
                                              (73.0, "Outro")])
         self.assertNotIn("Intro", [l for _, l in self.labels(song, nine=False)])
 
+    def take_it_off(self, parts):
+        """ALLEYCVT's Take It Off (Dec 15) as the analyser hears it: the bass full from bar 4 to the outro, the
+        highs telling the parts apart (low intro, build-ups, then full from 33; a dip 57-64 and 89-104)."""
+        F = np.zeros((128, 4))
+        F[:, 0], F[:, 1], F[:, 2], F[:, 3] = -12, -5, -12, 3
+        F[:4, 1], F[120:, 1] = -30, -30
+        F[:4, 2], F[4:16, 2], F[16:32, 2], F[56:64, 2], F[88:104, 2], F[120:, 2] = -30, -21, -16, -18, -18, -28
+        F[:4, 0], F[4:32, 0], F[56:64, 0], F[88:104, 0], F[120:, 0] = -30, -18, -16, -16, -24
+        return {"F": F, "at": [i * 2.0 for i in range(129)], "parts": parts, "named": True}
+
+    def test_flat_bass_takes_rekordbox_drops(self):
+        """A song whose bass is full all through gets its drops from rekordbox's phrases, not just a Start."""
+        parts = [(0, "Intro"), (4, "Build-up"), (8, "Build-up"), (16, "Build-up"), (20, "Build-up"),
+                 (28, "Build-up"), (32, "Drop"), (48, "Drop"), (56, "Build-up"), (64, "Drop"), (80, "Drop"),
+                 (88, "Build-up"), (96, "Build-up"), (100, "Drop"), (104, "Drop"), (120, "Outro")]
+        got = self.labels(self.take_it_off(parts))
+        self.assertIn((25.0, "Build-up 1"), got)
+        self.assertIn((33.0, "Drop 1"), got)
+        self.assertIn((65.0, "Drop 2"), got)
+        self.assertGreaterEqual(len([l for _, l in got if l.startswith("Drop")]), 3, got)
+        self.assertTrue(all((b - 1) % 8 == 0 for b, _ in got), got)
+
+    def test_flat_bass_without_phrases_goes_by_the_highs(self):
+        """No rekordbox phrases: the highs and loudness find the drops, still on the 8-bar lines."""
+        got = self.labels(self.take_it_off([(0, "Intro")]))
+        drops = [b for b, l in got if l.startswith("Drop")]
+        self.assertGreaterEqual(len(drops), 2, got)
+        self.assertEqual(drops[0], 33.0, got)
+        self.assertTrue(all((b - 1) % 8 == 0 for b, _ in got), got)
+
+    def test_full_bass_drop_still_by_the_bass(self):
+        """A plain drop (the bass full only in its drops) is not taken for a flat one."""
+        self.assertFalse(smartcues.flat([{"L": 0, "full": False}, {"L": 16, "full": True}, {"L": 32, "full": False},
+                                          {"L": 56, "full": True}, {"L": 80, "full": False}], 0))
+        self.assertTrue(smartcues.flat([{"L": l, "full": 0 < l < 120} for l in range(0, 128, 8)], 0))
+
     def test_intro_keeps_its_place_when_pads_are_short(self):
         """Over 8 cues, the 9.1 Intro ranks after Build-up 2 (FIRST), above a second Breakdown or a third Drop."""
         self.assertLess(smartcues.rank("Intro"), smartcues.rank("Breakdown 2"))
@@ -631,3 +667,53 @@ class Phrased(unittest.TestCase):
     def test_free_grid_still_there(self):
         song = self.song([(16, 32), (56, 80)])
         self.assertNotIn("Start", [l for _, l in self.labels(song, grid="free")])
+
+
+class Ruled(unittest.TestCase):
+    """Michael's rule on cues as they are (Dec 15), for a song a fresh look would hear worse: drops stay, each
+    Build-up the 8 bars before its Drop, a 9.1 Intro, nothing taken off."""
+    def have(self, pts, put=None):
+        return {"bar": 2.0, "down": 0.0, "lead": 0, "from": "rekordbox", "done": ["truth"],
+                "points": [{"id": str(i), "s": (b - 1) * 2.0, "label": l} for i, (b, l) in enumerate(pts)],
+                "put": put if put is not None else [str(i) for i in range(len(pts))]}
+
+    def bars(self, song):
+        return [((p["s"] / 2.0) + 1, p["label"], p.get("id")) for p in song["points"]]
+
+    def test_23_kind(self):
+        have = self.have([(1, "Intro"), (20, "Build-up 1"), (25, "Drop 1"), (49, "Breakdown"), (61, "Build-up 2"),
+                          (65, "Drop 2"), (73, "Outro")])
+        got = smartcues.remap(dict(have), smartcues.ruled(have, {"points": []}, {"number": True}))
+        self.assertEqual([(b, l) for b, l, _ in self.bars(got)],
+                         [(1.0, "Start"), (9.0, "Intro"), (17.0, "Build-up 1"), (25.0, "Drop 1"), (49.0, "Breakdown"),
+                          (57.0, "Build-up 2"), (65.0, "Drop 2"), (73.0, "Outro")])
+        ids = {l: i for _, l, i in self.bars(got)}
+        self.assertEqual((ids["Intro"], ids["Build-up 1"], ids["Build-up 2"]), ("0", "1", "4"))  # (the cues move)
+        self.assertNotIn(ids["Start"], have["put"])  # (new: waits for a Fill)
+        self.assertFalse(got.get("gone"))
+
+    def test_drops_off_the_lines_stay_and_nothing_goes(self):
+        have = self.have([(1, "Intro"), (11, "Build-up 1"), (18, "Drop 1"), (23, "Breakdown"), (46, "Build-up 2"),
+                          (51, "Drop 2")])
+        got = smartcues.remap(dict(have), smartcues.ruled(have, {"points": []}, {"number": True}))
+        b = {l: x for x, l, _ in self.bars(got)}
+        self.assertEqual((b["Drop 1"], b["Drop 2"], b["Build-up 1"], b["Build-up 2"]), (18.0, 51.0, 10.0, 43.0))
+        self.assertNotIn("Start", b)  # (first drop under 24 bars in: no 9.1 Intro)
+        self.assertEqual(len(got["points"]), 6)
+        self.assertFalse(got.get("gone"))
+
+    def test_breakdown_only_where_the_fresh_look_agrees(self):
+        have = self.have([(1, "Start"), (17, "Build-up 1"), (25, "Drop 1"), (65, "Drop 2"), (81, "Outro")])
+        sure = {"points": [{"s": 48.0, "label": "Drop 1"}, {"s": 96.0, "label": "Breakdown 1"},
+                           {"s": 128.0, "label": "Drop 2"}]}
+        unsure = {"points": [{"s": 96.0, "label": "Breakdown 1"}, {"s": 128.0, "label": "Drop 2"}]}
+        b = [l for _, l, _ in self.bars(smartcues.ruled(have, sure, {"number": True}))]
+        self.assertIn("Breakdown 1", b)
+        self.assertIn("Intro", b)
+        b = [l for _, l, _ in self.bars(smartcues.ruled(have, unsure, {"number": True}))]
+        self.assertNotIn("Breakdown 1", b)
+
+    def test_only_the_cues_the_crate_put(self):
+        have = self.have([(1, "Intro"), (20, "Build-up 1"), (25, "Drop 1")], put=["0", "2"])
+        got = smartcues.ruled(have, {"points": []}, {"number": True})
+        self.assertNotIn(17.0, [x for x, _, _ in self.bars(got)])  # (its Build-up is yours: it stays out of this)
