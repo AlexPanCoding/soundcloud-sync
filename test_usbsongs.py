@@ -493,6 +493,24 @@ class UsbRekordbox(unittest.TestCase):
         finally:
             gc.enable()
 
+    def test_a_failed_write_puts_the_library_back_with_a_full_backups_folder(self):
+        # 20 newer copies already on the Mac and a library last changed yesterday: the copy just made used to be
+        # pruned at once, and the failed write then removed the USB's library
+        db = cues.usb_db(self.usb)
+        old = time.time() - 86400
+        os.utime(db, (old, old))
+        bk = self.job["backups"]
+        os.makedirs(bk, exist_ok=True)
+        for i in range(20):
+            p = os.path.join(bk, f"rekordbox-usb-{usbsongs.stick(self.usb)}-20260101-1200{i:02d}.db")
+            open(p, "wb").write(b"x")
+            os.utime(p, (time.time() + 600, time.time() + 600))
+        was = open(db, "rb").read()
+        with mock.patch.object(cues, "usbdb_write", side_effect=RuntimeError("boom")):
+            res = usbsongs.save(dict(self.job, base={}, want={"hot:A": PAD}))
+        self.assertFalse(res["ok"]); self.assertIn("boom", res["error"])
+        self.assertEqual(open(db, "rb").read(), was)
+
     def test_a_failed_write_puts_everything_back(self):
         dat = self.read()[0]
         was = {p: open(dat[:-3] + p, "rb").read() for p in ("DAT", "EXT")}

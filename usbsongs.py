@@ -648,10 +648,10 @@ def write_rekordbox_usb(s, writes, grid, backups):
         finally:
             s.lib.close()
             s.lib = None
-        rekordbox_usb.restore(saved, db)
         for f, data in was.items():
             with open(f, "wb") as fh:
                 fh.write(data)
+        rekordbox_usb.restore(saved, db)  # (last: a missing copy stops it without undoing the rest)
         raise
     finally:
         for f in files:

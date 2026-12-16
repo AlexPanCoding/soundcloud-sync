@@ -28,7 +28,7 @@ library was already in step.
     compared afterwards (rekordbox 7.2 warns of a "library inconsistency" when they differ). Only one rekordbox made
     itself is written; a USB without one is left as it is.
   Analysis files sit where rekordbox itself would put them (spot()): the CDJ-3000 looks there without asking."""
-import copy, glob, hashlib, json, os, shutil, struct, subprocess, sys, tempfile, time, unicodedata, zlib
+import copy, glob, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, unicodedata, zlib
 
 import layout, ledger, naming, place, tempo, usbcopy
 
@@ -910,18 +910,37 @@ def backup(db_file, folder, name):
     for x in ("", "-wal", "-shm"):
         if os.path.isfile(db_file + x):
             shutil.copy2(db_file + x, out + x)
-    mine = sorted((f for f in os.listdir(folder) if f.startswith("rekordbox-usb-") and f.endswith(".db")),
+    if not os.path.isfile(out):  # (nothing has been changed yet: the write stops here)
+        raise RuntimeError("the USB's rekordbox library couldn't be copied to the Mac first, so it wasn't changed")
+    pruned(folder, out, f"rekordbox-usb-{safe}", ".db", ("", "-wal", "-shm"))
+    return out
+
+
+def pruned(folder, out, stem, ext, parts=("",)):
+    """This stick's copies beyond the last 20 removed, oldest first by when each copy was made; `out`, the copy
+    just made, never. copy2 keeps the library's own time, so a stick whose library last changed long ago would
+    have its fresh copy counted oldest: each copy is stamped with the time it was made instead."""
+    now = time.time()
+    for x in parts:
+        if os.path.isfile(out + x):
+            os.utime(out + x, (now, now))
+    like = re.compile(re.escape(stem) + r"-\d{8}-\d{6}(-\d+)?" + re.escape(ext) + "$")
+    mine = sorted((f for f in os.listdir(folder) if like.match(f) and os.path.join(folder, f) != out),
                   key=lambda f: os.path.getmtime(os.path.join(folder, f)))
-    for old in mine[:-20]:
-        for x in ("", "-wal", "-shm"):
+    for old in mine[:-19]:
+        for x in parts:
             try:
                 os.remove(os.path.join(folder, old + x))
             except OSError:
                 pass
-    return out
 
 
 def restore(saved, db_file):
+    """The USB's library put back from the copy `backup` made. Without that copy nothing is touched: the library
+    is never removed for want of a backup."""
+    if not saved or not os.path.isfile(saved):
+        raise RuntimeError(f"the copy of the USB's rekordbox library ({saved or 'none'}) is missing, so the library "
+                           "on the USB was left as it is")
     for x in ("", "-wal", "-shm"):
         if os.path.isfile(saved + x):
             shutil.copy2(saved + x, db_file + x)
@@ -1585,13 +1604,7 @@ def keep(file, folder, name):
         n += 1
         out = os.path.join(folder, f"rekordbox-usb-{safe}-{stamp}-{n}.pdb")
     shutil.copy2(file, out)
-    mine = sorted((f for f in os.listdir(folder) if f.startswith("rekordbox-usb-") and f.endswith(".pdb")),
-                  key=lambda f: os.path.getmtime(os.path.join(folder, f)))
-    for old in mine[:-20]:
-        try:
-            os.remove(os.path.join(folder, old))
-        except OSError:
-            pass
+    pruned(folder, out, f"rekordbox-usb-{safe}", ".pdb")
     return out
 
 
