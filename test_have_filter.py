@@ -91,6 +91,7 @@ console.log(JSON.stringify({ out, tossed, only, draws }));
         # a search with nothing flagged in it: All stays, the picked chip stays, the empty one hides
         self.assertEqual([c[2] for c in searched["chips"]], [False, False, True])
         self.assertEqual(searched["chips"][1][3], "true")
+        self.assertEqual(searched["toss"], [False, "Throw back all 2"])  # a search hides some: it says all
         self.assertTrue(all(o["same"] for o in r["out"]))  # built once: a refresh never replaces a button
         self.assertEqual((r["tossed"], r["only"], r["draws"]), (1, "wrong", 1))
 
@@ -104,6 +105,9 @@ console.log(JSON.stringify({ out, tossed, only, draws }));
 
 
 class Page(unittest.TestCase):
+    def test_the_chips_let_go_where_the_list_ends(self):
+        self.assertIn(".cols > div:has(> #haveBar) { align-self: start; }", PAGE)
+
     def test_no_dotted_lines_and_the_bar_sits_over_the_list(self):
         for gone in ("class=\"wrongs\"", "className: 'wrongs'", "className: 'checks'", "showBtn", ".wrongs", ".checks"):
             self.assertNotIn(gone, PAGE)

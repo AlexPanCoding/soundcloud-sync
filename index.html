@@ -193,6 +193,7 @@
   /* The chips over On your Mac: one segmented row, the picked one filled; it stays in view while the list scrolls. */
   #haveBar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 0 0 12px; background: var(--bg); }
   #haveBar[hidden] { display: none; }
+  .cols > div:has(> #haveBar) { align-self: start; }  /* the column ends with its list, so the sticky chips let go there */
   #haveBar .seg { display: inline-flex; gap: 2px; padding: 3px; max-width: 100%; overflow-x: auto; scrollbar-width: none; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; }
   #haveBar .seg button { flex: none; background: transparent; color: var(--dim); padding: 6px 10px; font-size: 13px; font-weight: 600; white-space: nowrap; }
   #haveBar .seg button b { margin-left: 5px; font-weight: 600; opacity: .7; font-variant-numeric: tabular-nums; }
@@ -943,7 +944,8 @@ function paintHaveBar(f, tips, toss) {
     b.title = tips[v] || '';
   }
   haveChips.toss.hidden = f.sel !== 'wrong';
-  haveChips.toss.textContent = 'Throw back ' + f.total.wrong;
+  // it throws back every doubted song, so while a search hides some the label says so
+  haveChips.toss.textContent = 'Throw back ' + (f.n.wrong < f.total.wrong ? 'all ' : '') + f.total.wrong;
   haveChips.toss.run = toss;
 }
 function haveRow(t) {
