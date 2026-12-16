@@ -4,20 +4,33 @@
 # this Mac only; mac/sign.sh signs it with the Developer ID, notarizes it and makes the disk image.
 #
 #   CRATE_ARCHS="arm64 x86_64"   chips to build for (default both; "arm64" alone is quicker for a try)
-#   CRATE_VERSION=1.0            the version people see; the build number is the commit count
-#   CRATE_FEED_URL=https://…     the appcast Sparkle reads (empty: no update checks in this build)
-#   CRATE_DOWNLOADS=1            a personal build that keeps SoundCloud and Soulseek downloads (never for sale)
+#   CRATE_VERSION=1.0            the version people see
+#   CRATE_BUILD=123              the build number Sparkle compares (default: the commit count; mac/release.sh sets it)
+#   CRATE_EDITION=friends        what's in it (edition.py): "friends" (the default) is everything a git install has,
+#                                SoundCloud, Soulseek and all; "paid" switches the hiding on (no downloads, no
+#                                Soulseek scripts), only for a future edition with billing (Michael, Dec 15)
+#   CRATE_FEED_URL=https://…     the appcast Sparkle reads (empty: no update checks in this build). http:// only on
+#                                this Mac (127.0.0.1 or localhost), for trying an update from a local feed
+#   CRATE_PUBLIC_KEY=…           Sparkle's public EdDSA key (default: mac/sparkle-public-key.txt)
+#   CRATE_BUNDLE_ID=…            default com.thecrate.TheCrate; a trial build takes another, so its settings and
+#                                Sparkle's helper never share the real app's
+#   CRATE_OUT=…                  where it's built (default mac/build)
 #
 # Every download is checked against its pinned sha256 before use; nothing is installed on this Mac.
 set -euo pipefail
 MAC="${0:A:h}"; ROOT="${MAC:h}"
 ARCHS=(${=CRATE_ARCHS:-arm64 x86_64})
 VERSION="${CRATE_VERSION:-1.0}"
-BUILD="$(git -C "$ROOT" rev-list --count HEAD)"
+BUILD="${CRATE_BUILD:-$(git -C "$ROOT" rev-list --count HEAD)}"
+EDITION="${CRATE_EDITION:-friends}"
+[[ "$EDITION" == (friends|paid) ]] || { echo "CRATE_EDITION must be friends or paid" >&2; exit 1; }
+BUNDLE_ID="${CRATE_BUNDLE_ID:-com.thecrate.TheCrate}"
 CACHE="${CRATE_BUILD_CACHE:-$HOME/Library/Caches/thecrate-build}"
-OUT="$MAC/build"; APP="$OUT/The Crate.app"
+OUT="${CRATE_OUT:-$MAC/build}"; APP="$OUT/The Crate.app"
 FEED="${CRATE_FEED_URL:-}"
-[ -z "$FEED" ] || [[ "$FEED" == https://* ]] || { echo "CRATE_FEED_URL must be https://" >&2; exit 1; }
+LOCALFEED=""
+if [[ "$FEED" =~ '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?/' ]]; then LOCALFEED=1
+elif [ -n "$FEED" ] && [[ "$FEED" != https://* ]]; then echo "CRATE_FEED_URL must be https:// (or http:// on this Mac)" >&2; exit 1; fi
 
 PYVER=3.12.16 PYTAG=20261110  # as dj-setup.sh
 typeset -A PYSHA=(
@@ -80,21 +93,25 @@ done
 
 # The Crate's code: the files git tracks at the top level (never an untracked file: in a working copy those are
 # its owner's records), without the tests and the command-line installers (the app installs itself). The app for
-# sale leaves out the Soulseek scripts too: what isn't in it can't be switched on.
+# paid edition leaves out the Soulseek scripts too: what isn't in it can't be switched on.
 cd "$ROOT"
 LEAVE='test_.*|get\.sh|install\.sh|uninstall\.sh|crate-helper\.c|CLAUDE\.md|README\.md|\.gitignore'
 # (Every soulseek*/sockseek* script, by pattern, so one added later can't slip in.)
-[ "${CRATE_DOWNLOADS:-}" = 1 ] || LEAVE="$LEAVE|.*(sock|soul)seek.*\.(sh|zsh|command)"
+[ "$EDITION" = paid ] && LEAVE="$LEAVE|.*(sock|soul)seek.*\.(sh|zsh|command)"
 git ls-files --cached | grep -v / | grep -Ev "^($LEAVE)\$" | sort -u |
   while IFS= read -r f; do [ -f "$f" ] && cp -p "$f" "$C/Resources/crate/$f"; done
 chmod +x "$C/Resources/crate"/*.sh
-if [ "${CRATE_DOWNLOADS:-}" = 1 ]; then
+if [ "$EDITION" = friends ]; then
   print '{"app": true, "downloads": true}' >"$C/Resources/crate/edition.json"
+  # Checked, not trusted: the friends' app has everything, Soulseek's scripts included.
+  for f in sync.sh soulseek.sh sockseek.sh soulseek-now.sh soulseek-login.sh ytdlp.sh freedl.py liked.py; do
+    [ -f "$C/Resources/crate/$f" ] || { echo "$f is missing from the friends' app" >&2; exit 1; }
+  done
 else
   print '{"app": true, "downloads": false}' >"$C/Resources/crate/edition.json"
 fi
-# Checked, not trusted: the app for others has no Soulseek or sockseek script and says downloads off.
-if [ "${CRATE_DOWNLOADS:-}" != 1 ]; then
+# Checked, not trusted: a paid edition has no Soulseek or sockseek script and says downloads off.
+if [ "$EDITION" = paid ]; then
   () { setopt localoptions extendedglob
     local seek=("$C/Resources/crate"/(#i)*(sock|soul)seek*.(sh|zsh|command)(N))
     [ ${#seek} -eq 0 ] || { echo "Soulseek got into the app: ${seek:t}" >&2; exit 1; } }
@@ -112,14 +129,17 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$IS" -o "$C/Resources/AppIcon.icns"; /usr/bin/trash "$IS"
 
-KEY="$(cat "$MAC/sparkle-public-key.txt" 2>/dev/null | tr -d '[:space:]' || true)"
+KEY="$(print -r -- "${CRATE_PUBLIC_KEY:-$(cat "$MAC/sparkle-public-key.txt" 2>/dev/null)}" | tr -d '[:space:]')"
+# Only on this Mac's own address, for a local test feed: macOS allows plain http there.
+ATS=""; [ -n "$LOCALFEED" ] && ATS='<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>'
+
 cat >"$C/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleName</key><string>The Crate</string>
   <key>CFBundleDisplayName</key><string>The Crate</string>
-  <key>CFBundleIdentifier</key><string>com.thecrate.TheCrate</string>
+  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleExecutable</key><string>The Crate</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -129,16 +149,19 @@ cat >"$C/Info.plist" <<EOF
   <key>LSUIElement</key><true/>
   <key>NSHumanReadableCopyright</key><string>The Crate</string>
   <key>CFBundleURLTypes</key><array><dict>
-    <key>CFBundleURLName</key><string>com.thecrate.TheCrate</string>
+    <key>CFBundleURLName</key><string>$BUNDLE_ID</string>
     <key>CFBundleURLSchemes</key><array><string>thecrate</string></array>
   </dict></array>
-  <key>SUFeedURL</key><string>${CRATE_FEED_URL:-}</string>
+  <key>SUFeedURL</key><string>$FEED</string>
   <key>SUPublicEDKey</key><string>$KEY</string>
   <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUAutomaticallyUpdate</key><true/>
+  <key>SUScheduledCheckInterval</key><integer>3600</integer>
+  $ATS
 </dict></plist>
 EOF
 plutil -lint -s "$C/Info.plist"
 
 # Signed ad hoc, inside out (sign.sh signs again with the Developer ID).
 "$MAC/sign.sh" --adhoc "$APP"
-echo "Built: $APP (version $VERSION, build $BUILD, ${ARCHS[*]})"
+echo "Built: $APP (version $VERSION, build $BUILD, $EDITION edition, ${ARCHS[*]})"

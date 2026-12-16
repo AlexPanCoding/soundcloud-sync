@@ -4,17 +4,9 @@
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 DIR="${0:A:h}"
 AGENTS="$HOME/Library/LaunchAgents"
-# yt-dlp (the SoundCloud downloader): the copy already on this Mac, else the official Mac build, checksum checked.
-# No Homebrew needed. sync.sh keeps it current every week.
-YTDLP_VER=2026.10.26 YTDLP_SHA=0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa
-if ! command -v yt-dlp >/dev/null; then
-  T="$(mktemp -d)"
-  curl -fsSL -o "$T/yt-dlp" "https://github.com/yt-dlp/yt-dlp/releases/download/$YTDLP_VER/yt-dlp_macos" &&
-    [ "$(shasum -a 256 "$T/yt-dlp" | cut -d' ' -f1)" = "$YTDLP_SHA" ] &&
-    mkdir -p "$HOME/.local/bin" && chmod +x "$T/yt-dlp" && mv "$T/yt-dlp" "$HOME/.local/bin/yt-dlp" ||
-    echo "yt-dlp install FAILED (download or checksum)"
-  rm -rf "$T"
-fi
+# yt-dlp (the SoundCloud downloader): the copy already on this Mac, else the official Mac build, checksum checked
+# (ytdlp.sh). No Homebrew needed. sync.sh keeps it current every week.
+zsh "$DIR/ytdlp.sh"
 # sockseek, the Soulseek downloader (sockseek.sh: pinned release, checksum checked; sync.sh retries it if missing).
 zsh "$DIR/sockseek.sh"
 # ClamAV, the free virus scanner the safety check (safety.py) uses: Homebrew's copy when this Mac has one, else

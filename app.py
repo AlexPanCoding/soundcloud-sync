@@ -12,7 +12,8 @@ import backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, ow
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
-EDITION = edition.load(DIR)  # the Mac app for sale: no SoundCloud or Soulseek downloads, updates through the app
+EDITION = edition.load(DIR)  # the Mac app (updates through the app); a paid edition, later: no downloads
+FDA_NAME = "The Crate" if EDITION["app"] else "Crate Helper"  # what Full Disk Access is turned on for
 SLSK = OUT  # soulseek.sh's downloads land in the music folder, with everything else
 PORT = int(os.environ.get("CRATE_PORT", 4780))  # another port only for trying a copy side by side
 HOSTS = {f"localhost:{PORT}", f"127.0.0.1:{PORT}"}
@@ -27,7 +28,7 @@ PROFILE_RE = re.compile(r"^(?:https?://(?:www\.|m\.)?soundcloud\.com/)?([A-Za-z0
 # "none" lists public playlists only; the others borrow the SoundCloud session of that browser.
 BROWSERS = ("chrome", "safari", "brave", "firefox", "edge", "none")
 YTDLP = next((p for p in (shutil.which("yt-dlp"), os.path.expanduser("~/.local/bin/yt-dlp"), "/opt/homebrew/bin/yt-dlp",
-                          "/usr/local/bin/yt-dlp") if p and os.access(p, os.X_OK)), "yt-dlp")
+                          "/usr/local/bin/yt-dlp") if p and os.access(p, os.X_OK)), os.path.expanduser("~/.local/bin/yt-dlp"))  # (where ytdlp.sh puts it)
 _slsk = {"at": 0.0, "ok": False, "user": ""}
 _lists = threading.Lock()  # one change to saved.json / playlist.txt at a time (the server is threaded)
 _agent_start = threading.Lock()  # one assistant start at a time (/api/agent)
@@ -481,6 +482,25 @@ SLSK_SERVICE = "soundcloud-sync-soulseek"  # the Keychain item soulseek.sh reads
 SOCKSEEK = os.path.expanduser("~/.local/bin/sockseek")
 
 
+_tools = threading.Lock()
+
+
+def tools(which=("ytdlp.sh", "sockseek.sh")):
+    """The downloaders, if this Mac has none yet: yt-dlp for SoundCloud, sockseek for Soulseek (each pinned and
+    checksum checked, into ~/.local; a no-op once there). The Mac app has no installer, so its page runs this when it
+    starts, and the Soulseek sign-in or SoundCloud connect runs it again if one is still missing. CRATE_NO_TOOLS
+    (tests) leaves them off."""
+    if os.environ.get("CRATE_NO_TOOLS"):
+        return
+    with _tools, open(os.path.join(DIR, "update.log"), "a") as log:
+        for t in which:
+            try:
+                subprocess.run(["/bin/zsh", os.path.join(DIR, t)], stdout=log, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, timeout=600)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                log.write(f"{time.strftime('%F %R')}  {t} PROBLEM: {e!r}\n")
+
+
 def soulseek_login(user, pw):
     """Checks a Soulseek name and password with one test search, then saves them in the Keychain.
     Soulseek makes the account the first time a new name signs in. '' when saved, else the reason in plain words."""
@@ -489,7 +509,9 @@ def soulseek_login(user, pw):
     if len(user) > 30 or len(pw) > 64 or any(c in user + pw for c in '"\\\n\r\t'):
         return "Use a name up to 30 characters and a password up to 64, without quotes or backslashes."
     if not os.access(SOCKSEEK, os.X_OK):
-        return "The Soulseek downloader isn't installed yet: run the installer again."
+        tools(("sockseek.sh",))  # a fresh Mac: get it now (about 30 MB), then go on
+    if not os.access(SOCKSEEK, os.X_OK):
+        return "The Soulseek downloader couldn't be installed yet. Check the internet, then try again."
     try:  # sockseek takes the sign-in only as arguments; this Mac's own user is the only one who could see them
         r = subprocess.run([SOCKSEEK, "Daft Punk - Around the World", "-s", "--print", "results", "--no-config",
                             "--no-progress", "--user", user, "--pass", pw], capture_output=True, text=True, timeout=90)
@@ -694,7 +716,7 @@ def search_again(new=True):
     sync. The note (.soulseek-again) is the queue: while a sync or an earlier search is still going, it waits, and
     the search starts the moment that one is done, so files can be thrown back one after another."""
     if not EDITION["downloads"]:
-        return  # the app for sale has no Soulseek (its scripts aren't in it)
+        return  # a paid edition has no Soulseek (its scripts aren't in it)
     if new:
         if not soulseek_ready():
             return  # no Soulseek sign-in yet: the first sync after it looks
@@ -807,6 +829,8 @@ def account():
 
 def connect(profile, browser):
     """Lists the profile's playlists, signed in through the chosen browser. Returns an error or None."""
+    if not os.access(YTDLP, os.X_OK):
+        tools(("ytdlp.sh",))  # a fresh Mac with the app: get the downloader first
     cmd = [YTDLP, "--flat-playlist", "--dump-single-json", f"https://soundcloud.com/{profile}/sets"]
     if browser != "none":
         cmd[1:1] = ["--cookies-from-browser", cookie_arg(browser)]
@@ -819,7 +843,7 @@ def connect(profile, browser):
     except ValueError:
         err = [l for l in r.stderr.splitlines() if l.startswith("ERROR")]
         if re.search(r"cookies database|operation not permitted|permission denied", r.stderr, re.I):
-            return ("macOS doesn't let The Crate read your browser's sign-in yet: turn on Crate Helper in System "
+            return (f"macOS doesn't let The Crate read your browser's sign-in yet: turn on {FDA_NAME} in System "
                     "Settings > Privacy & Security > Full Disk Access. Or paste your playlist link above instead.")
         return (err[-1][7:] if err else "Could not read that profile.")[:300]
     lists = [{"title": e.get("title") or e["url"].rstrip("/").split("/")[-1], "url": e["url"]}
@@ -1059,7 +1083,7 @@ def resync(svc=""):
 
 def problem():
     """One plain line when the last sync could not sign in or reach SoundCloud; empty when fine."""
-    if not EDITION["downloads"]:  # the app for others reads no playlist and signs in nowhere
+    if not EDITION["downloads"]:  # a paid edition reads no playlist and signs in nowhere
         return ""
     svc = playlists.service(read("playlist.txt"))
     if svc:  # a Spotify or Apple Music playlist: no SoundCloud sign-in involved
@@ -1071,7 +1095,7 @@ def problem():
     b = browser()
     name = {"chrome": "Chrome", "safari": "Safari", "brave": "Brave", "edge": "Edge", "firefox": "Firefox"}.get(b, "")
     if name and ("operation not permitted" in log or "permission denied" in log or sign_in_status(b) == "blocked"):
-        return "Originals need Full Disk Access turned on for Crate Helper."
+        return f"Originals need Full Disk Access turned on for {FDA_NAME}."
     state = sc_status(svc)
     if name and state == "checking":
         return "Checking your SoundCloud sign-in…"
@@ -1309,7 +1333,7 @@ def state():
         "lastSoulseek": slsklog[-1] if slsklog else "",
         "lastRun": history[-1] if history else "", "lastUsb": usblog[-1] if usblog else "",
         # for the Get started list: the SoundCloud sign-in as last seen, the helper's switch, the virus scanner
-        "scLogin": sc_status(svc), "scChecking": _login["busy"], "helper": os.path.exists(HELPER),
+        "scLogin": sc_status(svc), "scChecking": _login["busy"], "helper": os.path.exists(HELPER), "fdaName": FDA_NAME,
         "virusBusy": bool(_virus["proc"]) and _virus["proc"].poll() is None,
         "virusFailed": _virus["failed"],
         "safety": {"virusScan": bool(safety.clam()), "last": safelog[-1] if safelog else "",
@@ -1317,7 +1341,10 @@ def state():
     }
 
 
-HELPER = os.path.join(DIR, "Crate Helper.app")
+# What Full Disk Access is turned on for: Crate Helper in a git install; in the Mac app, the app itself (its jobs
+# run as its children, so macOS counts them as The Crate's). The launcher says where the app is (CRATE_APP).
+HELPER = (os.environ.get("CRATE_APP") or "/Applications/The Crate.app") if EDITION["app"] else \
+    os.path.join(DIR, "Crate Helper.app")
 APPS = {"chrome": "Google Chrome", "safari": "Safari", "brave": "Brave Browser", "edge": "Microsoft Edge",
         "firefox": "Firefox"}
 _virus = {"proc": None, "failed": ""}  # the virus scanner install the Get started list started (clamav.sh)
@@ -3245,9 +3272,14 @@ def service_worker():
 
 
 def no_dl(html):
-    """The app for others (edition.json, downloads off) marks each page <html class="no-dl">, so nothing on it offers
-    Soulseek: its parts carry class dl-only, and the scripts read the same mark."""
-    return html if EDITION["downloads"] else html.replace(b'<html lang="en">', b'<html lang="en" class="no-dl">', 1)
+    """Marks each page's <html> for its edition (edition.py). A paid edition (downloads off; not built today) gets
+    class "no-dl", so nothing on it offers SoundCloud or Soulseek: its parts carry class dl-only, and the scripts
+    read the same mark. The Mac app gets "is-app" (its own words where a git install's differ: Full Disk Access for
+    The Crate itself, removing it from Applications). The friends' app is "is-app" alone: everything shows."""
+    cls = [c for c, on in (("no-dl", not EDITION["downloads"]), ("is-app", EDITION["app"])) if on]
+    if not cls:
+        return html
+    return html.replace(b'<html lang="en">', b'<html lang="en" class="%s">' % " ".join(cls).encode(), 1)
 
 
 def booted(html):
@@ -3291,6 +3323,8 @@ def main():
     # Soulseek files kept before the right-song check existed are looked at once (the page marks the odd ones).
     threading.Thread(target=soulseek.check_all, args=(DIR, SLSK), daemon=True).start()
     threading.Thread(target=get_ready, daemon=True).start()
+    if EDITION["app"] and EDITION["downloads"] and not os.environ.get("CRATE_NO_TOOLS"):
+        threading.Thread(target=tools, daemon=True).start()  # a fresh Mac with the app: no installer ran
     server.serve_forever()
 
 

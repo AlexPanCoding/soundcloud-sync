@@ -1,0 +1,25 @@
+# A new version of the friends' Mac app (mac/release.sh --publish): their apps update by themselves within the hour.
+# Runs only when started by hand (Actions > Release the Mac app > Run workflow) and only once the
+# SPARKLE_PRIVATE_KEY secret exists. To release on every merge instead, add:  push: { branches: [main] }
+name: Release the Mac app
+on:
+  workflow_dispatch:
+permissions:
+  contents: write  # make the GitHub release
+concurrency: mac-release
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the version is the commit count
+      - name: Build, sign the update and publish
+        env:
+          CRATE_SPARKLE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -n "$CRATE_SPARKLE_KEY" ] || { echo "Add the SPARKLE_PRIVATE_KEY secret first (see mac/release.sh)." >&2; exit 1; }
+          command -v /opt/homebrew/opt/openssl@3/bin/openssl >/dev/null || brew install openssl@3
+          git fetch origin main
+          zsh mac/release.sh --publish

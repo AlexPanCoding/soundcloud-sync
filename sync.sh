@@ -7,7 +7,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 [ -n "${CRATE_PY:-}" ] && export PATH="${CRATE_PY:h}:$PATH"  # the Mac app: its own Python first, never Homebrew's
 DIR="${0:A:h}"
 OUT="$HOME/Music/SoundCloud Sync"
-# The Mac app for sale (edition.json, see edition.py) never downloads from SoundCloud or Soulseek: songs come from the
+# A paid edition of the Mac app (later) (edition.json, see edition.py) never downloads from SoundCloud or Soulseek: songs come from the
 # user's own files and purchases (the Downloads pickup), and the rest (safety check, decks, USB) runs as ever.
 DL=1; [ -e "$DIR/edition.json" ] && ! grep -Eq '"downloads"[[:space:]]*:[[:space:]]*true' "$DIR/edition.json" && DL=""
 URL="${1:-$(cat "$DIR/playlist.txt" 2>/dev/null)}"
@@ -17,6 +17,8 @@ kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && { echo "A sync is al
 echo $$ >"$DIR/.running"; touch "$DIR/archive.txt"; trap 'rm -f "$DIR/.running"' EXIT
 mkdir -p "$OUT"
 
+# The SoundCloud downloader, if this Mac has none yet (a fresh Mac with the app: no installer ran).
+[ -n "$DL" ] && zsh "$DIR/ytdlp.sh" >>"$DIR/update.log" 2>&1
 # Keep the downloader current by itself (SoundCloud changes often): at most once a week.
 if [ -n "$DL" ] && [ -z "$(find "$DIR/.updated" -mtime -7 2>/dev/null)" ]; then
   { if command -v uv >/dev/null && uv tool list 2>/dev/null | grep -q '^yt-dlp '; then uv tool upgrade yt-dlp

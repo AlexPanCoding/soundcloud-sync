@@ -525,7 +525,7 @@
   }
   @media (max-width: 900px) { .ceDecks { grid-template-columns: 1fr; } }
   @media (max-width: 520px) { .ceMeta { grid-column: 1 / -1; margin-top: 4px; } }
-.no-dl .dl-only, :root:not(.no-dl) .app-only { display: none !important; }  /* the app for others (app.py no_dl) */
+.no-dl .dl-only, :root:not(.no-dl) .app-only { display: none !important; }  /* a paid edition (app.py no_dl) */
 </style>
 <script src="/alive.js"></script>
 </head>
@@ -1425,7 +1425,7 @@ function removeItems(song) {
 }
 
 const leaves = () => S.usb ? ' It leaves your decks and your USB too.' : ' It leaves your decks too.';
-const NODL = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // the app for others: no Soulseek (app.py no_dl)
+const NODL = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // a paid edition: no Soulseek (app.py no_dl)
 const badItem = song => ({ label: 'Wrong or bad file', yes: 'Throw back', ask: (NODL ? 'Throw it back? It goes to the Trash and this file is never taken again.' : 'Throw it back? It goes to the Trash, this file is never taken again, and Soulseek is asked for another copy.') + leaves(),
   run: () => throwAway(song, NODL ? 'In the Trash.' : 'In the Trash. Soulseek is being asked for another copy.') });
 // a Cue Editor deck's ⋯ (cueeditor.js): the same lines as here
@@ -2033,7 +2033,7 @@ function drawOpts() {
   line('Cloud', C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
     (C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '. Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your cues on the phone with this Mac off. Off until you connect.'), cl);
-  if (!NODL) {  // (the app for others: no Soulseek, no free-download gates)
+  if (!NODL) {  // (a paid edition: no Soulseek, no free-download gates)
   const dl = el('select', {}, el('option', { value: '', textContent: 'Best', selected: !o.fast }), el('option', { value: '1', textContent: 'Fast', selected: !!o.fast }));
   dl.setAttribute('aria-label', 'Downloads from Soulseek');
   dl.style.flexShrink = '0';  // (its words are longer than the select: it was squeezed to "Be")

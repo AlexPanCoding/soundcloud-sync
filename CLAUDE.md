@@ -391,13 +391,20 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
 - **The Mac app (`mac/`, `edition.py`):** `mac/build-app.sh` makes "The Crate.app": a Swift launcher
   (`TheCrate.swift`: menu-bar item, and the `app|sync|usb` jobs launchd runs, as Crate Helper does), its own Python
   (dj-setup.sh's pinned release), Sparkle 2 for updates (sha256 pinned; on only with a feed URL and public key), and
-  the code copied into `~/Library/Application Support/The Crate/` (records there are never touched; the code is checked byte for byte at every start, stray code moved to `Old code/`, and a job won't run on a copy that isn't whole; Python runs with no user site or `.pyc`). Only tracked files go in; the build for sale leaves out the Soulseek scripts. Same launchd
-  labels; it refuses to take over a git install's jobs. Its `edition.json` (`{"app": true, "downloads": false}`)
-  switches off every SoundCloud and Soulseek download (sync.sh, soulseek*.sh, sockseek.sh; app.py refuses the
-  Soulseek sign-in) and git updates (update.sh; the page's Update opens `thecrate://update`). `mac/sign.sh`: Developer
-  ID, notarize (keychain profile, never a password), DMG, appcast. `mac/sign.sh --friends`: no Developer account, the ad hoc build
-  as a DMG with `mac/FRIENDS-INSTALL.md` (Privacy & Security > Open Anyway); refuses a downloads build or any
-  Soulseek script. Sparkle stays off until a feed URL and key exist. Tests: `test_edition.py`, `test_macapp.py`
+  the code copied into `~/Library/Application Support/The Crate/` (records there are never touched; the code is checked byte for byte at every start, stray code moved to `Old code/`, and a job won't run on a copy that isn't whole; Python runs with no user site or `.pyc`). Only tracked files go in. Same launchd
+  labels; it refuses to take over a git install's jobs. The friends' app (`CRATE_EDITION=friends`, the default,
+  `edition.json` `{"app": true, "downloads": true}`) has everything a git install has, SoundCloud and Soulseek
+  downloads included (Michael, Dec 15); git updates are off (update.sh; the page's Update opens `thecrate://update`),
+  and the page fetches yt-dlp and sockseek itself on a fresh Mac (`ytdlp.sh`, `sockseek.sh`; `CRATE_NO_TOOLS` in
+  tests). The hiding (`CRATE_EDITION=paid`, `"downloads": false`: no downloads, no Soulseek scripts, app.py refuses
+  the Soulseek sign-in) stays, switched off, only for a later paid edition with billing. `mac/sign.sh`: Developer
+  ID, notarize (keychain profile, never a password), DMG, appcast. `mac/sign.sh --friends`: no Developer account,
+  the ad hoc build as a DMG with `mac/FRIENDS-INSTALL.md` (Privacy & Security > Open Anyway); refuses a paid build.
+  Updates: Sparkle installs by itself (hourly check, `SUAutomaticallyUpdate`, installed at once) from
+  `https://github.com/MichaelTranB/soundcloud-sync/releases/latest/download/appcast.xml`; `mac/release.sh` builds,
+  zips, signs the appcast (EdDSA key from `CRATE_SPARKLE_KEY`, a key file or the Keychain, never the repo) and makes
+  the DMG; only `--publish` puts it on GitHub. Ad hoc signed updates work (Sparkle checks the EdDSA signature). A
+  build with another `CRATE_BUNDLE_ID` is a trial: never registers jobs. Tests: `test_edition.py`, `test_macapp.py`
   (`CRATE_BUILD_TEST=1` builds; port 4794, temp `CRATE_HOME`, no jobs registered).
 - **`dj-setup.sh`:** the analyser's own Python (python-build-standalone, pinned by version and sha256) with the
   packages in `dj-requirements.txt` (every file pinned by hash), in `~/.local/share/crate-dj`; from `install.sh`
