@@ -266,6 +266,10 @@ class FriendsPage(unittest.TestCase):
         welcome = next(l for l in src.splitlines() if "title: 'Welcome to The Crate'" in l)
         self.assertRegex(welcome, r"app: 'Your songs, ready for your decks, USB and phone\.")
         self.assertNotRegex(welcome.split("app: '")[1].split("', text:")[0], "(?i)soundcloud|playlist|sync")
+        for l in src.splitlines():  # a step that speaks of syncing has its own words there
+            if "text: '" in l and "dl: 1" not in l and "sync" in l.split("text: '")[1].lower():
+                self.assertIn("app: '", l, l.strip()[:60])
+                self.assertNotIn("sync", l.split("app: '")[1].split("', text:")[0].lower())
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_the_faq_answers_only_what_works(self):
