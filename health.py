@@ -16,7 +16,7 @@ per file by size, time and inode (health-cache.json; a USB file is played again 
 reads what changed; a failure is always looked at again.
 
     python3 health.py <app folder> <music folder> [--read-only]"""
-import contextlib, fcntl, hashlib, json, os, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, unicodedata
+import contextlib, fcntl, hashlib, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 import usbcopy  # (which files on a USB The Crate put there itself; anything else is his and stays)
@@ -32,6 +32,14 @@ MASTER = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer
 WHERE = {}
 RECHECK = 30 * 86400
 LIST = 200  # (problems kept in health.json; the page shows the first few)
+# Every problem has one button that puts it right (app.health_fix): its words here. "wait" is a fix already under
+# way (nothing to press), "" a note only (nothing The Crate may do: his own files or a library outside its folder).
+ACTS = {"run": "Put it right", "quit": "Quit rekordbox to put it right", "goahead": "Go ahead for this USB",
+        "clear": "Take them out of rekordbox", "rbopen": "Open rekordbox",
+        "get": "Get a good copy", "swap": "Use the new copy", "bad": "Get a new copy",
+        "mac": "Put the Mac's good copy there", "repair": "Put back the last good backup", "again": "Check again",
+        "rbrestore": "Open rekordbox to restore its library", "shop": "Find it to buy"}
+# ("shop": no copy that plays anywhere and nowhere known to get one: the song's search on Bandcamp, lossless.)
 
 
 def nfc(s):
@@ -335,13 +343,15 @@ class Report:
         self.parts.setdefault(part, [0, 0])[0] += n
         self.counts["checked"] += n
 
-    def bad(self, part, what, where, fix="yours", do=""):
-        """fix: "fixed" (put right now), "fixable" (The Crate puts it right once it may write) or "yours"."""
+    def bad(self, part, what, where, fix="yours", do="", act=None):
+        """fix: "fixed" (put right now), "fixable" (The Crate puts it right once it may write) or "yours".
+        act: its button (ACTS); a fixable one without is settled at the end by what holds the write back."""
         self.parts.setdefault(part, [0, 0])[1] += 1
         self.counts["broken"] += 1
         if fix in ("fixed", "fixable"):
             self.counts[fix] += 1
-        self.items.append({"part": part, "what": what, "where": where, "fix": fix, "do": do})
+        self.items.append({"part": part, "what": what, "where": where, "fix": fix, "do": do}
+                          | ({"act": act} if act is not None else {}))
 
 
 def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=None, hold=contextlib.nullcontext,
@@ -390,7 +400,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             continue
         if slow(played[p]):  # (it ran out of time: not damaged, nothing replaced; played through again next run)
             rep.bad(part, f"couldn't be played through this time ({played[p]})", p, "yours",
-                    "Nothing is changed: it is played through again on the next run.")
+                    "Nothing is changed: it is played through again on the next run.", "again")
             continue
         other = twin(p, src, crate, names)
         good = other and played.get(other) == "" and os.path.isfile(other)
@@ -408,6 +418,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             else:
                 rep.bad(part, f"doesn't play through ({played[p]}); the {'Mac' if other.startswith(src) else 'USB'}'s"
                               f" copy is good, so The Crate puts it in its place", p, "fixable")
+                rep.items[-1]["good"] = other
         elif ours and (p.startswith(src + "/") or played.get(os.path.join(src, os.path.basename(p)))):
             # no good copy here: one is got (Soulseek, the song's own length from SoundCloud or Spotify) and swapped
             # in on the Mac, then the USB, his cues and grid kept (dj.better, swap.py). By itself only for a copy
@@ -420,21 +431,59 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             rel_mac = os.path.relpath(mac, src)
             if asked or (mine and read_only and length(dir, mac)):  # (look only: asked for on the next full run)
                 rep.bad(part, f"doesn't play through ({played[p]}); The Crate is getting a good copy (Soulseek, the "
-                              "song's own length, never a lower quality) and swaps it in, cues and grid kept", p, "fixable")
+                              "song's own length, never a lower quality) and swaps it in, cues and grid kept", p, "fixable",
+                        act="wait")
             elif not mine and length(dir, mac):
                 rep.bad(part, f"doesn't play through ({played[p]})", p, "ask",
                         "Get a good copy? The Crate looks for one the same length and quality and swaps it in, your "
-                        "cues and grid kept; this file stays until then.")
+                        "cues and grid kept; this file stays until then.", "get")
                 rep.items[-1]["file"] = rel_mac
             else:
                 rep.bad(part, f"doesn't play through ({played[p]}); The Crate doesn't know this song's real length, "
                               "so it won't guess a copy", p, "yours",
-                        "Copy it again from where you got it, or press Wrong or bad file on it.")
+                        *(("Get a new copy: this file goes to the Trash and Soulseek looks for another.", "bad") if mine
+                          else ("No copy that plays and no known place to get one: find it to buy in lossless. The "
+                                "Crate never throws out a file of yours.", "shop")))
+                rep.items[-1]["file"] = rel_mac
+                rep.items[-1]["name"] = os.path.splitext(os.path.basename(mac))[0]
         else:
-            rep.bad(part, f"doesn't play through ({played[p]})", p, "yours",
-                    "Press Wrong or bad file on it: The Crate looks for a new copy." if p.startswith(src) else
-                    "Copy it again from where you got it." if not ours else
-                    "Press Wrong or bad file on it: The Crate gets a new copy and puts it on the USB.")
+            mac = p if p.startswith(src + "/") else os.path.join(src, os.path.basename(p))
+            here = os.path.isfile(mac) and mac != p
+            # (the Mac's file only stands in for his USB copy when it is surely the same song: the only one of that
+            # name on the Mac and the same length within 2 s; a file that only shares a name is never put in)
+            same = here and played.get(mac) == "" and names.get(layout_cf(os.path.basename(p))) == 1 and \
+                alike(p, mac, unread=True)
+            sure = same and alike(p, mac)  # (else the USB copy is too broken to read its length: he is asked plainly)
+            if same and p in agreed(dir):  # his press said yes: as for a copy of ours
+                with hold():
+                    done = may() and fix_copy(dir, p, mac, src, crate)
+                if done:
+                    rep.bad(part, f"didn't play through ({played[p]}): the Mac's good copy put in its place", p, "fixed")
+                    cache.drop(p)
+                    agree(dir, p, False)
+                else:
+                    rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy goes in its place", p, "fixable")
+            elif same:  # his own USB copy, the Mac's plays: his press swaps it in
+                rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy plays", p, "yours" if sure else "ask",
+                        "The Mac's copy goes in its place; this one goes to the USB's Trash." if sure else
+                        "This copy is too broken to tell its length; the Mac has a song of the same name that plays. "
+                        "Put it in? This one goes to the USB's Trash, so it can be taken back.", "mac")
+                rep.items[-1]["good"] = mac
+            elif here and wanted(dir, src, mac):
+                rep.bad(part, f"doesn't play through ({played[p]}); The Crate is getting a good copy for the Mac, "
+                              "then this one can be swapped", p, "fixable", act="wait")
+            elif here and played.get(mac) and not slow(played[mac]) and fetched(dir, mac):
+                # (the Mac's copy was played this run and doesn't play either; a copy The Crate fetched: it knows
+                # where to look again)
+                rep.bad(part, f"doesn't play through ({played[p]}), nor does the Mac's copy", p, "yours",
+                        "Get a new copy: the Mac's goes to the Trash, Soulseek looks for another, then it comes here.",
+                        "bad")
+                rep.items[-1]["file"] = os.path.relpath(mac, src)
+            else:
+                rep.bad(part, f"doesn't play through ({played[p]})", p, "yours",
+                        "No copy that plays and no known place to get one: find it to buy in lossless. The Crate never "
+                        "throws out a file of yours.", "shop")
+                rep.items[-1]["name"] = os.path.splitext(os.path.basename(p))[0]
 
     # a good or better copy that came in but couldn't be lined up surely with a song that has cues or a grid
     # (swap.py): it waits for his "Use it anyway", asked here once
@@ -442,11 +491,11 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     for was, a in sorted(swap.asks(dir).items()):
         if not a.get("ok") and os.path.isfile(os.path.join(src, was)) and os.path.isfile(os.path.join(src, a["new"])):
             cues = int(a.get("cues") or 0)
-            rep.bad("songs", f"a new copy ({os.path.basename(a['new'])}) is here, but its sound couldn't be lined up "
+            rep.bad("Songs on this Mac", f"a new copy ({os.path.basename(a['new'])}) is here, but its sound couldn't be lined up "
                              "surely with this one", os.path.join(src, was), "ask",
                     "Use it anyway? " + (f"Your {cues} cue{'s' if cues != 1 else ''} and grid" if cues else
                                          "Its grid") + " stay at the same times, so check them once; until then "
-                    "this file stays.")
+                    "this file stays.", "swap")
             rep.items[-1]["swap"] = was
 
     # 2. every rekordbox analysis file reads: on the USB, and rekordbox's own on this Mac
@@ -505,15 +554,18 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         rep.tick("Deck libraries")
         blind = blind or bool(bad and usb and f.startswith(usb + "/"))
         if bad:
+            on_usb = bool(usb and f.startswith(usb + "/"))
             rep.bad("Deck libraries", f"{name}: fails its check ({bad})", f, "yours",
-                    "Backup & repair below puts back the last good copy." if usb and f.startswith(usb) else
-                    "rekordbox: File, Library, Restore library.")
+                    "The last good backup of the USB's libraries goes back on it; what is there now is backed up "
+                    "first." if on_usb else "rekordbox opens: choose File, Library, Restore library there.",
+                    "repair" if on_usb else "rbrestore")
     try:  # rekordbox's rows on this Mac whose song is nowhere (rekordbox.py): his one Clear on the page
         with open(os.path.join(dir, "rekordbox-dead.json")) as f:
             gone_for_good = {nfc(r["path"]) for r in json.load(f) if isinstance(r, dict) and r.get("path")}
     except (OSError, ValueError, TypeError):
         gone_for_good = set()
     ours = nfc(os.path.join(src, ""))
+    mine_row = lambda f: bool(crate and nfc(f).startswith(nfc(os.path.join(crate, ""))))
     for name, rows in rows_of.items():
         seen, listed = set(), {s for s, _ in rows}
         for song, a in rows:
@@ -526,21 +578,34 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                     pointed.add(nfc(f).casefold())
                 if not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and f in gone_for_good:
                     rep.bad("Library rows", f"{name} lists a song you threw back or deleted", f, "yours",
-                            "Library Manager: Gone from your Mac, Clear.")
+                            "Its row leaves rekordbox on this Mac (backed up first); the song stays gone.", "clear")
                 elif not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and \
                         f.startswith(ours):
                     rep.bad("Library rows", f"{name} lists the song where it was before it moved or became another "
                                             f"kind of file", f, "fixable")
                 elif not os.path.exists(f) and kind == "song" and other_row(f, listed):
+                    mac_rb = name == "rekordbox on this Mac"
                     rep.bad("Library rows", f"{name} still lists the song as it was before it became "
                                             f"{os.path.splitext(other_row(f, listed))[1][1:].upper()}: the new file has "
-                                            f"its own row", f, "yours",
-                            "rekordbox: Collection, the Missing files list: delete this old row (the song stays).")
+                                            f"its own row", f, "fixable" if mac_rb or mine_row(f) else "yours",
+                            "Its cues, playlists and plays join the new file's row, then the old row goes." if mac_rb
+                            else "" if mine_row(f) else
+                            "A row of yours outside The Crate's folder: The Crate leaves it as it is.",
+                            None if mac_rb or mine_row(f) else "")
                 elif not os.path.exists(f):
-                    rep.bad("Library rows", f"{name} lists a{'n analysis file' if kind == 'analysis' else ' song'}"
-                                            f" that isn't there", f, "yours",
-                            "rekordbox: find it in the Missing files list and relocate or remove it." if "rekordbox" in
-                            name else "Run the deck's library check (Engine DJ: Relocate; Serato: Files, rescan).")
+                    what = f"{name} lists a{'n analysis file' if kind == 'analysis' else ' song'} that isn't there"
+                    if mine_row(f):  # (The Crate's own row: its next deck run takes it out, as for a song that left)
+                        rep.bad("Library rows", what, f, "fixable")
+                    elif kind == "song" and name == "rekordbox on this Mac":
+                        # (a row of his outside the music folder: The Crate never takes it out; rekordbox's own
+                        # missing-files list finds the song again or removes the row)
+                        rep.bad("Library rows", what, f, "yours",
+                                "A row of yours outside The Crate's folder: rekordbox opens; choose File, Display All "
+                                "Missing Files there to find the song or remove the row.", "rbopen")
+                    else:
+                        rep.bad("Library rows", what, f, "yours",
+                                "The deck analyses the song again when it loads it." if kind == "analysis" else
+                                "A row of yours outside The Crate's folder: The Crate leaves it as it is.", "")
 
     # analysis files rekordbox left broken are mended, on the USB (any song's, as rekordbox_usb.mend does) and on
     # this Mac (only while rekordbox is closed): only the cue lists made afresh from the cues the files hold, every
@@ -572,13 +637,14 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                         "Mended once rekordbox is closed." if p.startswith(share) else "")
             elif p[-4:].upper() == ".2EX":
                 rep.bad("Analysis files", why_not, p, "yours",
-                        "Only the 3-band waveform: the decks show the song's other waveforms, cues and grid as before.")
+                        "Only the 3-band waveform: the decks show the song's other waveforms, cues and grid as before.",
+                        "")
             elif usb and p.startswith(usb + "/"):
                 rep.bad("Analysis files", why_not, p, "fixable",
                         "The Crate's next deck run copies this song's analysis from rekordbox on this Mac, cues kept.")
             else:
                 rep.bad("Analysis files", why_not, p, "yours",
-                        "Can't be mended in place: rekordbox shows this song with no waveform until it analyses it.")
+                        "Can't be mended in place: rekordbox analyses the song again when it loads it.", "")
 
     # 5. no song twice on the USB: same size, then the same bytes
     if usb:
@@ -616,12 +682,16 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                             continue
                     rep.bad("Songs twice on the USB", f"the same song as {rel(keep, usb)}", p,
                             "fixable" if spare else "yours",
-                            "" if spare else "Both are listed by a deck library, outside The Crate's folder or put "
-                                             "there by you: remove the one you don't want in the deck's library, "
-                                             "then from the USB.")
+                            "" if spare else "Both are yours (listed by a deck library, outside The Crate's folder or "
+                                             "copied there by you): The Crate never takes one off by itself.",
+                            None if spare else "")
     cache.save()
+    said = why()
+    for i in rep.items:  # what a fix only waits on gets the button that lets it happen
+        if i["fix"] == "fixable" and "act" not in i:
+            i["act"] = "run" if not said or read_only else "quit" if said == "rekordbox is open" else "goahead"
     left = sorted((i for i in rep.items if i["fix"] != "fixed"), key=lambda i: i["fix"] != "ask")  # (his taps first:
-    said = why()                                                                                  # never past the cap)
+                                                                                                  # never past the cap)
     if said == "rekordbox is open" and rep.counts["fixed"]:
         said = "rekordbox is open, so only analysis files were put right"
     try:  # (what a past run already logged and is still broken: on the card, not in the banner again)
@@ -629,19 +699,44 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             known = {tuple(k) for k in json.load(f).get("said") or []}
     except (OSError, ValueError):
         known = set()
-    now = {(i["part"], i["where"]) for i in left}
-    new = [i for i in left if (i["part"], i["where"]) not in known]
+    press = [i for i in left if i.get("act") and i["act"] != "wait"]  # (a note, or a fix under way, isn't a problem)
+    now = {(i["part"], i["where"]) for i in press}
+    new = [i for i in press if (i["part"], i["where"]) not in known]
     out = {"at": int(time.time()), "usb": usb_name if usb else "", "readOnly": said, "counts": rep.counts,
            "parts": rep.parts, "items": left[:LIST] + [i for i in rep.items if i["fix"] == "fixed"][:LIST],
-           "left": len(left), "more": max(0, len(left) - LIST),
+           "left": len(left), "more": max(0, len(left) - LIST), "acts": acts(press),
            "said": sorted(map(list, known & now if read_only else now))}
     write(os.path.join(dir, "health.json"), out)
     # loud only for what broke since the last check (what was listed before stays on the card, not in the banner)
-    read_only or log(dir, f"HEALTH PROBLEM: {len(new)} newly broken ({new[0]['what']}: {rel(new[0]['where'], '/')}), "
-                          f"see Health check on the page" if new else
+    read_only or log(dir, f"HEALTH PROBLEM: {len(new)} newly broken, {len(press)} to put right" if new else
                      f"health check: {rep.counts['checked']} checked, " +
                      (f"{rep.counts['fixed']} put right, " if rep.counts["fixed"] else "") +
-                     (f"{len(left)} on the Health check card" if left else "all whole"))
+                     (f"{len(press)} to put right" if press else "all whole"))
+    return out
+
+
+def agreed(dir):
+    """The USB copies of his he said may be replaced by the Mac's good copy (the Health card's button):
+    health-yes.json, kept until it is done."""
+    try:
+        with open(os.path.join(dir, "health-yes.json")) as f:
+            got = json.load(f)
+        return set(got) if isinstance(got, list) else set()
+    except (OSError, ValueError):
+        return set()
+
+
+def agree(dir, path, yes=True):
+    now = agreed(dir)
+    now = now | {path} if yes else now - {path}
+    write(os.path.join(dir, "health-yes.json"), sorted(now))
+
+
+def acts(items):
+    """What the banner says and its one button does: {act: how many} of the problems a press puts right."""
+    out = {}
+    for i in items:
+        out[i["act"]] = out.get(i["act"], 0) + 1
     return out
 
 
@@ -675,6 +770,24 @@ def twin(p, src, crate, names):
         return other if other and abs(os.path.getmtime(other) - os.path.getmtime(p)) <= 2 else ""
     except OSError:
         return ""
+
+
+def secs(path):
+    """The song's length in seconds as macOS reads it (afinfo), None when it can't."""
+    try:
+        r = subprocess.run(["afinfo", path], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"estimated duration: ([0-9.]+) sec", r.stdout)
+    return float(m.group(1)) if m else None
+
+
+def alike(a, b, unread=False):
+    """Two files of the same length within 2 s (both read; with unread, also when only the first can't be read)."""
+    x, y = secs(a), secs(b)
+    if x is None and y is not None and unread:
+        return True
+    return x is not None and y is not None and abs(x - y) <= 2
 
 
 def fix_copy(dir, bad, good, src, crate):

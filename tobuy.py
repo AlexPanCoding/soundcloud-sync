@@ -38,6 +38,33 @@ if sys.argv[1:2] == ["--unread"]:
         pass
     sys.exit(0)
 
+if sys.argv[1:2] == ["--keep"]:
+    # The sync fills a working copy (PART) one track a second; LISTING is only swapped once the pass is over, so the
+    # page, the decks and every genre and pick keyed by a track's link never see half a playlist. A track this pass
+    # didn't list (SoundCloud refused it) keeps its last row while it's still in the playlist and still to get.
+    playlist, archive, listing, part = sys.argv[2:6]
+    def lines(path):
+        try:
+            with open(path, errors="replace") as fh:
+                return [l if l.endswith("\n") else l + "\n" for l in fh if l.strip()]
+        except OSError:
+            return []
+    def tid(l):
+        try:
+            return str(json.loads(l).get("id") or "")
+        except ValueError:
+            return ""
+    new = lines(part)
+    seen = {tid(l) for l in new}
+    inlist = {l.split()[0] for l in lines(playlist)}
+    have = {l.split()[-1] for l in lines(archive)}
+    kept = [l for l in lines(listing) if tid(l) and tid(l) in inlist - have - seen]
+    tmp = listing + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.writelines(new + kept)
+    os.replace(tmp, listing)
+    sys.exit(0)
+
 # The gates and hosts artists use to give a track away. Only the artist's own description is read.
 FREE = re.compile(
     r"https?://(?:www\.)?(?:hypeddit\.com|hypeddit\.co|hype\.to|hyperfollow\.com|toneden\.io|fanlink\.to|fanlink\.tv|"

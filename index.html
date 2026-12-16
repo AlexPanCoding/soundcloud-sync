@@ -602,9 +602,7 @@ function paintSign(s) {
   a.hidden = !p; a.classList.toggle('good', flash);
   if (a.dataset.p !== p) a.dataset.p = p, a.replaceChildren(
     ...(p === CHECKING ? [el('span', {}, el('span', { className: 'spin' }), p)] : [el('span', { textContent: p })]),
-    ...(SIGNIN_RE.test(p) ? [scLink('Sign in ↗', 'btn fix')]
-      : /Full Disk Access/.test(p) ? [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })]
-      : /BACKUP PROBLEM: .* looks damaged/.test(p) ? [el('a', { className: 'btn fix', textContent: 'Repair', href: '/dj#repair' })] : []));
+    ...(p === CHECKING || flash ? [] : problemFix(p)));  // (one button that does it)
   const bn = { chrome: 'Chrome', safari: 'Safari', brave: 'Brave', firefox: 'Firefox', edge: 'Edge' }[s.browser] || '';
   const bad = s.scLogin === 'none' || s.scLogin === 'invalid';
   const sw = { ok: s.scLogin === 'checking' ? ['', 'Checking…'] : bad ? ['warn', 'Not signed in (' + bn + ')']
@@ -1444,6 +1442,13 @@ $('copy').onclick = () => {
 $('update').onclick = () => { updateAsked = true; $('update').disabled = true;
   call('/api/update', {}).catch(e => { updateAsked = false; $('update').disabled = false; say('urlNote', e.message, true); }); };
 $('sync').onclick = () => call('/api/sync', {}).catch(e => say('urlNote', e.message, true));
+// The main page's banner (app.problem) and its one button: every line app.problem says has one (test_health).
+function problemFix(p) {
+  if (!p) return [];
+  if (SIGNIN_RE.test(p)) return [scLink('Sign in ↗', 'btn fix')];
+  if (/Full Disk Access/.test(p)) return [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })];
+  return [el('button', { className: 'fix', textContent: /no internet/.test(p) ? 'Try now' : 'Sync now', onclick: () => $('sync').click() })];
+}
 
 $('q').oninput = draw;
 $('q').onkeydown = e => { if (e.key === 'Escape') { e.target.value = ''; draw(); } };

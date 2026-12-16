@@ -74,6 +74,8 @@ Thrown back/
 profile.txt
 unread.txt
 .listing
+.listing.part
+.listing.tmp
 .playlist
 .unread
 .service

@@ -535,6 +535,48 @@ class SeratoHand(Base):
         self.assertEqual(self.listed(""), ["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
         self.assertEqual(self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"]), "")  # in step
 
+    def test_a_song_the_crate_took_off_leaves_its_crates(self):
+        import usbcopy, json
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        gone = os.path.join(self.crate, "b.mp3")
+        usbcopy.trashed(self.dir, self.crate, gone)  # The Crate took it off the USB (a song he threw back)
+        os.rename(gone, os.path.join(self.tmp, "b-trashed.mp3"))
+        self.write(["a.mp3", "c.mp3"])
+        self.assertEqual(self.listed("JL"), ["a.mp3"])
+        self.assertEqual(self.listed(""), ["a.mp3", "c.mp3"])
+
+    def test_a_spare_copy_taken_off_keeps_his_line_on_the_song_that_stays(self):
+        import usbcopy
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        self.put("From Soulseek/b.mp3", 2, self.crate)  # a second copy, in an older folder
+        self.set("Warm up", ["a.mp3", "From Soulseek/b.mp3"])  # he put that one in a crate of his
+        spare = os.path.join(self.crate, "From Soulseek", "b.mp3")
+        usbcopy.trashed(self.dir, self.crate, spare)  # The Crate took the spare off; b.mp3 itself stays
+        os.rename(spare, os.path.join(self.tmp, "b-spare.mp3"))
+        self.write(["a.mp3", "b.mp3", "c.mp3"])
+        with open(os.path.join(self.sub, "The Crate%%Warm up.crate"), "rb") as fh:
+            self.assertEqual([p.split("/", 1)[1] for p in self.se.tracks(fh.read())], ["a.mp3", "b.mp3"])
+
+    def test_the_same_song_twice_hands_its_crate_places_to_the_copy_that_stays(self):
+        import usbcopy, json
+        os.remove(os.path.join(self.crate, "d.mp3"))  # d.mp3 isn't on the USB yet
+        self.put("Liked/d.mp3", 4)
+        w = lambda rels: self.se.write(self.usb, [song(r, "House") for r in rels], [["Set", rels]], self.dir)
+        w(["a.mp3", "Liked/d.mp3"])
+        self.assertEqual(self.listed("Set"), ["a.mp3", "d.mp3"])
+        with open(os.path.join(self.dir, "twins.json"), "w") as f:  # Liked/d.mp3 was the same song as d.mp3
+            json.dump({"merged": [{"keep": "d.mp3", "gone": "Liked/d.mp3", "size": 4000}]}, f)
+        gone = os.path.join(self.crate, "Liked", "d.mp3")
+        usbcopy.trashed(self.dir, self.crate, gone)  # The Crate took the gone copy off the USB
+        os.rename(gone, os.path.join(self.tmp, "d-trashed.mp3"))
+        os.remove(os.path.join(self.src, "Liked", "d.mp3"))
+        w(["a.mp3", "d.mp3"])  # the kept copy isn't on the USB yet: its line waits
+        self.assertEqual(self.listed("Set"), ["a.mp3", "d.mp3"])
+        self.put("d.mp3", 4, self.crate)  # now it is: the place passes to it
+        w(["a.mp3", "d.mp3"])
+        with open(os.path.join(self.sub, "The Crate%%Set.crate"), "rb") as fh:
+            self.assertEqual([p.split("/", 1)[1] for p in self.se.tracks(fh.read())], ["a.mp3", "d.mp3"])
+
     def test_his_columns_stay(self):
         self.write(["a.mp3", "b.mp3"])
         f = os.path.join(self.sub, "The Crate%%JL.crate")
