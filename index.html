@@ -267,6 +267,8 @@
   .stat a.inl, #scplNote a { color: var(--text); font-size: 14px; text-underline-offset: 3px; }
   .alert .fix { display: inline-block; margin: 0; padding: 8px 16px; font-size: 15px; }
   .alert[hidden] { display: none; }
+  .alert.good { border-color: var(--ok); color: var(--ok); }
+  .alert .spin { margin-right: 8px; vertical-align: -2px; }
   #startNote { margin: 0 0 12px; } #startNote:empty { display: none; }
   .every { color: var(--dim); font-size: 14.5px; align-self: center; white-space: nowrap; }
   #syncTime { flex: 0 1 140px; color-scheme: dark; }
@@ -530,7 +532,17 @@ function scLink(text, cls) {
 
 // Signing in happens in another tab: when this page is back in front and the sign-in isn't confirmed yet, The Crate
 // checks again within seconds (and keeps checking closely for 5 minutes).
-const watchSignin = () => call('/api/signin', {}).catch(() => {});
+// It says "Checking…" at once, before the answer comes back, in the banner and the sign-in chip alike.
+const CHECKING = 'Checking your SoundCloud sign-in…';
+const SIGNIN_RE = /signed in to SoundCloud|sign-in (in \S+ has )?ran out|sign-in in \S+ has run out/;
+function watchSignin() {
+  if (last && last.signIn === 'ok' && last.scLogin !== 'ok') {
+    last.scLogin = 'checking';
+    if (!last.problem || SIGNIN_RE.test(last.problem)) last.problem = CHECKING;
+    paintSign(last);
+  }
+  call('/api/signin', {}).catch(() => {});
+}
 addEventListener('focus', () => { if (last && last.playlist && !last.service && last.scLogin !== 'ok') watchSignin(); });
 // Back from a download page: look in Downloads right away instead of at the next check.
 addEventListener('focus', () => { if (last && (last.watching || []).length) call('/api/watch', {}).catch(() => {}); });
@@ -564,6 +576,33 @@ function paintAsk(u) {
     el('p', { textContent: 'This USB already has things on it, so nothing is touched until you say so.' }), ul, el('div', { className: 'btns' }, yes, no));
 }
 
+// The banner and the sign-in chip, both from the same answer (s.problem and s.scLogin come from one status on the
+// server). A problem gets its fix right there: the SoundCloud sign-in link, the Full Disk Access setting, or a
+// damaged USB's Repair. A sign-in just confirmed says so for a moment, then the banner goes.
+let signedFlash = 0;
+function paintSign(s) {
+  const a = $('alert'), was = a.dataset.p || '';
+  if (!s.problem && s.scLogin === 'ok' && (was === CHECKING || SIGNIN_RE.test(was))) {
+    signedFlash = Date.now() + 4000; setTimeout(() => last && paintSign(last), 4100);
+  }
+  const flash = !s.problem && Date.now() < signedFlash;
+  const p = flash ? 'Signed in to SoundCloud ✓' : s.problem;
+  a.hidden = !p; a.classList.toggle('good', flash);
+  if (a.dataset.p !== p) a.dataset.p = p, a.replaceChildren(
+    ...(p === CHECKING ? [el('span', {}, el('span', { className: 'spin' }), p)] : [el('span', { textContent: p })]),
+    ...(SIGNIN_RE.test(p) ? [scLink('Sign in ↗', 'btn fix')]
+      : /Full Disk Access/.test(p) ? [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })]
+      : /BACKUP PROBLEM: .* looks damaged/.test(p) ? [el('a', { className: 'btn fix', textContent: 'Repair', href: '/dj#repair' })] : []));
+  const bn = { chrome: 'Chrome', safari: 'Safari', brave: 'Brave', firefox: 'Firefox', edge: 'Edge' }[s.browser] || '';
+  const bad = s.scLogin === 'none' || s.scLogin === 'invalid';
+  const sw = { ok: s.scLogin === 'checking' ? ['', 'Checking…'] : bad ? ['warn', 'Not signed in (' + bn + ')']
+      : s.scLogin === 'ok' ? ['ok', 'Signed in ✓ (' + bn + ')'] : ['ok', 'Via ' + bn],
+    blocked: ['warn', 'Needs Full Disk Access'], missing: ['warn', bn + ' not found'], off: ['', 'Off'] }[s.signIn] || ['', 'Off'];
+  if (s.playlist && !s.saved.some(p => !SERVICE[host(p.url)])) sw.splice(0, 2, '', 'Not needed');  // Spotify and Apple Music only
+  $('signWord').replaceChildren(sw[1] === 'Checking…' ? el('span', { className: 'spin' }) : el('i', { className: 'dot ' + sw[0] }), sw[1],
+    ...(s.signIn === 'ok' && bad && !s.problem ? [el('br'), scLink('Sign in ↗', 'inl')] : []));
+}
+
 let version = '', updateAsked = false;
 function render(s) {
   if (window.crateRbWait) crateRbWait(s.rbWait);
@@ -574,17 +613,12 @@ function render(s) {
   up.replaceChildren(...(up.disabled ? [el('span', { className: 'spin' }), 'Updating'] : ['Update']));
   if (s.updateSaid && updateAsked) { updateAsked = false; say('urlNote', s.updateSaid, true); }
   paintAsk(s.usbAsk);
-  $('alert').hidden = !s.problem;
+  paintSign(s);
   likedLine(s.liked);
   const lo = s.likedOpts || {};  // the Options, unless being typed in
   if (document.activeElement !== $('loFolder')) $('loFolder').value = lo.folder || '';
   if (document.activeElement !== $('loFloor')) $('loFloor').value = lo.floorGb || 10;
   $('loOrder').value = lo.order || 'edm';
-  // A problem gets its fix right there: the SoundCloud sign-in link, the Full Disk Access setting, or a damaged USB's Repair.
-  if ($('alert').dataset.p !== s.problem) $('alert').dataset.p = s.problem, $('alert').replaceChildren(el('span', { textContent: s.problem }),
-    ...(/signed in to SoundCloud|sign-in (in \S+ has )?ran out|sign-in in \S+ has run out/.test(s.problem) ? [scLink('Sign in ↗', 'btn fix')]
-      : /Full Disk Access/.test(s.problem) ? [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })]
-      : /BACKUP PROBLEM: .* looks damaged/.test(s.problem) ? [el('a', { className: 'btn fix', textContent: 'Repair', href: '/dj#repair' })] : []));
   $('nHave').textContent = s.have.length; $('cHave').textContent = s.have.length || '';
   const capNote = s.capped && s.service === 'apple' ? 'Apple Music shows only the first 300 songs. To get the rest, see Your playlists.'
     : s.capped && s.service === 'spotify' ? 'Spotify shows only the first 100 songs. To get the rest, see Your playlists.'
@@ -620,7 +654,7 @@ function steps(s) {
         : 'The helper is missing: install the Xcode command line tools, then run the install line again.',
       btn: s.signIn === 'missing' ? 'Pick the browser' : 'Open the setting', go: s.signIn === 'missing' ? to('browser') : () => openStep('fda') },
     signin && { done: s.scLogin === 'ok', title: `Sign in to SoundCloud in ${bn}`,
-      how: s.scChecking ? 'Checking your SoundCloud sign-in…' : 'Originals need you signed in.',
+      how: s.scLogin === 'checking' ? CHECKING : 'Originals need you signed in.',
       btn: 'Sign in to SoundCloud', link: true },
     { done: s.soulseekReady && !s.soulseekBad, title: 'Sign in to Soulseek (recommended)',
       how: 'Finds what the services won\'t give. Free.',
@@ -1062,11 +1096,6 @@ function paintSetup(s) {
   const b = $('sync'); b.disabled = s.running;
   b.replaceChildren(...(s.running ? [el('span', { className: 'spin' }), 'Syncing'] : ['Sync Now']));
 
-  const bn = { chrome: 'Chrome', safari: 'Safari', brave: 'Brave', firefox: 'Firefox', edge: 'Edge' }[s.browser] || '';
-  const sw = { ok: s.scLogin === 'none' || s.scLogin === 'invalid' ? ['warn', 'Not signed in (' + bn + ')'] : ['ok', (s.scLogin === 'ok' ? 'Signed in, ' : s.scChecking ? 'Checking sign-in, ' : 'Via ') + bn], blocked: ['warn', 'Needs Full Disk Access'], missing: ['warn', bn + ' not found'], off: ['', 'Off'] }[s.signIn] || ['', 'Off'];
-  if (s.playlist && !s.saved.some(p => !SERVICE[host(p.url)])) sw.splice(0, 2, '', 'Not needed');  // Spotify and Apple Music only
-  $('signWord').replaceChildren(el('i', { className: 'dot ' + sw[0] }), sw[1],
-    ...(s.signIn === 'ok' && (s.scLogin === 'none' || s.scLogin === 'invalid') && !s.problem ? [el('br'), scLink('Sign in ↗', 'inl')] : []));
   $('usbWord').replaceChildren(el('i', { className: 'dot ' + (s.usbPlugged ? 'ok' : s.usb ? 'warn' : '') }),
     !s.usb ? 'No USB chosen' : s.usbPlugged ? s.usb : s.usb + ' (unplugged)');
 
