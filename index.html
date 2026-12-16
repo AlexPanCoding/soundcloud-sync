@@ -188,16 +188,27 @@
   li .why.paid { color: #f0a868; }
   li .why.gone, li .why.skip { color: var(--dim); }
   li .why .by { color: var(--dim); }
-  li button.bad, .wrongs button.undo, .checks button.undo { background: none; border: 0; padding: 0; color: var(--dim); font-size: 13px; text-decoration: underline dotted; white-space: nowrap; cursor: pointer; }
-  li button.bad:hover, .wrongs button.undo:hover, .checks button.undo:hover { color: #e0a040; }
+  li button.bad { background: none; border: 0; padding: 0; color: var(--dim); font-size: 13px; text-decoration: underline dotted; white-space: nowrap; cursor: pointer; }
+  li button.bad:hover { color: #e0a040; }
+  /* The chips over On your Mac: one segmented row, the picked one filled; it stays in view while the list scrolls. */
+  #haveBar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 0 0 12px; background: var(--bg); }
+  #haveBar[hidden] { display: none; }
+  .cols > div:has(> #haveBar) { align-self: start; }  /* the column ends with its list, so the sticky chips let go there */
+  #haveBar .seg { display: inline-flex; gap: 2px; padding: 3px; max-width: 100%; overflow-x: auto; scrollbar-width: none; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; }
+  #haveBar .seg button { flex: none; background: transparent; color: var(--dim); padding: 6px 10px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  #haveBar .seg button b { margin-left: 5px; font-weight: 600; opacity: .7; font-variant-numeric: tabular-nums; }
+  #haveBar .seg button:hover { color: var(--text); }
+  #haveBar .seg button[aria-pressed="true"] { background: var(--hot); color: #ffffff; }
+  #haveBar .seg button[aria-pressed="true"] b { opacity: .85; }
+  #haveBar .toss { padding: 7px 12px; font-size: 13px; font-weight: 600; background: transparent; color: #ff8a9a; border: 1px solid var(--hot); }
+  #haveBar .toss:hover { background: var(--hot); color: #ffffff; }
+  #haveBar button:active { transform: none; }
   li button.play { background: none; border: 1px solid var(--line); border-radius: 50%; width: 30px; height: 30px; padding: 0; flex: none; color: var(--text); font-size: 11px; line-height: 1; cursor: pointer; }
   li button.play.on { background: var(--hot); border-color: var(--hot); color: #fff; }
-  .wrongs { padding: 9px 2px 11px; color: #e0a040; font-size: 14px; }
   li button.ghost { padding: 5px 11px; font-size: 13.5px; }
   li .n small { display: block; color: var(--dim); font-size: 13.5px; margin-top: 3px; }
   li .n a.song { color: var(--text); font-size: inherit; border: 0; white-space: normal; }
   li.grp { color: var(--dim); font-size: 14px; font-weight: 600; padding: 22px 0 8px; }
-  .checks { padding: 9px 2px 11px; color: var(--dim); font-size: 14px; }
   .opts { display: grid; gap: 10px; margin-top: 10px; }
   .opts label { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0; font-size: 14.5px; font-weight: 500; color: var(--dim); }
   .opts input, .opts select { flex: 1 1 160px; min-width: 0; }
@@ -267,6 +278,8 @@
   .stat a.inl, #scplNote a { color: var(--text); font-size: 14px; text-underline-offset: 3px; }
   .alert .fix { display: inline-block; margin: 0; padding: 8px 16px; font-size: 15px; }
   .alert[hidden] { display: none; }
+  .alert.good { border-color: var(--ok); color: var(--ok); }
+  .alert .spin { margin-right: 8px; vertical-align: -2px; }
   #startNote { margin: 0 0 12px; } #startNote:empty { display: none; }
   .every { color: var(--dim); font-size: 14.5px; align-self: center; white-space: nowrap; }
   #syncTime { flex: 0 1 140px; color-scheme: dark; }
@@ -482,6 +495,7 @@
   <section class="cols">
     <div>
       <h2>On your Mac <em id="cHave"></em></h2>
+      <div id="haveBar" hidden></div>
       <ul id="have"><li aria-hidden="true"><i class="skel"></i></li><li aria-hidden="true"><i class="skel"></i></li><li aria-hidden="true"><i class="skel"></i></li></ul>
     </div>
     <div>
@@ -530,7 +544,17 @@ function scLink(text, cls) {
 
 // Signing in happens in another tab: when this page is back in front and the sign-in isn't confirmed yet, The Crate
 // checks again within seconds (and keeps checking closely for 5 minutes).
-const watchSignin = () => call('/api/signin', {}).catch(() => {});
+// It says "Checking…" at once, before the answer comes back, in the banner and the sign-in chip alike.
+const CHECKING = 'Checking your SoundCloud sign-in…';
+const SIGNIN_RE = /signed in to SoundCloud|sign-in (in \S+ has )?ran out|sign-in in \S+ has run out/;
+function watchSignin() {
+  if (last && last.signIn === 'ok' && last.scLogin !== 'ok') {
+    last.scLogin = 'checking';
+    if (!last.problem || SIGNIN_RE.test(last.problem)) last.problem = CHECKING;
+    paintSign(last);
+  }
+  call('/api/signin', {}).catch(() => {});
+}
 addEventListener('focus', () => { if (last && last.playlist && !last.service && last.scLogin !== 'ok') watchSignin(); });
 // Back from a download page: look in Downloads right away instead of at the next check.
 addEventListener('focus', () => { if (last && (last.watching || []).length) call('/api/watch', {}).catch(() => {}); });
@@ -564,6 +588,31 @@ function paintAsk(u) {
     el('p', { textContent: 'This USB already has things on it, so nothing is touched until you say so.' }), ul, el('div', { className: 'btns' }, yes, no));
 }
 
+// The banner and the sign-in chip, both from the same answer (s.problem and s.scLogin come from one status on the
+// server). A problem gets its fix right there: the SoundCloud sign-in link, the Full Disk Access setting, or a
+// damaged USB's Repair. A sign-in just confirmed says so for a moment, then the banner goes.
+let signedFlash = 0;
+function paintSign(s) {
+  const a = $('alert'), was = a.dataset.p || '';
+  if (!s.problem && s.scLogin === 'ok' && (was === CHECKING || SIGNIN_RE.test(was))) {
+    signedFlash = Date.now() + 4000; setTimeout(() => last && paintSign(last), 4100);
+  }
+  const flash = !s.problem && Date.now() < signedFlash;
+  const p = flash ? 'Signed in to SoundCloud ✓' : s.problem;
+  a.hidden = !p; a.classList.toggle('good', flash);
+  if (a.dataset.p !== p) a.dataset.p = p, a.replaceChildren(
+    ...(p === CHECKING ? [el('span', {}, el('span', { className: 'spin' }), p)] : [el('span', { textContent: p })]),
+    ...(p === CHECKING || flash ? [] : problemFix(p)));  // (one button that does it)
+  const bn = { chrome: 'Chrome', safari: 'Safari', brave: 'Brave', firefox: 'Firefox', edge: 'Edge' }[s.browser] || '';
+  const bad = s.scLogin === 'none' || s.scLogin === 'invalid';
+  const sw = { ok: s.scLogin === 'checking' ? ['', 'Checking…'] : bad ? ['warn', 'Not signed in (' + bn + ')']
+      : s.scLogin === 'ok' ? ['ok', 'Signed in ✓ (' + bn + ')'] : ['ok', 'Via ' + bn],
+    blocked: ['warn', 'Needs Full Disk Access'], missing: ['warn', bn + ' not found'], off: ['', 'Off'] }[s.signIn] || ['', 'Off'];
+  if (s.playlist && !s.saved.some(p => !SERVICE[host(p.url)])) sw.splice(0, 2, '', 'Not needed');  // Spotify and Apple Music only
+  $('signWord').replaceChildren(sw[1] === 'Checking…' ? el('span', { className: 'spin' }) : el('i', { className: 'dot ' + sw[0] }), sw[1],
+    ...(s.signIn === 'ok' && bad && !s.problem ? [el('br'), scLink('Sign in ↗', 'inl')] : []));
+}
+
 let version = '', updateAsked = false;
 function render(s) {
   if (window.crateRbWait) crateRbWait(s.rbWait);
@@ -574,15 +623,12 @@ function render(s) {
   up.replaceChildren(...(up.disabled ? [el('span', { className: 'spin' }), 'Updating'] : ['Update']));
   if (s.updateSaid && updateAsked) { updateAsked = false; say('urlNote', s.updateSaid, true); }
   paintAsk(s.usbAsk);
-  $('alert').hidden = !s.problem;
+  paintSign(s);
   likedLine(s.liked);
   const lo = s.likedOpts || {};  // the Options, unless being typed in
   if (document.activeElement !== $('loFolder')) $('loFolder').value = lo.folder || '';
   if (document.activeElement !== $('loFloor')) $('loFloor').value = lo.floorGb || 10;
   $('loOrder').value = lo.order || 'edm';
-  // A problem gets its fix right there, one button that does it (problemFix): the SoundCloud sign-in, the Full Disk
-  // Access setting, or the sync run again (a playlist it couldn't read, no internet).
-  if ($('alert').dataset.p !== s.problem) $('alert').dataset.p = s.problem, $('alert').replaceChildren(el('span', { textContent: s.problem }), ...problemFix(s.problem));
   $('nHave').textContent = s.have.length; $('cHave').textContent = s.have.length || '';
   const capNote = s.capped && s.service === 'apple' ? 'Apple Music shows only the first 300 songs. To get the rest, see Your playlists.'
     : s.capped && s.service === 'spotify' ? 'Spotify shows only the first 100 songs. To get the rest, see Your playlists.'
@@ -618,7 +664,7 @@ function steps(s) {
         : 'The helper is missing: install the Xcode command line tools, then run the install line again.',
       btn: s.signIn === 'missing' ? 'Pick the browser' : 'Open the setting', go: s.signIn === 'missing' ? to('browser') : () => openStep('fda') },
     signin && { done: s.scLogin === 'ok', title: `Sign in to SoundCloud in ${bn}`,
-      how: s.scChecking ? 'Checking your SoundCloud sign-in…' : 'Originals need you signed in.',
+      how: s.scLogin === 'checking' ? CHECKING : 'Originals need you signed in.',
       btn: 'Sign in to SoundCloud', link: true },
     { done: s.soulseekReady && !s.soulseekBad, title: 'Sign in to Soulseek (recommended)',
       how: 'Finds what the services won\'t give. Free.',
@@ -859,10 +905,47 @@ let last = null;
 // How far a file's length is off the song's: "6 s longer", "1:12 shorter".
 const gap = t => { const d = Math.round(t.secs - t.want), a = Math.abs(d); return (a < 60 ? a + ' s' : mmss(a)) + (d > 0 ? ' longer' : ' shorter'); };
 const mmss = n => Math.floor(n / 60) + ':' + String(Math.round(n % 60)).padStart(2, '0');
-let only = '';  // '' every song, 'wrong' the ones that may be the wrong song, 'off' the ones off by 5 s+
+let only = '';  // the chip picked over On your Mac: '' all, 'wrong' maybe the wrong song, 'off' off by 5 s+
 // A song marked OK on its ⋯ menu is fine as it is: no length or kbps warning, no "looks wrong".
 const offBy = t => t.want > 0 && t.secs > 0 && Math.abs(t.secs - t.want) > 5;
 const lengthOff = t => !t.ok && offBy(t);
+const FILTERS = [['', 'All'], ['wrong', 'Maybe wrong'], ['off', 'Off by 5 s+']];
+const flagged = { wrong: t => !!t.wrong, off: t => lengthOff(t) };
+// Which chip is on and what the list shows (all: every song on the Mac; have: the ones the search matches). A chip
+// whose songs are all gone (thrown back, marked OK) goes back to All by itself; a search only narrows the chosen
+// chip, never leaves it.
+function haveFilter(all, have, pick) {
+  const total = { '': all.length }, n = { '': have.length };
+  for (const v in flagged) { total[v] = all.filter(flagged[v]).length; n[v] = have.filter(flagged[v]).length; }
+  const sel = pick && total[pick] ? pick : '';
+  return { sel, total, n, list: sel ? have.filter(flagged[sel]) : have };
+}
+// The chips over On your Mac: made once, then only their words change, so the 3-second refresh never swallows a
+// click. Shown whenever a song is flagged; All is always there; a chip with nothing in it hides (unless picked).
+const haveChips = {};
+function paintHaveBar(f, tips, toss) {
+  const bar = $('haveBar');
+  if (!haveChips.toss) {
+    const seg = el('div', { className: 'seg' });
+    seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Show on your Mac');
+    for (const [v, label] of FILTERS)
+      seg.append(haveChips[v] = el('button', { type: 'button', onclick: () => { only = v; draw(); } }, label, el('b')));
+    haveChips.toss = el('button', { type: 'button', className: 'toss', onclick: () => haveChips.toss.run() });
+    bar.replaceChildren(seg, haveChips.toss);
+  }
+  bar.hidden = !FILTERS.some(([v]) => v && f.total[v]);
+  for (const [v] of FILTERS) {
+    const b = haveChips[v];
+    b.hidden = !!v && v !== f.sel && !f.n[v];
+    b.setAttribute('aria-pressed', f.sel === v);
+    b.lastChild.textContent = f.n[v];
+    b.title = tips[v] || '';
+  }
+  haveChips.toss.hidden = f.sel !== 'wrong';
+  // it throws back every doubted song, so while a search hides some the label says so
+  haveChips.toss.textContent = 'Throw back ' + (f.n.wrong < f.total.wrong ? 'all ' : '') + f.total.wrong;
+  haveChips.toss.run = toss;
+}
 function haveRow(t) {
   const s = last, ext = t.file.split('.').pop();
   const where = t.link.includes('spotify.com') ? 'Spotify' : t.link.includes('soundcloud.com') ? 'SoundCloud' : '';
@@ -909,9 +992,8 @@ function draw() {
   // Songs just taken in sit on top for half an hour (justGot), then go back to their place.
   const fresh = new Set(s.justGot || []), isNew = t => !!t && fresh.has(t.name);
   const have = s.have.filter(t => hit(t.name + ' ' + (t.song || ''), w)).sort((x, y) => isNew(y) - isNew(x) || x.liked - y.liked);
-  const off = have.filter(lengthOff), wrongs = have.filter(t => t.wrong);
-  const pick = only === 'wrong' ? wrongs : only === 'off' ? off : have, shown = pick.length ? pick : have;
-  const showBtn = v => el('button', { className: 'undo', textContent: only === v ? 'Show all' : 'Show', onclick: () => { only = only === v ? '' : v; draw(); } });
+  const f = haveFilter(s.have, have, only), shown = f.list;
+  only = f.sel;
   const checked = have.filter(t => t.want > 0 && t.secs > 0).length;
   const nowAll = s.buy.filter(live), waitAll = s.buy.filter(waiting);
   // The tabs never overlap: with Getting now they add up to "Left to find" up top.
@@ -922,7 +1004,7 @@ function draw() {
   const free = freeAll.filter(t => hit(t.name, w)), miss = missAll.filter(t => hit(t.name, w));
   const n = have.length + now.length + wait.length + free.length + miss.length;
   $('qNote').textContent = q ? `${n} match${n === 1 ? '' : 'es'}` : '';
-  $('cHave').textContent = q ? have.length + ' of ' + s.have.length : s.have.length || '';
+  $('cHave').textContent = q || f.sel ? shown.length + ' of ' + s.have.length : s.have.length || '';  // what the list shows, chip and search together
   const count = (part, all) => q ? part.length + ' of ' + all.length : all.length;
   $('cNow').textContent = nowAll.length ? count(now, nowAll) : '';
   $('cFree').textContent = count(free, freeAll);
@@ -948,17 +1030,13 @@ function draw() {
     try { await call('/api/soulseek-bad', body); } catch (e) { alert(e.message); }
   };
   const doubted = s.have.filter(t => t.wrong);
+  paintHaveBar(f, {
+    wrong: 'The Crate\'s own check doubts these are the playlist\'s song',
+    off: `${checked - f.n.off} of ${checked} match their song's length. These are off by over 5 seconds: often an extended mix, sometimes the wrong song.` },
+    throwBack({ all: true }, `Throw back ${doubted.length === 1 ? 'this file' : `these ${doubted.length} files`}?\n\n` +
+      doubted.map(t => `${t.name}: ${t.wrong}`).slice(0, 12).join('\n') + (doubted.length > 12 ? '\n…' : '') +
+      '\n\nThey go to the Trash, are never taken again, and The Crate starts looking for the right ones right away.' + offUsb(true)));
   $('have').replaceChildren(
-    ...(doubted.length && !q ? [el('div', { className: 'wrongs' },
-      `${doubted.length} may be the wrong song · `, showBtn('wrong'), ' · ',
-      el('button', { className: 'undo', textContent: doubted.length === 1 ? 'Throw it back' : 'Throw them all back',
-        onclick: throwBack({ all: true }, `Throw back ${doubted.length === 1 ? 'this file' : `these ${doubted.length} files`}?\n\n` +
-          doubted.map(t => `${t.name}: ${t.wrong}`).slice(0, 12).join('\n') + (doubted.length > 12 ? '\n…' : '') +
-          '\n\nThey go to the Trash, are never taken again, and The Crate starts looking for the right ones right away.' + offUsb(true)) }))] : []),
-    ...(off.length && !q ? [el('div', { className: 'checks' },
-      el('span', { title: `${checked - off.length} of ${checked} match their song's length. These are off by over 5 seconds: often an extended mix, sometimes the wrong song.` },
-        `${off.length} off by 5 s+ · `),
-      showBtn('off'))] : []),
     ...(shown.length ? shown.flatMap((t, i) => [
       ...(t.liked && !isNew(t) && !((shown[i - 1] || {}).liked && !isNew(shown[i - 1])) ? [el('li', { className: 'grp' }, t.file.split('/')[0])] : []),
       isNew(t) ? (r => (r.classList.add('fresh'), r))(haveRow(t)) : haveRow(t)])
@@ -1060,11 +1138,6 @@ function paintSetup(s) {
   const b = $('sync'); b.disabled = s.running;
   b.replaceChildren(...(s.running ? [el('span', { className: 'spin' }), 'Syncing'] : ['Sync Now']));
 
-  const bn = { chrome: 'Chrome', safari: 'Safari', brave: 'Brave', firefox: 'Firefox', edge: 'Edge' }[s.browser] || '';
-  const sw = { ok: s.scLogin === 'none' || s.scLogin === 'invalid' ? ['warn', 'Not signed in (' + bn + ')'] : ['ok', (s.scLogin === 'ok' ? 'Signed in, ' : s.scChecking ? 'Checking sign-in, ' : 'Via ') + bn], blocked: ['warn', 'Needs Full Disk Access'], missing: ['warn', bn + ' not found'], off: ['', 'Off'] }[s.signIn] || ['', 'Off'];
-  if (s.playlist && !s.saved.some(p => !SERVICE[host(p.url)])) sw.splice(0, 2, '', 'Not needed');  // Spotify and Apple Music only
-  $('signWord').replaceChildren(el('i', { className: 'dot ' + sw[0] }), sw[1],
-    ...(s.signIn === 'ok' && (s.scLogin === 'none' || s.scLogin === 'invalid') && !s.problem ? [el('br'), scLink('Sign in ↗', 'inl')] : []));
   $('usbWord').replaceChildren(el('i', { className: 'dot ' + (s.usbPlugged ? 'ok' : s.usb ? 'warn' : '') }),
     !s.usb ? 'No USB chosen' : s.usbPlugged ? s.usb : s.usb + ' (unplugged)');
 
@@ -1372,7 +1445,7 @@ $('sync').onclick = () => call('/api/sync', {}).catch(e => say('urlNote', e.mess
 // The main page's banner (app.problem) and its one button: every line app.problem says has one (test_health).
 function problemFix(p) {
   if (!p) return [];
-  if (/signed in to SoundCloud|sign-in (in \S+ has )?ran out|sign-in in \S+ has run out/.test(p)) return [scLink('Sign in ↗', 'btn fix')];
+  if (SIGNIN_RE.test(p)) return [scLink('Sign in ↗', 'btn fix')];
   if (/Full Disk Access/.test(p)) return [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })];
   return [el('button', { className: 'fix', textContent: /no internet/.test(p) ? 'Try now' : 'Sync now', onclick: () => $('sync').click() })];
 }

@@ -838,7 +838,13 @@ def login_seen(text):
     return "none" if re.search(r"extracted \d+ cookies from", t) else ""
 
 
-_login = {"at": 0.0, "state": "", "profile": "", "busy": False, "soon": 0.0}  # the page's own re-check (sign_in_check)
+# The page's own re-check (sign_in_check): at = when it last finished, started = when it last started (for_ask: that
+# one answers the page), asked = when the page last asked for one (Sign in pressed, or the page back in front),
+# soon = check closely until then, again = a sync to run once the sign-in is confirmed after a sync that read none
+# (resynced: when one last ran, so a sync that logs a stray "invalid" can't start one after another).
+_login = {"at": 0.0, "started": 0.0, "for_ask": False, "state": "", "profile": "", "busy": False, "soon": 0.0,
+          "asked": 0.0, "again": False, "resynced": 0.0}
+_login_lock = threading.Lock()  # one check at a time: the page's polls and its Sign in come on separate threads
 LOGIN_FILE = os.path.join(DIR, ".signin-check.json")  # kept on disk, so a restart doesn't forget a fresh sign-in
 try:
     with open(LOGIN_FILE) as f:
@@ -920,6 +926,9 @@ def sign_in_check(b):
                     state, folder = s2, f2
                     break
         if state and browser() == b:
+            if (state == "ok" and login_seen(read("last-run.log") + read("signin.log")) in ("none", "invalid")
+                    and time.time() - _login["resynced"] > 3600):
+                _login["again"] = True  # that sync couldn't get originals: one more once it's done (resync)
             _login.update(state=state, profile=profile_name(b, folder) if folder else "")
     except Exception as e:  # logged, and the next check still runs
         print(f"sign-in check failed: {e!r}", file=sys.stderr)
@@ -938,28 +947,96 @@ def profile_name(b, folder):
         return ""
 
 
+def signin_read():
+    """When the last sync read the browser's sign-in: sync.sh empties signin.log right then, while last-run.log keeps
+    changing all through the sync (so its time would make a stale sync look newer than a fresh check)."""
+    for f in ("signin.log", "last-run.log"):
+        try:
+            return os.path.getmtime(os.path.join(DIR, f))
+        except OSError:
+            pass
+    return 0.0
+
+
 def login_state(log=None):
-    """The SoundCloud sign-in as last seen: the page's own re-check when it is newer than the last sync, else what
-    that sync's log says (login_seen)."""
+    """The SoundCloud sign-in as last seen: the page's own re-check when it ran after the last sync read the sign-in,
+    else what that sync's log says (login_seen)."""
     if log is None:
         log = (read("last-run.log") + read("signin.log")).lower()
-    try:
-        ran = os.path.getmtime(os.path.join(DIR, "last-run.log"))
-    except OSError:
-        ran = 0.0
-    return _login["state"] if _login["at"] > ran and _login["state"] else login_seen(log)
+    return _login["state"] if _login["at"] > signin_read() and _login["state"] else login_seen(log)
+
+
+def login_checking():
+    """A check the page asked for is on its way (Sign in pressed, or the page back in front): the page says
+    "Checking…" until a check started after the ask answers (one already running when he came back may predate his
+    sign-in). Never for the background checks, which would hide a real "Not signed in" and its button. Two minutes at
+    most, so a check that couldn't start never hangs there."""
+    if time.time() - _login["asked"] >= 120:
+        return False
+    return _login["asked"] > _login["started"] or (_login["busy"] and _login["for_ask"])
+
+
+def sc_status(svc=None):
+    """The one SoundCloud sign-in status both the banner and the sign-in chip show: ok, none, invalid, checking,
+    or '' (nothing known, or not needed: a Spotify or Apple Music playlist, no browser, or a browser we can't read)."""
+    svc = playlists.service(read("playlist.txt")) if svc is None else svc
+    if svc or sign_in_status(browser()) != "ok":
+        return ""
+    state = login_state()
+    return "checking" if state != "ok" and login_checking() else state
+
+
+def ask_signin():
+    """Sign in was pressed, or the page is back in front: check now, then closely for 5 minutes."""
+    if not read("playlist.txt"):
+        return
+    _login.update(soon=time.time() + 300, asked=time.time())
+    watch_login(playlists.service(read("playlist.txt")))
 
 
 def watch_login(svc):
-    """While the SoundCloud sign-in isn't confirmed, asks SoundCloud again in the background: every 2 minutes, and
-    every 15 seconds for 5 minutes after the sign-in button or coming back to the page (/api/signin), so a fresh
-    sign-in ticks within seconds instead of after the next sync. Not while the sync itself is asking SoundCloud."""
+    """While the SoundCloud sign-in isn't confirmed, asks SoundCloud again in the background: every 2 minutes, every
+    15 seconds for 5 minutes after Sign in or coming back to the page, and at once when the page asks (ask_signin),
+    so a fresh sign-in ticks within seconds instead of after the next sync. While the sync itself is asking
+    SoundCloud, only in those 5 minutes: every 30 seconds, or 10 when the page asks (SoundCloud turns away a Mac that
+    asks too fast)."""
     b = browser()
+    resync(svc)
     if svc or not read("playlist.txt") or _login["busy"] or sign_in_status(b) != "ok" or login_state() == "ok":
         return
-    if time.time() - _login["at"] > (15 if time.time() < _login["soon"] else 120) and sync_phase() != "soundcloud":
-        _login["busy"] = True
-        threading.Thread(target=sign_in_check, args=(b,), daemon=True).start()
+    with _login_lock:
+        if _login["busy"]:
+            return
+        # An ask not yet answered by a check started after it: due once the last check STARTED 10 seconds ago (so a
+        # check from before he signed in is followed at once, and switching windows doesn't flood SoundCloud).
+        now, asked = time.time(), _login["asked"] > _login["started"]
+        since = now - (_login["started"] if asked else max(_login["at"], _login["started"]))
+        if sync_phase() == "soundcloud":
+            due = now < _login["soon"] and since > (10 if asked else 30)
+        else:
+            due = since > (10 if asked else 15 if now < _login["soon"] else 120)
+        if not due:
+            return
+        _login.update(busy=True, started=now, for_ask=asked)
+    threading.Thread(target=sign_in_check, args=(b,), daemon=True).start()
+
+
+def resync(svc=""):
+    """The sign-in was confirmed after a sync that ran without it: one more sync, as soon as none is running, so the
+    originals come now instead of tonight. Not when the newest sync already read the sign-in, not for a Spotify or
+    Apple Music playlist, and at most once an hour."""
+    if not _login["again"] or sync_running():
+        return
+    _login["again"] = False
+    if (svc or login_seen(read("last-run.log") + read("signin.log")) == "ok" or not read("playlist.txt")
+            or time.time() - _login["resynced"] < 3600):
+        return
+    _login["resynced"] = time.time()
+    try:
+        subprocess.Popen([os.path.join(DIR, "sync.sh")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        print(f"couldn't start the sync after signing in: {e!r}", file=sys.stderr)
 
 
 def problem():
@@ -975,7 +1052,9 @@ def problem():
     name = {"chrome": "Chrome", "safari": "Safari", "brave": "Brave", "edge": "Edge", "firefox": "Firefox"}.get(b, "")
     if name and ("operation not permitted" in log or "permission denied" in log or sign_in_status(b) == "blocked"):
         return "Originals need Full Disk Access turned on for Crate Helper."
-    state = login_state(log)
+    state = sc_status(svc)
+    if name and state == "checking":
+        return "Checking your SoundCloud sign-in…"
     if name and state in ("none", "invalid"):
         where = f"{name} (profile \"{_login['profile']}\")" if _login["profile"] else name
         first = ("SoundCloud sign-in ran out in {w}" if state == "invalid"
@@ -1209,7 +1288,7 @@ def state():
         "lastSoulseek": slsklog[-1] if slsklog else "",
         "lastRun": history[-1] if history else "", "lastUsb": usblog[-1] if usblog else "",
         # for the Get started list: the SoundCloud sign-in as last seen, the helper's switch, the virus scanner
-        "scLogin": "" if svc else login_state(), "scChecking": _login["busy"], "helper": os.path.exists(HELPER),
+        "scLogin": sc_status(svc), "scChecking": _login["busy"], "helper": os.path.exists(HELPER),
         "virusBusy": bool(_virus["proc"]) and _virus["proc"].poll() is None,
         "virusFailed": _virus["failed"],
         "safety": {"virusScan": bool(safety.clam()), "last": safelog[-1] if safelog else "",
@@ -1230,7 +1309,7 @@ def open_for_setup(what):
         if os.path.exists(HELPER):
             subprocess.run(["open", "-R", HELPER])
     elif what == "soundcloud":  # SoundCloud's sign-in page in the browser the sync reads
-        _login["soon"] = time.time() + 300  # then watch for the sign-in closely (watch_login)
+        _login.update(soon=time.time() + 300, asked=time.time())  # then check at once, and closely (watch_login)
         app = APPS.get(browser())
         if not app or subprocess.run(["open", "-a", app, "https://soundcloud.com/signin"]).returncode:
             subprocess.run(["open", "https://soundcloud.com/signin"])
@@ -3664,7 +3743,7 @@ class Handler(BaseHTTPRequestHandler):
             if open_for_setup(str(body.get("what", ""))):
                 return self.send(404, {"error": "not found"})
         elif self.path == "/api/signin":  # the sign-in link was used, or the page is back in front
-            _login["soon"] = time.time() + 300
+            ask_signin()
         elif self.path == "/api/same-song":  # "Same song?" Yes: the Mac's copy counts as got; No: never asked again
             p = song_path(body.get("file", ""))
             err = "That song isn't on this Mac." if not p else freedl.answer(DIR, str(body.get("link", "")), p, bool(body.get("yes")))

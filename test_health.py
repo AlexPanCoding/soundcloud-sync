@@ -594,7 +594,7 @@ class Banner(unittest.TestCase):
         fn = main[main.index("function problemFix(p) {"):]
         fn = fn[:fn.index("\n}\n")]
         self.assertTrue(fn.rstrip().splitlines()[-1].lstrip().startswith("return [el('button'"), fn)  # (any line: a button)
-        self.assertIn("...problemFix(s.problem)", main)
+        self.assertIn("p === CHECKING || flash ? [] : problemFix(p)", main)  # (paintSign: all but the sign-in check)
         import app  # (and every line app.problem says is plain: no log text)
         src = rd(app.__file__)
         body = src[src.index("def problem():"):src.index("# path -> (mtime")]
