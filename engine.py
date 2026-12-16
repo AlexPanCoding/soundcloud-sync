@@ -509,7 +509,9 @@ def write(usb, songs, lists, backups):
 
 
 if __name__ == "__main__":
-    import sys, dj, genres
+    import sys, dj, genres, keeplists
     d, src, usb = sys.argv[1:4]
     songs = dj.library(d, src)
-    print(write(usb, songs, dj.playlists(songs, genres.load(d)), os.path.join(d, "dj-backups")) or "nothing to change")
+    lists = keeplists.hold(d, src, songs, dj.playlists(songs, genres.load(d)), [], dj.SOUNDCLOUD, rows=dj.listing(d),
+                           save_it=False)[0]  # (a list cut short keeps its last songs here too: keeplists.py)
+    print(write(usb, songs, lists, os.path.join(d, "dj-backups")) or "nothing to change")

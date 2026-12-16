@@ -94,12 +94,13 @@ def restore(dir, rels, pairs, was=None):
     return back
 
 
-def hold(dir, src, songs_now, lists, pools, soundcloud, rows=(), say=print):
+def hold(dir, src, songs_now, lists, pools, soundcloud, rows=(), say=print, save_it=True):
     """Rule 2, then what was written is remembered. `songs_now`: every library song (dj.library); `lists`: the
     Mac's lists [(name, [song])], as dj.playlists makes them; `pools`: other sets of lists to hold the same way,
     each (lists, the songs that set may hold) (the USB's lists, without the songs taken off it); `soundcloud`: the
     name of the list that holds every SoundCloud playlist in one; `rows`: this run's listing (dj.listing). Returns
-    (lists, [the other lists]), the held ones keeping their last membership."""
+    (lists, [the other lists]), the held ones keeping their last membership. save_it=False: only looks (a page, a
+    one-off write): nothing is remembered and nothing said."""
     data = load(dir)
     mem, was_held = songs(data), data.get(HELD) if isinstance(data.get(HELD), dict) else {}
     known = links(dir)
@@ -151,6 +152,8 @@ def hold(dir, src, songs_now, lists, pools, soundcloud, rows=(), say=print):
     lists = keep(lists, songs_now)
     others = [keep(ls, pool) for ls, pool in pools]
     said = {n: f"{c}/{len(b)}" for n, (b, c) in held.items()}
+    if not save_it:
+        return lists, others
     for n in sorted(set(said) - set(was_held) | {n for n in said if was_held.get(n) != said[n]}):
         b, c = held[n]
         say(f'LIST PROBLEM: "{n}" would lose {c} of its {len(b)} songs in one run, though their files are still '

@@ -162,6 +162,17 @@ class Hold(Base):
         self.assertFalse(any(f'"{PL}" would' in m for m in self.said))
         self.assertEqual(sorted(self.deck[PL2]), sorted(r for r in first[PL2] if r != self.rels[-1]))  # every deck
 
+    def test_a_look_only_shows_the_hold_and_changes_nothing(self):
+        self.run_once()
+        self.listing(range(1, 13))
+        self.put(".playlist", "")
+        mem = dj.read(self.d, keeplists.FILE)
+        songs = dj.library(self.d, self.src)
+        lists = keeplists.hold(self.d, self.src, songs, dj.playlists(songs, genres.load(self.d)), [], dj.SOUNDCLOUD,
+                               save_it=False, say=self.said.append)[0]
+        self.assertEqual([s["rel"] for s in dict(lists)[PL]], self.rels)
+        self.assertEqual((dj.read(self.d, keeplists.FILE), self.said), (mem, []))
+
     def test_the_guard_never_stops_the_run_silently(self):
         with open(os.path.join(dj.__file__)) as f:
             src = f.read()

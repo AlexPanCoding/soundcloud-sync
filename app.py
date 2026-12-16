@@ -6,7 +6,7 @@ in the browser cannot press the buttons.
 """
 import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
-import aiff, club, covers, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
+import aiff, club, covers, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import backup, cloud, cuelearn, cueedit, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
 
@@ -3959,6 +3959,10 @@ def deck_lists():
     """The decks' playlists in their order, each with its songs' paths (the Cue Editor's box, the phone's filter)."""
     g, lib = genres.load(DIR), dj.library(DIR, OUT)
     lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
+    try:  # the same lists the decks were given: one held by keeplists.py is shown as held (only a look)
+        lists = keeplists.hold(DIR, OUT, lib, lists, [], dj.SOUNDCLOUD, rows=dj.listing(DIR), save_it=False)[0]
+    except Exception:
+        pass  # (the decks' run says it loudly in dj.log; the page shows the lists as made)
     return [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]
 
 
