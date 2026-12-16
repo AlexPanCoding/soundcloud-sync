@@ -31,8 +31,12 @@ class Names(unittest.TestCase):
 
     def test_style(self):
         st = cuelearn.style(["1.1 Bars", "Intro", "Build up 1 (17.1)", "Drop 1 (25.1)", "Drop 2 (57.1)", "Outro (73.1)"])
-        self.assertEqual(st, {"number": True, "bars": True, "start": True})
-        self.assertEqual(cuelearn.style(["Intro", "Drop", "Drop 2"]), {"number": None, "bars": False, "start": False})
+        self.assertEqual(st, {"number": True, "bars": True, "start": True, "nine": None})
+        self.assertEqual(cuelearn.style(["Intro", "Drop", "Drop 2"]),
+                         {"number": None, "bars": False, "start": False, "nine": None})
+        self.assertTrue(cuelearn.style(["1.1 Bars", "Intro (9.1)", "Build-up 1 (17.1)", "Drop 1 (25.1)"])["nine"])
+        self.assertTrue(cuelearn.style(["Intro ( 9.1)", "Drop 1"])["nine"])  # (his own spacing)
+        self.assertIsNone(cuelearn.style(["Build-up 1 (9.1)", "Drop 1 (17.1)"])["nine"])  # (9.1, but not an intro)
 
     def test_numbered(self):
         got = smartcues.merge(["Intro", "Drop", "Breakdown", "Drop", "Outro"], [0, 10, 20, 30, 40], number=True)
@@ -530,6 +534,32 @@ class Phrased(unittest.TestCase):
                                              (33.0, "Breakdown 1"), (49.0, "Build-up 2"), (57.0, "Drop 2"),
                                              (81.0, "Outro")])
 
+    def test_23_whethan_remix(self):
+        """Michael's song (Dec 15): rekordbox's phrases on 4, 12, 20 but its drops on 25 and 65 (bass per bar as the
+        analyser hears it). Lines from 1.1: 9.1 for the intro's next phrase, each Build-up the 8 bars before its Drop
+        (17.1, 57.1, never 20.1 or 61.1), the Outro on the last full 8 bars, not the 3-bar tail."""
+        bass = [-18, -19, -17, -18, -17, -18, -17, -18, -16, -17, -10, -12, -10, -9, -4, -4, -5, -15, -20, -26, -25,
+                -24, -24, -29, -2, -2, -3, -2, -2, -2, -3, -2, -1, -1, -3, -2, -1, -1, -2, -3, -1, -2, -2, -2, -3, -2,
+                -3, -2, -14, -13, -14, -12, -9, -9, -2, -5, -7, -14, -20, -25, -25, -23, -24, -27, -3, -4, -4, -7, -3,
+                -3, -3, -5, -3, -3, -3, -5, -3, -3, -3, -8, -13, -25, -48]
+        F = np.zeros((len(bass), 4))
+        F[:, 0], F[:, 1], F[:, 2], F[:, 3] = -8, bass, -20, 3
+        parts = [(0, "Intro"), (3, "Build-up"), (11, "Build-up"), (19, "Build-up"), (24, "Drop"), (34, "Drop"),
+                 (48, "Build-up"), (64, "Drop"), (68, "Drop"), (72, "Outro")]
+        song = {"F": F, "at": [i * 2.0 for i in range(len(bass) + 1)], "parts": parts, "named": True}
+        self.assertEqual(smartcues.phase(F, parts), 0)
+        self.assertEqual(self.labels(song), [(1.0, "Start"), (9.0, "Intro"), (17.0, "Build-up 1"), (25.0, "Drop 1"),
+                                             (49.0, "Breakdown 1"), (57.0, "Build-up 2"), (65.0, "Drop 2"),
+                                             (73.0, "Outro")])
+        self.assertNotIn("Intro", [l for _, l in self.labels(song, nine=False)])
+
+    def test_lines_follow_drops_off_1_1(self):
+        """Only rekordbox's drops move the lines, and only when most of them land off 1.1's: a tie stays on 1.1."""
+        F = np.zeros((96, 4))
+        self.assertEqual(smartcues.phase(F, [(0, "Intro"), (4, "Up"), (20, "Drop"), (60, "Drop")]), 4)
+        self.assertEqual(smartcues.phase(F, [(0, "Intro"), (4, "Up"), (16, "Drop"), (36, "Up"), (52, "Drop")]), 0)
+        self.assertEqual(smartcues.phase(F, [(0, "Intro"), (3, "Build-up"), (11, "Build-up"), (19, "Build-up")]), 0)
+
     def test_every_cue_on_the_8_bar_lines(self):
         song = self.song([(16, 32), (48, 72)])
         self.assertTrue(all((b - 1) % 8 == 0 for b, _ in self.labels(song)), self.labels(song))
@@ -545,7 +575,7 @@ class Phrased(unittest.TestCase):
         self.assertEqual(smartedit.color({"label": "Drop 1"}), smartedit.COLORS["Drop"])
 
     def test_lines_from_rekordbox_phrase(self):
-        """rekordbox's first phrase after the intro on a downbeat sets the lines: a 4-bar pickup puts them on 5, 13."""
+        """rekordbox's drop after a 4-bar pickup sets the lines: it lands on 21, so they go on 5, 13, 21."""
         song = self.song([(20, 36), (60, 84)], parts=[(0, "Intro"), (4, "Up"), (20, "Chorus")])
         got = self.labels(song)
         self.assertIn((21.0, "Drop 1"), got)

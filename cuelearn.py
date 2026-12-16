@@ -148,9 +148,12 @@ def held_out(examples, start=None):
 
 def style(names):
     """How you name your cues, from their names: {"number": "Drop 1" for a first drop, "bars": the bar after the
-    name ("Drop 1 (37.1)"), "start": a "1.1 Bars" cue on the first downbeat}. None where your cues don't say."""
+    name ("Drop 1 (37.1)"), "start": a "1.1 Bars" cue on the first downbeat, "nine": an Intro on 9.1}. None where
+    your cues don't say."""
     parts = [n for n in names if n and kinds(n) & PARTS]
-    out = {"number": None, "bars": None, "start": None}
+    out = {"number": None, "bars": None, "start": None, "nine": None}
+    if any(kinds(n) == {"Intro"} and re.search(r"\(?\s*9\.1\s*\)?\s*$", n) for n in parts):
+        out["nine"] = True
     if parts:
         numbered = [n for n in parts if re.search(r"(intro|up|drop|down|outro)\s*1\b", n, re.I)]
         out["number"] = len(numbered) * 2 >= sum(1 for n in parts if re.search(r"drop|build", n, re.I)) > 0 or None
