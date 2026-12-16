@@ -21,9 +21,24 @@ import urllib.request
 
 import phone
 
-CONF = "cloud.json"   # {"on", "url", "email", "plan", "bytes", "quota", "seq", "sent": {rel: hash}, "media": {rel: {...}}}
+CONF = "cloud.json"   # {"on", "url", "email", "bytes", "quota", "seq", "sent": {rel: hash}, "media": {rel: {...}}}
 TOKEN = "cloud-token"
-URL = os.environ.get("CRATE_CLOUD", "http://localhost:8787")  # (the cloud's own address once it is live)
+def _default_url():
+    """The cloud's address: CRATE_CLOUD, else cloud-url.txt beside this file (cloud/deploy.sh writes it), else the
+    local test one."""
+    if os.environ.get("CRATE_CLOUD"):
+        return os.environ["CRATE_CLOUD"]
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud-url.txt")) as f:
+            got = f.read().strip()
+        if got.startswith("https://"):
+            return got
+    except OSError:
+        pass
+    return "http://localhost:8787"
+
+
+URL = _default_url()
 BATCH = 20
 _lock = threading.Lock()   # one run at a time
 _conf = threading.RLock()  # cloud.json: every read-change-write under this (the run, the page and a connect)
@@ -141,12 +156,15 @@ def api(dir, method, path, body=None, raw=None, url=None, auth=True, timeout=60)
 
 def connect_start(dir, url=None, label=None):
     """A code to type on the cloud's page: {code, link}. The Mac then collects its token (connect_wait)."""
-    url = (url or load(dir).get("url") or URL).rstrip("/")
+    url = (url or load(dir).get("url") or URL).strip()
+    u = urllib.parse.urlparse(url)
+    url = f"{u.scheme}://{u.netloc}" if u.scheme and u.netloc else url.rstrip("/")  # (an invite link pasted whole: its site)
     if not _address_ok(url):
         raise CloudError(400, "That isn't a cloud address.")
     got = api(dir, "POST", "/auth/device", {"label": label or os.uname().nodename[:60]}, url=url, auth=False)
     with change(dir) as c:
-        c.update(url=url, pending={"device": got["device_code"], "code": got["user_code"], "until": time.time() + 600})
+        # (the address is kept only with the code: this Mac's token never goes to a new address before its own token does)
+        c["pending"] = {"device": got["device_code"], "code": got["user_code"], "until": time.time() + 600, "url": url}
     return {"code": got["user_code"], "link": f"{url}/link"}  # (the code is typed there, never carried in the link)
 
 
@@ -163,7 +181,7 @@ def connect_wait(dir, every=5):
         if not p or time.time() > p.get("until", 0):
             return False
         try:
-            got = api(dir, "POST", "/auth/device/token", {"device_code": p["device"]}, auth=False)
+            got = api(dir, "POST", "/auth/device/token", {"device_code": p["device"]}, url=p.get("url"), auth=False)
         except CloudError as e:
             if e.status == 400 and str(e) not in ("pending", "slow_down"):  # expired or used
                 with change(dir) as c:
@@ -171,6 +189,10 @@ def connect_wait(dir, every=5):
                 return False
             got = {"error": str(e)}
         if got.get("token"):
+            if p.get("url") and p["url"] != (load(dir).get("url") or URL):  # another address: the old token never goes there
+                _drop_token(dir)
+                with change(dir) as c:
+                    c["url"] = p["url"]
             _keep_token(dir, got["token"])
             try:
                 who = api(dir, "GET", "/api/mac/state").get("email", "")
@@ -204,7 +226,7 @@ def status(dir):
     c = load(dir)
     p = c.get("pending") or {}
     return {"connected": bool(token(dir)), "on": bool(c.get("on")) and bool(token(dir)), "url": c.get("url") or URL,
-            "email": c.get("email", ""), "plan": c.get("planName", ""), "bytes": c.get("bytes", 0),
+            "email": c.get("email", ""), "bytes": c.get("bytes", 0),
             "quota": c.get("quota", 0), "songs": len(c.get("sent") or {}), "error": c.get("error", ""),
             "last": c.get("last", 0), "busy": _lock.locked(),
             "code": p.get("code") if p and time.time() < p.get("until", 0) else ""}
@@ -248,10 +270,10 @@ def _upload(dir, have, data, kind):
     return s
 
 
-def run(dir, songs, current, keyed, extra):
+def run(dir, songs, current, keyed, extra, lists=None):
     """One run when on: the phone's cloud edits in, then what changed out. songs(): the phone's song list
     ({songs, liked}); current/keyed: phone.sync's; extra(rel): {path, shift, grid, smart, wave()} (wave only called
-    when the file changed). True when a song's cues changed here."""
+    when the file changed); lists(): the decks' playlists for the phone's filter. True when a song's cues changed here."""
     if not _lock.acquire(blocking=False):
         return False
     try:
@@ -259,7 +281,7 @@ def run(dir, songs, current, keyed, extra):
         if not c.get("on") or not token(dir):
             return False
         try:
-            changed = _run(dir, songs, current, keyed, extra)
+            changed = _run(dir, songs, current, keyed, extra, lists)
             with change(dir) as c:
                 c.update(error=c.get("error") if c.get("error", "").startswith("Your cloud space") else "", last=time.time())
             return changed
@@ -284,13 +306,12 @@ def _log(dir, line):
         pass
 
 
-def _run(dir, songs, current, keyed, extra):
+def _run(dir, songs, current, keyed, extra, lists=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
             return False
-        c.update(email=st.get("email", ""), plan=st.get("plan", ""), planName=st.get("planName", ""),
-                 bytes=st.get("bytes", 0), quota=st.get("quota", 0))
+        c.update(email=st.get("email", ""), bytes=st.get("bytes", 0), quota=st.get("quota", 0))
         if st.get("email"):
             c["account"] = st["email"]
 
@@ -336,7 +357,7 @@ def _run(dir, songs, current, keyed, extra):
     sent, media, skip = dict(c.get("sent") or {}), dict(c.get("media") or {}), dict(c.get("skip") or {})
     here = {r["f"] for r in rows}
     gone = [rel for rel in server if rel not in here]
-    if gone:  # (first: their places count toward the plan's songs)
+    if gone:  # (first: their places count toward the account's songs)
         api(dir, "POST", "/api/mac/remove", {"files": gone})
         for rel in gone:
             sent.pop(rel, None)
@@ -368,11 +389,11 @@ def _run(dir, songs, current, keyed, extra):
         if rel not in server and room is not None:
             if room <= 0:
                 waits += 1
-                continue  # (over the plan's songs: not even encoded)
+                continue  # (over the account's songs: not even encoded)
             room -= 1
         todo.append((rel, x, body, sig, h))
     if waits:
-        _log(dir, f"cloud: {waits} songs wait: the plan holds {st.get('maxSongs')}")
+        _log(dir, f"cloud: {waits} songs wait: an account holds {st.get('maxSongs')}")
 
     for i in range(0, len(todo), BATCH):
         batch = []
@@ -437,6 +458,18 @@ def _run(dir, songs, current, keyed, extra):
             if not token(dir):
                 return changed
             c.update(sent=sent, media=media, skip=skip)
+
+    # 3. the decks' playlists (the phone's filter), when they changed
+    if lists:
+        try:
+            got = lists()
+            h = _sha(json.dumps(got, sort_keys=True).encode())
+            if h != st.get("lists"):
+                api(dir, "POST", "/api/mac/lists", {"lists": got, "hash": h})
+        except CloudError:
+            raise
+        except Exception as e:
+            _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
 
     api(dir, "POST", "/api/mac/gc", {})
     st = api(dir, "GET", "/api/mac/state")

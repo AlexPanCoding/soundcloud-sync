@@ -315,6 +315,13 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   one server address (`localStorage` `crate.api`, empty = the page's own), so the queue and `phone.merge` can later
   point at another store; tailnet requests reach only `/m/*`, `/play`, the icons, and read-only the decks' playlists
   (`/api/dj/playlists`, the song list's filter in their order) and covers (`/art`).
+- **The Crate cloud (`cloud/`, `cloud.py`; DEPLOY.md):** the same `m.html` served by a Cloudflare Worker (D1 + R2) on
+  Michael's own personal account, so the phone needs no Tailscale and no Mac of ours online. Never Almari's
+  Cloudflare: `cloud/deploy.sh` signs in from `~/.config/crate-wrangler` and refuses @almari.store. Each Mac connects
+  with a device code (Options > Connect) and `cloud.run` sends what changed (cues, `phone.lite` waves, 128k AAC,
+  covers, the decks' playlists) and takes the phone's edits back through `phone.sync` (newest wins, Undo kept).
+  Invite-only (`deploy.sh invite`), every query scoped to the signed-in account, per-account and whole-cloud caps
+  in `wrangler.toml`. Tests: `cd cloud && npm test` (Miniflare), `test_cloud.py`.
 - **Help on the pages:** every card has one plain line and a "?" (closed) with two to four lines: how it works,
   what it never touches, how to undo. Keep new features to that shape; no blocks of text.
 - **Copy from another USB (`friend.py`, the card on `/dj`):** lists a second plugged-in USB's rekordbox playlists

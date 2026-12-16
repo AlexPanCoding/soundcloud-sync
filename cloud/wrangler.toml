@@ -1,6 +1,7 @@
-# The Crate cloud. Local only until Michael's own Cloudflare account exists: `npm run dev` (wrangler dev --local).
-# Secrets (wrangler secret put, never in this file): SESSION_KEY, MEDIA_KEY (32+ random characters each),
-# GOOGLE_CLIENT_SECRET, APPLE_KEY (.p8 text), RESEND_KEY.
+# The Crate cloud. Here: `npm run dev` (wrangler dev --local). Live: ./deploy.sh (see DEPLOY.md), which writes
+# wrangler.deploy.toml (gitignored) from this file with the real database id, workers_dev on and INVITES from invites.txt.
+# Secrets (never in this file; deploy.sh makes the first two): SESSION_KEY, MEDIA_KEY (32+ random characters each),
+# optional GOOGLE_CLIENT_SECRET, APPLE_KEY (.p8 text), RESEND_KEY.
 name = "crate-cloud"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
@@ -14,7 +15,7 @@ run_worker_first = true
 [[d1_databases]]
 binding = "DB"
 database_name = "crate"
-database_id = "local-only"
+database_id = "local-only"  # (deploy.sh fills in the real one)
 migrations_dir = "migrations"
 
 [[r2_buckets]]
@@ -22,7 +23,12 @@ binding = "BUCKET"
 bucket_name = "crate-media"
 
 [vars]
-# GOOGLE_CLIENT_ID, APPLE_CLIENT_ID, APPLE_TEAM_ID, APPLE_KEY_ID, MAIL_MODE ("resend"), MAIL_FROM, PLANS go here at deploy
+INVITE_ONLY = "1"   # "1": a new account needs an invite link (deploy.sh invite) or an address in INVITES; "0": anyone
+INVITES = ""        # addresses that may make an account with Google, Apple or email (deploy.sh fills it from invites.txt)
+MAX_GB = "25"       # each account's space for small sound copies, waveforms and covers
+MAX_SONGS = "20000" # each account's songs
+TOTAL_GB = "100"    # every account together: the ceiling on the R2 bill (about $1.35 a month at 100 GB)
+# Optional, all off until set: GOOGLE_CLIENT_ID, APPLE_CLIENT_ID, APPLE_TEAM_ID, APPLE_KEY_ID, MAIL_MODE ("resend"), MAIL_FROM
 
 # Phone syncs per account, beside the server's own cap on waiting edits (library.js MAX_KEPT). Turn on at deploy:
 # [[ratelimits]]

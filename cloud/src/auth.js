@@ -1,13 +1,15 @@
-// Signing in: an email link, Google, Apple; a cookie session on the phone, a token for the Mac. No passwords.
+// Signing in: an invite link, a code from another signed-in device, an email link, Google, Apple; a cookie session on
+// the phone, a token for the Mac. No passwords. Invite-only unless INVITE_ONLY is "0": a new account needs an invite
+// link (deploy.sh invite) or an address in INVITES.
 // Only SHA-256 hashes of tokens are kept; every session names its user and nothing else.
 import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
 
-const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10;
+const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10, INVITE_DAYS = 14;
 const enc = new TextEncoder();
 
 // ---- sessions ------------------------------------------------------------------------------------------------------
 
-/** The signed-in user of a request ({id, email, plan, bytes_used, kind, hash}), or null. A Mac's bearer token is
+/** The signed-in user of a request ({id, email, bytes_used, liked, kind, hash}), or null (a blocked account too). A Mac's bearer token is
  * only ever a Mac session and a cookie only ever a web one. */
 export async function who(req, env) {
   const auth = req.headers.get('Authorization') || '';
@@ -16,12 +18,12 @@ export async function who(req, env) {
   else [token, kind] = [cookies(req)['__Host-crate'], 'web'];
   if (!token || token.length > 128) return null;
   const hash = await sha256(token), t = now();
-  const row = await env.DB.prepare(`SELECT s.user_id, s.kind, s.seen, u.email, u.plan, u.bytes_used, u.liked
-      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND s.kind = ? AND s.expires > ?`)
+  const row = await env.DB.prepare(`SELECT s.user_id, s.kind, s.seen, u.email, u.bytes_used, u.liked
+      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND s.kind = ? AND s.expires > ? AND u.blocked = 0`)
     .bind(hash, kind, t).first();
   if (!row) return null;
   if (!row.seen || t - row.seen > 3600) await env.DB.prepare('UPDATE sessions SET seen = ? WHERE hash = ?').bind(t, hash).run();
-  return {id: row.user_id, email: row.email, plan: row.plan, bytes_used: row.bytes_used, liked: row.liked, kind, hash};
+  return {id: row.user_id, email: row.email, bytes_used: row.bytes_used, liked: row.liked, kind, hash};
 }
 
 async function newSession(env, user, kind, label = null) {
@@ -51,14 +53,22 @@ export function safeNext(n) {
   return typeof n === 'string' && (n === '/m/' || n === '/link' || /^\/link\?code=[A-Z0-9-]{1,12}$/.test(n)) ? n : '/m/';
 }
 
-/** The account a provider's verified identity belongs to: the same sign-in, else the same verified email, else new. */
+export const inviteOnly = env => env.INVITE_ONLY !== '0';
+/** An address in INVITES (commas or spaces between them). */
+export const listed = (env, email) => !!email && String(env.INVITES || '').toLowerCase().split(/[\s,]+/).includes(email.toLowerCase());
+const blocked = async (env, id) => !!(await env.DB.prepare('SELECT blocked FROM users WHERE id = ?').bind(id).first())?.blocked;
+
+/** The account a provider's verified identity belongs to: the same sign-in, else the same verified email, else new
+ * (invite-only: only for an address in INVITES). null: no account for it, or a blocked one. */
 async function account(env, provider, subject, email) {
   const t = now();
   const got = await env.DB.prepare('SELECT user_id FROM identities WHERE provider = ? AND subject = ?').bind(provider, subject).first();
-  if (got) return got.user_id;
+  if (got) return (await blocked(env, got.user_id)) ? null : got.user_id;
   email = email ? String(email).toLowerCase() : null;
   let user = email && (await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first())?.id;
+  if (user && await blocked(env, user)) return null;
   if (!user) {
+    if (inviteOnly(env) && !listed(env, email)) return null;
     user = newId();
     await env.DB.prepare('INSERT INTO users (id, email, created) VALUES (?, ?, ?)').bind(user, email, t).run();
   }
@@ -73,23 +83,43 @@ async function account(env, provider, subject, email) {
 const EMAIL = /^[^\s@<>()",;:\\]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$/;
 
 async function clientIp(req) {
-  return sha256('ip|' + (req.headers.get('CF-Connecting-IP') || 'local'));
+  let ip = req.headers.get('CF-Connecting-IP') || 'local';
+  if (ip.includes(':')) {  // IPv6: one home network is a /64, so its first four groups count as one address
+    const [l, r = ''] = ip.split('::'), L = l ? l.split(':') : [], R = r ? r.split(':') : [];
+    ip = [...L, ...Array(Math.max(0, 8 - L.length - R.length)).fill('0'), ...R].slice(0, 4)
+      .map(g => g.toLowerCase().replace(/^0+(?=.)/, '')).join(':') + '::/64';
+  }
+  return sha256('ip|' + ip);
 }
 
-export async function emailStart(req, env) {
+export const mailOn = env => env.DEV === '1' || (env.MAIL_MODE === 'resend' && !!env.RESEND_KEY && !!env.MAIL_FROM);
+const NOT_INVITED = '<p>The Crate is invite-only. Ask the person who runs it for an invite link, or sign in with a code from a device you\'re already signed in on.</p><p><a href="/signin">Back</a></p>';
+
+export async function emailStart(req, env, ctx) {
+  if (!mailOn(env)) return fail(404, 'not set up');
   const b = await body(req, 4096);
   const email = String(b?.email || '').trim().toLowerCase(), form = !(req.headers.get('Content-Type') || '').includes('json');
   if (!EMAIL.test(email) || email.length > 254) return form ? page('Sign in', '<p>That email address doesn\'t look right.</p><p><a href="/signin">Try again</a></p>', 400) : fail(400, 'That email address doesn\'t look right.');
-  const t = now(), ip = await clientIp(req);
-  const byMail = await env.DB.prepare('SELECT count(*) n FROM email_tokens WHERE email = ? AND created > ?').bind(email, t - 3600).first();
-  const byIp = await env.DB.prepare('SELECT count(*) n FROM email_tokens WHERE ip = ? AND created > ?').bind(ip, t - 3600).first();
-  if (byMail.n >= 5 || byIp.n >= 20) return form ? page('Sign in', '<p>Too many sign-in emails. Try again in an hour.</p>', 429) : fail(429, 'Too many sign-in emails. Try again in an hour.');
-  const token = random(32), link = `${new URL(req.url).origin}/auth/link?t=${token}`;
-  await env.DB.prepare('DELETE FROM email_tokens WHERE expires < ?').bind(t - 86400).run();
-  await env.DB.prepare('INSERT INTO email_tokens (hash, email, next, ip, created, expires) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(await sha256(token), email, safeNext(b.next), ip, t, t + LINK_MIN * 60).run();
-  await sendMail(env, email, link);
-  return form ? page('Check your email', `<p>We sent a sign-in link to <b>${esc(email)}</b>. It works once, for ${LINK_MIN} minutes.</p>`) : json({ok: true});
+  const t = now(), ip = await clientIp(req), many = () => form ?
+    page('Sign in', '<p>Too many sign-in emails. Try again in an hour.</p>', 429) : fail(429, 'Too many sign-in emails. Try again in an hour.');
+  if (await tries(env, `mail:${ip}`) >= 20) return many();
+  await tries(env, `mail:${ip}`, true);
+  // invite-only: mail goes only to an account's address or one in INVITES; the page is the same either way, and
+  // only mail actually sent counts toward an address's 5 an hour (so asking for someone else's never locks them out)
+  const may = !inviteOnly(env) || listed(env, email) ||
+    !!(await env.DB.prepare('SELECT 1 FROM users WHERE email = ? AND blocked = 0').bind(email).first());
+  const sent = may && (await env.DB.prepare('SELECT count(*) n FROM email_tokens WHERE email = ? AND created > ?').bind(email, t - 3600).first()).n;
+  if (may && sent < 5) {
+    const token = random(32), link = `${new URL(req.url).origin}/auth/link?t=${token}`;
+    await env.DB.prepare('DELETE FROM email_tokens WHERE expires < ?').bind(t - 86400).run();
+    await env.DB.prepare('INSERT INTO email_tokens (hash, email, next, ip, created, expires) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(await sha256(token), email, safeNext(b.next), ip, t, t + LINK_MIN * 60).run();
+    const send = sendMail(env, email, link);
+    // (sent after the answer, so how long it takes never tells which addresses can sign in)
+    if (ctx && env.DEV !== '1') ctx.waitUntil(send.catch(e => console.error('PROBLEM mail not sent', e && e.message)));
+    else await send;
+  }
+  return form ? page('Check your email', `<p>If <b>${esc(email)}</b> can sign in here, a sign-in link is on its way. It works once, for ${LINK_MIN} minutes.</p>`) : json({ok: true});
 }
 
 async function sendMail(env, email, link) {
@@ -124,7 +154,8 @@ export async function emailLinkUse(req, env) {
   const row = await env.DB.prepare('UPDATE email_tokens SET used = 1 WHERE hash = ? AND used = 0 AND expires > ? RETURNING email, next')
     .bind(await sha256(t), now()).first();
   if (!row) return page('Sign in', '<p>That link was used already or has run out. <a href="/signin">Send a new one</a></p>', 400);
-  return signedIn(req, env, await account(env, 'email', row.email, row.email), row.next);
+  const user = await account(env, 'email', row.email, row.email);
+  return user ? signedIn(req, env, user, row.next) : page('Sign in', NOT_INVITED, 403);
 }
 
 // ---- Google and Apple (OpenID Connect) -------------------------------------------------------------------------------
@@ -195,6 +226,7 @@ export async function oidcBack(req, env, name) {
   // Google account on an address that changed hands never opens the email-link account of the same address
   const trusted = verified && (name === 'apple' || /@gmail\.com$/i.test(String(claims.email || '')) || !!claims.hd);
   const user = await account(env, name, String(claims.sub), trusted ? claims.email : null);
+  if (!user) return page('Sign in', NOT_INVITED, 403, {'Set-Cookie': cookie('oidc', '', 0, name === 'apple' ? 'None' : 'Lax')});
   const res = await signedIn(req, env, user, st.next);
   res.headers.append('Set-Cookie', cookie('oidc', '', 0, name === 'apple' ? 'None' : 'Lax'));
   return res;
@@ -246,6 +278,73 @@ export async function verifyIdToken(token, {jwks, iss, aud, nonce}) {
   return claims;
 }
 
+// ---- an invite link, and a code from a device already signed in ------------------------------------------------------
+
+/** Wrong tries (codes) under key in the last hour; one more counted when add. */
+async function tries(env, key, add = false) {
+  const t = now();
+  if (add) await env.DB.prepare('INSERT INTO throttle (key, created) VALUES (?, ?)').bind(key, t).run();
+  if (Math.random() < 0.05) await env.DB.prepare('DELETE FROM throttle WHERE created < ?').bind(t - 7200).run();
+  return (await env.DB.prepare('SELECT count(*) n FROM throttle WHERE key = ? AND created > ?').bind(key, t - 3600).first()).n;
+}
+
+const INVITE = /^[A-Za-z0-9_-]{32,64}$/;
+
+/** The invite link (deploy.sh invite) opens a page with one button, so a link preview never uses it up. */
+export async function joinPage(req, env) {
+  const c = new URL(req.url).searchParams.get('c') || '';
+  const ok = INVITE.test(c) && await env.DB.prepare('SELECT 1 FROM invites WHERE hash = ? AND user_id IS NULL AND expires > ?')
+    .bind(await sha256(c), now()).first();
+  if (!ok) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
+  return page('Join The Crate', `<p>You're invited. Your songs and cues stay in your own private space: nobody else sees them.</p>
+    <form method="post" action="/join"><input type="hidden" name="c" value="${esc(c)}"><button>Join</button></form>
+    <p class="small">Already joined on another device? Sign in with a code from it instead: <a href="/signin">Sign in</a>.</p>`);
+}
+
+export async function joinUse(req, env) {
+  const b = await body(req, 4096), c = String(b?.c || '');
+  if (!INVITE.test(c)) return page('Join The Crate', '<p>That invite isn\'t complete.</p>', 400);
+  const hash = await sha256(c), user = newId(), t = now();
+  const got = await env.DB.prepare('UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ? RETURNING label')
+    .bind(user, hash, t).first();
+  if (!got) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO users (id, email, created) VALUES (?, NULL, ?)').bind(user, t),
+    env.DB.prepare('INSERT INTO identities (provider, subject, user_id, created) VALUES (?, ?, ?, ?)').bind('invite', hash, user, t)]);
+  return signedIn(req, env, user, '/link');
+}
+
+/** A signed-in browser asks for a code to sign in another device (the phone): 10 minutes, once. */
+export async function codeNew(req, env, user) {
+  if (!user || user.kind !== 'web') return page('Sign in your phone', '<p>Sign in first.</p>', 401);
+  if (await tries(env, `code-new:${user.id}`, true) > 20) return page('Sign in your phone', '<p>Too many codes. Try again in an hour.</p>', 429);
+  const code = userCode(), t = now();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM signin_codes WHERE user_id = ? OR expires < ?').bind(user.id, t),
+    env.DB.prepare('INSERT INTO signin_codes (hash, user_id, created, expires) VALUES (?, ?, ?, ?)')
+      .bind(await sha256('signin|' + code), user.id, t, t + CODE_MIN * 60)]);
+  const origin = new URL(req.url).origin;
+  return page('Sign in your phone', `<p>On your phone, open <b>${esc(origin)}/m/</b> and type this code:</p>
+    <p class="code">${esc(code)}</p><p class="small">It works once, for ${CODE_MIN} minutes. Never give it to anyone: it opens your crate.</p>
+    <p><a href="/link">Back</a></p>`);
+}
+
+/** The code typed on /signin: signed in as the account that made it. Ten wrong codes an hour per address. */
+export async function codeUse(req, env) {
+  const b = (await body(req, 4096)) || {}, code = normCode(b.code), ip = await clientIp(req);
+  const bad = msg => page('Sign in', `<p>${msg}</p><p><a href="/signin">Try again</a></p>`, 400);
+  if (await tries(env, `code:${ip}`) >= 10 || await tries(env, 'code:all') >= 10000) return page('Sign in', '<p>Too many wrong codes. Try again in an hour.</p>', 429);
+  const row = code && await env.DB.prepare('DELETE FROM signin_codes WHERE hash = ? AND expires > ? RETURNING user_id')
+    .bind(await sha256('signin|' + code), now()).first();
+  if (!row) {
+    await tries(env, `code:${ip}`, true);
+    await tries(env, 'code:all', true);
+    return bad('That code isn\'t right or has run out. Make a new one on the device you\'re signed in on.');
+  }
+  if (await blocked(env, row.user_id)) return page('Sign in', NOT_INVITED, 403);
+  return signedIn(req, env, row.user_id, b.next);
+}
+
 // ---- connecting a Mac (device code) ------------------------------------------------------------------------------
 
 const CODE_CHARS = 'BCDFGHJKLMNPQRSTVWXZ';
@@ -292,11 +391,13 @@ export async function deviceToken(req, env) {
 // Only a signed-in browser connects a Mac (a Mac's own token never approves another).
 export async function linkPage(req, env, user) {
   if (!user || user.kind !== 'web') return new Response(null, {status: 302, headers: {Location: '/signin?next=/link'}});
-  return page('Connect a Mac', `<p>Signed in as <b>${esc(user.email || 'you')}</b>.</p>
+  return page('Your crate', `<p>Signed in${user.email ? ` as <b>${esc(user.email)}</b>` : ''}. <a href="/m/">Open your songs</a></p>
+    <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code.</p>
     <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
     <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
     <button>Connect this Mac</button></form>
-    <p class="small">Only connect a Mac you're using right now. Someone who sends you a code is asking for your music.</p>`);
+    <p class="small">Only connect a Mac you're using right now. Someone who sends you a code is asking for your music.</p>
+    <h2>Sign in your phone</h2><form method="post" action="/auth/code/new"><button class="btn">Show a code for my phone</button></form>`);
 }
 
 export async function linkAllow(req, env, user) {
@@ -335,12 +436,16 @@ export async function deviceRevoke(req, env, user) {
 export function signinPage(req, env) {
   const next = safeNext(new URL(req.url).searchParams.get('next')), on = providers(env), n = encodeURIComponent(next);
   const btn = {apple: 'Continue with Apple', google: 'Continue with Google'};
+  const mail = mailOn(env) ? `<p class="or">or</p><form method="post" action="/auth/email"><input type="hidden" name="next" value="${esc(next)}">
+    <label>Email<br><input type="email" name="email" autocomplete="email" required></label>
+    <button>Email me a sign-in link</button></form>` : '';
   return page('Sign in', `${on.map(p => `<a class="btn" href="/auth/${p}?next=${n}">${btn[p]}</a>`).join('')}
     ${on.length ? '<p class="or">or</p>' : ''}
-    <form method="post" action="/auth/email"><input type="hidden" name="next" value="${esc(next)}">
-    <label>Email<br><input type="email" name="email" autocomplete="email" required></label>
-    <button>Email me a sign-in link</button></form>
-    <p class="small">No password. Your music stays in your own private space.</p>`);
+    <form method="post" action="/auth/code"><input type="hidden" name="next" value="${esc(next)}">
+    <label>A code from a device you're signed in on (its "Show a code for my phone")<br>
+    <input name="code" autocomplete="one-time-code" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
+    <button>Sign in</button></form>${mail}
+    <p class="small">No password. New here? You need an invite link. Your music stays in your own private space.</p>`);
 }
 
 export function page(title, inner, status = 200, headers = {}) {
@@ -356,7 +461,8 @@ background:var(--card);color:var(--fg);font:inherit;text-align:center;text-decor
 button{background:var(--acc);color:#fff;border:0}input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;
 border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;margin-top:4px}
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
-.small{color:var(--mut);font-size:13px}a{color:var(--acc)}</style></head>
+.small{color:var(--mut);font-size:13px}a{color:var(--acc)}h2{font-size:17px;margin:26px 0 4px}
+.code{font:600 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;margin:18px 0}</style></head>
 <body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`,
   {status, headers: {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers}});
 }

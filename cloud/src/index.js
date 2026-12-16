@@ -25,7 +25,7 @@ function foreign(req) {
   return !!site && site !== 'same-origin' && site !== 'none';
 }
 
-async function route(req, env) {
+async function route(req, env, ctx) {
   const url = new URL(req.url), path = url.pathname, m = req.method, f = url.searchParams.get('f') || '';
   if (!env.SESSION_KEY || !env.MEDIA_KEY) return fail(500, 'not set up');
   if (url.protocol !== 'https:' && env.DEV !== '1') return fail(400, 'https only');
@@ -38,12 +38,16 @@ async function route(req, env) {
   if (path.startsWith('/api/mac/')) return mac(req, env, path, m);
   if (path.startsWith('/media/') && m === 'GET') return serve(req, env);
   if ((m === 'POST' || m === 'DELETE' || m === 'PUT') && foreign(req)) return fail(403, 'wrong origin');
-  if (path === '/auth/email' && m === 'POST') return auth.emailStart(req, env);
+  if (path === '/auth/email' && m === 'POST') return auth.emailStart(req, env, ctx);
   if (path === '/auth/link' && m === 'GET') return auth.emailLinkPage(req, env);
   if (path === '/auth/link' && m === 'POST') return auth.emailLinkUse(req, env);
   const o = path.match(/^\/auth\/(google|apple)(\/callback)?$/);
   if (o && m === 'GET') return o[2] ? auth.oidcBack(req, env, o[1]) : auth.oidcStart(req, env, o[1]);
   if (path === '/auth/signout' && m === 'POST') return auth.signOut(req, env);
+  if (path === '/join' && m === 'GET') return auth.joinPage(req, env);
+  if (path === '/join' && m === 'POST') return auth.joinUse(req, env);
+  if (path === '/auth/code' && m === 'POST') return auth.codeUse(req, env);
+  if (path === '/auth/code/new' && m === 'POST') return auth.codeNew(req, env, await auth.who(req, env));
 
   // the phone (and any browser) signed in with its cookie
   const web = ['/link', '/m/aac', '/play', '/art', '/m/art'].includes(path) || path.startsWith('/m/api/') || path.startsWith('/api/');
@@ -54,10 +58,11 @@ async function route(req, env) {
   if (!user || user.kind !== 'web') return fail(401, 'Sign in again.');
   if (m === 'GET') {
     if (path === '/m/api/songs') return lib.songs(env, user);
-    if (path === '/m/api/pack') return lib.pack(env, user, f);
+    if (path === '/m/api/pack') return lib.pack(env, user, f, url.searchParams.get('wave') === '0');
+    if (path === '/api/dj/playlists') return lib.lists(env, user);
     if (path === '/m/aac' || path === '/play') return lib.media(req, env, user, f, 'aac');
     if (path === '/art' || path === '/m/art') return lib.media(req, env, user, f, 'cover');
-    if (path === '/api/me') return json({email: user.email, plan: user.plan, bytes: user.bytes_used});
+    if (path === '/api/me') return json({email: user.email, bytes: user.bytes_used});
     if (path === '/api/devices') return auth.devices(env, user);
   } else if (m === 'POST') {
     if (path === '/m/api/sync') return lib.sync(req, env, user);
@@ -82,16 +87,17 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/songs') return lib.putSongs(req, env, user);
   if (m === 'POST' && path === '/api/mac/remove') return lib.removeSongs(req, env, user);
   if (m === 'POST' && path === '/api/mac/gc') return lib.gc(env, user);
+  if (m === 'POST' && path === '/api/mac/lists') return lib.putLists(req, env, user);
   if (m === 'POST' && path === '/api/mac/signout') return auth.signOut(req, env);
   return fail(404, 'not found');
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     let res;
     try {
       res = req.method === 'GET' && new URL(req.url).pathname === '/m' ?
-        new Response(null, {status: 302, headers: {Location: '/m/'}}) : await route(req, env);
+        new Response(null, {status: 302, headers: {Location: '/m/'}}) : await route(req, env, ctx);
     } catch (err) {
       console.error('PROBLEM', err && err.stack || err);
       res = fail(500, 'Something went wrong. Try again.');

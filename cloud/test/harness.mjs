@@ -1,6 +1,6 @@
 // A local Workers runtime (Miniflare, from wrangler) with an in-memory D1 and R2, and fake Google/Apple/mail.
 import {Miniflare, convertV4MiniflareOptions} from 'miniflare';
-import {readFileSync} from 'node:fs';
+import {readFileSync, readdirSync} from 'node:fs';
 import {webcrypto as crypto} from 'node:crypto';
 import {buildSync} from 'esbuild';
 
@@ -28,7 +28,7 @@ export async function start(vars = {}) {
     modules: true, script: bundle(), compatibilityDate: '2026-11-01',
     d1Databases: ['DB'], r2Buckets: ['BUCKET'],
     bindings: {DEV: '1', SESSION_KEY: 's'.repeat(40), MEDIA_KEY: 'm'.repeat(40), GOOGLE_CLIENT_ID: 'gid',
-      GOOGLE_CLIENT_SECRET: 'gsecret', ...vars},
+      GOOGLE_CLIENT_SECRET: 'gsecret', INVITE_ONLY: '0', ...vars},
     outboundService: async req => {
       const u = new URL(req.url);
       idp.calls.push(u.href);
@@ -41,8 +41,10 @@ export async function start(vars = {}) {
     },
   }));
   const db = await mf.getD1Database('DB');
-  const sql = readFileSync(root + 'migrations/0001_init.sql', 'utf8').replace(/--.*$/gm, '');
-  for (const st of sql.split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(st).run();
+  for (const file of readdirSync(root + 'migrations').filter(n => n.endsWith('.sql')).sort()) {
+    const sql = readFileSync(root + 'migrations/' + file, 'utf8').replace(/--.*$/gm, '');
+    for (const st of sql.split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(st).run();
+  }
   return {mf, db, idp, bucket: await mf.getR2Bucket('BUCKET'), client: () => client(mf), stop: () => mf.dispose()};
 }
 

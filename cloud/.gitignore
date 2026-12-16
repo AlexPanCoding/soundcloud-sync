@@ -2,3 +2,5 @@ node_modules/
 public/
 .wrangler/
 .dev.vars
+wrangler.deploy.toml
+invites.txt

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {start, signIn, connectMac, sha} from './harness.mjs';
 
 let env;
-before(async () => { env = await start({PLANS: JSON.stringify({free: {bytes: 50_000, songs: 3}})}); });
+before(async () => { env = await start({MAX_GB: '0.00005', MAX_SONGS: '3'}); });  // (about 53 kB, 3 songs)
 after(() => env.stop());
 
 const pad = (ms, name = '') => ({ms, name, color: '#28e214'});
@@ -152,7 +152,7 @@ test('phone sync: merged per pad, each edit once, conflicts newest wins, undo an
   assert.ok((await mac('/api/mac/edits?since=0')).data.reviews['S.mp3'] > 0);
 });
 
-test('plan limits: space and songs, checked on the server; space comes back', async () => {
+test('limits: space and songs, checked on the server; space comes back', async () => {
   const {mac} = await user('quota@example.com');
   const big = 'x'.repeat(30_000);
   assert.equal((await upload(mac, big, 'aac')).r.status, 200);
@@ -181,6 +181,10 @@ test('media: ranges, expiry, and every response has the security headers', async
   assert.equal(part.status, 206);
   assert.equal(part.data, '2345');
   assert.equal(part.headers.get('Content-Range'), 'bytes 2-5/10');
+  const tail = await web(loc, {headers: {Range: 'bytes=-3'}});  // (the last 3 bytes: Safari asks this way)
+  assert.equal(tail.data, '789');
+  assert.equal(tail.headers.get('Content-Range'), 'bytes 7-9/10');
+  assert.equal(tail.headers.get('Content-Length'), '3');
   assert.equal((await web(loc.replace(/e=\d+/, 'e=1'))).status, 403);
   assert.match(part.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
   assert.equal(part.headers.get('X-Content-Type-Options'), 'nosniff');
@@ -193,7 +197,7 @@ test('deleting an account takes every row and file with it', async () => {
   const id = (await env.db.prepare("SELECT id FROM users WHERE email = 'gone@example.com'").first()).id;
   assert.equal((await web('/api/account/delete', {method: 'POST'})).status, 200);
   assert.equal(await env.bucket.get(`u/${id}/${aac}`), null);
-  for (const t of ['songs', 'blobs', 'sessions', 'edits'])
+  for (const t of ['songs', 'blobs', 'sessions', 'edits', 'device_codes'])
     assert.equal((await env.db.prepare(`SELECT count(*) n FROM ${t} WHERE user_id = ?`).bind(id).first()).n, 0);
   assert.equal((await mac('/api/mac/state')).status, 401);
 });

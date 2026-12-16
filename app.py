@@ -3373,9 +3373,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/dj/playlists":  # the Cue Editor's playlist box (and the phone's): the decks' playlists, in order
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
                 return self.send(403, {"error": "wrong origin"})
-            g, lib = genres.load(DIR), dj.library(DIR, OUT)
-            lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
-            return self.send(200, {"lists": [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]})
+            return self.send(200, {"lists": deck_lists()})
         if self.path == "/api/dj/usbsongs":  # the Cue Editor's picker: the USB's songs The Crate didn't download
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -3957,6 +3955,13 @@ def watch_downloads():
                 f.write(f"{time.strftime('%F %R')}  library check FAILED: {e!r}\n")
 
 
+def deck_lists():
+    """The decks' playlists in their order, each with its songs' paths (the Cue Editor's box, the phone's filter)."""
+    g, lib = genres.load(DIR), dj.library(DIR, OUT)
+    lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
+    return [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]
+
+
 def cloud_extra(rel):
     """What cloud.run sends of a song beside its cues: its file, clock shift, grid, smart cues and waveform."""
     p = song_path(rel)
@@ -3965,14 +3970,14 @@ def cloud_extra(rel):
     sc, shift = song_cues(rel), pad_shift(rel)
     gr, _ = song_grid(rel, shift)
     return {"path": p, "shift": shift, "grid": gr, "smart": sc["smart"],
-            "wave": lambda: waveform.get(DIR, p, True)}
+            "wave": lambda: phone.lite(waveform.get(DIR, p, True))}  # (the phone's half-detail one, as over Tailscale)
 
 
 _cloud_now = threading.Event()
 
 
 def cloud_once():
-    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra):
+    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists):
         dj_run(8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 

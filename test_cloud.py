@@ -14,6 +14,7 @@ class Fake:
         self.songs, self.blobs, self.edits, self.reviews = {}, {}, [], {}
         self.calls, self.token, self.approved, self.polls = [], "tok-" + "x" * 40, False, 0
         self.email, self.full, self.big, self.max, self.redirect = "dj@example.test", False, False, 0, False
+        self.lists, self.lists_hash = None, None
 
     def handler(fake):
         class H(BaseHTTPRequestHandler):
@@ -48,7 +49,7 @@ class Fake:
                     self.end_headers()
                     return
                 if u.path == "/api/mac/state":
-                    return self.reply(200, {"email": fake.email, "plan": "free", "planName": "Free", "maxSongs": fake.max,
+                    return self.reply(200, {"email": fake.email, "maxSongs": fake.max, "lists": fake.lists_hash,
                                             "bytes": sum(map(len, fake.blobs.values())), "quota": 2e9,
                                             "songs": {f: s["hash"] for f, s in fake.songs.items()},
                                             "blobs": list(fake.blobs)})
@@ -69,6 +70,10 @@ class Fake:
                 if u.path == "/api/mac/remove":
                     for f in json.loads(raw)["files"]:
                         fake.songs.pop(f, None)
+                    return self.reply(200, {"ok": True})
+                if u.path == "/api/mac/lists":
+                    b = json.loads(raw)
+                    fake.lists, fake.lists_hash = b["lists"], b["hash"]
                     return self.reply(200, {"ok": True})
                 if u.path in ("/api/mac/gc", "/api/mac/signout"):
                     return self.reply(200, {"ok": True})
@@ -129,6 +134,40 @@ class Cloud(unittest.TestCase):
         self.fake.approved = True
         self.assertTrue(cloud.connect_wait(self.dir, every=0))
         self.assertEqual(oct(os.stat(os.path.join(self.dir, cloud.TOKEN)).st_mode & 0o777), "0o600")
+
+    def test_the_decks_playlists_go_up_only_when_they_changed(self):
+        self.connect()
+        decks = [{"name": "All songs", "files": ["song.aiff", "two.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        run()
+        self.assertEqual(self.fake.lists, decks)
+        run()
+        self.assertEqual(sum(1 for c in self.fake.calls if c[1] == "/api/mac/lists"), 1)
+        decks = [{"name": "All songs", "files": ["two.aiff"]}]
+        run()
+        self.assertEqual(self.fake.lists, decks)
+
+    def test_an_invite_link_pasted_whole_connects_to_its_site(self):
+        cloud.connect_start(self.dir, self.url + "/join?c=" + "x" * 32)
+        self.fake.approved = True
+        self.assertTrue(cloud.connect_wait(self.dir, every=0))
+        self.assertEqual(cloud.load(self.dir)["url"], self.url)
+
+    def test_a_connected_macs_token_never_goes_to_a_new_address(self):
+        self.connect()
+        other = Fake()
+        other.token = "tok-" + "y" * 40
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), other.handler())
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        there = f"http://127.0.0.1:{srv.server_port}"
+        cloud.connect_start(self.dir, there + "/join?c=" + "x" * 32)
+        self.run_once()  # (a run while the new code waits: still the old address, with its own token)
+        self.assertEqual(other.calls, [("POST", "/auth/device")])
+        self.assertEqual(cloud.load(self.dir)["url"], self.url)
+        other.approved = True
+        self.assertTrue(cloud.connect_wait(self.dir, every=0))
+        self.assertEqual((cloud.load(self.dir)["url"], cloud.token(self.dir)), (there, other.token))
 
     def test_off_until_connected(self):
         self.assertFalse(self.run_once())

@@ -2012,7 +2012,11 @@ function drawOpts() {
   const cb = (t, body, done) => { const b = el('button', { className: 'ghost mini', textContent: t }); b.onclick = () => setOpt(body, done, '/api/dj/cloud'); cl.append(b); return b; };
   if (!C.connected) {
     if (C.code) { const a = el('a', { href: C.url + '/link', target: '_blank', rel: 'noopener', textContent: 'Open' }); cl.append(a); }
-    else cb('Connect', { op: 'connect' }, 'Type the code on the cloud\'s page to connect this Mac.');
+    else cb('Connect', { op: 'connect' }, 'Type the code on the cloud\'s page to connect this Mac.').onclick = () => {
+      // (the address from your invite; a Mac set up by cloud/deploy.sh knows it already)
+      const url = /^https:\/\//.test(C.url || '') ? C.url : (prompt('The cloud\'s address (from your invite)', 'https://') || '').trim();
+      if (url && url !== 'https://') setOpt({ op: 'connect', url }, 'Type the code on the cloud\'s page to connect this Mac.', '/api/dj/cloud');
+    };
   } else {
     const b = cb(C.on ? 'On' : 'Off', { op: C.on ? 'off' : 'on' }, C.on ? 'The cloud is off. Your phone keeps what it has.' : 'The cloud is on.');
     b.setAttribute('role', 'switch'); b.setAttribute('aria-checked', !!C.on); b.setAttribute('aria-label', 'Cloud');

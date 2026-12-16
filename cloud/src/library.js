@@ -2,7 +2,7 @@
 // Every query names the signed-in user's id; a song, edit or blob of another user is never read or written.
 import {now, random, json, fail, body} from './util.js';
 import {tidy, keyed, unkeyed, view, merge, changed, clean} from './cues.js';
-import {plan} from './plans.js';
+import {limits} from './limits.js';
 import {signedUrl} from './media.js';
 
 const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
@@ -33,14 +33,16 @@ const packView = s => view(parse(s.cues, {}), {shift: s.shift, grid: parse(s.gri
 
 export async function songs(env, user) {
   const {results} = await env.DB.prepare('SELECT f, meta, max(ok, 0) ok FROM songs WHERE user_id = ? ORDER BY f').bind(user.id).all();
-  return json({songs: results.map(r => ({...parse(r.meta, {}), f: r.f, ok: r.ok || 0})), liked: user.liked || 'Liked Songs'});
+  return json({songs: results.map(r => ({...parse(r.meta, {}), f: r.f, ok: r.ok || 0})), liked: user.liked || 'Liked Songs',
+    cloud: true});
 }
 
-export async function pack(env, user, f) {
+/** The song's cues and its waveform (noWave: cues only, as wave=0 on the Mac). */
+export async function pack(env, user, f, noWave = false) {
   const s = await song(env, user, f);
   if (!s) return fail(404, 'not found');
   let wave = null;
-  if (s.wave) {
+  if (s.wave && !noWave) {
     const o = await env.BUCKET.get(`u/${user.id}/${s.wave}`);
     wave = o ? parse(await o.text(), null) : null;
   }
@@ -175,41 +177,52 @@ export async function undoOrSwap(req, env, user, swap) {
 // ---- the Mac -----------------------------------------------------------------------------------------------------
 
 export async function macState(env, user) {
-  const p = plan(env, user.plan);
+  const L = limits(env);
   const {results: s} = await env.DB.prepare('SELECT f, hash FROM songs WHERE user_id = ?').bind(user.id).all();
   const {results: b} = await env.DB.prepare('SELECT sha FROM blobs WHERE user_id = ?').bind(user.id).all();
   const last = await env.DB.prepare('SELECT max(seq) n FROM edits WHERE user_id = ?').bind(user.id).first();
-  return json({email: user.email, plan: user.plan, planName: p.name, bytes: user.bytes_used, quota: p.bytes, maxSongs: p.songs,
+  const u = await env.DB.prepare('SELECT lists_hash FROM users WHERE id = ?').bind(user.id).first();
+  return json({email: user.email, bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
     songs: Object.fromEntries(s.map(r => [r.f, r.hash])), blobs: b.map(r => r.sha), last: last.n || 0});
 }
 
-/** A file (small AAC, waveform JSON, cover) from the Mac: checked against its sha256, counted against the plan. */
+/** A file (small AAC, waveform JSON, cover) from the Mac: streamed to R2, which checks its sha256 (no hashing here:
+ * the Workers free plan's CPU time); counted against the account's space and the cloud's whole ceiling. */
 export async function blob(req, env, user) {
   const q = new URL(req.url).searchParams, sha = q.get('sha') || '', kind = q.get('kind') || '';
   if (!SHA.test(sha) || !['aac', 'wave', 'cover'].includes(kind)) return fail(400, 'bad request');
   const max = kind === 'aac' ? 64 << 20 : 4 << 20, n = Number(req.headers.get('Content-Length') || 0);
   if (!n || n > max) return fail(413, 'too large');  // (the Mac tells this from a full space by the words)
   if (await env.DB.prepare('SELECT 1 FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first()) return json({ok: true, had: true});
-  const quota = plan(env, user.plan).bytes;
-  const room = await env.DB.prepare('UPDATE users SET bytes_used = bytes_used + ? WHERE id = ? AND bytes_used + ? <= ?')
-    .bind(n, user.id, n, quota).run();
+  const L = limits(env);
+  const room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used + ? WHERE id = ? AND bytes_used + ? <= ?
+      AND (SELECT coalesce(sum(bytes_used), 0) FROM users) + ? <= ?`).bind(n, user.id, n, L.bytes, n, L.total).run();
   if (room.meta.changes !== 1) return fail(413, 'Your cloud space is full.');
   const refund = () => env.DB.prepare('UPDATE users SET bytes_used = max(0, bytes_used - ?) WHERE id = ?').bind(n, user.id).run();
-  try {
-    const data = await req.arrayBuffer();
-    const got = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map(x => x.toString(16).padStart(2, '0')).join('');
-    if (data.byteLength !== n || got !== sha) { await refund(); return fail(400, 'That file didn\'t arrive whole.'); }
-    const ins = await env.DB.prepare('INSERT OR IGNORE INTO blobs (user_id, sha, kind, size, created) VALUES (?, ?, ?, ?, ?)')
-      .bind(user.id, sha, kind, n, now()).run();
-    if (ins.meta.changes !== 1) { await refund(); return json({ok: true, had: true}); }
-    await env.BUCKET.put(`u/${user.id}/${sha}`, data, {httpMetadata: {contentType:
-      kind === 'aac' ? 'audio/mp4' : kind === 'cover' ? 'image/jpeg' : 'application/json'}});
-    return json({ok: true});
-  } catch (err) {
+  const ins = await env.DB.prepare('INSERT OR IGNORE INTO blobs (user_id, sha, kind, size, created) VALUES (?, ?, ?, ?, ?)')
+    .bind(user.id, sha, kind, n, now()).run();
+  if (ins.meta.changes !== 1) { await refund(); return json({ok: true, had: true}); }
+  const drop = async () => {
     await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).run();
     await refund();
-    throw err;
+  };
+  const key = `u/${user.id}/${sha}`;
+  let obj;
+  try {
+    if (!req.body) throw new TypeError('no body');
+    obj = await env.BUCKET.put(key, req.body, {sha256: sha, httpMetadata: {contentType:
+      kind === 'aac' ? 'audio/mp4' : kind === 'cover' ? 'image/jpeg' : 'application/json'}});
+  } catch (err) {  // (a checksum that doesn't match, or a body cut short: R2 keeps nothing)
+    await drop();
+    console.error('upload refused', err && err.message);
+    return fail(400, 'That file didn\'t arrive whole.');
   }
+  if (!obj || obj.size !== n) {
+    await env.BUCKET.delete(key);
+    await drop();
+    return fail(400, 'That file didn\'t arrive whole.');
+  }
+  return json({ok: true});
 }
 
 /**
@@ -219,7 +232,7 @@ export async function blob(req, env, user) {
 export async function putSongs(req, env, user) {
   const b = await body(req, 8_000_000);
   if (!b || !Array.isArray(b.songs) || b.songs.length > MAX_SONGS) return fail(400, 'bad request');
-  const ack = Number.isInteger(b.ack) && b.ack >= 0 ? b.ack : 0, t = now(), p = plan(env, user.plan);
+  const ack = Number.isInteger(b.ack) && b.ack >= 0 ? b.ack : 0, t = now(), p = limits(env);
   // (edits the Mac has taken, older than 30 days, go: undo stops there)
   await env.DB.prepare('DELETE FROM edits WHERE user_id = ? AND seq <= ? AND t < ?').bind(user.id, ack, t - 30 * 86400).run();
   if (typeof b.liked === 'string' && b.liked.length <= 200)
@@ -280,6 +293,29 @@ export async function removeSongs(req, env, user) {
   return json({ok: true, removed: n});
 }
 
+/** The decks' playlists from the Mac (the phone's filter, in their order), kept as one file: u/<id>/lists.json. */
+export async function putLists(req, env, user) {
+  const b = await body(req, 8_000_000);
+  const h = b && b.hash, lists = b && b.lists;
+  if (typeof h !== 'string' || !/^[0-9a-f]{64}$/.test(h) || !Array.isArray(lists) || lists.length > 2000) return fail(400, 'bad request');
+  const clean = [];
+  for (const l of lists) {
+    if (!l || typeof l.name !== 'string' || l.name.length > 300 || !Array.isArray(l.files) || l.files.length > 100000)
+      return fail(400, 'bad request');
+    clean.push({name: l.name, files: l.files.filter(okPath)});
+  }
+  await env.BUCKET.put(`u/${user.id}/lists.json`, JSON.stringify({lists: clean}), {httpMetadata: {contentType: 'application/json'}});
+  await env.DB.prepare('UPDATE users SET lists_hash = ? WHERE id = ?').bind(h, user.id).run();
+  return json({ok: true});
+}
+
+/** /api/dj/playlists for the phone, as the Mac answers it. */
+export async function lists(env, user) {
+  const o = await env.BUCKET.get(`u/${user.id}/lists.json`);
+  if (!o) return fail(404, 'not found');
+  return new Response(o.body, {headers: {'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
+}
+
 /** The phone's edits after `since` (as the phone sent them: the Mac runs phone.sync on them) and every review. */
 export async function macEdits(req, env, user) {
   const since = Math.max(0, Number.parseInt(new URL(req.url).searchParams.get('since') || '0', 10) || 0);
@@ -306,13 +342,15 @@ export async function gc(env, user) {
 
 /** Everything of this user's gone: songs, edits, files, sessions, the account. */
 export async function deleteAccount(env, user) {
+  // the rows first: an upload already on its way is then refused, so nothing lands in R2 after the listing below
+  await env.DB.batch(['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes'].map(tb =>
+    env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)).concat(
+    env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(user.id),  // (a used invite gone: never usable again)
+    env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id)));
   let cursor;
   do {
     const l = await env.BUCKET.list({prefix: `u/${user.id}/`, cursor});
     if (l.objects.length) await env.BUCKET.delete(l.objects.map(o => o.key));
     cursor = l.truncated ? l.cursor : undefined;
   } while (cursor);
-  await env.DB.batch(['edits', 'songs', 'blobs', 'sessions', 'identities'].map(tb =>
-    env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)).concat(
-    env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id)));
 }

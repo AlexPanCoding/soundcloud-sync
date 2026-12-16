@@ -23,7 +23,8 @@ export async function serve(req, env) {
   if (!obj) return fail(404, 'not found');
   const h = {'Content-Type': TYPES[m[2]], 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=300', ETag: obj.httpEtag};
   if (range && obj.range) {
-    const off = obj.range.offset ?? 0, len = obj.range.length ?? obj.size - off;
+    const r = obj.range, off = r.suffix != null ? Math.max(0, obj.size - r.suffix) : (r.offset ?? 0),
+      len = Math.min(r.length ?? obj.size - off, obj.size - off);
     return new Response(obj.body, {status: 206, headers: {...h, 'Content-Range': `bytes ${off}-${off + len - 1}/${obj.size}`,
       'Content-Length': String(len)}});
   }
