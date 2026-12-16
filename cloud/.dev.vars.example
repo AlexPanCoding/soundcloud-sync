@@ -1,0 +1,3 @@
+DEV=1
+SESSION_KEY=dev-only-session-key-0123456789abcdef
+MEDIA_KEY=dev-only-media-key-0123456789abcdefgh

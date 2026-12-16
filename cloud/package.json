@@ -1,0 +1,14 @@
+{
+  "name": "crate-cloud",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs && wrangler dev --local --port 8787",
+    "db:local": "wrangler d1 migrations apply crate --local",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.1"
+  }
+}

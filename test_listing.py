@@ -32,8 +32,9 @@ class Keep(unittest.TestCase):
         self.put(".archive-have", "soundcloud 3\n")
         self.put(".listing", row(1, "old") + "\n" + row(2, "two") + "\n" + row(3, "three") + "\n" + row(9, "gone") + "\n")
         self.put(".listing.part", row(1, "new") + "\n")
-        # 1 from this pass; 2 refused this time keeps its last row; 3 is got (its original is here); 9 left the playlist
-        self.assertEqual(self.keep(), [1, 2])
+        # 1 from this pass; 2 refused this time and 3 (got: its original is here, so yt-dlp skipped it) keep their
+        # last rows, so both stay in their playlist on the decks; 9 left the playlist
+        self.assertEqual(self.keep(), [1, 2, 3])
         with open(os.path.join(self.dir, ".listing")) as f:
             self.assertIn('"new"', f.read())
 
@@ -42,6 +43,28 @@ class Keep(unittest.TestCase):
         self.put(".archive-have", "")
         self.put(".listing", row(1, "one") + "\n" + row(2, "two") + "\n")
         self.put(".listing.part", "")
+        self.assertEqual(self.keep(), [1, 2])
+
+    def test_a_pass_that_cut_short_keeps_every_track_still_in_the_playlist(self):
+        """Dec 15: a playlist fell from 222 songs to 140 on the decks for a run that read a listing filled only part way."""
+        self.put(".playlist", "".join(f"{i} u{i}\n" for i in range(1, 223)))
+        self.put(".archive-have", "")
+        self.put(".listing", "".join(row(i, f"t{i}") + "\n" for i in range(1, 223)))
+        self.put(".listing.part", "".join(row(i, f"t{i}") + "\n" for i in range(1, 141)))
+        self.assertEqual(sorted(self.keep()), list(range(1, 223)))
+
+    def test_when_the_playlist_itself_couldnt_be_read_no_row_is_dropped(self):
+        self.put(".playlist", "")  # (the flat list of the playlist failed this pass)
+        self.put(".archive-have", "")
+        self.put(".listing", row(1, "one") + "\n" + row(2, "two") + "\n")
+        self.put(".listing.part", row(1, "one") + "\n")
+        self.assertEqual(self.keep(), [1, 2])
+
+    def test_one_row_per_track(self):
+        self.put(".playlist", "1 u1\n2 u2\n")
+        self.put(".archive-have", "")
+        self.put(".listing", row(2, "two") + "\n" + row(2, "two again") + "\n")
+        self.put(".listing.part", row(1, "one") + "\n")
         self.assertEqual(self.keep(), [1, 2])
 
     def test_the_sync_writes_only_the_working_copy_until_the_end(self):
