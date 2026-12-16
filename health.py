@@ -102,6 +102,24 @@ def clean_until_end(tool, path, last=3):
         l for l in r.stderr.splitlines() if l.strip() and not any(w in l.lower() for w in NOISE)]
 
 
+def plays(dir, path):
+    """True when the song plays through, False when it doesn't, None when that can't be told (gone, too slow, no
+    way to play it). The health check's good result is believed while the file is unchanged; anything else is
+    played again here (never written to its record: only the health check writes that)."""
+    try:
+        st = os.stat(path)
+        with open(os.path.join(dir, "health-cache.json")) as f:
+            e = json.load(f).get(path) or {}
+        if same(e.get("k"), [st.st_size, st.st_mtime_ns, st.st_ino]) and e.get("play") == "":
+            return True
+    except (OSError, ValueError, AttributeError):
+        pass
+    if not os.path.isfile(path):
+        return None
+    why = decode(path)
+    return None if slow(why) else not why
+
+
 def sha(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:

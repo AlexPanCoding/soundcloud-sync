@@ -197,6 +197,32 @@ class Merge(unittest.TestCase):
         # the Spotify link is still on record: never fetched again
         self.assertIn(SPOT, {g[0] for g in soulseek.load_got(self.d)})
 
+    def test_the_copy_that_doesnt_play_through_never_stays_over_one_that_does(self):
+        import health
+        bad = os.path.join(self.src, self.sc)
+        with mock.patch.object(health, "plays", lambda d, p: p != bad):
+            self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.src, self.sp)))
+        self.assertFalse(os.path.exists(bad))
+        self.assertEqual(twins.load(self.d)["merged"][0]["keep"], self.sp)
+
+    def test_neither_plays_through_both_stay(self):
+        import health
+        with mock.patch.object(health, "plays", lambda d, p: False):
+            self.assertEqual(twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None), 0)
+        self.assertTrue(all(os.path.isfile(os.path.join(self.src, r)) for r in (self.sc, self.sp)))
+
+    def test_plays_is_told_by_playing_it(self):
+        import health
+        if not health.ffmpeg():
+            self.skipTest("no ffmpeg")
+        self.assertIs(health.plays(self.d, os.path.join(self.src, self.sc)), True)
+        broken = os.path.join(self.src, "broken.mp3")
+        with open(broken, "wb") as f:
+            f.write(b"\xff\xfb\x90\x00" + os.urandom(20000))
+        self.assertIs(health.plays(self.d, broken), False)
+        self.assertIsNone(health.plays(self.d, os.path.join(self.src, "gone.mp3")))
+
     def test_undo_brings_the_copy_back_and_never_asks_again(self):
         twins.run(self.d, self.src, dj.library(self.d, self.src), say=lambda m: None)
         self.assertEqual(twins.undo(self.d, self.src, self.sp), "")
