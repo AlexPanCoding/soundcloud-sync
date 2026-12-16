@@ -19,6 +19,7 @@ import json, os, subprocess, sys, time
 
 REPLACED = "dj-replaced.tsv"  # old rel, new rel, shift (ms, rekordbox's clock), day
 DAMAGED = "damaged"  # better.tsv's third column: a good copy is looked for because this one doesn't play through
+DRIFT = 0.25  # (seconds a file that doesn't play through may lose further on: swap.offset)
 RATE = 11025  # what the sound is lined up at: a sample is 0.09 ms
 SECS = 40
 SEARCH = 3.0  # s: how far apart the two starts may be
@@ -78,11 +79,13 @@ def lag(a, b):
     return (k + max(-0.5, min(0.5, frac))) / RATE
 
 
-def offset(old, new, tool=None):
+def offset(old, new, tool=None, drift=0.0):
     """Seconds the new file's sound comes later than the old one's, both read by ffmpeg (Engine DJ's clock), or None
     when that isn't sure: lined up at the start and a third and two thirds in, every clear answer the same within
     AGREE ms and at least two of them (one, for a song too short for more). A loop or beat-only intro that can't tell
-    one beat from the next, a copy that drifts, another master: None."""
+    one beat from the next, a copy that drifts, another master: None. drift (seconds): the old file doesn't play
+    through, so the frames it loses move its sound by up to this much further on; it lines up at the start, and the
+    start's answer is the one (a grid is laid from there)."""
     tool = tool or ffmpeg()
     if not tool:
         return None
@@ -91,22 +94,24 @@ def offset(old, new, tool=None):
     spots = [(0.0, SECS)] + [(d * f, WINDOW) for f in (1 / 3, 2 / 3) if d * f + WINDOW <= d]
     got = [lag(a[int(t * RATE):int((t + w) * RATE)], b[int(t * RATE):int((t + w) * RATE)]) for t, w in spots]
     sure = [x for x in got if x is not None]
+    if drift and got[0] is not None and len(sure) >= min(2, len(spots)) and max(sure) - min(sure) <= drift:
+        return got[0]
     if not sure or len(sure) < min(2, len(spots)) or (max(sure) - min(sure)) * 1000 > AGREE:
         return None
     return sum(sure) / len(sure)
 
 
-def measure(old, new):
+def measure(old, new, drift=0.0):
     """offset(), from the Mac's own Python: in the analyser's (numpy), or here when numpy is here. None: not lined up."""
     try:
         import numpy  # noqa: F401
-        return offset(old, new)
+        return offset(old, new, drift=drift)
     except ImportError:
         pass
     if not PY:
         return None
     try:
-        r = subprocess.run([PY, os.path.join(HERE, "swap.py"), "offset", old, new], capture_output=True, text=True,
+        r = subprocess.run([PY, os.path.join(HERE, "swap.py"), "offset", old, new, str(drift)], capture_output=True, text=True,
                            timeout=300)
         got = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
         return float(got) if got is not None else None
@@ -149,9 +154,11 @@ def grade(path):
             int(rate.group(1)) if rate else 0, round(int(kbps.group(1)) / 1000) if kbps else 0)
 
 
-def worse(new, old):
+def worse(new, old, damaged=False):
     """Why the copy that came in is of lower quality than the song it would replace ("" when it isn't, or when the
-    old file can't be read to tell): lossy for lossless, fewer bits or a lower rate, a lower bit rate."""
+    old file can't be read to tell): lossy for lossless, fewer bits or a lower rate, a lower bit rate. damaged: the
+    old one doesn't play through, so a lossy copy up to a tenth below its bit rate is no worse (a file that plays
+    beats one that breaks off)."""
     a, b = grade(new), grade(old)
     if not a or not b:
         return ""
@@ -159,7 +166,7 @@ def worse(new, old):
         return "lossy, for a lossless file"
     if a[0] and b[0] and (a[1] and b[1] and a[1] < b[1] or a[2] and b[2] and a[2] < b[2]):
         return f"{a[1]}-bit {a[2] / 1000:g} kHz, for {b[1]}-bit {b[2] / 1000:g} kHz"
-    if not a[0] and not b[0] and a[3] and b[3] and a[3] < b[3] - 8:
+    if not a[0] and not b[0] and a[3] and b[3] and a[3] < (b[3] * 0.9 if damaged else b[3] - 8):
         return f"{a[3]} kbps, for {b[3]} kbps"
     return ""
 
@@ -314,5 +321,5 @@ def done(dir, src, old, new):
             gridedit.save(dir, edits)
 
 
-if __name__ == "__main__" and len(sys.argv) == 4 and sys.argv[1] == "offset":
-    print(json.dumps(offset(sys.argv[2], sys.argv[3])))
+if __name__ == "__main__" and len(sys.argv) in (4, 5) and sys.argv[1] == "offset":
+    print(json.dumps(offset(sys.argv[2], sys.argv[3], drift=float(sys.argv[4]) if len(sys.argv) == 5 else 0.0)))

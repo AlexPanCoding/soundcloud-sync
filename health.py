@@ -399,7 +399,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     # 1. every song plays from start to end: the Mac's music folder and every song on the USB
     mac_songs = files(src, AUDIO)
     usb_songs = files(usb, AUDIO, skip={os.path.join(crate, "All songs")}) if usb else []
-    played, names = {}, {}
+    played, names, looked = {}, {}, set()
     for p in mac_songs:
         names[layout_cf(os.path.basename(p))] = names.get(layout_cf(os.path.basename(p)), 0) + 1
     with ThreadPoolExecutor(workers) as pool:
@@ -444,6 +444,18 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             mac = p if p.startswith(src + "/") else os.path.join(src, os.path.basename(p))
             asked = wanted(dir, src, mac)
             mine = fetched(dir, mac)
+            if (asked or mine) and not read_only and mac not in looked and os.path.isfile(mac) and not coming(dir, src, mac):
+                looked.add(mac)  # a good copy here, or SoundCloud's again: swapped in on the next run, no Soulseek
+                good, came = good_copy(dir, src, mac, played, lambda m: log(dir, m))
+                with hold():
+                    if good and take_good(dir, src, mac, good):
+                        log(dir, f"a good copy of {os.path.basename(mac)} was found ({came}): it goes in on the "
+                                 "next run, cues and grid kept")
+                        asked = True
+            if coming(dir, src, mac):
+                rep.bad(part, f"doesn't play through ({played[p]}); a good copy was found and goes in on the next run, "
+                              "cues and grid kept", p, "fixable", act="wait")
+                continue
             if not asked and not read_only and mine:
                 asked = want_good(dir, src, mac)
             rel_mac = os.path.relpath(mac, src)
@@ -833,6 +845,148 @@ def fix_copy(dir, bad, good, src, crate):
     if crate and bad.startswith(crate + "/"):  # (the new copy is The Crate's own, as the old one was)
         usbcopy.put(dir, crate, bad, os.path.basename(good))
     return True
+
+
+GOOD = "good-copies.json"  # {Mac song: when SoundCloud was last asked for it again}: once a week at most
+AGAIN = 7 * 86400
+VERSION_WORDS = {"remix", "mix", "edit", "original", "extended", "radio", "feat", "ft", "prod", "vip", "the", "and",
+                 "a", "of", "x", "vs", "with", "official", "audio", "version"}
+
+
+def words(name):
+    """The words of a song's name, letters and digits, lower case (accents kept as their letters)."""
+    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    return [w for w in re.split(r"[^a-z0-9]+", name) if w]
+
+
+def named_alike(song, other):
+    """The other file's name holds the song's artist (a word of it) and every word of its title, its version words
+    aside: a cheap first look before the sound is compared. "John Summit - LIGHTS GO OUT (DENNETT REMIX)" and a
+    rekordbox export's "73 - John Summit - LIGHTS GO OUT - Dennett .mp3" are alike; another song is not."""
+    artist, _, title = song.partition(" - ")
+    want = [w for w in words(title or artist) if w not in VERSION_WORDS]
+    has = set(words(os.path.splitext(os.path.basename(other))[0]))
+    return bool(want) and all(w in has for w in want) and (not title or any(w in has for w in words(artist)))
+
+
+def soundcloud_again(dir, link, into):
+    """The song's original fetched from SoundCloud once more, as the sync does (yt-dlp, his browser's sign-in): a
+    download that broke on the way comes whole the second time. The new file's path, or ""."""
+    if "soundcloud.com/" not in link:
+        return ""
+    tool = next((p for p in (shutil.which("yt-dlp"), os.path.expanduser("~/.local/bin/yt-dlp"), "/opt/homebrew/bin/yt-dlp",
+                             "/usr/local/bin/yt-dlp") if p and os.access(p, os.X_OK)), "")
+    if not tool:
+        return ""
+    auth = []
+    browser = (read(dir, "browser.txt") if os.path.exists(os.path.join(dir, "browser.txt")) else "chrome").strip()
+    if browser and browser != "none":
+        saved, _, folder = read(dir, "profile.txt").strip().partition(":")
+        auth = ["--cookies-from-browser", f"{browser}:{folder}" if folder and saved == browser else browser]
+    os.makedirs(into, exist_ok=True)
+    try:
+        r = subprocess.run([tool, *auth, "-f", "download", "--no-playlist", "--no-overwrites", "--embed-metadata",
+                            "-o", os.path.join(into, "%(id)s.%(ext)s"), "--print", "after_move:filepath", link],
+                           capture_output=True, text=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    got = [l.strip() for l in r.stdout.splitlines() if l.strip()]
+    return got[-1] if got and os.path.isfile(got[-1]) else ""
+
+
+def good_copy(dir, src, mac, played, say=lambda m: None):
+    """A copy that plays through of this Mac song that doesn't, found without Soulseek: the copy the twins check
+    put in the Trash for it (twins.py), the same recording elsewhere on this Mac or the USB (the name alike, the
+    same length within a second, and the sound lined up: swap.offset), or the song's original fetched from
+    SoundCloud again. Never a lower quality (a lossy copy up to a tenth below the damaged file's bit rate is fine:
+    swap.worse). Returns (path, where it came from) or ("", "")."""
+    import swap, twins
+    rel = os.path.relpath(mac, src)
+    want = length(dir, mac) or secs(mac) or 0
+    name = source(dir, mac)[1] or os.path.splitext(os.path.basename(mac))[0]
+
+    def fits(p, sound=False):
+        if not os.path.isfile(p) or os.path.realpath(p) == os.path.realpath(mac):
+            return False
+        ok = played.get(p) == "" or (played.get(p) is None and plays(dir, p))
+        n = secs(p)
+        if not ok or not n or not want or abs(n - want) > 1 or swap.worse(p, mac, damaged=True):
+            return False
+        if sound:
+            at = swap.offset(mac, p, drift=swap.DRIFT)
+            return at is not None and abs(at) < 1
+        return True
+
+    for m in reversed(twins.load(dir)["merged"]):  # (the twins check judged it the same song already)
+        if m.get("keep") == rel and m.get("trash") and fits(m["trash"]):
+            return m["trash"], "the copy put in the Trash as a second copy of it"
+    for p in sorted(played):
+        if played[p] == "" and named_alike(name, p) and fits(p, sound=True):
+            return p, "the same recording " + ("on the USB" if p.startswith("/Volumes/") else "on this Mac")
+    link = source(dir, mac)[0]
+    tried = read_json(os.path.join(dir, GOOD))
+    if link and time.time() - (tried.get(rel) or 0) > AGAIN:
+        tried[rel] = int(time.time())
+        write(os.path.join(dir, GOOD), tried)
+        got = soundcloud_again(dir, link, os.path.join(dir, ".good-copies"))
+        if got and fits(got):
+            return got, "SoundCloud, fetched again"
+        if got:
+            say(f"the copy of {name} fetched again from SoundCloud doesn't play through either")
+            import soulseek
+            soulseek.trash(dir, got, "fetched again, doesn't play through")
+    return "", ""
+
+
+def take_good(dir, src, mac, good):
+    """The good copy found (good_copy()) put in the music folder beside the damaged one, and handed to the swap that
+    a good copy from Soulseek takes (dj.better: the damaged file to the Trash on the Mac and the USB, his cues and
+    grid carried over, swap.py). True when it is in."""
+    import friend, safety, soulseek, swap
+    stem, ext = os.path.splitext(os.path.basename(mac))
+    to, n = os.path.join(os.path.dirname(mac), f"{stem} (good copy){ext}"), 2
+    while os.path.exists(to):
+        to, n = os.path.join(os.path.dirname(mac), f"{stem} (good copy {n}){ext}"), n + 1
+    tmp = os.path.join(os.path.dirname(mac), ".crate-tmp-" + os.path.basename(to))
+    try:
+        shutil.copy2(good, tmp)
+        if safety.vet(dir, tmp):  # (blocked: in Quarantine, the damaged one stays)
+            return False
+        os.replace(tmp, to)
+        if os.path.realpath(good).startswith(os.path.realpath(os.path.join(dir, ".good-copies")) + "/"):
+            import soulseek
+            soulseek.trash(dir, good, "fetched again, now in the music folder")
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        return False
+    r = os.path.relpath(mac, src)
+    link = "better:" + r
+    with soulseek.locked(dir):
+        soulseek.save_got(dir, [g for g in soulseek.load_got(dir) if g[0] != link] +
+                          [[link, os.path.splitext(os.path.basename(to))[0], to]])
+        rows = friend.wanted(dir)
+        if not any(w[6] == r for w in rows):
+            name = source(dir, mac)[1] or stem
+            rows.append([name, link, swap.DAMAGED, round(length(dir, mac) or secs(to) or 0), "", "", r, ""])
+            friend.save_wanted(dir, rows)
+    return True
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def coming(dir, src, mac):
+    """A good copy of this damaged song is in and waits for the next run's swap (take_good)."""
+    import soulseek
+    link = "better:" + os.path.relpath(mac, src)
+    return any(g[0] == link and os.path.isfile(g[2]) for g in soulseek.load_got(dir))
 
 
 def wanted(dir, src, mac):

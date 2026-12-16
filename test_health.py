@@ -12,6 +12,16 @@ def song(path, secs=1, tone=0):
         w.writeframes(b"".join(struct.pack("<h", (i * (37 + tone)) % 20000 - 10000) for i in range(8000 * secs)))
 
 
+def noise(path, secs=10, seed=1):
+    """A song whose sound can be lined up (swap.offset): noise, the same for the same seed."""
+    import random
+    r = random.Random(seed)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(22050)
+        w.writeframes(bytes(r.getrandbits(8) for _ in range(2 * 22050 * secs)))
+
+
 def junk(path):
     with open(path, "wb") as f:
         f.write(b"\xff\xfb" + os.urandom(1500))
@@ -30,7 +40,9 @@ class Health(unittest.TestCase):
         self.trashed = []
         p = [mock.patch("usb_ask.ready", lambda d, u: True),
              mock.patch("aiff.trash", self.trash),
-             mock.patch.object(health, "MASTER", os.path.join(self.t, "no-master.db"))]
+             mock.patch.object(health, "MASTER", os.path.join(self.t, "no-master.db")),
+             mock.patch.object(health, "soundcloud_again", lambda d, link, into: "")]  # (never the network)
+        p.append(mock.patch("soulseek.trash", lambda d, path, word="": self.trash(d, path, word)))  # (nor the Trash)
         for x in p:
             x.start()
             self.addCleanup(x.stop)
@@ -105,6 +117,83 @@ class Health(unittest.TestCase):
         self.assertEqual(out["items"][0]["fix"], "fixable")  # (swap.py: Soulseek, the same length; test_swap.py)
         self.assertIn("good copy", out["items"][0]["what"])
         self.assertTrue(os.path.exists(os.path.join(self.src, "b.mp3")))  # kept to play until it's in
+
+    def damaged(self, rel="Artist - Song.wav", seed=1):
+        """A song The Crate fetched that doesn't play through (its decode says so), its true length known."""
+        mac = os.path.join(self.src, rel)
+        noise(mac, seed=seed)
+        with open(os.path.join(self.dir, "soulseek.tsv"), "w") as f:
+            f.write(f"https://soundcloud.com/a/song\tArtist - Song\t{mac}\n")
+        real = health.decode
+        p = [mock.patch.object(health, "decode", lambda q, tool=None: "Header missing" if q == mac else real(q, tool)),
+             mock.patch("soulseek.lengths", lambda d: {"https://soundcloud.com/a/song": 10.0})]
+        for x in p:
+            x.start()
+            self.addCleanup(x.stop)
+        return mac
+
+    def swap_in(self):
+        import dj
+        with mock.patch.object(dj, "log", lambda d, m: None):
+            dj.better(self.dir, self.src)
+
+    def test_a_damaged_song_takes_the_same_recording_found_on_the_usb_and_is_swapped_in(self):
+        mac = self.damaged()
+        his = os.path.join(self.usb, "Contents", "Artist", "UnknownAlbum", "07 - Artist - Song.wav")
+        noise(his)  # (his own rekordbox export of the same recording: read, never moved)
+        noise(os.path.join(self.usb, "Contents", "Artist", "UnknownAlbum", "08 - Artist - Song Two.wav"), seed=5)
+        out = self.go()
+        item = [i for i in out["items"] if i["where"] == mac][0]
+        self.assertEqual((item["fix"], item.get("act")), ("fixable", "wait"))
+        good = os.path.join(self.src, "Artist - Song (good copy).wav")
+        self.assertTrue(os.path.isfile(good))
+        self.assertTrue(os.path.isfile(his))
+        self.swap_in()
+        self.assertEqual(self.trashed, [mac])  # the damaged one to the Trash, the good copy in its place
+        self.assertTrue(os.path.isfile(good))
+        import friend
+        self.assertEqual(friend.wanted(self.dir), [])
+
+    def test_the_copy_the_twins_check_trashed_comes_back_for_a_damaged_song(self):
+        import twins
+        mac = self.damaged()
+        gone = os.path.join(self.t, "Trash", "Artist - Song - Spotify (same song as another file).wav")
+        noise(gone)
+        rec = twins.load(self.dir)
+        rec["merged"].append({"keep": "Artist - Song.wav", "gone": "Spotify Liked Songs/Artist - Song.wav",
+                              "link": "", "trash": gone, "size": os.path.getsize(gone), "at": 1})
+        twins.save(self.dir, rec)
+        self.go()
+        good = os.path.join(self.src, "Artist - Song (good copy).wav")
+        with open(good, "rb") as f, open(gone, "rb") as g:
+            self.assertEqual(f.read(), g.read())
+
+    def test_another_recording_with_the_same_name_is_never_taken(self):
+        mac = self.damaged()
+        noise(os.path.join(self.usb, "Contents", "Artist", "07 - Artist - Song.wav"), seed=9)  # (another master)
+        self.go()
+        self.assertFalse(os.path.exists(os.path.join(self.src, "Artist - Song (good copy).wav")))
+        import friend
+        self.assertEqual([w[6] for w in friend.wanted(self.dir)], ["Artist - Song.wav"])  # looked for elsewhere
+        self.assertTrue(os.path.isfile(mac))
+
+    def test_soundclouds_original_is_fetched_again_once_a_week(self):
+        self.damaged()
+        calls = []
+
+        def again(d, link, into):
+            calls.append(link)
+            os.makedirs(into, exist_ok=True)
+            noise(os.path.join(into, "123.wav"))
+            return os.path.join(into, "123.wav")
+        with mock.patch.object(health, "soundcloud_again", again):
+            self.go()
+        self.assertEqual(calls, ["https://soundcloud.com/a/song"])
+        self.assertTrue(os.path.isfile(os.path.join(self.src, "Artist - Song (good copy).wav")))
+        self.assertEqual(os.listdir(os.path.join(self.dir, ".good-copies")), [])  # (its download: to the Trash)
+        with mock.patch.object(health, "soundcloud_again", again):
+            self.go()
+        self.assertEqual(len(calls), 1)  # (a good copy is coming: not asked again)
 
     def test_a_second_copy_no_deck_lists_goes_to_the_usbs_trash_one_listed_stays(self):
         song(os.path.join(self.src, "a.wav"))
