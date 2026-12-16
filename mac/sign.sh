@@ -10,6 +10,9 @@
 #
 # CRATE_NOTARY is a notarytool keychain profile (xcrun notarytool store-credentials crate …), so no password is
 # ever typed here. `sign.sh --adhoc <app>` only signs ad hoc (what build-app.sh does for this Mac).
+#
+#   mac/sign.sh --friends   no Apple Developer account: the ad hoc build as "The Crate.dmg", with FRIENDS-INSTALL.md
+#                           inside (macOS asks once, in Privacy & Security, before it opens). Never a downloads build.
 set -euo pipefail
 MAC="${0:A:h}"
 SP="$MAC/build/Sparkle"  # build-app.sh unpacks it fresh from the checked download
@@ -33,12 +36,36 @@ sign_all() {  # identity app
   codesign --verify --strict --deep "$app"
 }
 
+# "The Crate.dmg": the app and an Applications shortcut (plus any extra files given), in build/.
+make_dmg() {  # extra files...
+  local ST="$OUT/dmg"; [ -e "$ST" ] && /usr/bin/trash "$ST"; mkdir -p "$ST"
+  ditto "$APP" "$ST/The Crate.app"; ln -s /Applications "$ST/Applications"
+  local f; for f in "$@"; do cp "$f" "$ST/"; done
+  DMG="$OUT/The Crate.dmg"; [ -e "$DMG" ] && /usr/bin/trash "$DMG"
+  hdiutil create -volname "The Crate" -srcfolder "$ST" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null
+  /usr/bin/trash "$ST"
+}
+
 if [ "${1:-}" = --adhoc ]; then sign_all - "$2"; exit 0; fi
+OUT="$MAC/build"; APP="$OUT/The Crate.app"
+[ -d "$APP" ] || { echo "Build it first: mac/build-app.sh" >&2; exit 1; }
+
+if [ "${1:-}" = --friends ]; then
+  # Only ever the app for others: downloads off and no Soulseek script inside, checked again here.
+  CODE="$APP/Contents/Resources/crate"
+  grep -q '"downloads": false' "$CODE/edition.json" || { echo "This build keeps downloads: not for friends." >&2; exit 1; }
+  () { setopt localoptions extendedglob
+    local seek=("$CODE"/(#i)*(sock|soul)seek*.(sh|zsh|command)(N))
+    [ ${#seek} -eq 0 ] || { echo "Soulseek is in this build: ${seek:t}" >&2; exit 1; } }
+  codesign --verify --strict --deep "$APP"
+  RM="$OUT/How to open The Crate.md"; cp "$MAC/FRIENDS-INSTALL.md" "$RM"
+  make_dmg "$RM"; /usr/bin/trash "$RM"
+  echo "Ready for friends: $DMG (ad hoc signed, not notarized; FRIENDS-INSTALL.md is inside)."
+  exit 0
+fi
 
 : "${CRATE_SIGN_ID:?Set CRATE_SIGN_ID to your Developer ID Application identity (security find-identity -v -p codesigning)}"
 : "${CRATE_NOTARY:?Set CRATE_NOTARY to your notarytool keychain profile (xcrun notarytool store-credentials)}"
-OUT="$MAC/build"; APP="$OUT/The Crate.app"
-[ -d "$APP" ] || { echo "Build it first: mac/build-app.sh" >&2; exit 1; }
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 
 sign_all "$CRATE_SIGN_ID" "$APP"
@@ -59,11 +86,7 @@ notarize "$Z"; /usr/bin/trash "$Z"
 xcrun stapler staple "$APP"
 
 # The disk image people download.
-ST="$OUT/dmg"; [ -e "$ST" ] && /usr/bin/trash "$ST"; mkdir -p "$ST"
-ditto "$APP" "$ST/The Crate.app"; ln -s /Applications "$ST/Applications"
-DMG="$OUT/The Crate.dmg"; [ -e "$DMG" ] && /usr/bin/trash "$DMG"
-hdiutil create -volname "The Crate" -srcfolder "$ST" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null
-/usr/bin/trash "$ST"
+make_dmg
 codesign --force --sign "$CRATE_SIGN_ID" --timestamp "$DMG"
 notarize "$DMG"
 xcrun stapler staple "$DMG"

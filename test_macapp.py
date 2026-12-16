@@ -7,7 +7,7 @@ CRATE_BUILD_TEST=1, a real build for this Mac's chip (it downloads the pinned Py
 
 The built app runs from a temp folder (CRATE_HOME) with a temp home: no background jobs are registered, the running
 Crate on 4780 is never touched, nothing is signed with a real identity."""
-import json, os, platform, shutil, signal, subprocess, tempfile, time, unittest, urllib.request, urllib.error
+import json, os, platform, plistlib, re, shutil, signal, subprocess, tempfile, time, unittest, urllib.request, urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = os.path.join(HERE, "mac")
@@ -33,6 +33,12 @@ class Sources(unittest.TestCase):
         self.assertIn("--keychain-profile", src)
         self.assertNotIn("--password", src)
         self.assertNotIn("--apple-id", src)
+
+    def test_the_friends_steps_cite_apple(self):
+        with open(os.path.join(MAC, "FRIENDS-INSTALL.md")) as f:
+            src = f.read()
+        for want in ("Privacy & Security", "Open Anyway", "https://support.apple.com/"):
+            self.assertIn(want, src)
 
 
 @unittest.skipUnless(os.environ.get("CRATE_BUILD_TEST") == "1", "set CRATE_BUILD_TEST=1 to build the app (downloads)")
@@ -74,6 +80,33 @@ class Build(unittest.TestCase):
         self.assertFalse([n for n in names if n.startswith("test_")])
         for kept in ("app.py", "sync.sh", "usb.sh", "dj.py", "index.html", "edition.py", ".build-id"):
             self.assertIn(kept, names)
+
+    def test_updates_stay_off_without_a_feed(self):
+        if os.environ.get("CRATE_FEED_URL"):
+            self.skipTest("built with a feed")
+        with open(os.path.join(APP, "Contents", "Info.plist"), "rb") as f:
+            info = plistlib.load(f)
+        self.assertEqual(info["SUFeedURL"], "")  # the launcher starts Sparkle only with a feed and a key
+
+    def test_the_friends_disk_image(self):
+        r = subprocess.run(["/bin/zsh", os.path.join(MAC, "sign.sh"), "--friends"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        mnt = os.path.join(self.tmp, "mnt")
+        os.makedirs(mnt)
+        subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mnt,
+                        os.path.join(MAC, "build", "The Crate.dmg")], check=True, capture_output=True)
+        try:
+            self.assertEqual(sorted(os.listdir(mnt)), ["Applications", "How to open The Crate.md", "The Crate.app"])
+            self.assertEqual(os.readlink(os.path.join(mnt, "Applications")), "/Applications")
+            app = os.path.join(mnt, "The Crate.app")
+            self.assertEqual(subprocess.run(["codesign", "--verify", "--strict", "--deep", app]).returncode, 0)
+            code = os.path.join(app, "Contents", "Resources", "crate")
+            with open(os.path.join(code, "edition.json")) as f:
+                self.assertEqual(json.load(f), {"app": True, "downloads": False})
+            every = [n for _, _, fs in os.walk(app) for n in fs]
+            self.assertFalse([n for n in every if re.search(r"(sock|soul)seek.*\.(sh|zsh|command)$", n, re.I)])
+        finally:
+            subprocess.run(["hdiutil", "detach", mnt], capture_output=True)
 
     def start(self):
         p = subprocess.Popen([os.path.join(APP, "Contents", "MacOS", "The Crate"), "app"], env=self.env,

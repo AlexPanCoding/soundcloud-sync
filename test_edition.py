@@ -101,8 +101,10 @@ class Scripts(unittest.TestCase):
         calls = [c.replace(os.path.realpath(music), "MUSIC").replace(music, "MUSIC") for c in self.called()]
         self.assertFalse([c for c in calls if c.startswith(("yt-dlp", "sockseek", "uv ", "brew upgrade"))], calls)
         self.assertFalse([c for c in calls if "soundcloud" in c.lower() or "soulseek" in c.lower()], calls)
-        # no Free Download buttons read off SoundCloud, none fetched; the Downloads pickup still runs
-        self.assertFalse([c for c in calls if "tobuy.py" in c or ("freedl.py" in c and " inbox " not in c)], calls)
+        # no Free Download buttons read off SoundCloud, none fetched; the Downloads pickup and the look through the
+        # music folder for copies already there (freedl.py have: local files only) still run
+        self.assertFalse([c for c in calls if "tobuy.py" in c or
+                          ("freedl.py" in c and " inbox " not in c and " have " not in c)], calls)
         self.assertFalse([c for c in calls if "liked.py add" in c], calls)  # Liked Songs only feed Soulseek
         self.assertTrue([c for c in calls if "freedl.py inbox" in c], calls)
         # the rest of the sync still runs: the safety check and the decks

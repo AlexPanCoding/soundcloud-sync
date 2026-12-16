@@ -375,7 +375,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   labels; it refuses to take over a git install's jobs. Its `edition.json` (`{"app": true, "downloads": false}`)
   switches off every SoundCloud and Soulseek download (sync.sh, soulseek*.sh, sockseek.sh; app.py refuses the
   Soulseek sign-in) and git updates (update.sh; the page's Update opens `thecrate://update`). `mac/sign.sh`: Developer
-  ID, notarize (keychain profile, never a password), DMG, appcast. Tests: `test_edition.py`, `test_macapp.py`
+  ID, notarize (keychain profile, never a password), DMG, appcast. `mac/sign.sh --friends`: no Developer account, the ad hoc build
+  as a DMG with `mac/FRIENDS-INSTALL.md` (Privacy & Security > Open Anyway); refuses a downloads build or any
+  Soulseek script. Sparkle stays off until a feed URL and key exist. Tests: `test_edition.py`, `test_macapp.py`
   (`CRATE_BUILD_TEST=1` builds; port 4794, temp `CRATE_HOME`, no jobs registered).
 - **`dj-setup.sh`:** the analyser's own Python (python-build-standalone, pinned by version and sha256) with the
   packages in `dj-requirements.txt` (every file pinned by hash), in `~/.local/share/crate-dj`; from `install.sh`

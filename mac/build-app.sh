@@ -83,7 +83,8 @@ done
 # sale leaves out the Soulseek scripts too: what isn't in it can't be switched on.
 cd "$ROOT"
 LEAVE='test_.*|get\.sh|install\.sh|uninstall\.sh|crate-helper\.c|CLAUDE\.md|README\.md|\.gitignore'
-[ "${CRATE_DOWNLOADS:-}" = 1 ] || LEAVE="$LEAVE|sockseek\.sh|soulseek\.sh|soulseek-now\.sh|soulseek-login\.sh"
+# (Every soulseek*/sockseek* script, by pattern, so one added later can't slip in.)
+[ "${CRATE_DOWNLOADS:-}" = 1 ] || LEAVE="$LEAVE|.*(sock|soul)seek.*\.(sh|zsh|command)"
 git ls-files --cached | grep -v / | grep -Ev "^($LEAVE)\$" | sort -u |
   while IFS= read -r f; do [ -f "$f" ] && cp -p "$f" "$C/Resources/crate/$f"; done
 chmod +x "$C/Resources/crate"/*.sh
@@ -91,6 +92,13 @@ if [ "${CRATE_DOWNLOADS:-}" = 1 ]; then
   print '{"app": true, "downloads": true}' >"$C/Resources/crate/edition.json"
 else
   print '{"app": true, "downloads": false}' >"$C/Resources/crate/edition.json"
+fi
+# Checked, not trusted: the app for others has no Soulseek or sockseek script and says downloads off.
+if [ "${CRATE_DOWNLOADS:-}" != 1 ]; then
+  () { setopt localoptions extendedglob
+    local seek=("$C/Resources/crate"/(#i)*(sock|soul)seek*.(sh|zsh|command)(N))
+    [ ${#seek} -eq 0 ] || { echo "Soulseek got into the app: ${seek:t}" >&2; exit 1; } }
+  grep -q '"downloads": false' "$C/Resources/crate/edition.json" || { echo "edition.json isn't downloads off" >&2; exit 1; }
 fi
 # What the launcher compares to know the code changed (a hash of every file and its name).
 (cd "$C/Resources/crate" && find . -type f ! -name .build-id | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 |
