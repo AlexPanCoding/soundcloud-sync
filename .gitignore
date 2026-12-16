@@ -226,3 +226,8 @@ usb-edits.json.lock
 usb-clock.json
 thrown-back.json
 thrown-back.json.tmp
+cloud.json
+cloud.json.tmp
+cloud-token
+cloud-token.tmp
+cloud-url.txt
