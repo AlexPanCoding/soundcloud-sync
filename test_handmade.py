@@ -110,6 +110,39 @@ class Base(unittest.TestCase):
         return os.path.join(where or self.crate, rel)
 
 
+class DeckCopies(unittest.TestCase):
+    """A deck's own second copy of one of The Crate's lists ("Pop (1)": rekordbox makes one when it has the USB open
+    while The Crate writes) goes; a song of his only in the copy joins the real list; songs The Crate placed
+    elsewhere since, or he took out of the real list, don't come back."""
+    def lib(self):
+        return {"made": ["A", "B"], "lists": {"A": {"ours": ["1", "2"], "dropped": ["4"], "last": ["1", "2"]},
+                                               "B": {"ours": ["3"], "dropped": [], "last": ["3"]}},
+                "order": ["A", "B"]}
+
+    def test_a_deck_copy_goes_and_his_songs_join_the_real_list(self):
+        lib = self.lib()
+        final, delete = ledger.plan(lib, [("A", ["1", "2"]), ("B", ["3"]), ("A (1)", ["1", "3", "4", "5", "5"])],
+                                    [("A", ["1", "2"]), ("B", ["3"])])
+        self.assertEqual(final, [("A", ["1", "2", "5"]), ("B", ["3"])])
+        self.assertEqual(delete, ["A (1)"])
+        self.assertEqual(lib["lists"]["A"]["last"], ["1", "2", "5"])
+        final, delete = ledger.plan(lib, final, [("A", ["1", "2"]), ("B", ["3"])])
+        self.assertEqual((final, delete), ([("A", ["1", "2", "5"]), ("B", ["3"])], []))  # his song stays
+
+    def test_his_own_lists_and_the_crates_numbered_lists_stay(self):
+        lib = self.lib()
+        cur = [("A", ["1", "2"]), ("B", ["3"]), ("Mine (1)", ["1"]), ("C (2)", ["2"])]
+        final, delete = ledger.plan(lib, cur, [("A", ["1", "2"]), ("B", ["3"]), ("C (2)", ["2"])])
+        self.assertEqual(delete, [])
+        self.assertIn(("Mine (1)", ["1"]), final)
+        self.assertIn(("C (2)", ["2"]), final)
+
+    def test_the_first_run_touches_nothing(self):
+        final, delete = ledger.plan({}, [("A", ["1"]), ("A (1)", ["9"])], [("A", ["1"])])
+        self.assertEqual(delete, [])
+        self.assertIn(("A (1)", ["9"]), final)
+
+
 class EngineHand(Base):
     def setUp(self):
         super().setUp()
@@ -392,6 +425,17 @@ class RekordboxUsbHand(Base):
         self.assertEqual(self.members("All songs"), ["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
         self.assertEqual(self.titles(), before)
         self.assertEqual(self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"]), "")  # in step: nothing to do
+
+    def test_rekordboxs_own_copy_of_a_list_goes(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.sql("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                 "VALUES (99, 'House (1)', 0, 0, :t)", t=self.top())
+        for f in ("a.mp3", "c.mp3"):
+            self.add("House (1)", f)
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.assertNotIn("House (1)", self.titles())
+        self.assertEqual(self.members("House"), ["a.mp3", "b.mp3", "d.mp3"])  # (c is The Crate's, in Techno)
+        self.assertEqual(self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"]), "")
 
     def test_a_stick_renamed_in_finder_keeps_his_deleted_list(self):
         self.write(["a.mp3", "b.mp3", "c.mp3"])

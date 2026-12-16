@@ -15,6 +15,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import tempfile
 
 FILE = "dj-lists-written.json"  # its own file, written only under LOCK: dj.py rewrites dj-written.json (the genres
@@ -114,6 +115,16 @@ def merge(entry, now, want, fresh=(), hold=()):
     return out, rec
 
 
+COPY = re.compile(r"^(.+) \((\d+)\)$")
+
+
+def copy_of(name):
+    """The list a deck's second copy is of: rekordbox, opened with the USB in, names a second list of the same
+    name "Pop (1)". "" for any other name."""
+    m = COPY.match(name or "")
+    return m.group(1) if m else ""
+
+
 def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None):
     """The whole folder: (the lists it should hold, in order: [(name, [keys])], the names to delete). `lib` is this
     library's record (updated in place); `current` the lists in The Crate's folder now [(name, [keys])], in their
@@ -145,6 +156,7 @@ def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None):
     now = {n: [str(k) for k in ks if str(k) not in forget] for n, ks in current}
     made, rec = set(lib.get("made", [])), lib.setdefault("lists", {})
     out, delete = {}, []
+    was = {n: set(e.get("dropped", [])) | set(e.get("ours", [])) for n, e in rec.items()}  # (before this run's)
     for name, want in wanted:
         if name in now:
             if first or name in made:
@@ -156,8 +168,17 @@ def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None):
             out[name], rec[name] = merge({"ours": [], "dropped": [], "last": []}, [], want, fresh, hold)
             made.add(name)
         # else: The Crate made it and he deleted it: not made again
+    strays = {} if first else {n: base for n, base in ((n, copy_of(n)) for n, _ in current)
+                               if base and n not in made and n not in out and base in made and base in out}
+    for name, base in strays.items():  # a deck's own second copy of a list of The Crate's ("Pop (1)")
+        theirs = set().union(*(set(e.get("ours", [])) | was.get(n, set()) for n, e in rec.items() if n != base))
+        skip = set(out[base]) | set((rec.get(base) or {}).get("dropped", [])) | was.get(base, set()) | theirs
+        out[base] = out[base] + [k for k in now[name] if k not in skip and not skip.add(k)]  # (his songs join it)
+        if base in rec:
+            rec[base]["last"] = out[base]
+        delete.append(name)
     for name, ks in current:
-        if name in out:
+        if name in out or name in strays:
             continue
         if not first and name in made:  # The Crate's list, nothing wanted in it any more
             keys, rec[name] = merge(rec.get(name), now[name], [], fresh, hold)

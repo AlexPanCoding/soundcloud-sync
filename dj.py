@@ -834,7 +834,7 @@ def better(dir, src):
                 if health.slow(why):  # (ran out of time: not thrown back, looked at again next run)
                     left.append(row)
                     continue
-                low = "" if why else swap.worse(new, was)  # never a lower quality than the song it replaces
+                low = "" if why else swap.worse(new, was, damaged=True)  # never a lower quality than the song it replaces
                 if low:
                     soulseek.throw_back(dir, new, link, "The Crate", f"lower quality than the song it would replace ({low})")
                     soulseek.save_got(dir, [g for g in soulseek.load_got(dir) if g[0] != link])
@@ -852,7 +852,8 @@ def better(dir, src):
             if os.path.isfile(was) and not os.path.samefile(was, new):
                 size = os.path.getsize(was)
                 try:  # (first, while the old file is here to line the two up: his cues and grid go along)
-                    kept = swap.replace(dir, src, was, new)
+                    kept = swap.replace(dir, src, was, new, **({"measure": lambda o, n: swap.measure(o, n, swap.DRIFT)}
+                                                               if row[2] == swap.DAMAGED else {}))
                 except swap.Unsure as e:  # (his cues never moved blindly: kept waiting for his word)
                     log(dir, f"a copy of {name} came in, but {e}")
                     left.append(row)
@@ -871,7 +872,8 @@ def better(dir, src):
             if a in g["songs"] and b not in g["songs"]:
                 g["songs"][b] = g["songs"].pop(a)
                 changed = True
-            log(dir, f"a {'good' if row[2] == swap.DAMAGED else 'better'} copy of {name} came in from Soulseek "
+            log(dir, f"a {'good' if row[2] == swap.DAMAGED else 'better'} copy of {name} came in"
+                     f"{'' if '(good copy' in os.path.basename(new) else ' from Soulseek'} "
                      f"({os.path.splitext(now)[1][1:].upper()}); the one it replaces is in the Trash" +
                      (f"; its {kept}" if kept else ""))
         if changed:

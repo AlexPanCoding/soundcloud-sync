@@ -382,6 +382,20 @@ def merge(d, src, keep, gone, say=print, yes=False):
     return True
 
 
+def by_play(d, src, keep, gone, why, mine=frozenset()):
+    """Never the copy that doesn't play through kept over one that does (health.decode, read from the health check's
+    record when it has one). (keep, gone, why); why is "" when neither plays: both stay, and the health check
+    looks for a good copy of the song."""
+    import health
+    if health.plays(d, os.path.join(src, keep["rel"])) is not False:
+        return keep, gone, why
+    if health.plays(d, os.path.join(src, gone["rel"])) is not True:
+        return keep, gone, ""
+    if keep["rel"] in mine and why == "sure":
+        why = "the copy with your cues doesn't play through"
+    return gone, keep, why
+
+
 def run(d, src, songs, say=print, dry=False):
     """Merges the sure pairs and the ones you said yes to; the rest wait as one question each. Returns merged count."""
     import review
@@ -390,7 +404,11 @@ def run(d, src, songs, say=print, dry=False):
     no = [pair_of(*p) for p in rec["no"] if len(p) == 2]
     yes = [pair_of(*p) for p in rec["yes"] if len(p) == 2]
     ask = []
-    for keep, gone, why in find(d, src, songs, fetched, cued(d)):
+    mine = cued(d)
+    for keep, gone, why in find(d, src, songs, fetched, mine):
+        keep, gone, why = by_play(d, src, keep, gone, why, mine)
+        if not why:
+            continue
         p = pair_of(keep["rel"], gone["rel"])
         if p in no:
             continue

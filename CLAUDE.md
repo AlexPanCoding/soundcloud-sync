@@ -358,6 +358,14 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   `usb_ask` gate, never a rekordbox row deleted. `.dj.lock` is held only per write. Only good results are cached
   (USB songs played again after 30 days). The rest is listed; HEALTH PROBLEM is logged only for newly broken items
   (`said`) and never hides a deck's own PROBLEM. `--read-only` changes nothing and logs nothing.
+  Also, USB only: the same bytes twice outside The Crate's folder (a rekordbox export's "1405 - X" and "1665 - X")
+  become one (`usb_dedupe.py`: the copy with his cues stays, else the one in more lists; every library's rows,
+  lists, tags, history, Engine's PerformanceData and Serato's crates pass to it; all four libraries copied aside to
+  `usb-dedupe-saved/` and put back on any failure; different cues on the two, or a library listing only the one
+  that would go: listed, untouched; only while rekordbox and Engine DJ are closed); analysis files no USB library
+  names, untouched an hour, go to the USB's Trash ("Stray analysis files"); The Crate's lists must hold the same
+  count in every deck library and no "Pop (1)" copy may be left ("Playlists", fixed by the next deck run). `gig` in
+  health.json sums up the USB alone ("gig ready", the line and one Put it right on the card).
 - **A damaged song gets a good copy (`swap.py`, `dj-replaced.tsv`):** a Mac song the health check finds doesn't play
   through (a timeout isn't damage), with no good twin, goes on `better.tsv` (column 2 `damaged`, the length its
   SoundCloud or Spotify source gives, never the file's own) so Soulseek looks for it now (and the sync for the

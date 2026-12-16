@@ -1647,7 +1647,7 @@ def health_state():
     left = [i for i in h.get("items") or [] if i.get("fix") != "fixed"]
     n = h.get("left", len(left) + (h.get("more") or 0))
     import health
-    return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts")} | \
+    return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts", "gig")} | \
         {"items": left[:30], "more": max(0, n - min(len(left), 30)), "labels": labels_now(health.ACTS)}
 
 
@@ -1954,6 +1954,10 @@ HEALTH_SAYS = {"Songs on this Mac": ("song on this Mac doesn't play through", "s
                                 "rows in your DJ libraries point to songs that moved or are gone"),
                "Analysis files": ("waveform or beat grid on your USB is broken",
                                   "waveforms or beat grids on your USB are broken"),
+               "Stray analysis files": ("leftover waveform file on your USB belongs to no song",
+                                        "leftover waveform files on your USB belong to no song"),
+               "Playlists": ("playlist isn't the same in every DJ library on your USB",
+                             "playlists aren't the same in every DJ library on your USB"),
                "Deck libraries": ("DJ library is damaged", "DJ libraries are damaged")}
 
 
