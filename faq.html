@@ -230,7 +230,7 @@ const FAQ = [
     a: '<p>Free, open-source tools on your Mac: <b>yt-dlp</b> (SoundCloud), <b>sockseek</b> (Soulseek), <b>ClamAV</b> (virus scan), <b>Essentia</b> (tempo and key), <b>Mutagen</b> (song details), <b>pyrekordbox</b> (rekordbox libraries) and Chromaprint with AcoustID and MusicBrainz (recognition). No AI, no account.</p>' },
 ];
 // The app for others (app.py no_dl) has no Soulseek: no answer that offers it, and no Soulseek topic.
-if (document.documentElement.classList.contains('no-dl')) {
+if (typeof document !== 'undefined' && document.documentElement?.classList?.contains('no-dl')) {
   for (let i = FAQ.length - 1; i >= 0; i--) {
     FAQ[i].a = FAQ[i].a.replace(/<li>(?:(?!<\/li>).)*(?:soulseek|sockseek)(?:(?!<\/li>).)*<\/li>/gi, '');  // a list keeps its other steps
     if (FAQ[i].t === 'soulseek' || /soulseek|sockseek/i.test(FAQ[i].q + ' ' + FAQ[i].a + ' ' + (FAQ[i].k || ''))) FAQ.splice(i, 1);

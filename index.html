@@ -557,7 +557,7 @@
 <script src="/fetching.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const NODL = document.documentElement.classList.contains('no-dl');  // the app for others: no Soulseek (app.py no_dl)
+const NODL = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // the app for others: no Soulseek (app.py no_dl)
 if (NODL) document.querySelector('[data-v="wait"] span').textContent = 'Still to get';
 const LOSSLESS = ['WAV', 'FLAC', 'AIF', 'AIFF'];
 let busy = false;

@@ -1425,7 +1425,7 @@ function removeItems(song) {
 }
 
 const leaves = () => S.usb ? ' It leaves your decks and your USB too.' : ' It leaves your decks too.';
-const NODL = document.documentElement.classList.contains('no-dl');  // the app for others: no Soulseek (app.py no_dl)
+const NODL = (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('no-dl'));  // the app for others: no Soulseek (app.py no_dl)
 const badItem = song => ({ label: 'Wrong or bad file', yes: 'Throw back', ask: (NODL ? 'Throw it back? It goes to the Trash and this file is never taken again.' : 'Throw it back? It goes to the Trash, this file is never taken again, and Soulseek is asked for another copy.') + leaves(),
   run: () => throwAway(song, NODL ? 'In the Trash.' : 'In the Trash. Soulseek is being asked for another copy.') });
 // a Cue Editor deck's ⋯ (cueeditor.js): the same lines as here
