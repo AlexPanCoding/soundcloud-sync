@@ -7,7 +7,7 @@ waiting edit, into rekordbox, Engine DJ and the USB (its cue table and analysis 
   6. clock skew: an edit is never dated later than the cloud got it (and the phone dates it by the cloud's clock)
   7. after a run every place holds the same cues (cues.drift finds none)
 (3, playlists, are the Mac's own: the phone never changes them.)"""
-import json, os, time, unittest
+import json, os, tempfile, time, unittest
 from unittest import mock
 
 import cloud, cues, cueedit, phone
@@ -231,6 +231,58 @@ class Clash(unittest.TestCase):
         got = cues.drift(REL, list(self.lib.values()), self.state["truth"])
         self.assertEqual([(name, key) for name, key, _, _ in got], [("usbanlz@LEXAR", "hot:A")])
 
+
+
+class UndoApart(unittest.TestCase):
+    """Undo of an edit that lost to a newer one also reaches Engine's cues kept apart for an MP3 (its start there
+    not measured): those are on Engine's own clock, where The Crate puts its cues by the song's lead."""
+    REL, LEAD = "song.mp3", 0.05  # (rekordbox starts it 50 ms after ffmpeg: Engine's clock is 40 ms behind)
+
+    def setUp(self):
+        import smartcues
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        smartcues.save(self.dir, {"songs": {self.REL: {"points": [], "lead": self.LEAD}}})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_undo(self, engine_has, writable=True):
+        new, old = {"ms": 8000, "name": "Deck"}, {"ms": 4000, "name": "Mine"}  # (the newer one won; yours lost)
+        mac = cues.Place("mac", "mac", {self.REL: {"cues": {"hot:A": dict(new)}, "time": 1.0}}, True)
+        eng = cues.Place("engine@LEXAR", "engine", {}, writable)
+        eng.mp3 = {self.REL: {"cues": {"hot:A": engine_has}, "time": 1.0}}
+        cues.save(os.path.join(self.dir, "cues-history.json"), [{"time": "2026-12-17 10:00:00", "truth": {},
+            "changes": [{"rel": self.REL, "key": "hot:A", "place": "page", "old": old, "new": new, "lost": True}]}])
+        cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {self.REL: {"truth": {"hot:A": new}}}})
+
+        def apply(places, usb, writes, backups, problems, is_open):
+            for p in places:
+                for k, v in writes.get(p.name, {}).get(self.REL, {}).items():
+                    (p.mp3[self.REL] if p.cues(self.REL) is None else p.have[self.REL])["cues"][k] = v
+            return set(writes)
+        with mock.patch.object(cues, "gather", lambda *a, **k: ([mac, eng], [], [])), \
+                mock.patch.object(cues, "apply", apply):
+            line = cues.undo(self.dir, "/src", "/Volumes/LEXAR")
+        return mac, eng, line
+
+    def test_undo_puts_the_lost_edit_on_engines_mp3_cues_kept_apart(self):
+        mac, eng, line = self.run_undo({"ms": 7960, "name": "Deck"})  # the newer one, on Engine's clock
+        self.assertEqual(mac.cues(self.REL)["hot:A"], {"ms": 4000, "name": "Mine"})
+        self.assertEqual(eng.mp3[self.REL]["cues"]["hot:A"], {"ms": 3960, "name": "Mine"})  # yours, on its clock
+        self.assertTrue(cues.load(os.path.join(self.dir, "cues-history.json"), [])[-1].get("undone"))
+        self.assertTrue(line.startswith("2 cues put back"))
+
+    def test_a_cue_set_since_on_engines_mp3_stays(self):
+        mac, eng, line = self.run_undo({"ms": 1000, "name": "Later"})  # not the newer one: set there since
+        self.assertEqual(eng.mp3[self.REL]["cues"]["hot:A"], {"ms": 1000, "name": "Later"})
+        self.assertEqual(mac.cues(self.REL)["hot:A"], {"ms": 4000, "name": "Mine"})
+
+    def test_engine_not_writable_waits(self):
+        mac, eng, line = self.run_undo({"ms": 7960, "name": "Deck"}, writable=False)
+        self.assertEqual(eng.mp3[self.REL]["cues"]["hot:A"], {"ms": 7960, "name": "Deck"})
+        self.assertIn("wait until their library can be written", line)
+        self.assertFalse(cues.load(os.path.join(self.dir, "cues-history.json"), [])[-1].get("undone"))
 
 if __name__ == "__main__":
     unittest.main()

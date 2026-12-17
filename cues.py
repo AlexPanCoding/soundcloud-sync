@@ -2419,6 +2419,17 @@ def line(brought, sent, waiting, problems, held=0):
     return ", ".join(parts + problems[:1])
 
 
+def apart_form(dir, rel, key, v, songs):
+    """A cue on rekordbox's clock as Engine holds it on an MP3 kept apart: on Engine's own clock, the way The Crate
+    puts cues there (smart_clock), in Engine's form; None when Engine can't hold it."""
+    v = clean(v)
+    if v is None:
+        return None
+    to = smart_clock("engine", rel, lead_of(dir, rel, songs))
+    v = dict(v, ms=to(v["ms"] / 1000), **({"end": to(v["end"] / 1000)} if "end" in v else {}))
+    return project("engine", key, v, "")
+
+
 def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
     """Puts back what the last run replaced, in each place (where nothing newer was set there since). Cues that
     were only added stay, but for a song that run worked out again (a redo, "redone"): the cues the redo added come
@@ -2437,10 +2448,23 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
     try:
         writes, left = {}, []
         lost = {}  # an edit that lost to a newer one in a library: Undo puts it in wherever the newer one still is
+        known = []  # (the smart cues' notes, read once: each MP3's lead, for Engine's cues kept apart)
         for c in last["changes"]:
             if c.get("lost") and c["old"] is not None:
                 lost[(c["rel"], c["key"])] = c["old"]
                 for p in places:
+                    if p.kind == "engine" and p.cues(c["rel"]) is None and c["rel"] in getattr(p, "mp3", {}):
+                        if not known:  # (Engine's cues kept apart, on its own clock: there too)
+                            import smartcues
+                            known.append(smartcues.load(dir)["songs"])
+                        new, old = (apart_form(dir, c["rel"], c["key"], c[k], known[0]) for k in ("new", "old"))
+                        have = p.mp3[c["rel"]].get("cues") or {}
+                        if new is not None and old is not None and have.get(c["key"]) == new:
+                            if p.writable:
+                                writes.setdefault(p.name, {}).setdefault(c["rel"], {})[c["key"]] = old
+                            else:
+                                left.append(c)
+                        continue
                     if p.cues(c["rel"]) is None or project(p.kind, c["key"], c["new"], c["rel"]) is None:
                         continue
                     if p.cues(c["rel"]).get(c["key"]) == project(p.kind, c["key"], c["new"], c["rel"]):
