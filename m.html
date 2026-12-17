@@ -68,7 +68,7 @@
   .wait[hidden] { display: none; }
   .wait button { min-height: 34px; padding: 4px 12px; }
   .nudge { display: flex; gap: 8px; }
-  #notes { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+  #notes, #asks { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
   .note button { min-height: 34px; padding: 4px 10px; }
   #toast { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); display: none; gap: 8px; align-items: center;
@@ -76,17 +76,39 @@
   #toast.on { display: flex; }
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 8px; width: min(92vw, 360px); }
   dialog::backdrop { background: #0009; }
+  /* the bell (the cloud's messages) and the administrator's panel */
+  #bell, #adminOpen { position: relative; min-height: 34px; padding: 4px 10px; line-height: 0; }
+  #adminOpen { line-height: 1; font-size: 13px; }
+  #bell svg { width: 18px; height: 18px; }
+  #bellN { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--hot); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; }
+  dialog.sheet { width: min(96vw, 560px); max-height: 86vh; overflow: auto; padding: 10px 12px; }
+  dialog.sheet button { width: auto; margin: 0; min-height: 32px; padding: 3px 9px; font-size: 13px; }
+  .sheet .top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .sheet .top b { flex: 1; font-size: 16px; }
+  .msg { display: flex; gap: 8px; align-items: center; padding: 9px 2px; border-top: 1px solid var(--line); font-size: 14px; }
+  .msg.new { font-weight: 700; }
+  .msg.new::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hot); }
+  .msg span { flex: 1; }
+  .adm { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .adm td, .adm th { padding: 5px 6px 5px 0; text-align: left; white-space: nowrap; }
+  .adm th { color: var(--dim); font-weight: 600; }
+  .adm tr.u td { border-top: 1px solid var(--line); }
+  .adm td.who { white-space: normal; overflow-wrap: anywhere; }
+  .adm .acts td { padding-top: 0; }
+  .adm .acts button + button { margin-left: 4px; }
+  .st-warned { color: var(--warn); } .st-limited, .st-paused { color: var(--bad, #ff7a7a); }
   dialog button { width: 100%; margin: 4px 0; }
   .danger { color: #ff6b6b; }
 </style>
 </head>
 <body>
 <section id="list">
-  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><span id="net">…</span></header>
+  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><span id="net">…</span></header>
   <div class="bar" style="padding-top:0">
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:46%"></select>
   </div>
+  <div id="asks"></div>
   <div id="rows"></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <footer class="bar">
@@ -120,6 +142,13 @@
 </section>
 
 <div id="toast"><span class="grow" id="toastText"></span><button id="toastBtn"></button></div>
+<dialog id="inbox" class="sheet" aria-label="Messages"><div class="top"><b>Messages</b><button id="inboxAll">Mark all read</button><button data-close aria-label="Close">✕</button></div><div id="msgs"></div></dialog>
+<dialog id="admin" class="sheet" aria-label="Admin"><div class="top"><b>Admin</b><button id="styleExport">Export</button><button data-close aria-label="Close">✕</button></div>
+  <div class="dim" id="admTop"></div><table class="adm"><tbody id="admRows"></tbody></table></dialog>
+<dialog id="admDel" class="sheet" aria-label="Delete account"><div class="top"><b>Delete account</b><button data-close aria-label="Close">✕</button></div>
+  <p class="dim" id="admDelWhat"></p><input id="admDelIn" autocomplete="off" autocapitalize="off" spellcheck="false" style="width:100%" aria-label="Type the address to delete">
+  <p class="dim" id="admDelEdWhat" hidden></p><input id="admDelEd" autocomplete="off" inputmode="numeric" style="width:100%" aria-label="Type the number of phone edits to delete" hidden>
+  <p><button id="admDelGo" class="danger" disabled>Delete account</button></p></dialog>
 <dialog id="menu"><div class="dim" id="menuTitle" style="padding:6px 8px"></div>
   <div class="nudge"><button data-a="-1" aria-label="One beat earlier">◀ 1 beat</button><button data-a="+1" aria-label="One beat later">1 beat ▶</button></div>
   <button data-a="here">Move to playhead</button><button data-a="name">Rename</button>
@@ -219,7 +248,7 @@ async function loadSongs() {
   let d = null;
   try { d = await api('/m/api/songs'); await put('kv', d, 'songs'); online(true); }
   catch (e) { d = await kv('songs', null); online(false); }
-  songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) HOME = 'the cloud';
+  songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) { HOME = 'the cloud'; costNote(); }
   const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
   for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
   taken = await kv('taken', {});
@@ -227,6 +256,114 @@ async function loadSongs() {
   fillFilter(); render();
   loadLists();
 }
+// the cloud: this month's cost against the account's limit, said only at 80% and at the limit, always with its one
+// button: Ask for more (the request kept in the cloud for the administrator, one a day; asked again, the cloud says it's
+// sent and the note closes). The administrator's phone shows the requests, each with Give $5 more.
+const money = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
+async function costNote(me) {
+  me = me || await api('/api/me').catch(() => ({}));
+  const c = me.cost;
+  if (c && c.limited) toast(c.text, 'Ask for more', askMore, true);
+  else if (c && c.warn) toast(`You've used ${money(c.usd)} of your ${money(c.cap)} this month.`, 'Ask for more', askMore);
+  asks(me.asks);
+  bell(me);
+}
+async function askMore() {
+  try { toast((await api('/api/ask', {})).text); } catch (e) { toast(e.status ? e.message : 'Asking needs the cloud: try again online.'); }
+}
+function asks(list) {
+  $('#asks').innerHTML = (list || []).map(a => `<div class="note"><span class="grow">${esc(a.line)}</span>
+    <button data-give="${esc(a.id)}">Give $5 more</button></div>`).join('');
+}
+$('#asks').onclick = async e => {
+  const b = e.target.closest('[data-give]'); if (!b) return;
+  try { const r = await api('/api/admin/give', {id: b.dataset.give, ask: true}); asks(r.asks); toast(`Given: ${money(r.cap)} a month now.`); }
+  catch (err) { toast(err.status ? err.message : 'That needs the cloud: try again online.'); }
+};
+// ---- the bell and the administrator's panel (the cloud only: its messages for this account, kept in D1) ----------
+const ago = t => { const s = Date.now() / 1000 - t; return !t ? '' : s < 3600 ? Math.max(1, Math.round(s / 60)) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : Math.round(s / 86400) + 'd'; };
+const gb = b => (b / 1e9).toFixed(b < 1e10 ? 1 : 0);
+let isAdmin = false;
+function bell(me) {
+  if (!me || me.unread == null) return;
+  const n = me.unread || 0; isAdmin = !!me.admin;
+  $('#bell').hidden = false; $('#adminOpen').hidden = !isAdmin;
+  $('#bellN').hidden = !n; $('#bellN').textContent = n > 9 ? '9+' : n;
+  $('#bell').setAttribute('aria-label', n ? n + ' new messages' : 'Messages');
+}
+for (const b of document.querySelectorAll('dialog.sheet [data-close]')) b.onclick = () => b.closest('dialog').close();
+async function openInbox() {
+  const box = $('#msgs'); if (!$('#inbox').open) $('#inbox').showModal();
+  let got; try { got = await api('/api/inbox'); } catch (e) { box.innerHTML = `<div class="msg">${esc(e.status ? e.message : 'Messages need the cloud: try again online.')}</div>`; return; }
+  bell({unread: got.unread, admin: isAdmin});
+  box.innerHTML = got.messages.length ? got.messages.map(m => `<div class="msg${m.read ? '' : ' new'}" data-id="${m.id}">
+    <span>${esc(m.text)}</span><small class="dim">${ago(m.at)}</small>${m.kind === 'ask' && m.from && isAdmin ? `<button data-give="${esc(m.from)}">Give $5 more</button>` : ''}</div>`).join('')
+    : '<div class="msg dim">No messages.</div>';
+}
+$('#bell').onclick = openInbox;
+$('#msgs').onclick = async e => {
+  const row = e.target.closest('[data-id]'); if (!row) return;
+  const g = e.target.closest('[data-give]');
+  if (g) { g.disabled = true; try { await api('/api/admin/act', {op: 'give', id: g.dataset.give, ask: true}); g.textContent = 'Given'; } catch (x) { g.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); } }
+  if (!row.classList.contains('new')) return;
+  row.classList.remove('new');
+  try { bell({unread: (await api('/api/inbox/read', {id: Number(row.dataset.id)})).unread, admin: isAdmin}); } catch (x) {}
+};
+$('#inboxAll').onclick = async () => { try { bell({unread: (await api('/api/inbox/read', {all: true})).unread, admin: isAdmin}); openInbox(); } catch (e) { toast(e.message); } };
+
+let panel = null;
+function drawAdmin(P) {
+  panel = P; const M = P.month, st = P.styles || {n: 0, genres: {}};
+  const g = Object.entries(st.genres || {}).map(([k, v]) => k + ' ' + v).join(', ');
+  $('#admTop').textContent = `${money(M.usd)} of ${money(M.ceiling)} this month · ${M.users} people · ${gb(M.bytes)} GB · ${st.n} cue styles shared${g ? ' (' + g + ')' : ''}`;
+  $('#styleExport').disabled = !st.n;
+  $('#admRows').innerHTML = '<tr><th>Account</th><th>Last</th><th>Songs</th><th>GB</th><th>Month</th><th>Limit</th><th></th></tr>' + P.users.map(u => `
+    <tr class="u"><td class="who">${esc(u.name)}${u.email && u.email !== u.name ? `<br><span class="dim">${esc(u.email)}</span>` : ''}</td>
+      <td>${ago(u.last)}</td><td>${u.songs}</td><td>${gb(u.bytes)}</td><td>${money(u.usd)}</td><td>${money(u.cap)}</td><td class="st-${esc(u.status)}">${esc(u.status)}</td></tr>
+    <tr class="acts"><td colspan="7" data-u="${esc(u.id)}"><button data-op="give">Give $5</button><button data-op="limit">Limit</button>
+      <button data-op="${u.status === 'paused' ? 'resume' : 'pause'}">${u.status === 'paused' ? 'Resume' : 'Pause'}</button><button data-op="delete" class="danger">Delete account</button></td></tr>`).join('');
+}
+$('#adminOpen').onclick = async () => {
+  $('#admin').showModal();
+  try { drawAdmin(await api('/api/admin/users')); } catch (e) { $('#admTop').textContent = e.status ? e.message : 'The panel needs the cloud: try again online.'; }
+};
+$('#admRows').onclick = async e => {
+  const b = e.target.closest('[data-op]'); if (!b) return;
+  const id = b.parentNode.dataset.u, u = panel.users.find(x => x.id === id), op = b.dataset.op;
+  if (op === 'delete') return askDelete(u, b);
+  const body = {op, id};
+  if (op === 'limit') {
+    const v = prompt(`Monthly limit in $ for ${u.name}`, u.cap); if (v === null || v.trim() === '') return;
+    const t = v.trim().replace(/^\$\s*/, ''); if (!/^\d+(\.\d+)?$/.test(t)) return toast('A limit in dollars, like 5 or 2.50.');
+    body.usd = Number(t);
+  }
+  b.disabled = true;
+  try { drawAdmin(await api('/api/admin/act', body)); } catch (x) { b.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
+};
+async function askDelete(u, b) {
+  let p; b.disabled = true;
+  try { p = await api('/api/admin/user?id=' + enc(u.id)); } catch (e) { b.disabled = false; return toast(e.status ? e.message : 'That needs the cloud: try again online.'); }
+  b.disabled = false;
+  $('#admDelWhat').textContent = `${p.text} Type ${p.confirm} to delete.`;
+  const i = $('#admDelIn'), e2 = $('#admDelEd'), go = $('#admDelGo'); i.value = ''; e2.value = ''; go.disabled = true;
+  // (phone edits their Mac hasn't taken yet: lost with the account, so their number is typed too)
+  $('#admDelEdWhat').hidden = e2.hidden = !p.edits;
+  $('#admDelEdWhat').textContent = p.edits ? `Their Mac hasn't taken ${p.edits} phone edit${p.edits === 1 ? '' : 's'} yet. Type ${p.edits} to delete them too.` : '';
+  i.oninput = e2.oninput = () => { go.disabled = i.value.trim().toLowerCase() !== p.confirm.toLowerCase() || (p.edits && e2.value.trim() !== String(p.edits)); };
+  go.onclick = async () => {
+    go.disabled = true;
+    try { drawAdmin(await api('/api/admin/act', {op: 'delete', id: u.id, confirm: i.value, edits: e2.value})); $('#admDel').close(); toast(`Deleted ${p.confirm}'s account.`); }
+    catch (e) { go.disabled = false; toast(e.status ? e.message : 'That needs the cloud: try again online.'); }
+  };
+  $('#admDel').showModal();
+}
+$('#styleExport').onclick = async () => {
+  try {
+    const j = await api('/api/admin/styles'), a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(j, null, 1)], {type: 'application/json'})); a.download = 'cue-styles.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) { toast(e.status ? e.message : 'That needs the cloud: try again online.'); }
+};
 async function loadLists() {
   let d = null;
   // (offline, or a Mac without it: the last ones kept, else the songs' own. Like /art, it answers only the page's own
@@ -353,7 +490,14 @@ let url = null;
 async function openSong(i) {
   const s = view[i]; if (!s) return;
   let pack = null;
-  try { pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true); await savePack(pack).catch(() => {}); }
+  try {
+    pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
+    if (pack.cloud && !pack.wave) {  // (the cloud can't read its waveform for now: the one kept here stays, with the new cues)
+      const kept = await get('packs', s.f).catch(() => null);
+      if (kept && kept.wave) pack = {...pack, wave: kept.wave};
+    }
+    await savePack(pack).catch(() => {});
+  }
   catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
   if (!pack) return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i));
   idx = i;
@@ -402,7 +546,13 @@ $('#jb').onclick = () => jump(-4); $('#jf').onclick = () => jump(4);
 $('#play').onclick = () => { if (!A.src) return toast("This song's sound isn't on the phone."); A.paused ? A.play().catch(() => {}) : A.pause(); };
 A.onplay = () => { $('#play').textContent = '❚❚'; loop(); };
 A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
-A.onerror = () => { if (A.src) $('#state').textContent = "Can't play this here"; };
+A.onerror = async () => {  // (refused partway through: at the account's limit, its words and its one button)
+  if (!A.src) return;
+  $('#state').textContent = "Can't play this here";
+  if (HOME !== 'the cloud') return;
+  const me = await api('/api/me').catch(() => null);
+  if (me && me.cost && me.cost.limited) { $('#state').textContent = ''; costNote(me); }
+};
 function loop() { draw(); if (!A.paused) requestAnimationFrame(loop); }
 
 // ---- pads and memory cues -------------------------------------------------------------------------------------------
@@ -561,10 +711,11 @@ $('#notes').onclick = async e => {
 };
 
 let toastTimer = 0;
-function toast(text, btn, fn) {
+function toast(text, btn, fn, keep) {  // (keep: stays until its button; never without one)
   $('#toastText').textContent = text; $('#toastBtn').hidden = !btn; $('#toastBtn').textContent = btn || '';
   $('#toastBtn').onclick = () => { $('#toast').classList.remove('on'); fn && fn(); };
-  $('#toast').classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
+  $('#toast').classList.add('on'); clearTimeout(toastTimer);
+  if (!keep || !btn) toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
 }
 
 // ---- waveforms: rekordbox's 3Band look (waveform.py bands(), as cueeditor.js draws it) -----------------------------
@@ -647,9 +798,11 @@ $('#over').addEventListener('pointerup', () => { overDown = false; });
 addEventListener('resize', draw);
 
 // ---- start ---------------------------------------------------------------------------------------------------------
-addEventListener('online', () => { online(true); flush(); });
+addEventListener('online', () => { online(true); flush(); rebell(); });
 addEventListener('offline', () => online(false));
-document.addEventListener('visibilitychange', () => { if (!document.hidden) flush(); });
+// (back online or back on screen: the bell reads again; the 80% note stays once a load)
+const rebell = () => api('/api/me').then(bell).catch(() => {});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { flush(); rebell(); } });
 // the phone's Wi-Fi can be up while the Mac is away: what waits is tried again every half minute
 setInterval(async () => { if (document.hidden) return;
   if ((await all('edits')).length || Object.keys(await kv('reviews', {})).length) await flush();

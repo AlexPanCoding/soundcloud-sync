@@ -219,6 +219,8 @@ def learn(dir, examples, names, rels=(), split=None, habit="", count=None):
     if kept:
         data["step"] = {k: v for k, v in new.items() if v != smartcues.STEP[k]}
     data["style"] = {k: v for k, v in style(names).items() if v is not None}
+    data["style_at"] = int(time.time())  # (when the style itself last changed: the cloud's newest-wins goes by it)
+    data.pop("style_from", None)  # (learnt here, from these songs: cloud.sync_shared may share it)
     data["last"] = {"before": before, "after": after if kept else before, "songs": len(set(rels)) or len(examples),
                     "at": int(time.time()), "line": line, "from": list(rels) if n else []}  # (from: the songs it learnt from)
     if split:
@@ -311,7 +313,8 @@ def reset(dir):
     """Back to the built-in settings and names (the marked songs stay marked); style.json too, as an empty style
     newer than the account's copy, so that one can't bring the old style back."""
     data = load(dir)
-    data.pop("step", None), data.pop("style", None), data.pop("last", None)
+    data.pop("step", None), data.pop("style", None), data.pop("last", None), data.pop("style_from", None)
+    data["style_at"] = int(time.time())  # (a reset is a change too: it reaches the account and the other Macs)
     save(dir, data)
     save_style(dir, {})
 

@@ -3,6 +3,7 @@
 // link (deploy.sh invite) or an address in INVITES.
 // Only SHA-256 hashes of tokens are kept; every session names its user and nothing else.
 import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
+import {ASKED, isAdmin, meter, meterWords, openAsks} from './spend.js';
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10, INVITE_DAYS = 14;
 const enc = new TextEncoder();
@@ -305,11 +306,16 @@ export async function joinUse(req, env) {
   const b = await body(req, 4096), c = String(b?.c || '');
   if (!INVITE.test(c)) return page('Join The Crate', '<p>That invite isn\'t complete.</p>', 400);
   const hash = await sha256(c), user = newId(), t = now();
+  // (the administrator's invite carries its address: one account per address, so one already there is signed in to instead)
+  const inv = await env.DB.prepare('SELECT email FROM invites WHERE hash = ? AND user_id IS NULL AND expires > ?').bind(hash, t).first();
+  const email = inv?.email ? String(inv.email).toLowerCase() : null;
+  if (email && await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first())
+    return page('Join The Crate', '<p>That address already has an account. Sign in with it instead: <a href="/signin">Sign in</a>.</p>', 400);
   const got = await env.DB.prepare('UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ? RETURNING label')
     .bind(user, hash, t).first();
   if (!got) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO users (id, email, created) VALUES (?, NULL, ?)').bind(user, t),
+    env.DB.prepare('INSERT INTO users (id, email, created) VALUES (?, ?, ?)').bind(user, email, t),
     env.DB.prepare('INSERT INTO identities (provider, subject, user_id, created) VALUES (?, ?, ?, ?)').bind('invite', hash, user, t)]);
   return signedIn(req, env, user, '/link');
 }
@@ -391,7 +397,25 @@ export async function deviceToken(req, env) {
 // Only a signed-in browser connects a Mac (a Mac's own token never approves another).
 export async function linkPage(req, env, user) {
   if (!user || user.kind !== 'web') return new Response(null, {status: 302, headers: {Location: '/signin?next=/link'}});
+  const m = await meter(env, user.id);  // (this month's cost against its limit, and its one button: Ask for more)
+  const asks = isAdmin(env, user) ? await openAsks(env) : null;  // (the administrator: the requests, each with its answer)
   return page('Your crate', `<p>Signed in${user.email ? ` as <b>${esc(user.email)}</b>` : ''}. <a href="/m/">Open your songs</a></p>
+    <p class="${m.warn ? 'warn' : 'small'}" id="cost">${esc(meterWords(m))}</p>
+    <button class="btn" id="ask" type="button"${m.asked ? ' disabled' : ''}>${m.asked ? ASKED : 'Ask for more'}</button>
+    ${asks ? asks.map(a => `<p class="small"><span>${esc(a.line)}</span>
+      <button class="btn" type="button" data-give="${esc(a.id)}">Give $5 more</button></p>`).join('') : ''}
+    <script>
+    const post = (u, b) => fetch(u, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b || {})})
+      .then(r => r.json()).catch(() => ({}));
+    document.getElementById('ask').onclick = async e => {
+      const b = e.target, r = await post('/api/ask');
+      if (r.ok) { b.textContent = r.text; b.disabled = true; }
+    };
+    for (const b of document.querySelectorAll('[data-give]')) b.onclick = async () => {
+      const r = await post('/api/admin/give', {id: b.dataset.give});
+      b.parentNode.textContent = r.ok ? 'Given: $' + r.cap + ' a month now.' : (r.error || 'Try again.');
+    };
+    </script>
     <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code.</p>
     <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
     <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
@@ -461,7 +485,7 @@ background:var(--card);color:var(--fg);font:inherit;text-align:center;text-decor
 button{background:var(--acc);color:#fff;border:0}input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;
 border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;margin-top:4px}
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
-.small{color:var(--mut);font-size:13px}a{color:var(--acc)}h2{font-size:17px;margin:26px 0 4px}
+.small{color:var(--mut);font-size:13px}.warn{color:var(--acc);font-size:14px}a{color:var(--acc)}h2{font-size:17px;margin:26px 0 4px}
 .code{font:600 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;margin:18px 0}</style></head>
 <body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`,
   {status, headers: {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers}});

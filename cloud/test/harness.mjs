@@ -61,7 +61,7 @@ export function client(mf) {
     let body = raw;
     if (json !== undefined) { body = JSON.stringify(json); h['Content-Type'] = 'application/json'; }
     if (form) { body = new URLSearchParams(form).toString(); h['Content-Type'] = 'application/x-www-form-urlencoded'; }
-    const r = await mf.dispatchFetch(ORIGIN + path, {method, headers: h, body, redirect});
+    const r = await mf.dispatchFetch(ORIGIN + path, {method, headers: h, body, redirect, ...(body instanceof ReadableStream ? {duplex: 'half'} : {})});
     for (const line of r.headers.getSetCookie()) {
       const [kv, ...attrs] = line.split(';'), i = kv.indexOf('=');
       const name = kv.slice(0, i).trim(), val = kv.slice(i + 1).trim();

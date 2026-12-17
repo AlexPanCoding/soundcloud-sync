@@ -60,6 +60,21 @@ test('an invite link works once, and its page never uses it up', async () => {
   assert.equal((await b('/join', {method: 'POST', form: {c: await invite()}, headers: {Origin: 'https://evil.test'}})).status, 403);
 });
 
+test("the administrator's invite makes the account with admin.txt's address; never a second one", async () => {
+  const mk = async () => {
+    const code = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('base64url'), t = Math.floor(Date.now() / 1000);
+    await env.db.prepare("INSERT INTO invites (hash, label, created, expires, email) VALUES (?, 'admin', ?, ?, 'boss@example.com')")
+      .bind(hex(await crypto.subtle.digest('SHA-256', Buffer.from(code))), t, t + 86400).run();
+    return code;
+  };
+  const c = env.client();
+  assert.equal((await c('/join', {method: 'POST', form: {c: await mk()}})).status, 303);
+  assert.equal((await env.db.prepare("SELECT count(*) n FROM users WHERE email = 'boss@example.com'").first()).n, 1);
+  const again = env.client(), code = await mk();
+  assert.match((await again('/join', {method: 'POST', form: {c: code}})).data, /already has an account/);
+  assert.equal((await env.db.prepare("SELECT count(*) n FROM users WHERE email = 'boss@example.com'").first()).n, 1);
+});
+
 test('a code from a signed-in device signs in the phone, once; wrong codes are limited', async () => {
   const web = await join(), phone = env.client();
   const page = (await web('/auth/code/new', {method: 'POST'})).data;

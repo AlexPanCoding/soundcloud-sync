@@ -2,6 +2,10 @@
 import * as auth from './auth.js';
 import * as lib from './library.js';
 import {serve} from './media.js';
+import {ask, isAdmin, meter, openAsks, Refused, watch} from './spend.js';
+import * as admin from './admin.js';
+import * as inbox from './inbox.js';
+import * as style from './style.js';
 import {json, fail, cookie} from './util.js';
 
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
@@ -62,7 +66,14 @@ async function route(req, env, ctx) {
     if (path === '/api/dj/playlists') return lib.lists(env, user);
     if (path === '/m/aac' || path === '/play') return lib.media(req, env, user, f, 'aac');
     if (path === '/art' || path === '/m/art') return lib.media(req, env, user, f, 'cover');
-    if (path === '/api/me') return json({email: user.email, bytes: user.bytes_used});
+    if (path === '/api/me') return json({email: user.email, bytes: user.bytes_used, cost: await meter(env, user.id),
+      unread: await inbox.unread(env, user.id), ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env)} : {})});
+    if (path === '/api/inbox') return inbox.messages(env, user);
+    if (path === '/api/style') return style.get(env, user);
+    if (path === '/api/admin/styles') return style.exportAll(env, user);
+    if (path === '/api/admin/users') return admin.users(env, user);
+    if (path === '/api/admin/user') return admin.preview(env, user, url.searchParams.get('id'));
+    if (path === '/api/admin/asks') return isAdmin(env, user) ? json({asks: await openAsks(env)}) : fail(403, 'Only the administrator can do that.');
     if (path === '/api/devices') return auth.devices(env, user);
   } else if (m === 'POST') {
     if (path === '/m/api/sync') return lib.sync(req, env, user);
@@ -70,6 +81,10 @@ async function route(req, env, ctx) {
     if (path === '/m/api/swap') return lib.undoOrSwap(req, env, user, true);
     if (path === '/m/api/review') return lib.review(req, env, user);
     if (path === '/api/devices/revoke') return auth.deviceRevoke(req, env, user);
+    if (path === '/api/ask') return ask(env, user);
+    if (path === '/api/inbox/read') return inbox.read(req, env, user);
+    if (path === '/api/admin/give') return admin.act(req, env, user, 'give');
+    if (path === '/api/admin/act') return admin.act(req, env, user);
     if (path === '/api/account/delete') {
       await lib.deleteAccount(env, user);
       return json({ok: true}, 200, {'Set-Cookie': cookie('crate', '', 0)});
@@ -88,6 +103,18 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/remove') return lib.removeSongs(req, env, user);
   if (m === 'POST' && path === '/api/mac/gc') return lib.gc(env, user);
   if (m === 'POST' && path === '/api/mac/lists') return lib.putLists(req, env, user);
+  if (m === 'POST' && path === '/api/mac/ask') return ask(env, user);
+  if (m === 'POST' && path === '/api/mac/admin/give') return admin.act(req, env, user, 'give');
+  if (m === 'POST' && path === '/api/mac/admin/act') return admin.act(req, env, user);
+  if (m === 'GET' && path === '/api/mac/admin/users') return admin.users(env, user);
+  if (m === 'GET' && path === '/api/mac/admin/user') return admin.preview(env, user, new URL(req.url).searchParams.get('id'));
+  if (m === 'GET' && path === '/api/mac/inbox') return inbox.messages(env, user);
+  if (m === 'GET' && path === '/api/mac/style') return style.get(env, user);
+  if (m === 'POST' && path === '/api/mac/style') return style.put(req, env, user);
+  if (m === 'POST' && path === '/api/mac/style/share') return style.share(req, env, user);
+  if (m === 'POST' && path === '/api/mac/style/unshare') return style.unshare(req, env, user);
+  if (m === 'GET' && path === '/api/mac/admin/styles') return style.exportAll(env, user);
+  if (m === 'POST' && path === '/api/mac/inbox/read') return inbox.read(req, env, user);
   if (m === 'POST' && path === '/api/mac/signout') return auth.signOut(req, env);
   return fail(404, 'not found');
 }
@@ -99,9 +126,14 @@ export default {
       res = req.method === 'GET' && new URL(req.url).pathname === '/m' ?
         new Response(null, {status: 302, headers: {Location: '/m/'}}) : await route(req, env, ctx);
     } catch (err) {
+      if (err instanceof Refused) return secure(err.response);  // (over the R2 budget: no R2 call was made)
       console.error('PROBLEM', err && err.stack || err);
       res = fail(500, 'Something went wrong. Try again.');
     }
     return secure(res);
+  },
+  // every 5 minutes (wrangler.toml [triggers]): the spending watch, apart from the request paths (spend.js)
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(watch(env).catch(err => { console.error('PROBLEM spending watch', err && err.stack || err); throw err; }));
   },
 };
