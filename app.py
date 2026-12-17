@@ -523,8 +523,24 @@ def soulseek_login(user, pw):
         return "The Soulseek downloader couldn't be installed yet. Check the internet, then try again."
     # One sign-in per name: never while soulseek.sh (a sync's search) or soulseek-login.sh is signed in. BUSY is this
     # check's own meanwhile, so neither starts during it.
+    if not _slsk_one.acquire(blocking=False):  # (another tab's check: the note below is this process's for both)
+        return "Soulseek is already checking a sign-in. Try again once it's done."
+    try:
+        return _soulseek_login(user, pw)
+    finally:
+        _slsk_one.release()
+
+
+_slsk_one = threading.Lock()
+
+
+def _soulseek_login(user, pw):
     if not slskshare.claim(DIR, os.getpid()):
         return "Soulseek is searching right now. Try again once it's done."
+    wait = slskshare.search_wait(DIR)
+    if wait:
+        slskshare.unclaim(DIR, os.getpid())
+        return f"Soulseek needs a short break between searches. Try again in {max(1, round(wait / 60))} min."
     _slsk_try["at"] = time.time()
     SHARE.hold()
     saved = False
@@ -556,6 +572,7 @@ def _slsk_check(user, pw):
     try:
         with os.fdopen(fd, "w") as f:
             f.write(f"username = {user}\npassword = {pw}\n")
+        slskshare.searched(DIR)  # (one search: the next sync's waits its turn after it)
         r = subprocess.run([SOCKSEEK, "Daft Punk - Around the World", "-s", "--print", "results", "--config", conf,
                             "--no-progress"], capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
         out = r.stdout + r.stderr
@@ -566,6 +583,7 @@ def _slsk_check(user, pw):
             os.remove(conf)
         except OSError:
             pass
+    out = slskshare.auth_text(out)  # (the results' file names can say anything)
     if re.search(r"invalid ?pass|rejected login|logged out|unauthor", out, re.I):
         return "Soulseek said no: that name is taken with a different password. Try another name."
     if slskshare.OFFLINE.search(out) or (re.search(r"login failed", out, re.I) and not slskshare.reachable()):
@@ -3433,6 +3451,7 @@ def get_ready():
 
 def main():
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # the port is open from here: pages get the loading screen
+    SHARE.clear_stale()  # (the port is ours: this is The Crate, so a slskd its earlier run left is ended now)
     threading.Thread(target=watch_downloads, daemon=True).start()
     threading.Thread(target=rekordbox_closes, daemon=True).start()
     threading.Thread(target=cloud_loop, daemon=True).start()  # (does nothing until a Mac is connected)
