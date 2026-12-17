@@ -250,6 +250,11 @@ soulseek-account.json.tmp
 soulseek-sent.json
 soulseek-sent.json.tmp
 .slsk-check-*
+soulseek-names.tsv
+soulseek-asked.json
+.soulseek-only
+.soulseek-only.now
+.soulseek-waiting
 usb-roles.json
 usb-roles.json.tmp
 usb-roles.json.lock

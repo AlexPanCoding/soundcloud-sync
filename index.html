@@ -696,6 +696,7 @@ function render(s) {
       : s.service === 'apple' ? (s.capped ? 'Apple Music shows only the first 300 songs. Split bigger playlists into parts of 300 or fewer.'
         : 'Apple Music playlists: up to 300 songs each.')
       : '', false, true);
+  for (const [k, v] of Object.entries(s.custom || {})) searchMemo.set(k, { ...searchMemo.get(k), ...v });
   paintSetup(s); last = s; draw(); paintStart(s); paintHelper(); scplLine(s);
   adoptOldPick(s);  // (an old browser pick saved once, whichever tab is open)
 }
@@ -967,17 +968,38 @@ function why(t, s) {
   // Not found: said once above the list. A row only says so when it's the hopeful kind (a sharer was away).
   return /^On Soulseek/.test(t.why) ? ['near', '', 'Sharer away'] : ['', ''];
 }
-// ⋯ on a song still to get: "Don't get this song" by its link (ignore.py).
+// ⋯ on a song still to get: "Search with a different name" (searchname.py: kept, then searched now; the row shows how
+// it goes, searchPill) and "Don't get this song" by its link (ignore.py).
 const getMenu = t => t.link ? [songMenu('get:' + t.link, t.name, () => [
+  ...(NODL ? [] : [{ label: 'Search with a different name', yes: 'Search now',
+    form: [{ name: 'artist', label: 'Artist', value: t.artist || '' }, { name: 'title', label: 'Song', value: t.title || '' }],
+    run: v => call('/api/search-name', { link: t.link, artist: v.artist, title: v.title }).then(j => {
+      const e = $('slskUser');  // kept, but no Soulseek sign-in yet: one button to it
+      if (j && j.note) return toast(j.note, false, e && (() => { if (e.closest('details')) e.closest('details').open = true;
+        e.scrollIntoView({ block: 'center', behavior: 'smooth' }); e.focus({ preventScroll: true }); }), 'Sign in');
+      searchMemo.set(t.link, { state: 'queued', name: t.name }); draw(); }) }]),
   { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Never download "' + t.name + '"? It comes off this list.',
     run: () => call('/api/song', { link: t.link, name: t.name, do: 'ignore' }).then(j => undoToast(j, 'Won\'t get ' + t.name, r => r.kind === 'skip' && r.link === t.link)) }])] : [];
+// After "Search with a different name": how its search goes (app.py "custom", searchname.status), on its row. The
+// result stays until the page closes.
+const searchMemo = new Map();
+function searchPill(link) {
+  const c = searchMemo.get(link); if (!c) return null;
+  const spin = () => el('span', { className: 'spin' });
+  const say = c.state === 'queued' ? [spin(), 'Waiting to search…']
+    : c.state === 'waiting' ? [spin(), 'Waiting to search… (Soulseek limit)']
+    : c.state === 'searching' ? [spin(), (c.mp3 ? 'Searching 320 MP3s…' : 'Searching…') + (c.m ? ` ${Math.min(c.n || 0, c.m)} of ${c.m} names` : '')]
+    : c.state === 'found' ? ['✓ Found: ' + c.file]
+    : ['Not found · tries again ' + (c.again || 'next sync')];
+  return el('span', { className: 'why ' + (c.state === 'found' ? 'act' : c.state === 'missing' ? 'far' : 'work') }, ...say);
+}
 // Undo after "Don't get this song" or "Wrong or bad file", and on the Skipped tab: one path (/api/unskip, skipped.py)
 const unskip = id => call('/api/unskip', { id });
-function toast(text, bad, undo) {
+function toast(text, bad, undo, label) {  // undo: its one button (label, else Undo)
   const t = $('toast'); clearTimeout(toast.t); clearTimeout(toast.u);
   t.textContent = ''; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = !text; if (!text) return;
   t.append(text);
-  if (undo) t.append(el('button', { className: 'ghost', onclick: () => { toast(''); undo(); } }, 'Undo'));
+  if (undo) t.append(el('button', { className: 'ghost', onclick: () => { toast(''); undo(); } }, label || 'Undo'));
   toast.t = setTimeout(() => { t.classList.add('out'); toast.u = setTimeout(() => { t.hidden = true; }, 600); }, bad ? 10000 : 8000);
 }
 // the row the press just made on the Skipped list (newest first), so its Undo takes back exactly that
@@ -1230,18 +1252,21 @@ function draw() {
   // ⋯ on a song still to get: "Don't get this song" by its link (ignore.py); its Undo: the toast, the Skipped tab, Options on /dj.
   const skipMenu = getMenu;
   const missRow = t => { const [k, txt, chip, by] = why(t, s), say = txt || chip || BY[by] || (s.inboxFile || {})[t.link];
-    const row = el('li', { className: 'shop' }, nameEl(t), ...(say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
+    // (a "Search with a different name" pill takes the explanation's place, never its buttons)
+    const pill = searchPill(t.link);
+    // set by Claude, Codex or you: who said so, and a way to take it back
+    const undo = BY[by] ? [el('button', { className: 'undo', title: 'Clear this, so the song counts as free again', onclick: () => call('/api/needs', { link: t.link, kind: '' }) }, 'Not right?')] : [];
+    // The file was turned away only for its length: one tap says it IS this song (still quality and safety checked)
+    const take = (s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }).catch(e => alert(e.message)) }, 'Use this file')] : [];
+    const row = el('li', { className: 'shop' }, nameEl(t), ...(pill ? [pill, ...undo, ...take] : say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
       ...(chip ? [el('b', { className: 'chip', textContent: chip })] : []), txt,
-      // set by Claude, Codex or you: who said so, and a way to take it back
-      ...(BY[by] ? [el('span', { className: 'by', textContent: ' · ' + (by === 'you' ? 'set by you' : 'checked by ' + BY[by]) }),
-        el('button', { className: 'undo', title: 'Clear this, so the song counts as free again', onclick: () => call('/api/needs', { link: t.link, kind: '' }) }, 'Not right?')] : []),
-      // The file was turned away only for its length: one tap says it IS this song (still quality and safety checked)
-      ...((s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }).catch(e => alert(e.message)) }, 'Use this file')] : []))] : []),
+      ...(BY[by] ? [el('span', { className: 'by', textContent: ' · ' + (by === 'you' ? 'set by you' : 'checked by ' + BY[by]) }), ...undo] : []),
+      ...take)] : []),
     ...shopLinks(t), ...skipMenu(t));
     if (t.why) row.title = t.why;
     return row; };
   const waitRow = t => el('li', { className: s.soulseekReady ? '' : 'shop' }, nameEl(t),
-    ...(t.state === 'queued' ? [el('span', { className: 'state' }, el('i', { className: 'dot' }), 'Next up')] : []),
+    ...(searchPill(t.link) ? [searchPill(t.link)] : t.state === 'queued' ? [el('span', { className: 'state' }, el('i', { className: 'dot' }), 'Next up')] : []),
     ...(s.soulseekReady ? [] : shopLinks(t)), ...skipMenu(t));
   const byTurn = l => l.sort((a, b) => (b.state === 'queued') - (a.state === 'queued'));
   const skipRow = r => { const x = unskipped.get(r.id), done = x && x.at !== Infinity;
@@ -1252,7 +1277,10 @@ function draw() {
             unskipped.set(r.id, { r, at: Infinity });
             unskip(r.id).then(() => { unskipped.set(r.id, { r, at: Date.now() }); draw(); setTimeout(draw, DONE_MS + 100); })
               .catch(x => { unskipped.delete(r.id); draw(); toast(x.message, true); }); } }, 'Undo')); };
-  const rows = view === 'skip' ? skip.map(skipRow) : view === 'wait' ? byTurn(wait).map(waitRow) : view === 'miss' ? missBy(miss, missView).map(missRow) : free.map(missRow);
+  // a song found by "Search with a different name" stays on top of Not found, with what came, until the page closes
+  const found = view === 'miss' ? [...searchMemo].filter(([k, c]) => c.state === 'found' && c.name && !s.buy.some(t => t.link === k))
+    .map(([k, c]) => el('li', {}, nameEl({ name: c.name }), searchPill(k))) : [];
+  const rows = view === 'skip' ? skip.map(skipRow) : view === 'wait' ? byTurn(wait).map(waitRow) : view === 'miss' ? [...found, ...missBy(miss, missView).map(missRow)] : free.map(missRow);
   const none = view === 'skip' ? (q ? 'No match.' : 'Nothing skipped.') : !s.buy.length ? 'Nothing left to get. Every track is on your Mac.' : q ? 'No match.'
     : view === 'wait' ? 'Nothing waiting: every track still to get has been searched.'
     : view === 'free' ? (s.running ? '' : 'No free links among the tracks still to get.') : 'Nothing here.';
