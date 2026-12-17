@@ -20,12 +20,17 @@ DEST="${VOLUMES:-/Volumes}/$NAME"
 # is copied to this Mac (backup.py: it only reads the USB), so a USB that goes wrong can be put back as it was.
 # (75: another run held the decks' libraries, or another backup, past its whole wait, said in dj.log. Nothing on the
 # USB is changed before its backup, so this copy stops here and starts again by itself a minute later, one waiting
-# start at a time (.usb-retry). The whole wait is an hour at most from the first try (CRATE_USB_UNTIL): each backup's
-# own wait for the lock is cut to what is left of it.)
+# start at a time (.usb-retry). The whole wait is an hour at most from the first try (CRATE_USB_UNTIL): every lock
+# the backup waits for (its own, then the decks') shares that one deadline (CRATE_LOCK_UNTIL, decklock.py), the wait
+# before a retry is cut to what is left of it, and once it is over no backup starts.)
 NOW=$(date +%s); UNTIL=${CRATE_USB_UNTIL:-$((NOW + ${CRATE_USB_HOUR:-3600}))}
-LEFT=$((UNTIL - NOW)); [ "$LEFT" -lt 1 ] && LEFT=1
+LEFT=$((UNTIL - NOW))
+if [ "$LEFT" -lt 1 ]; then
+  echo "$(date '+%F %R')  USB \"$NAME\": not backed up, so nothing on it was changed: another run held the decks' libraries the whole time. Press Copy Now, or plug it in again." >> "$DIR/usb.log"
+  exit 75
+fi
 LOCKWAIT=${CRATE_LOCK_WAIT:-300}; [ "${LOCKWAIT%.*}" -gt "$LEFT" ] && LOCKWAIT=$LEFT
-CRATE_LOCK_WAIT=$LOCKWAIT python3 "$DIR/backup.py" run "$DIR" "$DEST" "$SRC" 2>>"$DIR/dj.log"
+CRATE_LOCK_WAIT=$LOCKWAIT CRATE_LOCK_UNTIL=$UNTIL python3 "$DIR/backup.py" run "$DIR" "$DEST" "$SRC" 2>>"$DIR/dj.log"
 case $? in
   0) ;;
   75)
@@ -34,6 +39,7 @@ case $? in
       echo "$(date '+%F %R')  USB \"$NAME\": not backed up, so nothing on it was changed: another run held the decks' libraries the whole time. Press Copy Now, or plug it in again." >> "$DIR/usb.log"
       exit 75
     fi
+    LEFT=$((UNTIL - $(date +%s))); [ "${RETRY%.*}" -gt "$LEFT" ] && RETRY=$LEFT  # (never past the deadline)
     [ "$TRIES" = 0 ] && echo "$(date '+%F %R')  USB \"$NAME\": waiting for another run to finish before its backup; nothing on it was changed yet. It tries again every minute." >> "$DIR/usb.log"
     [ "$TRIES" = 0 ] && [ -z "$VOLUMES" ] && osascript -e "display notification \"Waiting for another run before backing up $NAME: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
     OTHER="$(cat "$DIR/.usb-retry" 2>/dev/null)"  # (one start waiting already, not this one itself: no second)
