@@ -982,7 +982,7 @@ class FollowCues(unittest.TestCase):
         with mock.patch.object(cues, "FOLLOW", True):
             self.assertEqual(cues.undoable(hist), hist[:1])
         self.assertEqual(cues.undoable(hist), hist)
-        self.assertIn("hist = undoable(hist)\n        if hist or old_truth:",
+        self.assertIn("hist = undoable(hist)\n        if hist or old_truth or redone:",
                       open(os.path.join(HERE, "cues.py"), encoding="utf-8").read())
 
 

@@ -1,0 +1,842 @@
+"""The one-time redo of smart cues still as The Crate put them (smartedit.redo_due, smartcues.rerun, cues.smart_lock):
+yours (set by you anywhere, or The Crate's that you moved or renamed on a deck or the page) never change. Run with the
+private Python:
+
+    ~/.local/share/crate-dj/python/bin/python3 -m unittest test_cue_redo
+
+Libraries are in memory (test_smartcues.Fake): nothing of yours is read or written."""
+import json, os, tempfile, unittest
+
+import cues, smartcues, smartedit
+from test_smartcues import Fake, fake_apply
+
+BAR, DOWN = 4 * 60 / 128.0, 0.05
+at = lambda b: round(DOWN + (b - 1) * BAR, 3)  # noqa: E731  (where bar b starts, in seconds)
+OLD = [{"s": at(1), "label": "Intro"}, {"s": at(13), "label": "Build-up"}, {"s": at(17), "label": "Drop"},
+       {"s": at(49), "label": "Breakdown"}]
+
+
+class Redo(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir, self.src = self.tmp.name, os.path.join(self.tmp.name, "lib")
+        os.makedirs(self.src)
+        self.rels = ["mix.mp3", "his.mp3", "pure.mp3"]
+        for n in self.rels:
+            open(os.path.join(self.src, n), "wb").close()
+        self.old = cues.gather, cues.apply, smartcues.points
+        cues.apply = fake_apply
+        self.new = [{"s": at(1), "label": "Intro"}, {"s": at(9), "label": "Build-up"}, {"s": at(17), "label": "Drop"},
+                    {"s": at(41), "label": "Breakdown"}]
+        smartcues.points = lambda path, pssi=None, step=None, grid=None: {
+            "points": [dict(p) for p in self.new], "bar": round(BAR, 4), "lead": 0, "from": "sound",
+            "down": DOWN}
+
+    def tearDown(self):
+        cues.gather, cues.apply, smartcues.points = self.old
+        self.tmp.cleanup()
+
+    def sync(self, places, keep=True, smart="all"):
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
+        return cues.sync(self.dir, self.src, "", rels=self.rels, smart=smart, keep=keep, is_open=lambda: False,
+                         bars=True)
+
+    def placed(self, keep=True):
+        """Every song cued by an earlier version (before the redo): The Crate's cues on rekordbox and the USB."""
+        smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0,
+                                                "down": DOWN, "v": smartcues.VERSION, "size": 0, "rb": False}
+                                            for r in self.rels}, "since": 0})
+        mac = Fake("mac", "mac", {r: {} for r in self.rels})
+        mac.file = os.path.join(self.dir, "master.db")
+        usb = Fake("usbdb@X", "usbdb", {r: {} for r in self.rels})
+        self.sync([mac, usb], keep)
+        return mac, usb
+
+    def due(self):
+        """As every song was before this version: cued, not redone yet."""
+        data = smartcues.load(self.dir)
+        for song in data["songs"].values():
+            song.pop("re", None)
+        smartcues.save(self.dir, data)
+
+    def by_name(self, place, rel):
+        return {v["name"]: v["ms"] for v in place.cues(rel).values() if v}
+
+    def test_only_untouched_crate_cues_move_and_the_usb_gets_them(self):
+        mac, usb = self.placed()
+        # mix.mp3: you moved The Crate's Drop on the USB and renamed its Breakdown in rekordbox
+        k = next(k for k, v in usb.cues("mix.mp3").items() if v["name"].startswith("Drop"))
+        usb.have["mix.mp3"]["cues"][k] = dict(usb.cues("mix.mp3")[k], ms=int(at(18) * 1000))
+        self.sync([mac, usb])  # (the edits come in first)
+        m = next(k for k, v in mac.cues("mix.mp3").items() if v["name"].startswith("Breakdown"))
+        mac.have["mix.mp3"]["cues"][m] = dict(mac.cues("mix.mp3")[m], name="vocal")
+        self.sync([mac, usb])
+        # his.mp3: every cue The Crate put, you changed
+        for v in mac.have["his.mp3"]["cues"].values():
+            v["name"] = "my " + v["name"]
+        self.sync([mac, usb])
+        self.due()
+        data = smartcues.load(self.dir)
+        self.assertTrue(all(smartedit.redo_due(s) for s in data["songs"].values() if s is not data["songs"]["his.mp3"]))
+        his_before = json.dumps({p.name: p.cues("his.mp3") for p in (mac, usb)}, sort_keys=True)
+        his_song = json.dumps(data["songs"]["his.mp3"], sort_keys=True)
+        mix_before = {p.name: dict(p.cues("mix.mp3")) for p in (mac, usb)}
+        self.assertFalse(smartedit.redo_due({**data["songs"]["his.mp3"], "put": []}))
+        self.new.append({"s": at(65), "label": "Outro"})  # (a part it hadn't had: only a song with none of yours gets it)
+        self.sync([mac, usb])
+        for p in (mac, usb):  # your Drop move and your Breakdown name stay as you set them, everywhere they were
+            got = p.cues("mix.mp3")
+            drop = [v for v in got.values() if v["name"].startswith("Drop")]
+            self.assertEqual(len(drop), 1, (p.name, got))
+            self.assertEqual(drop[0]["ms"], int(at(18) * 1000) if p is usb else mix_before["mac"][
+                next(k for k, v in mix_before["mac"].items() if v["name"].startswith("Drop"))]["ms"])
+            self.assertIn("vocal", {v["name"] for v in got.values()}) if p is mac else None
+            names = self.by_name(p, "mix.mp3")
+            bu = [n for n in names if n.startswith("Build-up")]
+            self.assertEqual([names[n] for n in bu], [int(at(9) * 1000)], (p.name, names))  # moved: 13.1 to 9.1
+            self.assertIn("Build-up (9.1)", names)
+        self.assertEqual(json.dumps({p.name: p.cues("his.mp3") for p in (mac, usb)}, sort_keys=True), his_before)
+        after = smartcues.load(self.dir)["songs"]
+        self.assertEqual(json.dumps({k: v for k, v in after["his.mp3"].items() if k != "re"}, sort_keys=True),
+                         json.dumps({k: v for k, v in json.loads(his_song).items() if k != "re"}, sort_keys=True))
+        for p in (mac, usb):  # pure.mp3, all The Crate's: moved on both libraries
+            names = self.by_name(p, "pure.mp3")
+            self.assertEqual(names.get("Build-up (9.1)"), int(at(9) * 1000), (p.name, names))
+            self.assertEqual(names.get("Breakdown (41.1)"), int(at(41) * 1000), (p.name, names))
+            self.assertNotIn("Build-up (13.1)", names)
+            self.assertEqual(names.get("Outro (65.1)"), int(at(65) * 1000), (p.name, names))
+            self.assertNotIn("Outro (65.1)", self.by_name(p, "mix.mp3"))
+        self.assertFalse(any(smartedit.redo_due(s) for s in after.values()))
+        before = {p.name: {r: dict(p.cues(r)) for r in self.rels} for p in (mac, usb)}
+        self.new = [{"s": at(5), "label": "Drop"}]  # (worked out differently later: done once, not again)
+        self.sync([mac, usb])
+        self.assertEqual({p.name: {r: dict(p.cues(r)) for r in self.rels} for p in (mac, usb)}, before)
+
+    def test_a_song_all_yours_is_left_byte_for_byte(self):
+        mac, usb = self.placed()
+        for p in (mac, usb):
+            for v in p.have["his.mp3"]["cues"].values():
+                v["ms"] += 700  # (each one moved on its deck)
+        self.sync([mac, usb])
+        self.due()
+        song = json.dumps(smartcues.load(self.dir)["songs"]["his.mp3"], sort_keys=True)
+        decks = json.dumps({p.name: p.cues("his.mp3") for p in (mac, usb)}, sort_keys=True)
+        self.sync([mac, usb])
+        self.assertEqual(json.dumps({p.name: p.cues("his.mp3") for p in (mac, usb)}, sort_keys=True), decks)
+        got = smartcues.load(self.dir)["songs"]["his.mp3"]
+        self.assertEqual(got.pop("re"), smartedit.VERSION)
+        self.assertEqual(json.dumps(got, sort_keys=True), song)
+
+    def test_a_cue_of_his_moved_by_an_older_version_stays(self):
+        """A song all his whose Crate cues an older version moved (they carry "was"), each moved by him a little, so
+        next to it on the decks: not taken off as a cue moved onto one of his would be (cues.smart_clear)."""
+        mac, usb = self.placed()
+        for p in (mac, usb):
+            for v in p.have["his.mp3"]["cues"].values():
+                v["ms"] += 700  # (each one moved a little on its deck: his, and within a bar of where it was)
+        self.sync([mac, usb])
+        data = smartcues.load(self.dir)
+        song = data["songs"]["his.mp3"]
+        for p in song["points"]:
+            p["was"] = [[p["s"] - 8 * BAR, p["label"]]]
+        song["moved"] = song["rev"]  # (as a work-out leaves it: the moves are The Crate's)
+        smartcues.save(self.dir, data)
+        self.due()
+        before = smartcues.load(self.dir)["songs"]["his.mp3"]
+        self.sync([mac, usb])
+        got = smartcues.load(self.dir)["songs"]["his.mp3"]
+        self.assertEqual(got.pop("re"), smartedit.VERSION)
+        self.assertEqual(json.dumps(got, sort_keys=True), json.dumps(before, sort_keys=True))
+
+    def test_every_crate_cue_moved_in_one_library_makes_them_all_his(self):
+        """He moved every one of The Crate's cues on the USB (a bar later), or in rekordbox, or dragged one and took
+        the rest off, or renamed them all (moved too: the last sync shows that library had them): no library still shows them all as The Crate put them, so none is The Crate's to move; his
+        times and The Crate's old names stay on every library (a redo once renamed them where he'd moved them)."""
+        for where, how in (("usb", "moved"), ("mac", "moved"), ("usb", "one moved, rest off"), ("mac", "renamed"),
+                           ("usb", "moved and renamed")):
+            with self.subTest(where=where, how=how):
+                self.tearDown(), self.setUp()
+                mac, usb = self.placed()
+                self.due()  # (the redo is due when he edits: the next run is the redo)
+                p = usb if where == "usb" else mac
+                keys = sorted(k for k, v in p.cues("pure.mp3").items() if v)
+                old = {k: dict(v) for k, v in p.cues("pure.mp3").items() if v}
+                for i, k in enumerate(keys):
+                    if how == "renamed":
+                        p.have["pure.mp3"]["cues"][k] = dict(old[k], name=f"mine {i}")
+                    elif how == "moved and renamed":
+                        p.have["pure.mp3"]["cues"][k] = dict(old[k], ms=old[k]["ms"] + int(BAR * 1000), name=f"mine {i}")
+                    elif how == "moved" or i == 0:
+                        p.have["pure.mp3"]["cues"][k] = dict(old[k], ms=old[k]["ms"] + int(BAR * 1000))
+                    else:
+                        p.have["pure.mp3"]["cues"].pop(k)
+                his = {k: (v["ms"], v["name"]) for k, v in p.cues("pure.mp3").items() if v}
+                self.new.append({"s": at(65), "label": "Outro"})  # (a new part: no fill on a song all his)
+                self.sync([mac, usb])
+                got = {k: (v["ms"], v["name"]) for k, v in p.cues("pure.mp3").items() if v}
+                self.assertEqual({k: got.get(k) for k in his}, his)  # (his times, The Crate's old names)
+                for q in (mac, usb):
+                    names = self.by_name(q, "pure.mp3")
+                    self.assertFalse({"Build-up (9.1)", "Breakdown (41.1)", "Outro (65.1)"} & set(names),
+                                     (q.name, names))
+                self.sync([mac, usb])  # (and it stays so)
+                self.assertEqual({k: (v["ms"], v["name"]) for k, v in p.cues("pure.mp3").items() if v and k in his},
+                                 his)
+
+    def test_the_redo_waits_while_rekordbox_is_open(self):
+        """rekordbox open on this Mac: no song is redone (so no library takes a move rekordbox can't), with smart cues
+        set for every song too; once it's closed, they are. With no rekordbox on this Mac, they're redone too."""
+        mac, usb = self.placed()
+        self.due()
+        shut = Fake("mac", "mac", {r: dict(mac.cues(r)) for r in self.rels}, writable=False)
+        shut.file = mac.file
+        self.sync([shut, usb])
+        self.assertIn("Build-up (13.1)", self.by_name(usb, "pure.mp3"))
+        self.assertTrue(smartedit.redo_due(smartcues.load(self.dir)["songs"]["pure.mp3"]))
+        self.sync([mac, usb])
+        self.assertIn("Build-up (9.1)", self.by_name(usb, "pure.mp3"))
+        self.tearDown(), self.setUp()
+        mac, usb = self.placed()
+        self.due()
+        self.sync([usb])
+        self.assertIn("Build-up (9.1)", self.by_name(usb, "pure.mp3"))
+
+    def test_a_cue_taken_off_on_the_page_stays_off(self):
+        """He took The Crate's Breakdown off on the page: the redo that hears it again doesn't put it back, and his
+        song gets no new part on an empty pad."""
+        mac, usb = self.placed()
+        self.due()
+        data = smartcues.load(self.dir)
+        song = data["songs"]["pure.mp3"]
+        pid = next(p["id"] for p in smartedit.ids(song) if p["label"] == "Breakdown")
+        smartedit.apply(data, [{"op": "delete", "f": "pure.mp3", "id": pid}])
+        smartcues.save(self.dir, data)
+        self.new.append({"s": at(65), "label": "Outro"})
+        for _ in range(2):
+            self.sync([mac, usb])
+            for p in (mac, usb):
+                names = self.by_name(p, "pure.mp3")
+                self.assertFalse([n for n in names if n.startswith(("Breakdown", "Outro"))], (p.name, names))
+
+    def test_a_cue_taken_off_before_cut_was_kept_stays_off(self):
+        """Taken off on the page before this version (only "gone" kept it): the redo that hears it again still
+        doesn't put it back."""
+        mac, usb = self.placed()
+        self.due()
+        data = smartcues.load(self.dir)
+        song = data["songs"]["pure.mp3"]
+        pid = next(p["id"] for p in smartedit.ids(song) if p["label"] == "Breakdown")
+        smartedit.apply(data, [{"op": "delete", "f": "pure.mp3", "id": pid}])
+        song.pop("cut")
+        smartcues.save(self.dir, data)
+        for _ in range(2):
+            self.sync([mac, usb])
+            for p in (mac, usb):
+                names = self.by_name(p, "pure.mp3")
+                self.assertFalse([n for n in names if n.startswith("Breakdown")], (p.name, names))
+        new = Fake("usbdb@Y", "usbdb", {r: {} for r in self.rels})  # (nor on a deck plugged in later, Codex)
+        self.sync([mac, usb, new], keep=False)
+        self.assertFalse([n for n in self.by_name(new, "pure.mp3") if n.startswith("Breakdown")])
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        self.assertFalse([p for p in smartedit.ids(song) if p["label"].startswith("Breakdown")])
+
+    def test_a_cue_taken_off_on_the_page_goes_off_a_usb_with_no_names(self):
+        """A USB with only its analysis files (no names on its cues): The Crate's Breakdown taken off on the page
+        goes off it too, and the run goes through (Codex)."""
+        smartcues.save(self.dir, {"songs": {"pure.mp3": {"points": [dict(p) for p in OLD], "bar": round(BAR, 4),
+                                                         "lead": 0, "down": DOWN, "v": smartcues.VERSION, "size": 0,
+                                                         "rb": False}}, "since": 0})
+        mac = Fake("mac", "mac", {"pure.mp3": {}})
+        mac.file = os.path.join(self.dir, "master.db")
+        dat = Fake("usbanlz@X", "usbanlz", {"pure.mp3": {}})
+        self.rels = ["pure.mp3"]
+        self.sync([mac, dat])
+        ms = cues.smart_clock("usbanlz", "pure.mp3", 0)(at(49))
+        self.assertIn(ms, [v["ms"] for v in dat.cues("pure.mp3").values() if v])
+        for k, v in dat.have["pure.mp3"]["cues"].items():
+            dat.have["pure.mp3"]["cues"][k] = {"ms": v["ms"]}  # (as its DAT file has them: no names, no colours)
+        data = smartcues.load(self.dir)
+        pid = next(p["id"] for p in smartedit.ids(data["songs"]["pure.mp3"]) if p["label"] == "Breakdown")
+        smartedit.apply(data, [{"op": "delete", "f": "pure.mp3", "id": pid}])
+        smartcues.save(self.dir, data)
+        self.sync([mac, dat])
+        self.assertNotIn(ms, [v["ms"] for v in dat.cues("pure.mp3").values() if v])
+        self.assertFalse([n for n in self.by_name(mac, "pure.mp3") if n.startswith("Breakdown")])
+
+    def test_a_cue_made_a_loop_on_the_deck_is_yours(self):
+        """The Crate's Build-up cue turned into a saved loop on the deck is his: the redo leaves it where it is, both
+        when cues are kept apart and when they're kept in step (Codex)."""
+        for keep in (False, True):
+            with self.subTest(keep=keep):
+                self.dir = tempfile.mkdtemp(dir=self.tmp.name)
+                mac, usb = self.placed(keep)
+                key = next(k for k, v in mac.cues("pure.mp3").items() if v and v.get("name", "").startswith("Build"))
+                loop = dict(mac.cues("pure.mp3")[key])
+                loop["end"] = loop["ms"] + 8000
+                mac.have["pure.mp3"]["cues"][key] = loop
+                song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+                truth = {key: loop} if keep else {}
+                pid = next(p["id"] for p in smartedit.ids(song) if p["label"] == "Build-up")
+                self.assertIn(pid, cues.smart_lock("pure.mp3", song, [mac, usb], truth))
+
+    def test_undo_puts_back_the_redo_on_engines_own_mp3_cues(self):
+        """An MP3 whose start on Engine DJ isn't measured yet keeps its cues apart there: the redo moving them is in
+        the history, and Undo puts them back (Codex)."""
+        self.rels = ["pure.mp3"]
+        mac, usb = self.placed()
+        eng = Fake("engine@X", "engine", {})
+        eng.mp3 = {"pure.mp3": {"cues": {}}}
+
+        def put(places, usb_, writes, backups, problems, is_open):
+            done = fake_apply(places, usb_, {n: w for n, w in writes.items() if n != eng.name}, backups, problems,
+                              is_open)
+            for rel, keys in writes.get(eng.name, {}).items():
+                for k, v in keys.items():
+                    eng.mp3[rel]["cues"].pop(k, None) if v is None else eng.mp3[rel]["cues"].update({k: v})
+            return done | ({eng.name} if eng.name in writes else set())
+        cues.apply = put
+        self.sync([mac, usb, eng])
+        names = lambda: sorted((v.get("name"), v["ms"]) for v in eng.mp3["pure.mp3"]["cues"].values() if v)
+        first = names()
+        self.assertIn("Build-up (13.1)", [n for n, _ in first])
+        self.due()
+        self.sync([mac, usb, eng])
+        self.assertIn("Build-up (9.1)", [n for n, _ in names()])
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        self.assertEqual(names(), first)
+
+    def test_every_cue_moved_and_renamed_on_one_deck_makes_the_song_his(self):
+        """Cues kept apart: he moved and renamed every one of The Crate's cues on the USB. The USB got them (it's in
+        the song's record), so they're all his, and the redo leaves rekordbox's as they are too (Codex)."""
+        self.rels = ["pure.mp3"]
+        mac, usb = self.placed(keep=False)
+        for k, v in usb.have["pure.mp3"]["cues"].items():
+            usb.have["pure.mp3"]["cues"][k] = dict(v, ms=v["ms"] + 3000, name=f"mine {k}")
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        self.assertIn(usb.name, song.get("done") or [])
+        self.assertEqual(cues.smart_lock("pure.mp3", song, [mac, usb], {}), smartedit.placed(song))
+        before = self.by_name(mac, "pure.mp3")
+        self.due()
+        self.sync([mac, usb], keep=False)
+        self.assertEqual(self.by_name(mac, "pure.mp3"), before)
+
+    def test_his_1_1bars_gets_no_second_one_at_its_spot(self):
+        """His own "1.1Bars" on bar 1: The Crate's cue there doesn't become a "1.1 Bars" beside it (one name, spelt
+        two ways); it comes off, and his stays (review: GRiZ, FUNKONAUT)."""
+        mac, usb = self.placed()
+        mac.have["pure.mp3"]["cues"]["hot:H"] = {"ms": int(at(1) * 1000), "name": "1.1Bars"}
+        self.sync([mac, usb])
+        self.due()
+        self.new[0] = {"s": at(1), "label": "Start"}
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            there = [v["name"] for v in p.cues("pure.mp3").values() if v and abs(v["ms"] - at(1) * 1000) <= 150]
+            self.assertEqual(there, ["1.1Bars"], (p.name, p.cues("pure.mp3")))
+            self.assertIn("Build-up (9.1)", self.by_name(p, "pure.mp3"))
+
+    def test_no_crate_cue_of_a_part_within_8_bars_of_his(self):
+        """His own Breakdown on 43.1: The Crate's doesn't go to 41.1, two bars from it (review: Disco Lines, Swim)."""
+        mac, usb = self.placed()
+        mac.have["pure.mp3"]["cues"]["hot:H"] = {"ms": int(at(43) * 1000), "name": "Breakdown (43.1)"}
+        self.sync([mac, usb])
+        self.due()
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            names = self.by_name(p, "pure.mp3")
+            self.assertEqual([n for n in names if n.startswith("Breakdown")], ["Breakdown (43.1)"], (p.name, names))
+            self.assertEqual(names["Breakdown (43.1)"], int(at(43) * 1000))
+            self.assertIn("Build-up (9.1)", names)
+
+    def test_a_song_on_no_deck_here_waits_for_its_redo(self):
+        """Plugged in: another USB without the song, rekordbox away. Its cues can't be read anywhere, so its redo
+        waits for a run that can, not marked done (Codex)."""
+        self.rels = ["pure.mp3"]
+        mac, usb = self.placed(keep=False)
+        self.due()
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        other = Fake("usbdb@Z", "usbdb", {})
+        self.assertIsNone(cues.smart_lock("pure.mp3", song, [other], {}))
+        self.sync([other], keep=False)
+        self.assertTrue(smartedit.due(smartcues.load(self.dir)["songs"]["pure.mp3"]))
+        self.sync([mac, usb], keep=False)
+        self.assertIn("Build-up (9.1)", self.by_name(mac, "pure.mp3"))
+
+    def test_a_new_part_filled_in_is_the_crates_at_once(self):
+        """The redo's new part, put in the shared cues, counts as The Crate's in that same run: the page doesn't show
+        it among his cues (Codex)."""
+        self.rels = ["pure.mp3"]
+        mac, usb = self.placed()
+        self.due()
+        self.new.append({"s": at(65), "label": "Outro"})
+        self.sync([mac, usb])
+        self.assertIn("Outro", " ".join(self.by_name(mac, "pure.mp3")))
+        seen = cues.load(os.path.join(self.dir, "cues-seen.json"), {})
+        self.assertFalse([c for c in json.dumps(seen).split('"') if c.startswith("Outro")], seen)
+
+    def test_a_song_filled_everywhere_isnt_looked_at_again(self):
+        """Once each place has had a redo's new part, later runs don't read the song's Serato tags again (Codex)."""
+        mac, usb = self.placed()
+        self.due()
+        self.new.append({"s": at(65), "label": "Outro"})
+        self.sync([mac, usb])
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        self.assertTrue(song.get("fill") and song.get("filled"), song)
+        truth = cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"]["pure.mp3"]["truth"]
+        cues.smart_refill("pure.mp3", song, [mac, usb], truth, {}, [], True, lambda: self.fail("Serato read"))
+
+    def test_smart_cues_off_moves_them_but_puts_in_no_new_part(self):
+        """Smart cues switched off: the redo still moves The Crate's cues, but its new part (Outro) goes on no pad."""
+        for keep in (True, False):
+            with self.subTest(keep=keep):
+                mac, usb = self.placed(keep)
+                self.due()
+                self.new.append({"s": at(65), "label": "Outro"})
+                self.sync([mac, usb], keep, smart="off")
+                for p in (mac, usb):
+                    names = self.by_name(p, "pure.mp3")
+                    self.assertIn("Build-up (9.1)", names)
+                    self.assertNotIn("Outro (65.1)", names)
+                self.new.pop()
+
+    def test_a_song_added_since_learn_gets_its_groups_style(self):
+        import cuelearn
+        cuelearn.save_style(self.dir, {"all": {"step": {"full": 2.0}}, "groups": {"bass": {"step": {"full": 4.5}}}})
+        old, pts, seen = cuelearn.groups_of, smartcues.points, []
+        cuelearn.groups_of = lambda d, s: {r: "bass" for r in self.rels}
+        smartcues.points = lambda path, pssi=None, step=None, **k: seen.append(dict(step or {})) or pts(path, pssi, step)
+        try:
+            smartcues.find(self.dir, self.src, ["pure.mp3"], {})
+            smartcues.find(self.dir, self.src, ["mix.mp3"], {})
+        finally:
+            cuelearn.groups_of, smartcues.points = old, pts
+        self.assertEqual([s.get("full") for s in seen], [4.5, 4.5])
+        self.assertEqual(cuelearn.load(self.dir)["group_of"]["pure.mp3"], "bass")
+
+    def test_a_replace_after_the_redo_works_the_song_out_afresh(self):
+        """The redo's points are kept by his cues, so Replace (smartcues.fresh) doesn't take them for the setter's."""
+        mac, usb = self.placed()
+        k = next(k for k, v in usb.cues("mix.mp3").items() if v["name"].startswith("Drop"))
+        usb.have["mix.mp3"]["cues"][k] = dict(usb.cues("mix.mp3")[k], ms=int(at(18) * 1000))
+        self.sync([mac, usb])
+        self.due()
+        self.sync([mac, usb])
+        data = smartcues.load(self.dir)
+        data["songs"]["mix.mp3"]["rb"] = True
+        smartcues.save(self.dir, data)
+        calls, pts = [], smartcues.points
+        smartcues.points = lambda *a, **k: calls.append(a) or pts(*a[:3])
+        try:
+            smartcues.fresh(self.dir, self.src, "mix.mp3")
+        finally:
+            smartcues.points = pts
+        self.assertEqual(len(calls), 1)
+
+    def test_points_from_an_older_version_put_in_are_still_redone(self):
+        """A song not cued yet whose points an older version worked out (this run's time ran out before it): put in
+        as they are, then redone once, not taken as worked out by this version."""
+        for v, due in ((smartedit.VERSION - 1, True), (smartedit.VERSION, False)):
+            song = {"points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0, "down": DOWN, "v": v}
+            mac = Fake("mac", "mac", {"pure.mp3": {}})
+            cues.smart_place("pure.mp3", song, [mac], {}, {}, [], True)
+            song["done"], song["put"] = ["truth"], [p["id"] for p in song["points"]]
+            self.assertEqual(smartedit.redo_due(song), due, v)
+
+    def test_a_colour_only_change_is_his(self):
+        """He only recoloured The Crate's Build-up on the USB: it's his, so it stays where it is, named as it was."""
+        mac, usb = self.placed()
+        self.due()
+        k = next(k for k, v in usb.cues("pure.mp3").items() if v and v["name"].startswith("Build-up"))
+        usb.have["pure.mp3"]["cues"][k] = dict(usb.cues("pure.mp3")[k], color="#28e214")
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            names = self.by_name(p, "pure.mp3")
+            self.assertEqual(names.get("Build-up (13.1)"), int(at(13) * 1000), (p.name, names))
+            self.assertNotIn("Build-up (9.1)", names)
+            self.assertEqual(names.get("Breakdown (41.1)"), int(at(41) * 1000), (p.name, names))  # (the rest move)
+
+    def test_undo_after_a_redo_sticks(self):
+        """Undo of the run that redid the songs puts their cues back, takes off the new ones it added, and the next
+        runs leave them so: not redone again for this VERSION."""
+        mac, usb = self.placed()
+        self.due()
+        self.new.append({"s": at(65), "label": "Outro"})
+        before = {p.name: {r: {k: dict(v) for k, v in p.cues(r).items() if v} for r in self.rels} for p in (mac, usb)}
+        self.sync([mac, usb])
+        self.assertIn("Build-up (9.1)", self.by_name(usb, "pure.mp3"))
+        self.assertIn("Outro (65.1)", self.by_name(usb, "pure.mp3"))
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        back = lambda: {p.name: {r: {k: dict(v) for k, v in p.cues(r).items() if v} for r in self.rels}  # noqa: E731
+                        for p in (mac, usb)}
+        self.assertEqual(back(), before)
+        data = smartcues.load(self.dir)
+        self.assertFalse(any(smartedit.due(s) for s in data["songs"].values()))
+        for _ in range(2):
+            self.sync([mac, usb])
+            self.assertEqual(back(), before)
+
+    def test_undo_after_a_redo_puts_back_what_it_took_off_and_keeps_your_pad(self):
+        """The redo took The Crate's Breakdown off (no such part now) while a pad you set in the Cue Editor went on in
+        the same run: Undo puts the Breakdown back everywhere and leaves your pad."""
+        import cueedit
+        mac, usb = self.placed()
+        self.due()
+        self.new = [p for p in self.new if p["label"] != "Breakdown"]
+        cueedit._write(self.dir, {"pure.mp3": {"t": 1.0, "base": {}, "cues": {"hot:H": {"ms": 150000, "name": "mine"}}}})
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            names = self.by_name(p, "pure.mp3")
+            self.assertFalse([n for n in names if n.startswith("Breakdown")], (p.name, names))
+            self.assertIn("mine", names)
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        for p in (mac, usb):
+            names = self.by_name(p, "pure.mp3")
+            self.assertEqual(names.get("Breakdown (49.1)"), int(at(49) * 1000), (p.name, names))
+            self.assertEqual(names.get("mine"), 150000, (p.name, names))
+        truth = cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"]["pure.mp3"]["truth"]
+        self.assertEqual((truth.get("hot:H") or {}).get("name"), "mine")  # (in the shared cues too, Codex)
+
+    def test_undo_after_a_redo_rekordbox_opened_in_the_middle_of(self):
+        """rekordbox opened as the redo was being written: the USB got it, the Mac next run. Undo of that next run
+        puts the Mac's back too, the part it took off included (review)."""
+        mac, usb = self.placed()
+        self.due()
+        self.new = [p for p in self.new if p["label"] != "Breakdown"]
+
+        def opened(places, usb_, writes, backups, problems, is_open):
+            mac.writable = False
+            try:
+                return fake_apply(places, usb_, writes, backups, problems, is_open)
+            finally:
+                mac.writable = True
+        cues.apply = opened
+        self.sync([mac, usb])
+        self.assertIn("Breakdown (49.1)", self.by_name(mac, "pure.mp3"))  # (not written yet)
+        self.assertNotIn("Breakdown (49.1)", self.by_name(usb, "pure.mp3"))
+        cues.apply = fake_apply
+        self.sync([mac, usb])
+        names = self.by_name(mac, "pure.mp3")
+        self.assertNotIn("Breakdown (49.1)", names)
+        self.assertIn("Build-up (9.1)", names)
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        names = self.by_name(mac, "pure.mp3")
+        self.assertEqual(names.get("Breakdown (49.1)"), int(at(49) * 1000), names)
+        self.assertEqual(names.get("Build-up (13.1)"), int(at(13) * 1000), names)
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        self.assertEqual([p["label"] for p in song["points"]], [p["label"] for p in OLD])  # (as before the redo)
+        self.assertNotIn("redid", song)
+
+    def test_a_mac_library_there_but_unreadable_holds_the_redo(self):
+        """rekordbox's library on this Mac is there but can't be read: not taken for no rekordbox; the redo waits,
+        and the problems line says so (review)."""
+        mac, usb = self.placed()
+        self.due()
+        old = cues.mac_open
+
+        def broken(path):
+            raise RuntimeError("file is not a database")
+        cues.mac_open = broken
+        try:
+            problems, unread = [], set()
+            places, closers, waiting = self.old[0](self.src, "", [], "", lambda: False, problems, unread=unread)
+            self.assertEqual((places, unread), ([], {"mac"}))
+            self.assertIn("the cue redo waits", problems[0])
+
+            def gather(src, usb_, rels, mac_db, is_open, problems, dir=None, unread=None, **k):
+                problems.append("rekordbox on this Mac couldn't be read: x (the cue redo waits until it can be)")
+                unread.add("mac")
+                return [usb], [], []
+            cues.gather = gather
+            cues.sync(self.dir, self.src, "", rels=self.rels, smart="all", keep=True, is_open=lambda: False, bars=True)
+        finally:
+            cues.mac_open = old
+        self.assertIn("Build-up (13.1)", self.by_name(usb, "pure.mp3"))  # (not moved)
+        self.assertTrue(smartedit.redo_due(smartcues.load(self.dir)["songs"]["pure.mp3"]))
+
+    def test_a_nameless_usb_cue_on_a_crate_time_is_his_unless_its_pad_says_so(self):
+        song = {"points": [{"id": "0", "s": at(13), "label": "Build-up"}], "put": ["0"], "bar": round(BAR, 4),
+                "down": DOWN, "lead": 0}
+        ms = cues.smart_clock("usbanlz", "pure.mp3", 0)(at(13))
+        named = {"hot:B": {"ms": ms, "name": smartedit.shown(song, song["points"][0])}}
+        self.assertEqual(cues.smart_ours(song, "usbanlz", "pure.mp3", {"hot:B": {"ms": ms}}, named), {"hot:B": "0"})
+        self.assertEqual(cues.smart_ours(song, "usbanlz", "pure.mp3", {"hot:E": {"ms": ms}}, named), {})  # (quantised
+        # onto The Crate's time on the deck: his)
+        self.assertEqual(cues.smart_ours(song, "usbanlz", "pure.mp3", {"hot:E": {"ms": ms}}, None), {"hot:E": "0"})
+
+    def test_kept_apart_too(self):
+        """Cues not kept in step: each library moves its own."""
+        mac, usb = self.placed(keep=False)
+        self.due()
+        self.sync([mac, usb], keep=False)
+        for p in (mac, usb):
+            self.assertEqual(self.by_name(p, "pure.mp3").get("Build-up (9.1)"), int(at(9) * 1000), p.name)
+
+    def test_his_rule(self):
+        song = {"points": [{"id": "0", "s": 1, "label": "Drop", "was": [[1, "Drop"]]}], "put": ["0"], "rev": 3,
+                "moved": 2}
+        self.assertTrue(smartedit.his(song, song["points"][0]))  # (changed on the page after The Crate's last move)
+        self.assertFalse(smartedit.his({**song, "moved": 3}, song["points"][0]))
+        self.assertFalse(smartedit.his({**song, "re": 5}, song["points"][0]))
+        self.assertTrue(smartedit.his(song, {"id": "1", "s": 2, "label": "Drop", "you": True}))
+        self.assertTrue(smartedit.his(song, {"id": "1", "s": 2, "label": "Drop", "name": "mine"}))
+
+    def test_rerun_keeps_locked_points(self):
+        have = {"points": [dict(p, id=str(i)) for i, p in enumerate(OLD)], "put": ["0", "1", "2", "3"],
+                "bar": round(BAR, 4), "down": DOWN}
+        got = {"points": [dict(p) for p in self.new], "bar": round(BAR, 4), "down": DOWN, "lead": 0}
+        out = smartcues.rerun(have, got, lock={"2"})
+        drop = [p for p in out["points"] if p["id"] == "2"]
+        self.assertEqual(drop, [dict(OLD[2], id="2", you=True)])
+        self.assertEqual(len([p for p in out["points"] if p["label"].startswith("Drop")]), 1)  # (no second Drop)
+        self.assertIn("2", out["put"])
+        self.assertEqual(out["fill"], [])  # (a song with yours gets no new points)
+        self.assertIsNone(smartcues.rerun(have, got, lock={"0", "1", "2", "3"}))
+
+
+    def test_learn_runs_once_before_the_redo(self):
+        """dj.relearn: Learn runs by itself once per VERSION, only while a redo is due; a failed one isn't retried."""
+        import subprocess
+        from unittest import mock
+        import cuelearn, dj
+        mac, usb = self.placed()
+        songs = [{"rel": r} for r in self.rels]
+        ran = []
+        fake = lambda cmd, **k: (ran.append(cmd), subprocess.CompletedProcess(cmd, 0, '{"line": "Learnt"}', ""))[1]  # noqa: E731
+        with mock.patch.object(dj.subprocess, "run", side_effect=fake), mock.patch.object(dj, "PY", __file__):
+            dj.relearn(self.dir, self.src, songs)
+            self.assertEqual(ran, [])  # (nothing due)
+            self.due()
+            dj.relearn(self.dir, self.src, songs)
+            self.assertEqual([c[2:] for c in ran], [["learn", self.dir, self.src]])
+            self.assertIsNone(cuelearn.load(self.dir).get("for"))  # (it didn't note it learnt: tried again, TRIES at most)
+            cuelearn.save(self.dir, {**cuelearn.load(self.dir), "for": smartedit.VERSION})  # (as run() notes it)
+            dj.relearn(self.dir, self.src, songs)
+            self.assertEqual(len(ran), 1)
+
+    def test_a_failed_learn_isnt_noted_as_done(self):
+        """A Learn that fails doesn't note "for" (the version it learnt for): tried again while a redo is due, at most
+        dj.LEARN_TRIES runs; and cuelearn.run notes it only once it learnt."""
+        import subprocess
+        from unittest import mock
+        import cuelearn, dj
+        self.placed()
+        self.due()
+        songs = [{"rel": r} for r in self.rels]
+        ran = []
+        bad = lambda cmd, **k: (ran.append(cmd), subprocess.CompletedProcess(cmd, 1, "", "boom"))[1]  # noqa: E731
+        with mock.patch.object(dj.subprocess, "run", side_effect=bad), mock.patch.object(dj, "PY", __file__):
+            dj.relearn(self.dir, self.src, songs)
+            self.assertIsNone(cuelearn.load(self.dir).get("for"))
+            for _ in range(dj.LEARN_TRIES + 2):
+                dj.relearn(self.dir, self.src, songs)
+            self.assertEqual(len(ran), dj.LEARN_TRIES)
+        self.assertIsNone(cuelearn.load(self.dir).get("for"))
+        with mock.patch.object(cuelearn, "marked", lambda d: ["pure.mp3"]), \
+                mock.patch.object(cuelearn, "others", lambda d, m: {}), mock.patch.object(cuelearn, "pssi_of", lambda s, e: {}), \
+                mock.patch.object(cuelearn, "examples", side_effect=RuntimeError("can't read")):
+            with self.assertRaises(RuntimeError):
+                cuelearn.run(self.dir, self.src)
+        self.assertIsNone(cuelearn.load(self.dir).get("for"))
+
+
+class Lines(unittest.TestCase):
+    """Michael's hard rule (Dec 17): every cue The Crate puts sits on an 8-bar line, 1+8k from 1.1 (or 4 bars on for
+    a whole song whose drops sit there); a Drop hit, where a fake drop's real drop lands, only on a free pad."""
+
+    def song(self, n, full, dips=()):
+        import numpy as np
+        F = np.full((n, 4), -30.0)
+        F[:, 0] = -12
+        for a, b in full:
+            F[a:b, 1], F[a:b, 0] = 0.0, -6
+        for d in dips:  # (the sub-bass drops out for a bar or two: a fake drop)
+            F[d, 1], F[d, 0] = -30, -14
+        return {"F": F, "at": [2.0 * i for i in range(n + 1)], "parts": []}
+
+    def bars(self, pts):
+        return {p["label"]: p["s"] / 2.0 + 1 for p in pts}
+
+    def test_fake_drop_gets_a_drop_hit_on_a_free_pad(self):
+        pts = smartcues.phrased(self.song(96, [(32, 64), (72, 96)], dips=(32, 33)), {"number": True})
+        b = self.bars(pts)
+        self.assertEqual((b["Drop 1"], b["Drop 1 Hit"], b["Build-up 1"]), (33.0, 35.0, 25.0))
+        self.assertEqual(smartcues.off_lines(pts, 0.0, 2.0), [])
+        self.assertTrue(all((x - 1) % 8 == 0 for l, x in b.items() if not l.endswith("Hit")))
+
+    def test_lines_count_from_1_1_when_the_first_bar_heard_is_later(self):
+        s = self.song(96, [(32, 64), (72, 96)])  # (drops on 1.1's 33 and 73)
+        late = {"F": s["F"][1:], "at": [a for a in s["at"][1:]], "parts": [(-1.0, "Intro")]}  # (heard from 2.1:
+        # 1.1 at 0 s, where rekordbox's first phrase starts)
+        self.assertEqual(smartcues.carried(late)["at"][0], 0.0)
+        self.assertEqual(smartcues.carried(late)["parts"], [(0.0, "Intro")])
+        self.assertEqual(smartcues.carried(dict(late, parts=[(-0.5, "Intro")]))["at"][0], 2.0)  # (anchor(): as it is)
+        pts = smartcues.phrased(smartcues.carried(late), {"number": True})
+        self.assertEqual(smartcues.off_lines(pts, 0.0, 2.0), [])
+        self.assertEqual(self.bars(pts)["Drop 1"], 33.0)
+        self.assertEqual(self.bars(pts)["Build-up 1"], 25.0)
+
+    def test_no_free_pad_no_drop_hit(self):
+        full = [(8 * k, "Drop %d" % (k + 1)) for k in range(8)]
+        self.assertEqual(smartcues.lines(full + [(2, "Drop 1 Hit")]), full)
+        self.assertIn((2, "Drop 1 Hit"), smartcues.lines(full[:7] + [(2, "Drop 1 Hit")]))
+
+    def test_clashes(self):
+        self.assertEqual(smartcues.lines([(16, "Drop 1"), (16, "Build-up 2"), (32, "Outro")]),
+                         [(8, "Build-up 2"), (16, "Drop 1"), (32, "Outro")])  # (a Build-up goes a line back)
+        self.assertEqual(smartcues.lines([(16, "Build-up 1"), (16, "Breakdown 1"), (24, "Drop 1")]),
+                         [(16, "Build-up 1"), (24, "Drop 1")])  # (no free line: it goes)
+
+    def test_two_cues_a_hair_apart_are_on_one_line(self):
+        out = smartcues.lines([(16.0, "Drop 1"), (16.002, "Breakdown 1")])
+        self.assertEqual(len(out), 2)
+        self.assertGreaterEqual(abs(out[0][0] - out[1][0]), 7.9, out)
+
+    def test_four_bar_offset_for_the_whole_song(self):
+        s = self.song(96, [(20, 52), (60, 92)])
+        self.assertEqual(smartcues.phase(s["F"], []), 4)
+        pts = smartcues.phrased(s, {"number": True})
+        b = self.bars(pts)
+        self.assertEqual((b["Build-up 1"], b["Drop 1"], b["Drop 2"]), (13.0, 21.0, 61.0))
+        self.assertEqual(smartcues.off_lines(pts, 0.0, 2.0), [])
+        self.assertEqual(smartcues.phase(self.song(96, [(16, 48), (56, 88)])["F"], []), 0)
+        self.assertEqual(smartcues.phase(s["F"], [(20.0, "Drop"), (40.0, "Breakdown"), (64.0, "Drop")]), 0)  # (one
+        # drop 4 off, one on: 1.1's lines, the odd one snaps)
+
+    def test_snaps_a_drop_off_the_lines(self):
+        have = {"bar": 2.0, "down": 0.0, "lead": 0, "from": "rekordbox", "done": ["truth"], "put": ["0", "1", "2"],
+                "points": [{"id": "0", "s": 16 * 2.0, "label": "Drop 1"}, {"id": "1", "s": 36 * 2.0, "label": "Drop 2"},
+                           {"id": "2", "s": 30 * 2.0, "label": "Build-up 2"}]}
+        heard = {"points": [{"s": 33 * 2.0, "label": "Drop 2"}]}
+        b = self.bars(smartcues.ruled(dict(have, points=[dict(p) for p in have["points"]]), heard, {})["points"])
+        self.assertEqual((b["Drop 2"], b["Build-up 2"]), (33.0, 25.0))  # (37.1 is 4 off: the drop the sound hears)
+        b = self.bars(smartcues.ruled(dict(have, points=[dict(p) for p in have["points"]]), {"points": []}, {})["points"])
+        self.assertEqual(b["Drop 2"], 41.0)  # (none heard: the later line)
+
+
+class Style(unittest.TestCase):
+    """The style learnt, as one small portable file (style.json): bars and part names only."""
+
+    def tru(self, cues):
+        import cuelearn
+        out = cuelearn.truth([(2.0 * (b - 1), n, None) for b, n, *_ in cues], [2.0 * i for i in range(129)])
+        for t, c in zip(out, cues):
+            t["pad"] = c[2] if len(c) > 2 else None
+        return out
+
+    def test_learns_the_8_bar_habit_and_the_hit(self):
+        import cuelearn
+        song = {"F": [[0, 0]] * 96}
+        ex = [(song, self.tru([(1, "1.1 Bars"), (9, "Intro", "hot:B"), (25, "Build-up 1", "hot:C"), (33, "Drop 1", "hot:D"),
+                               (35, "Drop 1 hit"), (81, "Outro")])),
+              (song, self.tru([(1, "Intro", "hot:B"), (17, "Build-up 1", "hot:C"), (25, "Drop 1", "hot:D"), (81, "Outro")])),
+              (song, self.tru([(3, "Intro"), (18, "Drop 1")]))]
+        sh = cuelearn.shape(ex)
+        self.assertEqual((sh["songs"], sh["eight"], sh["lines"], sh["hit"]), (3, 2, 8, 1))
+        self.assertEqual(sh["build_to_drop"], 8)
+        self.assertEqual(sh["pads"]["Drop"], "D")
+        self.assertEqual(sh["outro_left"], 16)
+        self.assertEqual((sh["cues"], sh["on8"]), (10, 8))
+        self.assertIn("8 of your 10 cues sit on 8-bar lines (bar 1, 9, 17...); cues every 8 bars: yes, every cue on them in 2"
+                      " of 3 songs", cuelearn.said(sh))
+
+    def test_style_file_cloud_newer_wins_and_summary_is_anonymous(self):
+        import cuelearn
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(cuelearn.load_style(d))
+            cuelearn.save_style(d, {"all": {"step": {"full": 2.0}, "flags": {"number": True},
+                                            "shape": {"songs": 4, "names": ["Intro", "Drop"], "at": {"Drop": 33}}},
+                                    "groups": {"bass": {"step": {"full": 4.5}, "shape": {"songs": 5}}}}, at=1000)
+            self.assertEqual(cuelearn.load_style(d)["style"]["all"]["step"], {"full": 2.0})
+            self.assertEqual(cuelearn.styled(d)[0], {"full": 2.0})
+            stale = {"version": 1, "updated": 500, "style": {"all": {"step": {"full": 4.5}}}}
+            self.assertEqual(cuelearn.load_style(d, stale)["updated"], 1000)  # (an older cloud copy loses)
+            newer = {"version": 1, "updated": 2000, "style": {"all": {"step": {"outro": 8}}}}
+            with open(os.path.join(d, cuelearn.CLOUD), "w") as f:
+                json.dump(newer, f)
+            self.assertEqual(cuelearn.load_style(d)["updated"], 2000)  # (the account's newer one wins...)
+            with open(os.path.join(d, cuelearn.STYLE)) as f:
+                self.assertEqual(json.load(f)["style"]["all"]["step"], {"outro": 8})  # (...and is kept here)
+            self.assertIsNone(cuelearn.load_style(d, {"version": 99, "updated": 9999, "style": {}})["style"].get("x"))
+            cuelearn.save_style(d, {"all": {"shape": {"songs": 3, "names": ["Drop", "/Users/x/Music/a.mp3"],
+                                                      "path": "~/Music/song.mp3"}},
+                                    "groups": {"bass": {"shape": {"songs": 3}}, "Some Song.mp3": {}}}, at=3000)
+            out = json.dumps(cuelearn.summary(d))
+            self.assertNotIn("Music", out)
+            self.assertNotIn(".mp3", out)
+            self.assertIn('"bass"', out)
+
+    def test_reset_isnt_undone_by_the_accounts_copy(self):
+        """Reset goes back to the built-in settings, and the account's older copy of the style doesn't bring the
+        learnt one back."""
+        import cuelearn
+        with tempfile.TemporaryDirectory() as d:
+            cuelearn.save_style(d, {"all": {"step": {"full": 2.0}}}, at=1000)
+            with open(os.path.join(d, cuelearn.CLOUD), "w") as f:
+                json.dump({"version": 1, "updated": 2000, "style": {"all": {"step": {"full": 4.5}}}}, f)
+            cuelearn.reset(d)
+            self.assertEqual(cuelearn.styled(d)[0], {})
+            self.assertEqual(cuelearn.styled(d, "a.mp3")[0], {})
+
+    def test_style_file_keeps_only_known_keys_and_numbers(self):
+        """style.json is an allow-list: a song name, a path or an email can't get in, wherever it's put."""
+        import cuelearn
+        junk = "Artist - Song Name", "me@example.com", "Music/Artist - Title.mp3"
+        sty = {"all": {"step": {"full": 2.0, "names": "Artist - Song Name", "evil": junk[2], "snap": True},
+                       "flags": {"number": True, junk[1]: True, "bars": "yes"},
+                       "shape": {"songs": 4, "names": ["Intro", junk[0], junk[1], "Drop"],
+                                 "at": {"Drop": 33, junk[0]: 9}, "pads": {"Drop": "D", "Intro": junk[0]},
+                                 "colors": {"Drop": "#e62828", "Intro": junk[1]}, "secret": junk[0], "intro": junk[2]},
+                       "songs": 4, "rel": junk[2]},
+               "groups": {"bass": {"step": {"full": 4.5}, "shape": {"songs": 5}}, junk[0]: {"songs": 3}},
+               "counts": {"bass": 5, junk[1]: 2}, "rel": junk[2], "email": junk[1]}
+        with tempfile.TemporaryDirectory() as d:
+            cuelearn.save_style(d, sty, at=1000)
+            with open(os.path.join(d, cuelearn.STYLE)) as f:
+                text = f.read()
+            for bad in junk + ("Artist", "Song", "@", ".mp3", "evil", "secret", "rel", "email"):
+                self.assertNotIn(bad, text)
+            got = cuelearn.load_style(d)["style"]
+            self.assertEqual(got["all"]["step"], {"full": 2.0})
+            self.assertEqual(got["all"]["flags"], {"number": True})
+            self.assertEqual(got["all"]["shape"]["names"], ["Intro", "Drop"])
+            self.assertEqual((got["all"]["shape"]["at"], got["all"]["shape"]["pads"], got["all"]["shape"]["colors"]),
+                             ({"Drop": 33}, {"Drop": "D"}, {"Drop": "#e62828"}))
+            self.assertEqual((list(got["groups"]), got["counts"]), (["bass"], {"bass": 5}))
+            cloud = {"version": 1, "updated": 2000, "style": {"all": {"step": {"outro": 8}, "x": junk[0]}}}
+            self.assertNotIn("Artist", json.dumps(cuelearn.load_style(d, cloud)))  # (an account's copy too)
+            self.assertNotIn("Artist", json.dumps(cuelearn.summary(d)))
+
+    def test_genre_groups(self):
+        import cuelearn
+        self.assertEqual([cuelearn.group(g) for g in ("Dubstep", "riddim", "Tech House", "House", "Hip Hop", "", None)],
+                         ["bass", "bass", "open", "house", "hiphop", "open", "open"])
+        with tempfile.TemporaryDirectory() as d:
+            cuelearn.save_style(d, {"all": {"step": {"full": 2.0}}, "groups": {"bass": {"step": {"full": 4.5}}}})
+            cuelearn.save(d, {"group_of": {"wub.mp3": "bass", "pop.mp3": "open"}})
+            self.assertEqual(smartcues.learnt(d, "wub.mp3")["full"], 4.5)
+            self.assertEqual(smartcues.learnt(d, "pop.mp3")["full"], 2.0)  # (too few of its own: the overall style)
+            self.assertEqual(smartcues.learnt(d, "new.mp3")["full"], 2.0)
+
+    def test_a_songs_group_by_its_tags_folder_and_tempo_else_the_librarys_own(self):
+        import cuelearn
+        from unittest import mock
+        sg = cuelearn.song_group
+        self.assertEqual(sg({"genres": [], "guess": ["Dubstep"]}), "bass")  # (a Liked Song not filed yet)
+        self.assertEqual(sg({"genres": ["Electro"], "tag_genre": "Electro/Dubstep/Dance"}), "bass")
+        self.assertEqual(sg({"genres": ["Bass House"]}), "house")
+        self.assertEqual(sg({"genres": [], "rel": "Riddim/x.mp3"}), "bass")  # (its folder)
+        self.assertEqual(sg({"genres": [], "bpm": 145.0}), "bass")  # (half-time, nothing else said)
+        self.assertEqual(sg({"genres": ["Pop"], "bpm": 145.0}), "open")
+        self.assertIsNone(sg({"genres": ["Electro"], "bpm": 124.0}))
+        lib = [{"rel": "a.mp3", "genres": ["Dubstep"]}, {"rel": "b.mp3", "genres": ["Riddim"]},
+               {"rel": "c.mp3", "genres": ["House"]}, {"rel": "d.mp3", "genres": ["Electro"]}, {"rel": "e.mp3", "genres": []}]
+        with mock.patch("dj.library", return_value=lib):
+            self.assertEqual(cuelearn.groups_of("x", "y"), {"a.mp3": "bass", "b.mp3": "bass", "c.mp3": "house",
+                                                            "d.mp3": "bass", "e.mp3": "bass"})  # (unclear: the main one)
+        with mock.patch("dj.library", return_value=[dict(x, genres=["House"]) for x in lib[:3]] + lib[3:]):
+            self.assertEqual(cuelearn.groups_of("x", "y")["e.mp3"], "house")  # (another DJ's library: its own)
+        with mock.patch("dj.library", return_value=lib[3:]):
+            self.assertEqual(set(cuelearn.groups_of("x", "y").values()), {"open"})
+
+
+if __name__ == "__main__":
+    unittest.main()

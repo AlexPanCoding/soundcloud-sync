@@ -321,6 +321,20 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   rekordbox's PSSI phrases, else the song's energy on its downbeats; results in `smart-cues.json`. Only empty hot pads (in time order; when some pads are his, by importance: `cues.IMPORTANCE`), skipped within a bar of his cue; full pads → rekordbox memory cues.
   Serato: only each Serato USB's copy, in its tag's spare room, written on a copy swapped in (`seratoswap.py`: same size, so `usb_tidy` never swaps
   it; its time moved on so backups see it; still The Crate's copy in `usb-copied.json`), noted per USB (`serato@<USB>`); the Mac's file is never changed.
+  **His vs The Crate's:** a cue is his unless The Crate put it (`smartedit.placed`) and every library holding the
+  song's smart cues still holds it at The Crate's time and name (`cues.smart_ours`, 2 ms; a page edit marks the point
+  `you`). Raising `smartedit.VERSION` redoes once (`redo_due`, stamped `re`) every cued song with an untouched Crate cue,
+  inside the normal deck run (USB in, rekordbox closed, backups first): `dj.relearn` first runs Learn (marked songs
+  ×`cuelearn.WEIGHT` + every song with a part cue of his, `cuelearn.others`), then `smartcues.rerun` moves only the
+  unlocked ones (`cues.smart_lock`); new parts go in empty pads (`fill`) only where no cue is his. Tests: `test_cue_redo.py`.
+  **8-bar lines, every auto cue:** each sits on bar 1+8k from 1.1, the first downbeat with the grid carried back to the start (`smartcues.carried`, as `smartedit.bar` and the Cue Editor count; or 4 bars on, for a whole song whose
+  changes all sit there: `phase`); off-line parts snap to the nearest line (tie: the heard change), clashes keep the
+  more important cue and move the other one line (Build-up back, else on) or drop it (`smartcues.lines`); the check is
+  `off_lines`. Only a "Drop N Hit" (a fake drop's real hit: sub-bass jumps right after a short dip) may sit off a
+  line, and only on a pad left free. **Style:** `cuelearn.shape` (his habits in bars and part names) per genre group
+  (`cuelearn.GROUPS`, the song's main genre; under `MIN_GROUP` songs → the overall style) goes to `style.json`
+  (version, updated, bars and names only: `clean`); `load_style` takes a newer `style-cloud.json`/account copy;
+  `summary` is the anonymous one to pool; `smartcues.learnt(dir, rel)` reads it.
 - **The Crate on the iPhone (`phone.py`, `m.html` at `/m/`, `sw.js`, `manifest.webmanifest`):** reached only over
   Tailscale (`python3 phone.py setup`: `tailscale serve` HTTPS to 127.0.0.1, tailnet only; never Funnel, never
   0.0.0.0); the page lets in only its tailnet name (`phone.json`) with Tailscale's own login header, the owner's.
