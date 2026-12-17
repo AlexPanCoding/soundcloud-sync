@@ -8,6 +8,8 @@ song's row shows while that runs and after."""
 import json
 import os
 import re
+import sys
+import tempfile
 import time
 import unicodedata
 
@@ -16,9 +18,15 @@ import soulseek
 QUEUE = ".soulseek-only"  # links asked for now, waiting for their run (soulseek-now.sh moves it to RUNNING)
 RUNNING = ".soulseek-only.now"  # the links the run going now is for
 WAITING = ".soulseek-waiting"  # when the run's next search may start (Soulseek's search limit, soulseek.sh)
-ASKED = "soulseek-asked.json"  # link -> when Search now was pressed: its result shows for KEEP seconds
-KEEP = 3600
-MAX = 10  # names tried per song: within sockseek's 34 searches every 220 seconds, both passes together
+ASKED = "soulseek-asked.json"  # link -> [when Search now was pressed, when its run ended (0: not yet)]
+KEEP = 3600  # a result shows on the song's row for an hour after its run ended
+# Names tried per song. Each is searched in both passes (lossless, then 320 MP3), so up to twice that many
+# searches; sockseek spaces them out under Soulseek's limit (34 every 220 s), so more names only take longer.
+MAX = 10
+# What to_get() and status() read: state() in app.py reads them again only when one of these changed.
+INPUTS = ("to-buy.tsv", soulseek.BETTER, "ignored.json", soulseek.NAMES, ASKED, QUEUE, RUNNING, WAITING, ".running",
+          "soulseek.tsv", "soulseek.csv", soulseek.ALSO, "soulseek-pass.log", "soulseek-lossless.log",
+          "soulseek-missed.tsv")
 SPLIT = re.compile(r"\s+(?:&|and|x|vs\.?|b2b|with|feat\.?|ft\.?|featuring)\s+|\s*[,&]\s*", re.I)
 
 
@@ -56,10 +64,10 @@ def spellings(s):
 
 
 def ways(artist, title, up="", secs=""):
-    """Every name a song is searched under, best first (at most MAX): artist + title, title + artist, the title alone
-    (only with its length known: the length check is what keeps a one-word title from matching anything), no accents
-    or punctuation, joined / hyphenated / spaced spellings, each artist of "A & B", "A x B", "A feat. B", the title
-    without its featured artists, and the SoundCloud uploader as the artist."""
+    """Every name a song is searched under, best first (at most MAX): artist + title, title + artist, no accents or
+    punctuation, and joined / hyphenated / spaced spellings. With its length known only (the length check is what
+    keeps a looser search from taking another song), also the title alone, each artist of "A & B", "A x B",
+    "A feat. B", the title without its featured artists, and the SoundCloud uploader as the artist."""
     a, t = re.sub(r"\s+", " ", artist or "").strip(), re.sub(r"\s+", " ", title or "").strip()
     out = [(a, t)]
     if a:
@@ -68,14 +76,15 @@ def ways(artist, title, up="", secs=""):
         out.append(("", t))
     out.append((_plain(a), _plain(t)))
     out += [(a, x) for x in spellings(t)] + [(x, t) for x in spellings(a)]
-    parts = [p.strip() for p in SPLIT.split(a) if p.strip()]
-    if len(parts) > 1:
-        out += [(p, t) for p in parts]
-    core, feat = soulseek.feats(t)
-    if feat:
-        out.append((a, core))
-    if up and up.lower() != a.lower():
-        out.append((up, t))
+    if secs:
+        parts = [p.strip() for p in SPLIT.split(a) if p.strip()]
+        if len(parts) > 1:
+            out += [(p, t) for p in parts]
+        core, feat = soulseek.feats(t)
+        if feat:
+            out.append((a, core))
+        if up and up.lower() != a.lower():
+            out.append((up, t))
     seen, keep = set(), []
     for x, y in out:
         k = (x.lower(), y.lower())
@@ -92,11 +101,23 @@ def save(d, link, artist, title):
         return "Type the song's name."
     names = soulseek.load_names(d)
     names[link] = (artist, title, time.time())
-    path = os.path.join(d, soulseek.NAMES)
-    with open(path + ".tmp", "w") as f:
-        f.writelines(f"{k}\t{a}\t{t}\t{int(w)}\n" for k, (a, t, w) in names.items())
-    os.replace(path + ".tmp", path)
+    _write(os.path.join(d, soulseek.NAMES), "".join(f"{k}\t{a}\t{t}\t{int(w)}\n" for k, (a, t, w) in names.items()))
     return None
+
+
+def _write(path, text):
+    """Written whole or not at all: a temp file of its own beside it (mkstemp), then moved over it."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=os.path.basename(path) + ".")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _links(d, file):
@@ -108,11 +129,17 @@ def _links(d, file):
 
 
 def _asked(d):
+    """link -> (when Search now was pressed, when its run ended or 0)."""
     try:
         with open(os.path.join(d, ASKED)) as f:
-            return {str(k): float(v) for k, v in json.load(f).items()}
-    except (OSError, ValueError, AttributeError, TypeError):
+            got = json.load(f)
+        return {str(k): (float(v[0]), float(v[1])) for k, v in got.items()}
+    except (OSError, ValueError, AttributeError, TypeError, IndexError, KeyError):
         return {}
+
+
+def _keep(d, asked):
+    _write(os.path.join(d, ASKED), json.dumps({k: list(v) for k, v in asked.items()}))
 
 
 def ask(d, link):
@@ -120,11 +147,17 @@ def ask(d, link):
     if link not in _links(d, QUEUE):
         with open(os.path.join(d, QUEUE), "a") as f:
             f.write(link + "\n")
-    asked = {k: v for k, v in _asked(d).items() if v > time.time() - 86400}
-    asked[link] = time.time()
-    with open(os.path.join(d, ASKED + ".tmp"), "w") as f:
-        json.dump(asked, f)
-    os.replace(os.path.join(d, ASKED + ".tmp"), os.path.join(d, ASKED))
+    asked = {k: v for k, v in _asked(d).items() if max(v) > time.time() - 86400}
+    asked[link] = (time.time(), 0.0)
+    _keep(d, asked)
+
+
+def ended(d):
+    """soulseek-now.sh, as its run ends (or stops): the songs it was for show their result for KEEP from now."""
+    run, asked = _links(d, RUNNING), _asked(d)
+    now = time.time()
+    if any(link in asked for link in run):
+        _keep(d, {k: (v[0], now) if k in run else v for k, v in asked.items()})
 
 
 def only(d):
@@ -171,7 +204,9 @@ def status(d, now=None):
     for link, name, artist, title, _ in soulseek.to_get(d):
         rows[link], names[link] = (artist, title), name
     out = {}
-    for link, when in asked.items():
+    for link, (pressed, done) in asked.items():
+        # shown for KEEP after its run ended (until then: while queued or running, however long that takes)
+        when = done if done >= pressed else pressed
         if link in got and link not in running:
             if when > now - KEEP or link in queued:
                 out[link] = {"state": "found", "file": os.path.basename(got[link])}
@@ -213,13 +248,26 @@ def status(d, now=None):
 
 def name_file(p, artist, title):
     """A file found under another of the name's spellings ("KPOP - Eric Reprid") takes the name itself ("Eric Reprid
-    - KPOP"); left as it is when that name is taken. Returns its path."""
+    - KPOP"); left as it is when that name is taken. Returns its path. Never over another file: a second name is
+    made first (a link, which fails if the name is there, even one that appeared just now), then the old one goes."""
     base = re.sub(r"[/:\x00-\x1f]+", " ", f"{artist} - {title}" if artist else title).strip(" .")
     to = os.path.join(os.path.dirname(p), base + os.path.splitext(p)[1])
-    if not base or os.path.exists(to) or os.path.basename(p) == os.path.basename(to):
+    if not base or os.path.basename(p) == os.path.basename(to):
         return p
     try:
-        os.rename(p, to)
+        os.link(p, to)
+    except OSError:  # (taken, or a disk without links: left as it is)
+        return p
+    try:
+        os.remove(p)
         return to
     except OSError:
+        os.remove(to)  # (the second name only: the file keeps its first)
         return p
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "ended":
+        ended(sys.argv[2])
+    else:
+        sys.exit("usage: searchname.py ended <dir>")

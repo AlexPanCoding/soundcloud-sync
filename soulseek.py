@@ -1231,8 +1231,10 @@ def record(d, slsk):
                 mine = [w for w in wrong if w[0] == link]
                 fakes = sum(w[5] == "check" and w[6].startswith(FAKE) for w in mine)
                 ok = os.path.realpath(p) in fine
+                # a song you gave a name is checked against that name, not the playlist's (the file is named after it)
+                said = (f"{artist} - {title}" if artist else title) if link in names else name
                 why = "" if ok else judge(
-                    p, name, length_of(secs, link, name), at[1], {int(w[2]) for w in mine}, sound=fakes < FAKE_TRIES)
+                    p, said, length_of(secs, link, name), at[1], {int(w[2]) for w in mine}, sound=fakes < FAKE_TRIES)
                 who = maker(title)[0]
                 # found the other way ("Levity - Toxic"): the version's maker must be named in the peer's file or
                 # its tags, so the original song of the same length is never taken for the flip

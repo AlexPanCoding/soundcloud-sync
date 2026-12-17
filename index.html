@@ -952,7 +952,10 @@ function why(t, s) {
 const getMenu = t => t.link ? [songMenu('get:' + t.link, t.name, () => [
   ...(NODL ? [] : [{ label: 'Search with a different name', yes: 'Search now',
     form: [{ name: 'artist', label: 'Artist', value: t.artist || '' }, { name: 'title', label: 'Song', value: t.title || '' }],
-    run: v => call('/api/search-name', { link: t.link, artist: v.artist, title: v.title }).then(() => {
+    run: v => call('/api/search-name', { link: t.link, artist: v.artist, title: v.title }).then(j => {
+      const e = $('slskUser');  // kept, but no Soulseek sign-in yet: one button to it
+      if (j && j.note) return toast(j.note, false, e && (() => { if (e.closest('details')) e.closest('details').open = true;
+        e.scrollIntoView({ block: 'center', behavior: 'smooth' }); e.focus({ preventScroll: true }); }), 'Sign in');
       searchMemo.set(t.link, { state: 'queued', name: t.name }); draw(); }) }]),
   { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Never download "' + t.name + '"? It comes off this list.',
     run: () => call('/api/song', { link: t.link, name: t.name, do: 'ignore' }).then(j => undoToast(j, 'Won\'t get ' + t.name, r => r.kind === 'skip' && r.link === t.link)) }])] : [];
@@ -971,11 +974,11 @@ function searchPill(link) {
 }
 // Undo after "Don't get this song" or "Wrong or bad file", and on the Skipped tab: one path (/api/unskip, skipped.py)
 const unskip = id => call('/api/unskip', { id });
-function toast(text, bad, undo) {
+function toast(text, bad, undo, label) {  // undo: its one button (label, else Undo)
   const t = $('toast'); clearTimeout(toast.t); clearTimeout(toast.u);
   t.textContent = ''; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = !text; if (!text) return;
   t.append(text);
-  if (undo) t.append(el('button', { className: 'ghost', onclick: () => { toast(''); undo(); } }, 'Undo'));
+  if (undo) t.append(el('button', { className: 'ghost', onclick: () => { toast(''); undo(); } }, label || 'Undo'));
   toast.t = setTimeout(() => { t.classList.add('out'); toast.u = setTimeout(() => { t.hidden = true; }, 600); }, bad ? 10000 : 8000);
 }
 // the row the press just made on the Skipped list (newest first), so its Undo takes back exactly that

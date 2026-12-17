@@ -815,7 +815,7 @@ def search_again(new=True):
 def search_name(body):
     """Keeps the name you typed for a song still to get (searchname.save: every later pass searches by it) and searches
     Soulseek for it now, alone and every way the name can be written, once a running sync or search is done.
-    Returns an error line, or None."""
+    Returns an error line, "" when the name is kept but there is no Soulseek sign-in yet, or None."""
     link = str(body.get("link", ""))
     if not EDITION["downloads"]:
         return "This edition doesn't search Soulseek."
@@ -824,11 +824,34 @@ def search_name(body):
     err = searchname.save(DIR, link, body.get("artist", ""), body.get("title", ""))
     if err:
         return err
-    if not soulseek_ready():
-        return "Saved. Sign in to Soulseek to search."
+    if not soulseek_ready():  # kept: searched by it once you're signed in (the reply says so, it isn't an error)
+        return ""
     searchname.ask(DIR, link)
     search_again(new=False)
     return None
+
+
+_named = {"v": (None, None)}  # (what it was read for, what was read): one value, so threads never mix two
+
+
+def _custom():
+    """(searchname.status, link -> the name each song still to get is searched by) for state(); read again only when
+    one of the files they come from changed (searchname.INPUTS), or a half minute on (a result's hour ends)."""
+    key = [int(time.time() // 30)]
+    for f in searchname.INPUTS:
+        try:
+            st = os.stat(os.path.join(DIR, f))
+            key.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            key.append(None)
+    seen, got = _named["v"]
+    if seen != key:
+        named = soulseek.load_names(DIR)
+        names = {r[0]: (named[r[0]][:2] if r[0] in named else (soulseek.tidy(r[2]), soulseek.tidy(r[3])))
+                 for r in soulseek.to_get(DIR)}
+        got = (searchname.status(DIR), names)
+        _named["v"] = (key, got)
+    return got
 
 
 def soulseek_ready():
@@ -1346,9 +1369,7 @@ def state():
     buy, ls = [], links.load(DIR)
     # "Search with a different name": the name each song is searched by (the form starts from it), and how a search
     # asked for that way goes (its row shows it, and stays where it is meanwhile)
-    named, custom = soulseek.load_names(DIR), searchname.status(DIR)
-    names = {r[0]: (named[r[0]][:2] if r[0] in named else (soulseek.tidy(r[2]), soulseek.tidy(r[3])))
-             for r in soulseek.to_get(DIR)}
+    custom, names = _custom()
     for line in read("to-buy.tsv").splitlines():
         name, link, free = (line.split("\t") + ["", ""])[:3]
         if name and link not in got:
@@ -3979,6 +4000,8 @@ class Handler(BaseHTTPRequestHandler):
             err = search_name(body)
             if err:
                 return self.send(400, {"error": err})
+            if err == "":
+                return self.send(200, {"note": "Saved. Sign in to Soulseek to search."})
         elif self.path == "/api/watch":
             link = str(body.get("link", ""))
             if link:
