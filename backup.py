@@ -39,12 +39,13 @@ USB goes wrong.
   with no copy on this Mac at all. The libraries pass through a small folder on this Mac (usb-backups/<USB>/.up), are
   checked there and leave it once they are up; the songs go straight from the USB. Each file's sha256 is in the
   backup's sums.json, so a song on the USB that went bad (same size and time, other bytes) is still found (the songs
-  pass checks the USB against it once per backup, slowly) and Repair puts the good copy back. A full cloud is said
-  on the page, and the songs wait for room. "Off": no backup at plug-in.
+  pass checks the USB against it once per backup, slowly) and Put back the last good backup puts the good copy
+  back. A full cloud is said on the page, and the songs wait for room. "Off": no backup at plug-in.
 
   backup.py run DIR USB SRC                at plug-in, and the page's "Back up now"
   backup.py songs DIR USB SRC              started by run: the USB-only songs go up to iCloud Drive or the own cloud
-  backup.py restore DIR USB SRC NAME DAY   the page's "Repair": the backup DAY of the USB called NAME, onto USB
+  backup.py restore DIR USB SRC NAME DAY   the page's "Put it back" (New USB) and "Put back the last good backup":
+                                          the backup DAY of the USB called NAME, onto USB
 
 Standard library only."""
 import contextlib, errno, fcntl, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.parse
@@ -972,10 +973,10 @@ def _run(dir, usb, src, name, keep, fail):
     if why:
         log(dir, f'BACKUP PROBLEM: "{name}" looks damaged ({about["why"]}). ' + (
             f'Its last good backup is from {time.strftime("%b %-d, %H:%M", time.localtime(good["when"]))}: '
-            "Repair on the Library Manager page puts it back." if good else "There is no good backup of it yet."))
+            "press Put back the last good backup on the Library Manager page." if good else "There is no good backup of it yet."))
         if not os.environ.get("VOLUMES") and good:
-            subprocess.run(["osascript", "-e", f'display notification "{name} looks damaged. Open the Library Manager '
-                            'to repair it from its last backup." with title "The Crate"'], capture_output=True)
+            subprocess.run(["osascript", "-e", f'display notification "{name} looks damaged. In the Library Manager, '
+                            'press Put back the last good backup." with title "The Crate"'], capture_output=True)
     else:
         n = about["songs"]
         log(dir, f'backup: "{name}" backed up to {WHERE[tail]} ({say(libs) or "no DJ library on it"}'
@@ -1306,7 +1307,8 @@ WEEK = 7 * 86400
 def check(dir, usb, name):
     """Your own cloud: at most once a week, each song on the USB that the newest backup holds (same size and time) is
     read and its sha256 compared with the one taken as it went up. One that went bad on the USB is said on the page,
-    and Repair puts the good copy from the cloud in its place (the bad one goes to the USB's Trash). Only reads."""
+    and Put back the last good backup puts the good copy from the cloud in its place (the bad one goes to the USB's
+    Trash). Only reads."""
     got = snaps(dir, name)
     last, was = (got[0] if got else None), note(dir, name).get("sums") or {}
     if not last or last.get("place") != "own" or time.time() - (was.get("at") or 0) < WEEK and was.get("day") == last["id"]:
@@ -1337,7 +1339,7 @@ def check(dir, usb, name):
         if not note(dir, name).get("repair"):
             note(dir, name, repair={"day": last["id"], "why": why, "when": int(time.time())})
         log(dir, f'BACKUP PROBLEM: "{name}": {why} (not the same as when {"it" if len(bad) == 1 else "they"} went up). '
-            "Repair on the Library Manager page puts the good copy back from your own cloud.")
+            "Put back the last good backup, on the Library Manager page, puts the good copy back from your own cloud.")
 
 
 def after(dir, usb, src):

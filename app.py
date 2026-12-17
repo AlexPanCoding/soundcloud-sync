@@ -1779,8 +1779,8 @@ def health_fix(body):
             i["fix"], i["act"], i["do"] = "fixable", "wait", "Checking the USB first: nothing on it is changed yet."
             i["own"] = True  # (its own run, rebuild.py: no deck run for it)
             continue
-        elif a == "newusb":  # (the page opens Repair this USB itself: everything onto a new stick)
-            said.append("Pick the new USB under Repair this USB.")
+        elif a == "newusb":  # (the page opens New USB itself: everything onto a new stick)
+            said.append("Plug in the new USB, then press New USB under Backup & repair.")
             continue
         i["fix"], i["act"] = "fixable", "wait"
         i["do"] = "On its way: rekordbox is asked to quit, then The Crate puts it right." if a in (
@@ -1804,23 +1804,45 @@ def health_fix(body):
     return None
 
 
-def repair_usb(where="", checked=None):
+def repair_usb(where="", checked=None, name=None):
     """Put back the last good backup of the chosen USB's libraries (backup.py restore, what is there now backed up
     first), only onto that very stick: plugged in, the one the health check looked at (checked) and, for a health
     item, holding the library that failed (where). The backups are the ones kept for this stick (backup.named(): its
-    own name or the one it had before), never another USB's of the same name."""
+    own name or the one it had before), never another USB's of the same name. NAME: the damaged-USB alert's stick
+    (damaged_stick()): refused unless it is your main USB plugged in now, by the stick itself (backup_name_now())."""
     usb = read("usb.txt").strip()
     at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb) if usb else ""
     if not at or not os.path.isdir(at):
         return "Plug the USB in first: its libraries are put back only onto it."
+    if name is not None and (not name or name != backup_name_now()):
+        return "That was about another USB: plug that one in, and nothing on this one is changed."
     if (checked is not None and checked != usb) or (where and not os.path.realpath(where).startswith(
             os.path.realpath(at) + os.sep)):
         return "That was found on another USB: plug that one in and check again."
-    mine = backup.status(DIR, at)["mine"]
+    mine = name or backup.status(DIR, at)["mine"]
     snap = next((x for st in backup.status(DIR, at)["sticks"] if st["name"] == mine for x in st["snaps"] if x["ok"]),
                 None)
     return dj_post("/api/dj/backup", {"restore": {"name": mine, "day": snap["id"]}}) if snap else \
         "There is no good backup of this USB on this Mac to put back."
+
+
+DAMAGED = re.compile(r'BACKUP PROBLEM: "(.+?)" looks damaged')
+
+
+def damaged_stick(line):
+    """The USB a "looks damaged" line from backup.py is about: the name its backups are kept under, else ""."""
+    m = DAMAGED.search(line or "")
+    return m.group(1) if m else ""
+
+
+def backup_name_now():
+    """The name the backups of your main USB, plugged in now, are kept under (backup.named(): known by the stick
+    itself), else "". A damaged-USB alert shows, and its button works, only for that stick."""
+    at = usb_plugged()
+    try:
+        return backup.named(DIR, at) if at else ""
+    except (OSError, ValueError):
+        return ""
 
 
 def rb_dead():
@@ -1975,7 +1997,7 @@ SAYS = {"HEALTH": ("", "health", "fix"), "ENGINE": ("Engine DJ on your USB wasn'
         "USB MP3": ("Songs on your USB didn't all become 320 MP3s", "songs", "again"),
         "USB CUES": ("Some cue edits didn't reach your USB", "decks", "again")}
 DOES = {"again": "Try again", "usb": "Copy to the USB again", "copy": "Copy again", "backup": "Back up again",
-        "repair": "Repair it", "signin": "Sign in again", "fix": "Put it right"}
+        "repair": "Put back the last good backup", "signin": "Sign in again", "fix": "Put it right"}
 SONG = re.compile(r"([^/\n]+?)\.(?:mp3|flac|aiff?|wav|m4a|aac|alac|ogg|opus)\b", re.I)
 
 
@@ -1990,7 +2012,11 @@ def plain(line):
     if kind == "HEALTH":
         return health_plain()
     say, go, do = SAYS.get(kind, ("Something stopped partway", "decks", "again"))
+    stick = ""
     if kind == "BACKUP" and "looks damaged" in rest:
+        stick = damaged_stick(line)
+        if not stick or stick != backup_name_now():  # (about a stick that isn't plugged in now: no alert, no button)
+            return None
         say, do = "Your USB's DJ library looks damaged", "repair"
     elif kind == "BACKUP" and "own cloud" in rest and ("sign" in rest.lower() or "token" in rest.lower()):
         say, do = "Your own cloud needs you to sign in again", "signin"
@@ -1998,7 +2024,7 @@ def plain(line):
         say = "This Mac had no room for the USB's backup"
     quits = do == "again" and kind.startswith("REKORDBOX") and rb_running()  # (problem_fix asks it to quit first)
     return {"say": say + (f": \u201c{name}\u201d" if name and kind != "BACKUP" else ""), "go": go, "do": do,
-            "label": "Quit rekordbox and try again" if quits else DOES[do]}
+            "label": "Quit rekordbox and try again" if quits else DOES[do]} | ({"stick": stick} if stick else {})
 
 
 # What a health problem is, in a few words: by the part of the check that found it.
@@ -2088,8 +2114,8 @@ def problem_fix(body):
         err = dj_post("/api/dj/copy", last)
     elif do == "backup":
         err = dj_post("/api/dj/backup", {"now": True})
-    elif do == "repair":
-        err = repair_usb()
+    elif do == "repair":  # (only onto the very stick the line is about: repair_usb refuses any other)
+        err = repair_usb(name=p.get("stick") or "")
     elif do == "signin":
         kind = owncloud.kind(DIR)
         err = dj_post("/api/dj/owncloud", {"connect": kind}) if kind in owncloud.KINDS else \

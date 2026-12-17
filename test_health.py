@@ -703,7 +703,7 @@ class Banner(unittest.TestCase):
                  "SERATO PROBLEM: PermissionError [Errno 13]": ("decks", "again"),
                  "USB CUES PROBLEM: Song (Mix).mp3: rekordbox on the USB is open": ("decks", "again"),
                  "SMART CUES LEARN PROBLEM: CalledProcessError": ("decks", "again"),
-                 "BACKUP PROBLEM: the USB's rekordbox library looks damaged (exportLibrary.db)": ("backup", "repair"),
+                 'BACKUP PROBLEM: "Lexar" looks damaged (exportLibrary.db)': ("backup", "repair"),
                  "BACKUP PROBLEM: your own cloud needs you to sign in again (token expired)": ("backup", "signin"),
                  "BACKUP PROBLEM: no room on this Mac": ("backup", "backup"),
                  "COPY PROBLEM from Friend: OSError": ("other", "copy"), "USB PROBLEM: copy stopped": ("decks", "usb"),
@@ -715,9 +715,10 @@ class Banner(unittest.TestCase):
                                         "GRID", "RECOGNISE"), kind)
             if kind != "HEALTH":
                 self.assertIn(app.SAYS[kind][2], app.DOES, kind)
-        for line, (go, do) in lines.items():
-            p = app.plain("2026-12-15 10:00 " + line)
-            self.assertEqual((p["go"], p["do"]), (go, do), line)
+        with mock.patch.object(app, "backup_name_now", lambda: "Lexar"):  # (that very stick plugged in)
+            for line, (go, do) in lines.items():
+                p = app.plain("2026-12-15 10:00 " + line)
+                self.assertEqual((p["go"], p["do"]), (go, do), line)
             self.assertEqual(p["label"], app.DOES[do], line)
             for raw in ("PROBLEM", "/", "@ 0x", "see Health check", "Errno", "Error"):
                 self.assertNotIn(raw, p["say"], line)
@@ -829,6 +830,38 @@ class Banner(unittest.TestCase):
             self.assertIn("another USB", app.repair_usb("/Volumes/Kingston/PIONEER/x.db", "Lexar"))
             self.assertEqual(sent, [])
             self.assertIsNone(app.repair_usb(lib, "Lexar"))
+        self.assertEqual(sent, [{"restore": {"name": "Lexar", "day": "d1"}}])
+
+    def test_the_damaged_usb_alert_is_only_for_the_stick_plugged_in_and_puts_back_only_its_backup(self):
+        """A "looks damaged" line about another stick (one plugged in earlier, or another USB with the same name,
+        whose backups are kept as "Lexar 2") shows no alert, and its button never puts a backup on the healthy
+        stick plugged in now."""
+        import app
+        sent = []
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Lexar")
+        os.makedirs(os.path.join(self.dir, "Lexar"))
+        st = lambda d, at="": {"mine": "Lexar", "sticks": [{"name": n, "snaps": [{"id": "d1", "ok": True}]}
+                                                          for n in ("Lexar", "Lexar 2")]}
+        other = '2026-12-15 10:00 BACKUP PROBLEM: "Lexar 2" looks damaged (exportLibrary.db). Its last good backup'
+        this = other.replace('"Lexar 2"', '"Lexar"')
+        now = {"v": "Lexar"}
+        with mock.patch.dict(os.environ, {"VOLUMES": self.dir}), mock.patch.object(app.backup, "status", st), \
+                mock.patch.object(app, "backup_name_now", lambda: now["v"]), \
+                mock.patch.object(app, "dj_post", lambda p, b: sent.append(b)):
+            self.assertIsNone(app.plain(other))  # (not the stick plugged in: no alert)
+            self.assertEqual(app.plain(this)["stick"], "Lexar")
+            with mock.patch.object(app, "dj_state", lambda: {"problem": other}):
+                self.assertIsNotNone(app.problem_fix({"line": other}))  # (its button puts nothing back)
+            self.assertIn("another USB", app.repair_usb(name="Lexar 2"))
+            self.assertIn("another USB", app.repair_usb(name=""))  # (a line that names no stick)
+            now["v"] = ""  # (Main not plugged in, only a stick under its name)
+            self.assertIsNone(app.plain(this))
+            self.assertIn("another USB", app.repair_usb(name="Lexar"))
+            self.assertEqual(sent, [])
+            now["v"] = "Lexar"
+            with mock.patch.object(app, "dj_state", lambda: {"problem": this}):
+                self.assertIsNone(app.problem_fix({"line": this}))
         self.assertEqual(sent, [{"restore": {"name": "Lexar", "day": "d1"}}])
 
     def test_one_problem_on_the_health_card_has_its_own_button(self):

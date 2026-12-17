@@ -596,3 +596,37 @@ class DecksFold(unittest.TestCase):
 
     def test_the_question_mark_never_shuts_the_fold(self):
         self.assertIn("if (fold) { e.preventDefault(); if (!fold.open) { fold.open = true;", self.page)
+
+
+class UsbButtons(unittest.TestCase):
+    """New USB puts a backup on a fresh stick; a damaged stick's own row and alert say Put back the last good backup,
+    the button that puts it back on that stick; Update now checks and fixes songs. No note names a button that does
+    something else, and no button only presses another."""
+    def test_each_note_names_the_button_that_does_it(self):
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        self.assertIn("plug in a new one and press New USB", page.replace("Plug", "plug"))
+        self.assertNotIn("New USB puts back", page)  # (it doesn't: the damaged stick's own button does)
+        self.assertIn("textContent: 'Put back the last good backup', disabled: !S.usbIn", page)
+        self.assertNotRegex(page, r"press Repair[:'\s]|'Repair puts|'Repair USB'|Repair USB checks")
+        self.assertNotIn("$('run').click();  // the same as", page)  # (no second button that only runs Update now)
+        tour = open(os.path.join(HERE, "tour.js"), encoding="utf-8").read()
+        self.assertNotIn("{Repair USB}", tour)
+        src = open(os.path.join(HERE, "backup.py"), encoding="utf-8").read()
+        self.assertNotIn("New USB on the Library Manager page", src)
+        self.assertNotIn("to repair it from its last backup", src)
+        self.assertIn("""'press Put back the last good backup." with title""", src)  # (the Mac notification)
+        self.assertIn('"press Put back the last good backup on the Library Manager page."', src)
+
+    def test_the_backup_help_box_has_no_extra_explainer(self):
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        box = page[page.index("notes2('backup', ["):]
+        box = box[:box.index("]));")]
+        self.assertEqual(box.count("\n      '"), 3)  # (its four lines: none added for a second button)
+        self.assertNotIn("Damaged songs?", box)
+
+    def test_the_damaged_usb_alert_button_says_what_it_does(self):
+        """Its one button puts the last good backup back on the USB plugged in (app.repair_usb), as the health
+        check's own button says."""
+        import app
+        self.assertEqual(app.DOES["repair"], "Put back the last good backup")
+        self.assertIn('"Put back the last good backup" if acts == {"repair"}', open(os.path.join(HERE, "app.py"), encoding="utf-8").read())

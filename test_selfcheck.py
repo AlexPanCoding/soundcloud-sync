@@ -1237,7 +1237,7 @@ class PageSide(unittest.TestCase):
 
     def test_its_new_usb_button_is_the_pages_own(self):
         where = self.items("newusb")
-        self.assertIn("Repair this USB", self.app.health_fix({"where": where}))
+        self.assertIn("press New USB", self.app.health_fix({"where": where}))
         self.assertEqual(self.started, [])
         with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
             self.assertIn("i.act === 'newusb' ? newUsb()", f.read())
@@ -1351,7 +1351,7 @@ class PlugIn(unittest.TestCase):
         self.assertIn("P.worn ? btn('Use a new USB', newUsb) : P.rebuild ? btn('Rebuild this USB', rebuild) : btn(", page)
         self.assertNotIn("textContent: 'Fix',", page)
         self.assertIn("songList(dmg, H.labels)", page)
-        # Sync & fix's result only for this USB's own check, once the copy is done
+        # Update now's result only for this USB's own check, once the copy is done
         self.assertIn("H.usb === (S.usb || '').trim()", page)
 
 
