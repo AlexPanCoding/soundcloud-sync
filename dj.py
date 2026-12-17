@@ -13,8 +13,8 @@ Standard library only. Tempo and key need the private Python dj-setup.sh sets up
 still reach the decks, which then analyse them on load."""
 import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
-import cueedit, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, rownames, smartedit, \
-    tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
+import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
+    rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -567,24 +567,39 @@ def settle(dir, src, songs, stick):
 def run(dir, src, volumes="/Volumes", wait=False):
     """One at a time. A run asked for while another is going is not lost: it leaves a note (.dj-again) and the one
     in flight goes round once more when it's done, so an edit made mid-run still reaches the decks. With wait, this
-    one stays until that is done (the USB must not be ejected under a library being written)."""
+    one stays until that is done (the USB must not be ejected under a library being written). No wait is forever
+    (decklock.WAIT): one that runs out says so in dj.log, returns False and hands its run on (decklock.hand_off):
+    whatever held the libraries (a USB backup, a health step) starts it as it lets go, unless a deck run went round
+    for its note meanwhile."""
     again = os.path.join(dir, ".dj-again")
     open(again, "w").close()
-    lock = open(os.path.join(dir, ".dj.lock"), "w")
+    path = os.path.join(dir, ".dj.lock")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        if not wait and not reading(lock):
-            return
-        fcntl.flock(lock, fcntl.LOCK_EX)
-    while os.path.exists(again):
-        os.remove(again)
-        once(dir, src, volumes)
-    try:  # what waits for rekordbox to close: one notice, and "USB ready" once it's all there (waiting.py)
-        usb = read(dir, "usb.txt").strip()
-        waiting.told(dir, rb_open(), plugged=bool(usb and os.path.isdir(os.path.join(volumes, usb))))
-    except Exception as e:
-        log(dir, f"REKORDBOX notice PROBLEM: {e!r}"[:300])
+        lock = decklock.acquire(path, exclusive=True, wait=0)
+    except decklock.Busy:
+        with open(path, "a") as probe:
+            if not wait and not reading(probe):
+                return None
+        try:
+            lock = decklock.acquire(path, exclusive=True, what="A deck run")
+        except decklock.Busy:
+            decklock.hand_off(dir, src, volumes)
+            try:  # (it may have been let go just before the note was there: then nobody else would see it)
+                lock = decklock.acquire(path, exclusive=True, wait=0)
+            except decklock.Busy:
+                return False
+    try:
+        while os.path.exists(again):
+            os.remove(again)
+            once(dir, src, volumes)
+        try:  # what waits for rekordbox to close: one notice, and "USB ready" once it's all there (waiting.py)
+            usb = read(dir, "usb.txt").strip()
+            waiting.told(dir, rb_open(), plugged=bool(usb and os.path.isdir(os.path.join(volumes, usb))))
+        except Exception as e:
+            log(dir, f"REKORDBOX notice PROBLEM: {e!r}"[:300])
+    finally:
+        decklock.release(lock)
+    return None
 
 
 def rb_open():
@@ -607,6 +622,8 @@ def reading(lock):
 
 def busy(dir):
     """True while a run is going (the page says so)."""
+    if decklock.holding(os.path.join(dir, ".dj.lock")) == "ex":  # (this very process's run)
+        return True
     try:
         with open(os.path.join(dir, ".dj.lock"), "a") as lock:
             try:
@@ -1142,9 +1159,11 @@ def cues_back(dir, src, volumes):
     stick = os.path.join(volumes, usb) if usb and os.path.isdir(os.path.join(volumes, usb)) else ""
     if stick and not usb_ask.ready(dir, stick):
         stick = ""
-    with open(os.path.join(dir, ".dj.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        return cues(dir, src, stick, usb, undo=True)
+    try:
+        with decklock.held(os.path.join(dir, ".dj.lock"), exclusive=True, what="Putting the cues back"):
+            return cues(dir, src, stick, usb, undo=True)
+    except decklock.Busy as e:
+        return f"Putting the cues back couldn't start: {e.why}"
 
 
 def seen(dir, src, songs, stick):
@@ -1257,4 +1276,5 @@ if __name__ == "__main__":
     elif "--cues-back" in sys.argv:
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes"))
     else:
-        run(d, s, os.environ.get("VOLUMES") or "/Volumes", "--wait" in sys.argv)
+        # (75: it waited its whole time for another run and gave up: usb.sh then doesn't eject under that run)
+        sys.exit(75 if run(d, s, os.environ.get("VOLUMES") or "/Volumes", "--wait" in sys.argv) is False else 0)

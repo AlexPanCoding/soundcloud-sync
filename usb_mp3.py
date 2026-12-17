@@ -22,7 +22,7 @@
 import fcntl, hashlib, json, os, shutil, sqlite3, struct, subprocess, sys, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
-import aiff, backup, engine, mp3, place
+import aiff, backup, decklock, engine, mp3, place
 import rekordbox_pdb as pdb
 
 REC, PROGRESS, LOCK, TMP, SAVED = "usb-mp3.json", ".usb-mp3-progress", ".usb-mp3.lock", ".usb-mp3-tmp", "usb-mp3-saved"
@@ -278,8 +278,8 @@ def swap(dir, usb, songs):
     m_db = engine.db_path(usb)
     saved = os.path.join(dir, SAVED)
     name = os.path.basename(usb)
-    lock = open(os.path.join(dir, ".dj.lock"), "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    # (the deck runs' lock: re-entrant and never waited on forever, decklock.py; Busy before anything is changed)
+    lock = decklock.acquire(os.path.join(dir, ".dj.lock"), exclusive=True, what="Making the USB's songs MP3s")
     put, made, old_anlz = [], [], []
     keep_lib = keep_pdb = keep_m = None
     job = {"dir": dir}
@@ -380,8 +380,7 @@ def swap(dir, usb, songs):
                 if os.path.isfile(usb + a[:-3] + part):
                     os.remove(usb + a[:-3] + part)
     finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        lock.close()
+        decklock.release(lock)
 
 
 def check(usb, songs):
