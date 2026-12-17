@@ -28,7 +28,7 @@ entry stays as it is. (Same source; also github.com/Holzhaus/serato-tags.) Needs
   carry(old, new)             everything of Serato's in one copy's tag into another copy of the song (usb_tidy.swap)
 
     python3 serato.py carry OLD NEW"""
-import base64, os, struct, sys, unicodedata
+import base64, json, os, re, struct, sys, unicodedata
 
 import place
 
@@ -83,14 +83,115 @@ def library(usb, old=False):
     return f"serato@{usbcopy.volume(at) if old else usbcopy.ident(at)}@{born}"
 
 
+# ---- a crate line whose file The Crate renamed on the USB (in a layout folder) ----------------------------------
+
+_BY = re.compile(r"\s*(?:&|,|;|\s(?:x|feat\.?|ft\.?|featuring|with)\s)\s*", re.I)
+_fold = lambda s: " ".join(unicodedata.normalize("NFC", str(s or "")).casefold().split())
+
+
+def _artists(s):
+    """The people a name credits, in any order: "A & B" and "B, A" are the same two."""
+    return frozenset(a for a in (_fold(x) for x in _BY.split(str(s or ""))) if a)
+
+
+def names_of(app, rels=(), songs=()):
+    """{song: {"pairs": {(artists, title)}, "now": {title}}}: the artists and title each source states together (its
+    file name "Artist - Title", its tags: The Crate's analysis, or the song's own; a title tag that reads "Artist -
+    Title" counts as both); "now": the title its file name and tags give today. Titles and artists are never taken
+    from two different sources: a file named "B - Home" tagged "A", "Home (Extended Mix)" is neither A's "Home" nor
+    B's "Home (Extended Mix)". Nor from the names it went by (names.json): those keep artists and titles apart, so
+    which went together isn't known. "loose": the same with a song's own details as the library had them when it
+    left the Mac (removed.json): those may be filled in from its file name, so they only ever make a match unsure."""
+    def read(name):
+        try:
+            with open(os.path.join(app, name)) as f:
+                got = json.load(f)
+            return got if isinstance(got, dict) else {}
+        except (OSError, ValueError, TypeError):
+            return {}
+    cache = read("dj-analysis.json") if app else {}
+    out = {}
+    for r, s in [(r, {}) for r in rels] + [(s["rel"], s) for s in songs]:
+        a = cache.get(r) if isinstance(cache.get(r), dict) else {}
+        got = out.setdefault(r, {"pairs": set(), "now": set(), "loose": {"pairs": set(), "now": set()}})
+        x, sep, t = os.path.splitext(os.path.basename(r))[0].partition(" - ")
+        own = _fold(t if sep else x)
+        for g in (got, got["loose"]):
+            g["now"].add(own)
+            if sep and _artists(x) and own:
+                g["pairs"].add((_artists(x), own))
+        for x, t, gs in ((a.get("artist"), a.get("title"), (got, got["loose"])),
+                         (s.get("artist"), s.get("title"), (got["loose"],))):
+            if not t:
+                continue
+            # (a title tag that is the file's own title, dashes and all, is that title; else "Artist - Title")
+            y, sep, t2 = str(t).partition(" - ")
+            sep = sep and _fold(t) != own
+            t = _fold(t2 if sep else t)
+            for g in gs:
+                g["now"].add(t)
+                for who in (_artists(y) if sep else None, _artists(x)):
+                    if who and t:
+                        g["pairs"].add((who, t))
+    return out
+
+
+def renamed(here, places, moves, follow, names):
+    """The one song a crate line whose file is gone now is under another name in the very same folder on the USB,
+    or "": by The Crate's own record of the rename (moves: {old: new}, dj.moves; follow(old): the song the record
+    leads to, or ""), its old file name in that folder, for a song straight in the music folder renamed to another
+    there; else by the same kind of file there whose file name and tags give the line's title (mix and all), with one
+    source (names_of) naming the line's artists with it ("Dr. Fresch & Capochino - Frostbite.mp3" is "Dr. Fresch - Frostbite.mp3" whose artists are
+    "Dr. Fresch, Capochino"). `here`: the line's place inside The Crate's folder on the USB; places: {song: its place
+    there}; names(): names_of() for those songs. Two songs that fit, or none: "" (never a guess)."""
+    n = lambda s: unicodedata.normalize("NFC", s or "").replace(os.sep, "/")
+    here = n(here)
+    folder, base = os.path.dirname(here), os.path.basename(here).casefold()
+    near = {r: n(p) for r, p in places.items() if os.path.dirname(n(p)).casefold() == folder.casefold()}
+    # (only a song straight in the music folder is filed by its name, and only in The Crate's own layout folders:
+    # the one folder, EDM, Other, No genre yet and a genre in one; a copy he moved into a folder of his own isn't)
+    import layout
+    parts = [p for p in folder.split("/") if p]
+    if not near or len(parts) > 2 or parts and layout.cf(parts[0]) not in layout.tops():
+        return ""
+    # (a record of a song straight in the music folder on the Mac renamed to another one straight there: only such
+    # songs are filed in a layout folder by their name, layout.plain; one in a folder of its own sits at its own
+    # place, which follow(here) finds. So "Album/01 Intro.mp3" renamed is never the line of another "01 Intro.mp3"
+    # filed here, and "01 Intro.mp3" renamed "Album B/Outro.mp3" never settles "Album B/01 Intro.mp3")
+    # (a record that leads elsewhere, or anywhere unsure, is evidence too: then the line stays, whatever names say)
+    if here in {n(a) for a in moves}:
+        return ""
+    recs = [a for a in moves if "/" not in n(a) and n(a).casefold() == base]
+    if recs:
+        hit = {follow(a) for a in recs}
+        k = hit.pop() if len(hit) == 1 else ""
+        return k if k in near and "/" not in n(k) else ""
+    stem, ext = os.path.splitext(os.path.basename(here))
+    who, sep, title = stem.partition(" - ")
+    who, title = _artists(who), _fold(title)
+    if not sep or not who or not title:
+        return ""
+    # (its file name's own title and its tags' too, mix and all: "Frostbite (Extended Mix)" tagged "Frostbite" is
+    # another cut; and one source that names those artists with that title)
+    named = lambda p: _fold((lambda t: t[2] if t[1] else t[0])(os.path.splitext(os.path.basename(p))[0].partition(" - ")))
+    known = names()
+    fits = lambda k: bool(k) and k["now"] == {title} and (who, title) in k["pairs"]
+    could = lambda k: bool(k) and title in k["loose"]["now"] and (who, title) in k["loose"]["pairs"]
+    hit = [r for r, p in near.items() if os.path.splitext(p)[1].lower() == ext.lower() and named(p) == title
+           and could(known.get(r))]
+    return hit[0] if len(hit) == 1 and fits(known.get(hit[0])) else ""
+
+
 GONE = "gone:"  # a crate line whose file The Crate took off the USB: it goes
 
 
-def settles(usb, app, src, f):
+def settles(usb, app, src, f, memo=None):
     """Would write() settle a crate line to f, a file gone from The Crate's folder on this USB (point it at its song,
     or let it go)? By write()'s own proofs, read only (a song: its file in the music folder src): the place The
     Crate wrote that song at before, its records of every step from that place, a spare copy it took off for a song
-    that stays, a file it took off with no song of that name left on the USB. health.py: any other line is his."""
+    that stays, a file it took off with no song of that name left on the USB, a song renamed in that very folder
+    (renamed(), with every song of the library at its place on the USB and its tags, as write() sees them). memo: a
+    {} kept across calls (health.py: the library read once). health.py: any other line is his."""
     import dj, ledger, usbcopy
     if not app:
         return False
@@ -130,7 +231,55 @@ def settles(usb, app, src, f):
                 return False
         return True
     keep = follow(here, moved=True)
-    return bool(keep) and on_usb(keep)
+    if not keep:  # (renamed in its folder on the USB: write()'s own renamed(), the deck's songs where they sit)
+        memo = {} if memo is None else memo
+        if "at" not in memo:
+            memo["at"], memo["kept"] = deck_at(app, src, crate)
+        nf = {unicodedata.normalize("NFC", r): r for r in memo["at"]}
+
+        def to(r):  # (write()'s own follow: along the records to a song of the deck, its file on the Mac or not)
+            r, hops = unicodedata.normalize("NFC", r or ""), 0
+            while r and (r not in nf or not hops) and r in full and hops < 20:
+                r, hops = full[r], hops + 1
+            return nf[r] if r in nf and hops else ""
+
+        def names():
+            if "names" not in memo:
+                memo["names"] = deck_names(app, memo["at"], memo["kept"])
+            return memo["names"]
+        if here in {unicodedata.normalize("NFC", p) for p in memo["at"].values()}:
+            return False  # (write() keeps a line at a song's own place as that song's: it waits for its file)
+        keep = to(here) or renamed(here, memo["at"], full, to, names)
+        return bool(keep) and keep.lower().endswith(KINDS) and os.path.isfile(os.path.join(crate, memo["at"][keep]))
+    return on_usb(keep)
+
+
+def deck_at(app, src, crate):
+    """({song: its place on this USB}, [songs kept on the USB only]): the songs a deck run hands write(), where they
+    sit, read only (Health), as dj._once picks and dj.place places them: the library (dj.tracks), but for the ones
+    kept off the USB (Remove from USB), with the ones removed from the Mac only whose file is on it; each at its
+    layout place, else where The Crate's record found its copy."""
+    import dj, layout, removed, usbcopy
+    nfc = lambda r: unicodedata.normalize("NFC", r)
+    rels = dj.tracks(app, src)
+    have = {nfc(r) for r in rels}
+    kept = [s for s in removed.kept(app) if nfc(s["rel"]) not in have]
+    at = layout.places(crate, rels + [s["rel"] for s in kept])
+    at = {r: at.get(r, r) for r in rels + [s["rel"] for s in kept]}
+    for r, p in at.items():
+        if not os.path.isfile(os.path.join(crate, p)):
+            at[r] = usbcopy.where(app, crate, r) or p
+    off = removed.off_usb(app)
+    kept = [s for s in kept if os.path.isfile(os.path.join(crate, at[s["rel"]]))]
+    keep = {s["rel"] for s in kept} | {r for r in rels if nfc(r) not in off}
+    return {r: p for r, p in at.items() if r in keep}, kept
+
+
+def deck_names(app, at, kept):
+    """names_of() for write()'s songs, the same in write() and settles(): a song by its file name and its tags in
+    The Crate's analysis, one kept on the USB only by the details the library had when it left."""
+    mine = {s["rel"] for s in kept}
+    return names_of(app, rels=[r for r in at if r not in mine], songs=kept)
 
 
 def write(usb, songs, lists, app=None, src=None):
@@ -166,6 +315,9 @@ def write(usb, songs, lists, app=None, src=None):
     went = []
 
     nf = {unicodedata.normalize("NFC", r): r for r in at}  # (a song's name however its file spells it)
+    known = []
+    names = lambda: known[0] if known else known.append(deck_names(app, at, [s for s in songs if s.get("kept")])) \
+        or known[0]
 
     def follow(r, moved=False):  # the song a place is, along The Crate's records of what it moved or renamed
         if not went:             # (dj.py), or ""; moved: only by a record of a step from r (a name alone: "")
@@ -208,7 +360,7 @@ def write(usb, songs, lists, app=None, src=None):
             return GONE  # any other goes
         # A file The Crate moved, renamed or made another kind of file (dj.py's records, from this very place): the
         # song where it is now, its line not twice. Any other stays as it is (Health shows it as his to settle).
-        k = follow(here, moved=True)
+        k = follow(here, moved=True) or renamed(here, at, went[0], lambda a: follow(a, moved=True), names)
         return k if k in there else "path:" + p
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:
