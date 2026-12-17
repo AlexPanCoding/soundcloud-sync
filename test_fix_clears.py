@@ -18,7 +18,8 @@ class FixClears(dead_rows.DeadRows):
         super().setUp()
         with open(os.path.join(self.dir, "usb.txt"), "w") as f:
             f.write(os.path.basename(self.usb))
-        for p in (mock.patch("usb_ask.ready", lambda d, u: True),
+        for p in (mock.patch.dict(os.environ, {"VOLUMES": os.path.join(self.tmp, "Volumes")}),  # (never /Volumes)
+                  mock.patch("usb_ask.ready", lambda d, u: True),
                   mock.patch.object(health, "soundcloud_again", lambda d, link, into: ""),  # (never the network)
                   mock.patch("soulseek.trash", lambda *a, **k: ""), mock.patch("aiff.trash", lambda *a, **k: "")):
             p.start()
