@@ -425,7 +425,7 @@ def sync(db, job, models, running, db_file):
                 if e:
                     e["rel"], e["pending"] = rel_of(live), token
                     keeps.append(e)
-                if merge(db, models, dead, live, grids, shifts[dead]):
+                if merge(db, models, dead, live, grids, shifts[dead], fact(dead).get("grid")):
                     recue.append(live)
             db.flush()
             if recue:  # (rekordbox's own copy of each song's cue list, made afresh from its cue rows)
@@ -798,7 +798,7 @@ def keep_older(db, models, share, dir, dead, live, grid, shift=0):
     return e if "kept" in e or "gain" in e else None
 
 
-def merge(db, models, dead, live, share, shift=0):
+def merge(db, models, dead, live, share, shift=0, grid=None):
     """An old row whose song has a live row of its own is folded into it: hand_over() moves its places in lists, My
     Tags and history (not where the live row already is) and its rating, colour and comment where the live row has
     none; here its hot cue banks, related tracks, sampler slots and the rest of its history come too, its plays are
@@ -828,7 +828,9 @@ def merge(db, models, dead, live, share, shift=0):
     # Every cue of the old row comes along unless the live row already has one at that very time (the same cue, or
     # The Crate's smart cue made again there). A hot cue whose pad is taken goes to a free pad, else (or when the
     # live row has a cue of that name somewhere else) it comes as a memory cue at its time: none is lost. A 1.1 Bars
-    # hot cue on the pad where the live row has its own is that cue made again on the old file's grid: not carried.
+    # hot cue on the pad where the live row has its own, sitting on a downbeat of the old row's own grid (grid: its
+    # [bpm, downbeat ms], on its own clock), is that start cue made on the old file's grid (the grid itself is kept in
+    # grid-history.json): not carried. One anywhere else is proof of nothing: it comes like any other.
     pads, times, names, moved, start = set(), [], set(), False, set()
     bare = smartedit.START.replace(" ", "").lower()
     for r in db.query(models.DjmdCue).filter_by(ContentID=live.ID).all():
@@ -844,7 +846,8 @@ def merge(db, models, dead, live, share, shift=0):
         if not k or getattr(r, "rb_local_deleted", 0):
             continue
         ms = max(0, (r.InMsec or 0) + shift)
-        if any(abs(ms - t) <= 50 for t in times) or (k in start and (r.Comment or "").replace(" ", "").lower() == bare):
+        if any(abs(ms - t) <= 50 for t in times) or (k in start and (r.Comment or "").replace(" ", "").lower() == bare
+                                                       and downbeat(grid, r.InMsec or 0)):
             continue
         name = (r.Comment or "").strip()
         if k.startswith("hot:") and (k in pads or (name and name in names)):
@@ -867,6 +870,15 @@ def merge(db, models, dead, live, share, shift=0):
     db.flush()
     forget(db, models, dead)
     return moved
+
+
+def downbeat(grid, ms):
+    """Whether ms is on a downbeat (within 5 ms) of a steady grid ([bpm, a downbeat's ms])."""
+    if not isinstance(grid, (list, tuple)) or not grid[0]:
+        return False
+    bar = 240000.0 / grid[0]
+    d = (ms - grid[1]) % bar
+    return min(d, bar - d) <= 5
 
 
 def drop_song(db, models, sp):

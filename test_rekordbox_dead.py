@@ -467,6 +467,26 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual((e["rel"], round(e["bpm"], 2)), ("h.mp3", 120.04))
         self.assertTrue(os.path.isfile(os.path.join(self.dir, e["kept"], "ANLZ0000.DAT")))
 
+    def test_an_old_start_cue_is_left_only_when_it_sits_on_the_old_grids_downbeat(self):
+        """A 1.1 Bars on pad A where the song's row has its own: left behind only when it is that start cue made on
+        the old row's own grid (on one of its downbeats; the grid is kept for Use it). Anywhere else nothing proves
+        what it was, so it comes along like any other cue (pad A taken: the next free pad)."""
+        for name in ("on", "off"):
+            self.put(name + ".mp3", 11, where=self.src)
+        self.write(["on.mp3", "off.mp3"])
+        moves = {}
+        for name, at in (("on", 831), ("off", 1331)):  # (the old grid: 120 BPM, a downbeat at 831 ms, beats 500 ms)
+            live = self.db.get_content(ID=self.cid(name + ".mp3"))
+            self.grid(live, 0.3, bpm=120.0)
+            self.cue(live, 1, 300, "1.1 Bars")
+            dead = self.old_row(name + ".flac")
+            self.grid(dead, 0.8, bpm=120.0)
+            self.cue(dead, 1, at, "1.1Bars")
+            moves[os.path.join(self.src, name + ".flac")] = os.path.join(self.src, name + ".mp3")
+        self.write(["on.mp3", "off.mp3"], moves, dir=self.dir)
+        self.assertEqual(self.cues_of(self.cid("on.mp3")), [(1, 300, "1.1 Bars")])
+        self.assertEqual(self.cues_of(self.cid("off.mp3")), [(1, 300, "1.1 Bars"), (2, 1331, "1.1Bars")])
+
     def test_a_grid_history_that_cant_be_written_stops_the_join(self):
         import gridedit
         from unittest import mock
