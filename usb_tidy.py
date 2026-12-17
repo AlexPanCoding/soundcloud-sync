@@ -175,6 +175,19 @@ def doubles(src, dest, rels, changed=(), d=None):
         return folders[folder]
     data = usbcopy.load(d) if d else None
     ours = lambda p: usbcopy.mine(d, dest, p, data)
+    went = []
+
+    def of(p, rel):  # rel, when the records prove the copy at p was that song's (else None: no name is proof)
+        if not d:
+            return None
+        if not went:
+            import dj
+            went.append(dj.moves(d, src))
+        n = lambda x: unicodedata.normalize("NFC", x or "")
+        r, hops = n(((usbcopy.entry(data, dest).get("files") or {}).get(usbcopy.inside(dest, p)) or {}).get("rel")), 0
+        while r and r != n(rel) and r in went[0] and hops < 20:
+            r, hops = went[0][r], hops + 1
+        return rel if r and r == n(rel) else None
     for rel in rels:
         mine, p = os.path.join(src, rel), os.path.join(dest, layout.spot(spots, rel))
         if size(p) >= 0 and size(mine) >= 0 and (size(p) != size(mine) or (
@@ -191,7 +204,7 @@ def doubles(src, dest, rels, changed=(), d=None):
                 if ext.lower() in AUDIO and same(other, stem) and not same(f, name) and \
                         size(os.path.join(src, at, f)) < 0 and size(os.path.join(dest, at, f)) >= 0 and \
                         ours(os.path.join(dest, at, f)):
-                    if trash(dest, os.path.join(dest, at, f), d, rel):
+                    if trash(dest, os.path.join(dest, at, f), d, of(os.path.join(dest, at, f), rel)):
                         off += 1
                     else:
                         stuck += 1
@@ -199,7 +212,7 @@ def doubles(src, dest, rels, changed=(), d=None):
         for at, f in list(stems.get(layout.cf(stem), [])):  # the same, in the layout's folders
             if not same(f, name) and layout.cf(f) not in names and size(os.path.join(dest, at, f)) >= 0 and \
                     ours(os.path.join(dest, at, f)):
-                if trash(dest, os.path.join(dest, at, f), d, rel):
+                if trash(dest, os.path.join(dest, at, f), d, of(os.path.join(dest, at, f), rel)):
                     off += 1
                 else:
                     stuck += 1

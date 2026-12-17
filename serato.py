@@ -100,15 +100,15 @@ def settles(usb, app, src, f):
     led = os.path.join(app, "")
     lib = ledger.one(led, ledger.find(led, library(usb), library(usb, old=True)))
     paths = lib.get("paths", {}) if isinstance(lib, dict) else {}
-    if song(paths.get(line)) or song(paths.get("/" + line)):
-        return True
-    full = {unicodedata.normalize("NFC", a): unicodedata.normalize("NFC", b) for a, b in dj.renamed(app, "").items()}
+    full = dj.moves(app, src)
 
     def follow(r):
-        hops = 0
+        r, hops = unicodedata.normalize("NFC", r or ""), 0
         while r and not song(r) and r in full and hops < 20:
             r, hops = full[r], hops + 1
         return song(r)
+    if follow(paths.get(line)) or follow(paths.get("/" + line)):
+        return True
     if usbcopy.took(app, crate, here):
         import twins
         if song(twins.stay(twins.handed(app), here)) or follow(usbcopy.took_for(app, crate, here)):
@@ -121,7 +121,7 @@ def settles(usb, app, src, f):
     return follow(here)
 
 
-def write(usb, songs, lists, app=None):
+def write(usb, songs, lists, app=None, src=None):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
     crates, and a crate of The Crate's he deleted all stay as he left them."""
@@ -148,7 +148,18 @@ def write(usb, songs, lists, app=None):
     was = ledger.find(led, name, *olds) if app else name
     lib = ledger.one(led, was) if app else {}
     rel_of = {path(at[r]): r for r in at}
-    wrote_at = {p: r for p, r in lib.get("paths", {}).items() if r in at}
+    went = []
+
+    def follow(r):  # the song a place is, along The Crate's records of what it moved or renamed (dj.py), or ""
+        if not went:
+            import dj
+            went.append(dj.moves(app, src) if app else {})
+        r, hops = unicodedata.normalize("NFC", r or ""), 0
+        while r and r not in at and r in went[0] and hops < 20:
+            r, hops = went[0][r], hops + 1
+        return r if r in at else ""
+    # (a place it wrote a song at before: that song, or where the records say it went since)
+    wrote_at = {p: follow(r) for p, r in lib.get("paths", {}).items() if follow(r)}
     by_name = {}
     for r in at:
         by_name.setdefault(os.path.basename(at[r]).lower(), []).append(r)
@@ -156,17 +167,6 @@ def write(usb, songs, lists, app=None):
     import twins, usbcopy
     stays = []
     handed = lambda: stays[0] if stays else stays.append(twins.handed(app)) or stays[0]
-    went = []
-
-    def follow(r):  # the song a place is, along The Crate's records of what it moved or renamed (dj.py), or ""
-        if not went:
-            import dj
-            went.append({unicodedata.normalize("NFC", a): unicodedata.normalize("NFC", b)
-                         for a, b in (dj.renamed(app, "") if app else {}).items()})
-        hops = 0
-        while r and r not in at and r in went[0] and hops < 20:
-            r, hops = went[0][r], hops + 1
-        return r if r in at else ""
 
     def key(p):
         p = unicodedata.normalize("NFC", p)

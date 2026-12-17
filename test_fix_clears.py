@@ -139,6 +139,38 @@ class FixClears(dead_rows.DeadRows):
             with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
                 self.assertEqual(serato.tracks(fh.read()), lines)  # never re-pointed nor dropped
 
+    def test_a_serato_line_of_a_song_now_another_kind_of_file_needs_proof_too(self):
+        """x.flac gone, x.mp3 listed beside it: the same name is no proof the line was that song, so the Serato step
+        leaves it, and Health calls it his, never "fixable"."""
+        for where in (self.crate, self.src):
+            self.put("x.mp3", 3, where=where)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        lines = [f"{web}/x.flac", f"{web}/x.mp3"]
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate(lines))
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "x.flac")], ("yours", ""))
+        serato.write(self.usb, [{"rel": "x.mp3"}], [], self.dir, self.src)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            self.assertEqual(serato.tracks(fh.read()), lines)
+
+    def test_a_serato_line_only_in_a_crate_of_his_is_his(self):
+        """The Crate's own record proves where y.mp3 went, but the line is in his own crate, which the Serato step
+        never writes: his to settle, never "fixable"."""
+        for where in (self.crate, self.src):
+            self.put("z.mp3", 3, where=where)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        with open(os.path.join(folder, "Mine.crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/y.mp3"]))
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/z.mp3"]))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write("y.mp3\tz.mp3\n")
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "y.mp3")], ("yours", ""))
+
     def test_a_serato_line_to_a_copy_the_crate_took_off_goes_only_with_proof(self):
         import usbcopy
         for where in (self.crate, self.src):

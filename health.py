@@ -649,7 +649,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
 
     # 3. every deck library passes its check, and 4. every row points to a file that's there
     pointed = set()  # (every file a deck library on the USB lists: a second copy of one of these stays)
-    libs, rows_of, blind = [], {}, False  # (blind: a library on the USB couldn't be read: no second copy is moved)
+    libs, rows_of, blind, serato_ours = [], {}, False, set()  # (blind: a library on the USB couldn't be read: no second copy is moved)
     if usb:
         lib = os.path.join(usb, "PIONEER", "rekordbox", "exportLibrary.db")
         if os.path.isfile(lib):
@@ -679,6 +679,9 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             if os.path.isfile(f):
                 bad, rows = serato_file(f, usb)
                 libs.append(("Serato on the USB", f, bad))
+                b = os.path.basename(f)
+                if b == FOLDER + ".crate" or (b.startswith(FOLDER + "%%") and b.endswith(".crate")):
+                    serato_ours.update(nfc(r) for r in rows)  # (the crates the deck run's Serato step writes)
                 rows_of.setdefault("Serato on the USB", []).extend((r, "") for r in rows)
     bad, rows = master(master_db or MASTER)
     if rows or bad:
@@ -741,6 +744,15 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                         f.startswith(ours):
                     rep.bad("Library rows", f"{name} lists the song where it was before it moved or became another "
                                             f"kind of file", f, "fixable")
+                elif not os.path.exists(f) and kind == "song" and name == "Serato on the USB" and mine_row(f) and \
+                        (nfc(f) not in serato_ours or not serato_settles(f)):
+                    # (a line the deck run's Serato step leaves: in a crate of his or Serato's own list, which it
+                    # never writes, or one no proof ties to one song)
+                    rep.bad("Library rows", f"{name} lists a song that isn't there", f, "yours",
+                            "Which song it was isn't known for sure, so The Crate leaves it: in Serato, find the "
+                            "file again or remove the line." if nfc(f) in serato_ours else
+                            "A line in a crate of yours (or Serato's own list), which The Crate doesn't write: in "
+                            "Serato, find the file again or remove the line.", "")
                 elif not os.path.exists(f) and kind == "song" and other_row(f, listed):
                     mac_rb = name == "rekordbox on this Mac"
                     rep.bad("Library rows", f"{name} still lists the song as it was before it became "
@@ -752,12 +764,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                             None if mac_rb or mine_row(f) else "")
                 elif not os.path.exists(f):
                     what = f"{name} lists a{'n analysis file' if kind == 'analysis' else ' song'} that isn't there"
-                    if mine_row(f) and kind == "song" and name == "Serato on the USB" and \
-                            not serato_settles(f):  # (a line no proof ties to one song: the deck run leaves it)
-                        rep.bad("Library rows", what, f, "yours",
-                                "Which song it was isn't known for sure, so The Crate leaves it: in Serato, find the "
-                                "file again or remove the line.", "")
-                    elif mine_row(f):  # (The Crate's own row: its next deck run takes it out, as for a song that left)
+                    if mine_row(f):  # (The Crate's own row: its next deck run takes it out, as for a song that left)
                         rep.bad("Library rows", what, f, "fixable")
                     elif kind == "song" and name == "rekordbox on this Mac":
                         # (a row of his outside the music folder: The Crate never takes it out; rekordbox's own

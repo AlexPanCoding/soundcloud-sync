@@ -198,13 +198,18 @@ def sync(db, job, models, running, db_file):
             if p in have and p.startswith(root) and not os.path.exists(p)]
     # one of the same song twice (twins.py): its row hands everything you gave it to the copy that stays, first
     to = {nfc(g): nfc(k) for g, k in (job.get("handover") or {}).items()}
+    twinned = {nfc(p) for p in job.get("twins") or []}  # (not a leftover row of a file that became another)
+    # A leftover of a file that became another (shown.left: on the hand-over list, not a twin) is joined like any old
+    # row (merges below: its grid kept, or the row left beside the song when joining would lose something of his).
+    lefts = [c for c in gone if nfc(c.FolderPath) in to and nfc(c.FolderPath) not in twinned
+             and have.get(to[nfc(c.FolderPath)]) is not None]  # (its song's row there before this run: shown.left)
+    gone = [c for c in gone if c not in lefts]
     late = [c for c in gone if nfc(c.FolderPath) in to]
     kept, passed = [], {}  # (a copy whose kept copy has no row here; {its row: the row that took its places})
     # ...unless its row holds something of yours a merge would lose (twins.apart): a beat grid of its own, a place in
     # a hot cue bank list. Then both rows stay and twins.py brings its file back as a question; after his Yes
     # (job["sure"]) it goes, its bank-list places moved to the copy that stays.
     sure, held, stays = {nfc(p) for p in job.get("sure") or []}, {}, []
-    twinned = {nfc(p) for p in job.get("twins") or []}  # (not a leftover row of a file that became another)
     # A file that moved inside the music folder (dj.py's "was") is the same track at a new place: its row follows,
     # cues and all, instead of a second row being added beside one whose file is gone.
     moved = []
@@ -229,6 +234,12 @@ def sync(db, job, models, running, db_file):
             moved.append((now, c, by_song[now]))
         elif have[now] is not c:
             merges.append((have.pop(old), have[now]))
+    for c in lefts:
+        k = have.get(to[nfc(c.FolderPath)])
+        if k is not None and k is not c and all(d is not c for d, _ in merges):
+            merges.append((c, k))
+        else:
+            have[nfc(c.FolderPath)] = c  # (no row of the song's to join: it stays as it is)
     def listed(rows):
         return [{"path": c.FolderPath, "title": c.Title or "", "artist": c.Artist.Name if c.Artist is not None else ""}
                 for c in rows]
@@ -290,9 +301,10 @@ def sync(db, job, models, running, db_file):
         rows = {str(c.ID) for c in db.get_content().all()}
         gridedit.settle_older(job["dir"], lambda e: e.get("row") not in rows)
     apart, older, shifts = {}, {}, {}
+    final = {id(have[p]): p for p in by_song if p in have}  # (an old row moved to its song this run: the song's path)
     for d, l in merges:
         g, k = fact(d).get("grid"), fact(l).get("grid")
-        shifts[d] = shift = lag(d, l, renamed, steps)
+        shifts[d] = shift = lag(d, l, renamed, steps, final.get(id(l)))
         if fact(d).get("bank"):
             apart[d] = "a place in a hot cue bank list, which holds that file's own cue points"
         elif censored(d) and censored(l):
@@ -309,6 +321,15 @@ def sync(db, job, models, running, db_file):
                 apart[d] = "a beat grid that isn't the song's"
             else:
                 older[d] = g
+    spots = set()  # (live rows that will hold censor spots: their own, or an old row's joined before)
+    for d, l in merges:
+        if d in apart:
+            continue
+        if censored(d) and (censored(l) or l.ID in spots):
+            apart[d] = "censor spots of yours on both rows"
+            older.pop(d, None)
+        elif censored(d):
+            spots.add(l.ID)
     merges = [(d, l) for d, l in merges if d not in apart]
 
     def note():  # for twins.py's next look (written whole, then swapped in); read only, so also while rekordbox is open
@@ -420,10 +441,11 @@ def sync(db, job, models, running, db_file):
         if merges:
             import cues
             recue = []
+            dest = {id(have[p]): s["rel"] for p, s in by_song.items() if p in have}  # (its row may move there later)
             for dead, live in merges:
                 e = keep_older(db, models, grids, job.get("dir"), dead, live, older.get(dead), shifts[dead])
                 if e:
-                    e["rel"], e["pending"] = rel_of(live), token
+                    e["rel"], e["pending"] = dest.get(id(live)) or rel_of(live), token
                     keeps.append(e)
                 if merge(db, models, dead, live, grids, shifts[dead], fact(dead).get("grid")):
                     recue.append(live)
@@ -542,11 +564,12 @@ def sync(db, job, models, running, db_file):
         db.commit()
     except Exception:
         db.rollback()
-        if keeps:
+        if keeps:  # (pyrekordbox commits, then writes its playlist file: a failure there may follow a commit)
             try:
-                gridedit.settle_older(job["dir"], lambda e: False, token)
-            except OSError:
-                pass  # (left pending: the next sync lets it go, its row still being there)
+                rows = {str(c.ID) for c in db.get_content().all()}
+                gridedit.settle_older(job["dir"], lambda e: e.get("row") not in rows, token)
+            except Exception:
+                pass  # (left pending: the next sync settles it by whether its row is still there)
         raise
     unsettled = ""
     if keeps:
@@ -698,7 +721,7 @@ def timed(db, models, c):
     return False
 
 
-def lag(dead, live, renamed=None, steps=None):
+def lag(dead, live, renamed=None, steps=None, at=None):
     """ms to add to a time on the old row to land on the same sound in the song's file, or None when it can't be
     known. Followed along The Crate's records (dj.py renamed: {was: is}; steps: {was: [how, shift, where it went]})
     from the old file to the song's: a move or rename is the same file (nothing); a copy swapped in for it (swap.py,
@@ -706,9 +729,10 @@ def lag(dead, live, renamed=None, steps=None):
     cues kept their times); a file made another kind of file (dj-converted.tsv) by the two files' own leads
     (rekordbox's clock runs later than the sound by an MP3's encoder lead: beats.lead), each read from the file where
     it is, or where the records say it went (the Trash, iCloud). Off the records: the same name is the same file, else
-    another kind of file. An MP3 with no file to read its lead from: None (its cues can't be placed surely)."""
+    another kind of file. An MP3 with no file to read its lead from: None (its cues can't be placed surely). at: where
+    the live row's song is (an old row moved there this run still shows its old place)."""
     import beats
-    a, b = nfc(dead.FolderPath or ""), nfc(live.FolderPath or "")
+    a, b = nfc(dead.FolderPath or ""), nfc(at or live.FolderPath or "")
     renamed, steps = renamed or {}, steps or {}
     ext = lambda p: os.path.splitext(p)[1].lower()
     hops, at, seen = [], a, {a}
@@ -828,7 +852,7 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
     # Every cue of the old row comes along unless the live row already has one at that very time (the same cue, or
     # The Crate's smart cue made again there). A hot cue whose pad is taken goes to a free pad, else (or when the
     # live row has a cue of that name somewhere else) it comes as a memory cue at its time: none is lost. A 1.1 Bars
-    # hot cue on the pad where the live row has its own, sitting on a downbeat of the old row's own grid (grid: its
+    # hot cue (not a loop) on the pad where the live row has its own, sitting on the first downbeat of the old row's own grid (grid: its
     # [bpm, downbeat ms], on its own clock), is that start cue made on the old file's grid (the grid itself is kept in
     # grid-history.json): not carried. One anywhere else is proof of nothing: it comes like any other.
     pads, times, names, moved, start = set(), [], set(), False, set()
@@ -847,7 +871,7 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
             continue
         ms = max(0, (r.InMsec or 0) + shift)
         if any(abs(ms - t) <= 50 for t in times) or (k in start and (r.Comment or "").replace(" ", "").lower() == bare
-                                                       and downbeat(grid, r.InMsec or 0)):
+                                                       and not (r.OutMsec or 0) > 0 and downbeat(grid, r.InMsec or 0)):
             continue
         name = (r.Comment or "").strip()
         if k.startswith("hot:") and (k in pads or (name and name in names)):
@@ -873,12 +897,13 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
 
 
 def downbeat(grid, ms):
-    """Whether ms is on a downbeat (within 5 ms) of a steady grid ([bpm, a downbeat's ms])."""
+    """Whether ms is (within 5 ms) on the song's first downbeat in a steady grid ([bpm, the first downbeat at or
+    after the file's start, ms: gridedit.pqtz_of]), or the one before it (just before the start: rekordbox puts its
+    1.1 Bars there at 0). Any later bar is where he put it: never taken for the generated start cue."""
     if not isinstance(grid, (list, tuple)) or not grid[0]:
         return False
-    bar = 240000.0 / grid[0]
-    d = (ms - grid[1]) % bar
-    return min(d, bar - d) <= 5
+    d = ms - grid[1]
+    return abs(d) <= 5 or abs(d + 240000.0 / grid[0]) <= 5
 
 
 def drop_song(db, models, sp):

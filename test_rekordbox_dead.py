@@ -152,7 +152,8 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
                "lists": [["All songs", ["a.mp3", "f.mp3"]]], "dead": os.path.join(self.dir, dj.DEAD),
                "renamed": {os.path.join(self.src, "f.wav"): os.path.join(self.src, "f.mp3")},
                "forget": [os.path.join(self.src, "a (2).mp3")],
-               "handover": {os.path.join(self.src, "a (2).mp3"): os.path.join(self.src, "a.mp3")}}
+               "handover": {os.path.join(self.src, "a (2).mp3"): os.path.join(self.src, "a.mp3")},
+               "twins": [os.path.join(self.src, "a (2).mp3")]}  # (as dj.py sends it: a twin, not a leftover)
         said = self.rb.sync(self.db, job, self.models, lambda: 0, self.file)
         self.db.session.expire_all()
         self.assertIn("1 old row joined to its song", said)
@@ -312,6 +313,42 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertLessEqual(abs((ms - 1000 * beats.lead(p)) - 30000), 5)  # the same spot in the sound
         self.assertEqual(ms, 30048)
 
+    def test_two_old_rows_of_a_song_with_no_row_time_the_join_on_the_songs_own_file(self):
+        """v.wav and v.aiff both became v.mp3 (LAME, 48 ms lead), which has no row: one old row moves onto it, the
+        other joins that row, its cues moved by the MP3's lead (the row's file is v.mp3 now, not its old one)."""
+        import gridedit
+        rows = [self.old_row("v.wav"), self.old_row("v.aiff")]
+        for c, at in zip(rows, (10000, 30000)):
+            self.cue(c, 0, at, f"Mine {at}")
+        self.grid(rows[0], 0.1)
+        self.grid(rows[1], 0.3)
+        p = self.lame("v.mp3")
+        self.write(["v.mp3"], {os.path.join(self.src, "v.wav"): p, os.path.join(self.src, "v.aiff"): p},
+                   dir=self.dir)
+        [c] = [c for c in rows if self.db.get_content(ID=c.ID) is not None]
+        self.assertEqual(c.FolderPath, p)
+        joined = [r for r in rows if r is not c][0]
+        at = {10000: "Mine 10000", 30000: "Mine 30000"}
+        mine = [r for r in self.cues_of(c.ID) if r[2] == at[10000 if joined is rows[0] else 30000]]
+        self.assertEqual([m[1] for m in mine], [(10000 if joined is rows[0] else 30000) + 48])
+        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertEqual(e["rel"], "v.mp3")
+
+    def test_a_saved_loop_on_the_start_pad_is_never_left_behind(self):
+        """A 1.1 Bars he made a loop of is his, on the old grid's downbeat or not: it comes along."""
+        self.put("lp.mp3", 11, where=self.src)
+        self.write(["lp.mp3"])
+        live = self.db.get_content(ID=self.cid("lp.mp3"))
+        self.cue(live, 1, 300, "1.1 Bars")
+        dead = self.old_row("lp.flac")
+        self.grid(dead, 0.8)  # (its first downbeat: 831 ms)
+        self.cue(dead, 1, 831, "1.1Bars")
+        r = self.db.query(self.models.DjmdCue).filter_by(ContentID=dead.ID).one()
+        r.OutMsec, r.OutFrame = 2831, 2831 * 150 // 1000
+        self.db.commit()
+        self.write(["lp.mp3"], {os.path.join(self.src, "lp.flac"): os.path.join(self.src, "lp.mp3")}, dir=self.dir)
+        self.assertEqual(self.cues_of(live.ID), [(1, 300, "1.1 Bars"), (2, 831, "1.1Bars")])
+
     def test_a_renamed_mp3s_cue_stays_where_it_was(self):
         self.put("v2.mp3", 11, where=self.src)
         p = self.lame("v2.mp3")
@@ -400,6 +437,83 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertIsNotNone(self.db.get_content(ID=dead.ID))
         self.assertEqual(dj.dead_rows(self.dir), [])
 
+    def test_two_old_rows_with_censor_spots_never_lose_the_second_set(self):
+        """The song's row has none: the first old row's spots join it; the second's would be lost, so it stays."""
+        self.put("m.mp3", 11, where=self.src)
+        self.write(["m.mp3"])
+        live = self.db.get_content(ID=self.cid("m.mp3"))
+        one, two = self.old_row("m.flac"), self.old_row("m.wav")
+        for c in (one, two):
+            self.db.session.add(self.models.DjmdActiveCensor(
+                ID=str(self.db.generate_unused_id(self.models.DjmdActiveCensor)), ContentID=c.ID, InMsec=1000,
+                OutMsec=2000, Info=0, rb_local_deleted=0))
+        self.db.commit()
+        self.write(["m.mp3"], {os.path.join(self.src, "m.flac"): os.path.join(self.src, "m.mp3"),
+                               os.path.join(self.src, "m.wav"): os.path.join(self.src, "m.mp3")})
+        left = [c for c in (one, two) if self.db.get_content(ID=c.ID) is not None]
+        self.assertEqual(len(left), 1)
+        spots = self.db.query(self.models.DjmdActiveCensor)
+        self.assertEqual(sorted(str(r.ContentID) for r in spots), sorted([str(live.ID), str(left[0].ID)]))
+
+    def test_a_leftover_row_with_a_grid_of_its_own_keeps_it(self):
+        """shown.left (no cues, or all on the song's row): joined like any old row, its grid kept for Use it."""
+        import gridedit
+        self.put("q.mp3", 11, where=self.src)
+        self.write(["q.mp3"])
+        live = self.db.get_content(ID=self.cid("q.mp3"))
+        self.grid(live, 0.3)
+        dead = self.old_row("q.flac")
+        self.grid(dead, 0.1)
+        gone, keep = os.path.join(self.src, "q.flac"), os.path.join(self.src, "q.mp3")
+        said = self.write(["q.mp3"], forget=[gone], handover={gone: keep}, twins=[], dir=self.dir)
+        self.assertIsNone(self.db.get_content(ID=dead.ID))
+        self.assertIn("1 older beat grid kept", said)
+        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertEqual(e["rel"], "q.mp3")
+
+    def test_a_grid_kept_for_a_song_whose_row_moves_this_run_goes_under_its_new_name(self):
+        import gridedit
+        self.put("r.mp3", 11, where=self.src)
+        self.write(["r.mp3"])
+        moving = self.db.get_content(ID=self.cid("r.mp3"))
+        self.grid(moving, 0.3)
+        dead = self.old_row("r.flac")
+        self.grid(dead, 0.1)
+        os.makedirs(os.path.join(self.src, "Set"), exist_ok=True)
+        os.replace(os.path.join(self.src, "r.mp3"), os.path.join(self.src, "Set", "r.mp3"))
+        job = {"songs": [song("Set/r.mp3", "House") | {"length": 100, "was": "r.mp3"}]}
+        renamed = {os.path.join(self.src, "r.flac"): os.path.join(self.src, "Set", "r.mp3")}
+        lists = [["All songs", ["Set/r.mp3"]]]
+        said = self.rb.sync(self.db, {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"), "lists": lists,
+                                      "renamed": renamed, "dead": os.path.join(self.dir, dj.DEAD), "forget": [],
+                                      "dir": self.dir} | job, self.models, lambda: 0, self.file)
+        self.db.session.expire_all()
+        self.assertIn("1 older beat grid kept", said)
+        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertEqual(e["rel"], "Set/r.mp3")
+
+    def test_a_join_whose_commit_may_have_gone_in_keeps_its_grid_history(self):
+        """pyrekordbox commits, then writes its playlist file: a failure there comes after the rows are gone."""
+        import gridedit
+        from unittest import mock
+        real = self.db.commit
+        def late():
+            real()
+            raise OSError("masterPlaylists6.xml couldn't be written")
+        self.put("k.mp3", 11, where=self.src)
+        self.write(["k.mp3"])
+        self.grid(self.db.get_content(ID=self.cid("k.mp3")), 0.3)
+        dead = self.old_row("k.flac")
+        self.grid(dead, 0.1)
+        self.cue(dead, 1, 2000, "Mine")
+        with mock.patch.object(self.db, "commit", side_effect=late), self.assertRaises(OSError):
+            self.write(["k.mp3"], {os.path.join(self.src, "k.flac"): os.path.join(self.src, "k.mp3")}, dir=self.dir)
+        self.db.session.expire_all()
+        self.assertIsNone(self.db.query(self.models.DjmdContent).filter(
+            self.models.DjmdContent.FolderPath == os.path.join(self.src, "k.flac")).first())  # (joined)
+        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]  # (kept, not let go)
+        self.assertEqual(e["rel"], "k.mp3")
+
     def test_a_song_thrown_back_and_to_get_again_is_not_listed_for_clear(self):
         self.write(["a.mp3"])
         gone = self.old_row("n.mp3")
@@ -469,13 +583,14 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
 
     def test_an_old_start_cue_is_left_only_when_it_sits_on_the_old_grids_downbeat(self):
         """A 1.1 Bars on pad A where the song's row has its own: left behind only when it is that start cue made on
-        the old row's own grid (on one of its downbeats; the grid is kept for Use it). Anywhere else nothing proves
+        the old row's own grid (on its first downbeat; the grid is kept for Use it). Anywhere else nothing proves
         what it was, so it comes along like any other cue (pad A taken: the next free pad)."""
-        for name in ("on", "off"):
+        for name in ("on", "off", "later"):
             self.put(name + ".mp3", 11, where=self.src)
-        self.write(["on.mp3", "off.mp3"])
+        self.write(["on.mp3", "off.mp3", "later.mp3"])
         moves = {}
-        for name, at in (("on", 831), ("off", 1331)):  # (the old grid: 120 BPM, a downbeat at 831 ms, beats 500 ms)
+        # (the old grid: 120 BPM, its first downbeat at 831 ms, beats 500 ms; "later": moved by him to bar 3)
+        for name, at in (("on", 831), ("off", 1331), ("later", 4831)):
             live = self.db.get_content(ID=self.cid(name + ".mp3"))
             self.grid(live, 0.3, bpm=120.0)
             self.cue(live, 1, 300, "1.1 Bars")
@@ -483,9 +598,10 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
             self.grid(dead, 0.8, bpm=120.0)
             self.cue(dead, 1, at, "1.1Bars")
             moves[os.path.join(self.src, name + ".flac")] = os.path.join(self.src, name + ".mp3")
-        self.write(["on.mp3", "off.mp3"], moves, dir=self.dir)
+        self.write(["on.mp3", "off.mp3", "later.mp3"], moves, dir=self.dir)
         self.assertEqual(self.cues_of(self.cid("on.mp3")), [(1, 300, "1.1 Bars")])
         self.assertEqual(self.cues_of(self.cid("off.mp3")), [(1, 300, "1.1 Bars"), (2, 1331, "1.1Bars")])
+        self.assertEqual(self.cues_of(self.cid("later.mp3")), [(1, 300, "1.1 Bars"), (2, 4831, "1.1Bars")])
 
     def test_a_grid_history_that_cant_be_written_stops_the_join(self):
         import gridedit

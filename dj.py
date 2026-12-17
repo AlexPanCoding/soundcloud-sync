@@ -276,6 +276,9 @@ def follow(dir, src):
     rename(CACHE)
     rename(tempo.NOTE)
     rename("grid-edits.json")  # (a beat grid you set, gridedit.py)
+    import gridedit  # (an old row's grid kept for Use it: with its song, never left on the old name)
+    gridedit.follow_older(dir, {old: new for new, old in [(n, o) for n, o in also if n in was] + list(was.items())},
+                          set(swapped))
     rename(recognise.FILE)
     rename(WRITTEN, inner=True)
     rename(keeplists.FILE)  # (the row and lists each song had: keeplists.py)
@@ -777,7 +780,7 @@ def once(dir, src, volumes):
     if stick:  # Serato's crates on the USB: small files of its own, beside the songs
         import serato
         try:
-            said = serato.write(stick, deck, deck_lists, dir)
+            said = serato.write(stick, deck, deck_lists, dir, src)
             if said:
                 log(dir, f'Serato on "{usb}": {said}')
         except Exception as e:
@@ -940,6 +943,23 @@ def renamed(dir, src):
             old, new = (line.split("\t") + [""])[:2]
             if old and new and old != new:
                 out[os.path.join(src, old)] = os.path.join(src, new)  # (a full path stays as it is)
+    return out
+
+
+def moves(dir, src=None):
+    """renamed() inside the music folder src, {rel: rel} (NFC): a record written with full paths (Soulseek's
+    folder flattened) made relative to src, one outside it left out. With no src: the records as written."""
+    import unicodedata
+    n = lambda p: unicodedata.normalize("NFC", p)
+    root = n(os.path.join(src, "")) if src else ""
+    out = {}
+    for a, b in renamed(dir, "").items():
+        a, b = n(a), n(b)
+        if root:
+            a = a[len(root):] if a.startswith(root) else a if not os.path.isabs(a) else ""
+            b = b[len(root):] if b.startswith(root) else b if not os.path.isabs(b) else ""
+        if a and b:
+            out[a] = b
     return out
 
 

@@ -95,11 +95,39 @@ def settle_older(dir, keep, token=None):
             _keep(dir, out)
 
 
+LOSSLESS = (".wav", ".aiff", ".aif", ".flac")  # (no encoder lead: rekordbox's clock is the sound's)
+
+
+def follow_older(dir, went, swapped=()):
+    """A song that moved, was renamed or became another kind of file (dj.follow: {old rel: new rel}): its older
+    grids go with it, so Use it stays on the song and never passes to another file that comes to the old name. Its
+    times are on the old file's clock: kept usable where the new file's clock is the same (the same kind of file, or
+    lossless to lossless); else (an MP3's lead came or went, or a copy swapped in: swapped, its new rels) the grid is
+    still kept, its files too, but not offered (off_clock)."""
+    if not went:
+        return
+    kind = lambda r: os.path.splitext(r)[1].lower()
+    with _lock(dir):
+        rows, changed = history(dir), False
+        for r in rows:
+            seen = set()
+            while r.get("why") == "older" and r.get("rel") in went and r["rel"] not in seen:
+                seen.add(r["rel"])
+                old, new = r["rel"], went[r["rel"]]
+                r["rel"], changed = new, True
+                if new in swapped or not (kind(old) == kind(new) or (kind(old) in LOSSLESS and kind(new) in LOSSLESS)):
+                    r["off_clock"] = old
+        if changed:
+            _keep(dir, rows)
+
+
 def older(dir, rel, rows=None):
-    """The song's last older grid (keep_older) not the one it plays now, or None (one whose join isn't in yet: none)."""
+    """The song's last older grid (keep_older) not the one it plays now, or None (one whose join isn't in yet, or
+    whose song is now another kind of file on another clock: none)."""
     now = load(dir).get(rel)
     for r in reversed(history(dir) if rows is None else rows):
-        if r.get("rel") == rel and r.get("why") == "older" and not r.get("pending") and (r.get("bpm") or r.get("vary")):
+        if r.get("rel") == rel and r.get("why") == "older" and not r.get("pending") and not r.get("off_clock") and \
+                (r.get("bpm") or r.get("vary")):
             if isinstance(now, dict) and r.get("bpm") and same((now["bpm"], now["ms"]), (r["bpm"], r["ms"])):
                 return None
             return r
