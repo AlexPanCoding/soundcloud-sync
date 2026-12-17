@@ -300,6 +300,9 @@ def write(usb, songs, lists, backups):
     db = db_path(usb)
     if not os.path.isfile(db):
         return ""
+    import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
+    if not usbroles.guard(os.path.dirname(os.path.abspath(backups)), usb, "Engine DJ"):
+        return ""
     music = place.web(usb)  # The Crate's folder on this USB (place.py: yours to pick)
     on_usb = [(s, os.path.join(place.folder(usb), s.get("at") or s["rel"])) for s in songs]
     on_usb = [(s, p) for s, p in on_usb if os.path.isfile(p)]

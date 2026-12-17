@@ -193,19 +193,13 @@ class Watch(unittest.TestCase):
         with open(os.path.join(self.d, "usb.txt"), "w") as f:
             f.write("LEXAR")
         self.calls, self.later = [], 0
+        # (the test's volumes folder, its stick your main USB by the id CRATE_UUIDS gives it: usbroles.py)
+        env = {"VOLUMES": os.path.join(self.d, "Volumes"), "CRATE_UUIDS": json.dumps({os.path.realpath(self.stick): "AAAA"})}
         for p in (mock.patch.object(app, "DIR", self.d), mock.patch.object(dj, "PY", __file__),
-                  mock.patch.object(app.usb_ask, "ready", lambda d, s: True),
-                  mock.patch.object(app.os.path, "isdir", lambda p: True if p == "/Volumes/LEXAR" else os.path.isdir(p)),
+                  mock.patch.object(app.usb_ask, "ready", lambda d, s: True), mock.patch.dict(os.environ, env),
                   mock.patch.object(app.subprocess, "run", self.ran)):
             p.start()
             self.addCleanup(p.stop)
-        real = os.path.join
-
-        def join(*a):  # (/Volumes/LEXAR is the test's stick)
-            return real(self.stick, *a[1:]) if a and a[0] == "/Volumes/LEXAR" else real(*a)
-        p = mock.patch.object(app.os.path, "join", join)
-        p.start()
-        self.addCleanup(p.stop)
 
     def ran(self, cmd, **kw):
         self.calls.append(cmd)

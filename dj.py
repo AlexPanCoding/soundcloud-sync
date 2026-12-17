@@ -13,8 +13,9 @@ Standard library only. Tempo and key need the private Python dj-setup.sh sets up
 still reach the decks, which then analyse them on load."""
 import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
-import cueedit, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, rownames, smartedit, \
-    tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
+import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
+    rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
+import autodecks, usbroles
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -39,6 +40,7 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "share": True,       # Soulseek: your music folder shared while The Crate is open (slskshare.py)
             "shareSeen": False}  # ...and its "Keep The Crate open" notice was shown once (index.html)
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
+CHOICES = {"helper": ("claude", "codex")}  # Claude or Codex does the clicking (index.html); "" until picked
 
 
 def options(dir):
@@ -51,7 +53,8 @@ def options(dir):
             "smartCues": smartedit.mode(got.get("smartCues")),
             **({"smartAsked": True} if "smartCues" in got and "smartAsked" not in got else {}),  # chose before it asked
             "smartLook": smartedit.look(got.get("smartLook")) or {},
-            **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()}}
+            **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()},
+            **{k: got[k] if got.get(k) in v else "" for k, v in CHOICES.items()}}
 
 
 def set_options(dir, body):
@@ -67,6 +70,9 @@ def set_options(dir, body):
                 return "That isn't one of the options."
             if v == "new" and new[k] != "new":  # new songs: from now on
                 smartedit.queue(dir, {"op": "since"})
+        elif k in CHOICES:
+            if v not in CHOICES[k]:
+                return "That isn't one of the options."
         elif k == "smartLook":
             v = smartedit.look(v)
             if v is None:
@@ -80,8 +86,12 @@ def set_options(dir, body):
     return None
 
 
+SAID = []  # every line this run logged, a repeat too (once() reads its own for how the USB's part went)
+
+
 def log(dir, text):
     """One line in dj.log (the page shows the last ones). The same line twice in a row is written once."""
+    SAID.append(text)
     p = os.path.join(dir, "dj.log")
     last = (read(dir, "dj.log").splitlines() or [""])[-1]
     if last[18:] == text:
@@ -523,13 +533,13 @@ def analyse(dir, src):
         log(dir, "ANALYSER PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
 
 
-def grids(dir, src, songs, stick, usb):
+def grids(dir, src, songs, stick, usb, follow=False):
     """The beat grids you set in the Cue Editor (gridedit.py, through the private Python), written into rekordbox on
     this Mac, the USB's rekordbox library, Engine DJ and Serato; a grid moved since in one of them is the newest
     edit and goes everywhere. Quietly nothing when you set none, or the private Python isn't there."""
     if not os.path.exists(PY) or not os.path.exists(os.path.join(dir, "grid-edits.json")):
         return
-    job = {"dir": dir, "src": src, "usb": stick, "songs": songs}
+    job = {"dir": dir, "src": src, "usb": stick, "songs": songs, **({"follow": True} if follow else {})}
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gridedit.py")],
@@ -543,11 +553,13 @@ def grids(dir, src, songs, stick, usb):
         log(dir, line.replace("PROBLEM:", f"GRID PROBLEM {where}:")[:300])
 
 
-def settle(dir, src, songs, stick):
+def settle(dir, src, songs, stick, follow=False):
     """Each song's tempo, from the best source there is (tempo.py, through the private Python: rekordbox's library
     needs pyrekordbox), put onto the songs here. Without the private Python nothing has counted a tempo at all."""
     if not os.path.exists(PY):
         return
+    if follow:  # (a USB you keep up to date only follows: the tempos Main's run settled go on it, never its own)
+        return said_tempos(dir, songs)
     job = {"dir": dir, "src": src, "usb": stick, "songs": songs}
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tempo.py")],
@@ -559,6 +571,10 @@ def settle(dir, src, songs, stick):
         log(dir, "TEMPO PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
     elif r.stdout.strip():
         log(dir, r.stdout.strip().splitlines()[-1])
+    said_tempos(dir, songs)
+
+
+def said_tempos(dir, songs):
     note = tempo.load(dir)
     for s in songs:
         s["bpm"], s["bpm_from"] = tempo.said(note, s)
@@ -569,24 +585,46 @@ def settle(dir, src, songs, stick):
 def run(dir, src, volumes="/Volumes", wait=False):
     """One at a time. A run asked for while another is going is not lost: it leaves a note (.dj-again) and the one
     in flight goes round once more when it's done, so an edit made mid-run still reaches the decks. With wait, this
-    one stays until that is done (the USB must not be ejected under a library being written)."""
+    one stays until that is done (the USB must not be ejected under a library being written). No wait is forever
+    (decklock.WAIT): one that runs out says so in dj.log, returns False and hands its run on (decklock.hand_off):
+    whatever held the libraries (a USB backup, a health step) starts it as it lets go, unless a deck run went round
+    for its note meanwhile."""
     again = os.path.join(dir, ".dj-again")
     open(again, "w").close()
-    lock = open(os.path.join(dir, ".dj.lock"), "w")
+    path = os.path.join(dir, ".dj.lock")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        if not wait and not reading(lock):
-            return
-        fcntl.flock(lock, fcntl.LOCK_EX)
-    while os.path.exists(again):
-        os.remove(again)
-        once(dir, src, volumes)
-    try:  # what waits for rekordbox to close: one notice, and "USB ready" once it's all there (waiting.py)
-        usb = read(dir, "usb.txt").strip()
-        waiting.told(dir, rb_open(), plugged=bool(usb and os.path.isdir(os.path.join(volumes, usb))))
-    except Exception as e:
-        log(dir, f"REKORDBOX notice PROBLEM: {e!r}"[:300])
+        lock = decklock.acquire(path, exclusive=True, wait=0)
+    except decklock.Busy:
+        with open(path, "a") as probe:
+            if not wait and not reading(probe):
+                return None
+        try:
+            lock = decklock.acquire(path, exclusive=True, what="A deck run")
+        except decklock.Busy:
+            decklock.hand_off(dir, src, volumes)
+            try:  # (it may have been let go just before the note was there: then nobody else would see it)
+                lock = decklock.acquire(path, exclusive=True, wait=0)
+            except decklock.Busy:
+                return False
+    try:
+        first = True
+        while os.path.exists(again):
+            os.remove(again)
+            if first and os.environ.get("CRATE_USB"):  # usb.sh's run for its one stick
+                once(dir, src, volumes)
+            else:  # the whole update: a run asked for meanwhile (the note) may be anyone's, so it always goes to all
+                once(dir, src, volumes, usb=usbroles.main_name(dir, volumes), keep=False)
+                for name, _ in usbroles.kept(dir, volumes):  # then each USB you keep up to date that's plugged in
+                    once(dir, src, volumes, usb=name, keep=True)
+            first = False
+        try:  # what waits for rekordbox to close: one notice, and "USB ready" once it's all there (waiting.py)
+            usb = usbroles.main_name(dir, volumes)
+            waiting.told(dir, rb_open(), plugged=bool(usb and os.path.isdir(os.path.join(volumes, usb))))
+        except Exception as e:
+            log(dir, f"REKORDBOX notice PROBLEM: {e!r}"[:300])
+    finally:
+        decklock.release(lock)
+    return None
 
 
 def rb_open():
@@ -609,6 +647,8 @@ def reading(lock):
 
 def busy(dir):
     """True while a run is going (the page says so)."""
+    if decklock.holding(os.path.join(dir, ".dj.lock")) == "ex":  # (this very process's run)
+        return True
     try:
         with open(os.path.join(dir, ".dj.lock"), "a") as lock:
             try:
@@ -681,14 +721,39 @@ def place(dir, songs, stick, usb="", file=False, rb=None):
             s["at"] = usbcopy.where(dir, dest, s["rel"]) or s["at"]
 
 
-def once(dir, src, volumes):
-    usb = read(dir, "usb.txt").strip()
+def once(dir, src, volumes, usb=None, keep=None):
+    """One deck update: the Mac's DJ apps, and the USB this run is for: your main USB (usbroles.py, known by its id,
+    never its name), or usb: a USB you keep up to date (keep: it only follows, it is never where an edit comes
+    from, so an older stick can never bring an old cue or genre back)."""
+    keep = os.environ.get("CRATE_USB_KEEP") == "1" if keep is None else keep
+    usb = usbroles.target(dir, volumes) if usb is None else usb
     stick = os.path.join(volumes, usb) if usb and os.path.isdir(os.path.join(volumes, usb)) else ""
+    uid = usbroles.which(dir, stick, volumes)[0] if stick else ""
+    sent = os.environ.get(usbroles.PIN, "")  # (the stick usb.sh started on: this run is for it alone)
+    if sent and stick and uid != sent:
+        log(dir, f'USB "{usb}" changed since this run started (another stick under its name): left alone')
+        stick = ""
+    uid = sent or uid
+    # Every check in this run, and in each program it starts, is for this very stick (usbroles.pin): one swapped in
+    # under its name while the songs were converted or analysed is left alone
+    with usbroles.pin(uid, ("keep" if keep else "main") if uid else ""):
+        return _once(dir, src, volumes, usb, keep, stick)
+
+
+def _once(dir, src, volumes, usb, keep, stick):
+    # Main's run is for Main itself (by its id): a USB you keep up to date that's under Main's last name is not it
+    if stick and not usbroles.guard(dir, stick, "The deck update", volumes, role="keep" if keep else "main"):
+        stick = ""
+    gen, start = None if keep else autodecks.gen(dir), len(SAID)  # (the changes this run carries: autodecks.py)
     if stick and not usb_ask.ready(dir, stick):  # it has things on it already: nothing there changes before your OK
         if "waiting for your OK" not in (read(dir, "dj.log").splitlines() or [""])[-1]:
             log(dir, f'USB "{usb}" already has things on it: waiting for your OK on the page')
         stick = ""
-    waiting.begin(dir, usb if stick else "")  # (what waits for rekordbox to close is this stick's, from this run)
+    if keep and not stick:
+        return
+    ready = bool(stick)  # (the USB part is going ahead: Main in, its OK given)
+    if not keep:
+        waiting.begin(dir, usb if stick else "")  # (what waits for rekordbox to close is this stick's, from this run)
     if stick:  # The Crate's folder goes where you chose on the page (place.py); the decks' rows follow it below
         try:
             said = fold.move(stick)
@@ -709,6 +774,8 @@ def once(dir, src, volumes):
             step(dir, src)
         except Exception as e:  # never silent: the page shows the last lines of dj.log
             log(dir, f"COPY PROBLEM: {e!r}"[:300])
+    def gone():  # after a long step (converting, analysing): still that very stick? Else the USB is left alone
+        return bool(stick) and not usbroles.guard(dir, stick, "The deck update", volumes, role="keep" if keep else "main")
     convert(dir, src)
     analyse(dir, src)
     fetched_names(dir, src)  # a file fetched from elsewhere takes the playlist's name inside it, not its own tags
@@ -718,11 +785,19 @@ def once(dir, src, volumes):
             songs = library(dir, src)
     except Exception as e:  # never silent: the page shows the last lines of dj.log
         log(dir, f"TWINS PROBLEM: {e!r}"[:300])
+    if gone():
+        if keep:
+            return
+        stick = ""
     place(dir, songs, stick)  # where each sits on the USB now: its library there is read by that
-    grids(dir, src, songs, stick, usb)  # a beat grid you set in the Cue Editor: into every library first
-    settle(dir, src, songs, stick)  # whose tempo each song goes by: rekordbox's, a deck's, or an agreed count
-    there = seen(dir, src, songs, stick)
-    if adopt(dir, songs, there):  # a genre you changed on the decks' side is now your pick
+    grids(dir, src, songs, stick, usb, follow=keep)  # a beat grid you set in the Cue Editor: into every library first
+    settle(dir, src, songs, stick, follow=keep)  # whose tempo each song goes by: rekordbox's, a deck's, or an agreed count
+    if gone():  # (before its genres are read, and before anything on it is filed)
+        if keep:
+            return
+        stick = ""
+    there = seen(dir, src, songs, stick) if not keep else {}
+    if not keep and adopt(dir, songs, there):  # a genre you changed on the decks' side is now your pick
         songs = library(dir, src)
     # What the USB's decks get: not the songs you took off it (Remove from USB), and still the ones you took off
     # the Mac only (Remove from Mac), as long as their file is on it (removed.py)
@@ -774,11 +849,12 @@ def once(dir, src, volumes):
     if (stick and (o["cues"] or o["smartCues"] != "off")) or smart_due(dir, src, songs, o["smartCues"], o["smartBars"],
                                                                                  o["smartLook"], bool(stick)):
         cues(dir, src, stick, usb, [s["rel"] for s in songs], smart=o["smartCues"], keep=o["cues"],
-             bars=o["smartBars"], look=o["smartLook"])  # last: every
+             bars=o["smartBars"], look=o["smartLook"], follow=keep)  # last: every
         # library has its songs by now. Without the USB, only while smart cues have songs or edits to do
     # read again after any write (the USB's rekordbox library is written whenever the stick is in), so a genre The
     # Crate wrote is never taken for one you typed there
-    remember(dir, seen(dir, src, songs, stick) if wrote or stick else there)
+    if not keep:
+        remember(dir, seen(dir, src, songs, stick) if wrote or stick else there)
     if shown:  # what each library shows now: a row showing something else next time was typed there
         after = names_seen(dir, src, songs, deck, stick)[0]
         rownames.remember(dir, after)
@@ -787,9 +863,21 @@ def once(dir, src, volumes):
         if sent or still:
             log(dir, f"Names: {sent} rows asked to show the song's own name; still another name (yours, or "
                      f"waiting for rekordbox to close): {still or 'none'}")
+    # How the USB's part went: Main's changes count as done only once Main itself took them all, with no writer
+    # saying a problem (autodecks.py); a USB you keep up to date only says a problem
+    # (and Main is still here, the same stick, still yours to change: else what it was due stays waiting)
+    ready = ready and not keep and usbroles.allowed(dir, stick, volumes, "main") and usb_ask.ready(dir, stick)
+    try:
+        autodecks.result(dir, gen, ok=ready, why=autodecks.problems("\n".join(SAID[start:])),
+                         who=os.environ.get(usbroles.PIN, "") if keep else "")
+    except OSError as e:
+        log(dir, f"DECKS PROBLEM: {e!r}"[:300])
     here = os.path.dirname(os.path.abspath(__file__))
-    if os.path.exists(PY) and os.path.realpath(dir) == os.path.realpath(here):  # the health check (health.py), on its
-        # own: it plays every new song through to the end. (Only for the app's own folder: never a test's scratch one)
+    if not keep and os.path.exists(PY) and os.path.realpath(dir) == os.path.realpath(here) and \
+            not os.environ.get("CRATE_NO_HEALTH"):
+        # the health check (health.py), on its own: it plays every new song through to the end. (Only for the app's
+        # own folder: never a test's scratch one. Not for usb.sh's run: it checks right after, before any eject.
+        # Main's run alone: a kept stick's would check without Main and put its own report over Main's)
         subprocess.Popen([PY, os.path.join(here, "health.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=open(os.path.join(dir, "dj.log"), "a"))
@@ -862,6 +950,7 @@ def better(dir, src):
                     continue
                 except Exception as e:  # never silent; the swap goes on, its records and deck rows following
                     log(dir, f"COPY PROBLEM: {name}'s cues couldn't be carried over ({e!r})"[:300])
+                usbcopy.retire(dir, was, old)  # (its bytes noted as The Crate's: the USB's copy of it follows)
                 if not soulseek.trash(dir, was):
                     left.append(row)  # (couldn't be moved: tried again next time, his grid still kept)
                     continue
@@ -1114,7 +1203,7 @@ def smart_due(dir, src, songs, how="all", bars=None, look=None, usb=False):
                for s in todo)
 
 
-def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None):
+def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False):
     """Cue points in step (cues.py, through the private Python): hot cues, memory cues and loops set on the Prime 4,
     in rekordbox on this Mac or on a club's decks reach the other two. Nothing is ever deleted; undo puts the last
     run's replaced ones back. Quietly nothing when the private Python isn't there."""
@@ -1122,7 +1211,11 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
         return "The DJ tools aren't set up on this Mac yet." if undo else None
     job = {"dir": dir, "src": src, "usb": stick, **({"undo": True} if undo else {"rels": rels, "smart": smart,
                                                                                    "keep": keep, "bars": bars,
-                                                                                   "look": look or {}})}
+                                                                                   "look": look or {}}),
+           # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
+           # "Lexar 1" one day is still it)
+           **({"follow": True, "label": usbroles.info(stick, os.path.dirname(stick))["id"]} if follow and stick else
+              {"label": usbroles.tag(dir, usbroles.info(stick, os.path.dirname(stick))["id"])} if stick else {})}
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
@@ -1133,20 +1226,31 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
     if r.returncode:
         log(dir, f'CUES PROBLEM {where}: ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
         return "The cues couldn't be read. Nothing was changed."
-    if r.stdout.strip():
-        log(dir, ("cues put back: " if undo else "cues: ") + r.stdout.strip().splitlines()[-1][:300])
+    out = r.stdout.strip().splitlines()
+    for p in (l for l in out if l.startswith("PROBLEM:")):  # (a library that couldn't take them: never "done")
+        log(dir, f"CUES PROBLEM {where}: " + p[8:].strip()[:300])
+    out = [l for l in out if not l.startswith("PROBLEM:")]
+    if out:
+        log(dir, ("cues put back: " if undo else "cues: ") + out[-1][:300])
     return None
 
 
 def cues_back(dir, src, volumes):
     """The page's Undo for cues: the last run's replaced cues go back. Waits for a run in flight to finish first."""
-    usb = read(dir, "usb.txt").strip()
+    usb = usbroles.main_name(dir, volumes)
     stick = os.path.join(volumes, usb) if usb and os.path.isdir(os.path.join(volumes, usb)) else ""
-    if stick and not usb_ask.ready(dir, stick):
-        stick = ""
-    with open(os.path.join(dir, ".dj.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        return cues(dir, src, stick, usb, undo=True)
+    uid = usbroles.which(dir, stick, volumes)[0] if stick else ""
+    with usbroles.pin(uid, "main" if uid else ""):  # (Main alone, by its id: a kept stick under its name never)
+        if stick and not (usbroles.guard(dir, stick, "Putting the cues back", volumes, role="main")
+                          and usb_ask.ready(dir, stick)):
+            stick = ""
+        try:
+            with decklock.held(os.path.join(dir, ".dj.lock"), exclusive=True, what="Putting the cues back"):
+                if stick and not usbroles.allowed(dir, stick, volumes, "main"):  # (still that one, after the wait)
+                    stick = ""
+                return cues(dir, src, stick, usb, undo=True)
+        except decklock.Busy as e:
+            return f"Putting the cues back couldn't start: {e.why}"
 
 
 def seen(dir, src, songs, stick):
@@ -1209,12 +1313,14 @@ def adopt(dir, songs, there):
     the other library and the genre playlists follow it instead of The Crate writing its own genre back over
     yours. Only a track whose genre is different from what The Crate last saw there counts; a genre you emptied
     doesn't, and neither does the file's own label showing up (the deck software read the file again, you didn't
-    type it). Returns how many picks changed."""
+    type it). The words you gave a genre never turn what you typed into another genre: "Bass House" typed on a deck
+    stays Bass House even when Bassline has the word "bass house". Returns how many picks changed."""
     try:
         was = json.load(open(os.path.join(dir, WRITTEN)))
     except (OSError, ValueError):
         return 0
-    table = genres.table_of(genres.load(dir))
+    named = genres.table_of(genres.load(dir), words=False)  # (never your words: what you typed on a deck wins)
+    match = lambda x: genres.match(x, named)  # a genre you typed is that genre; a name not on your list joins it
     picks, said = {}, []
     names = {"rekordbox": "rekordbox", "rekordbox-usb": "rekordbox on the USB", "engine": "Engine DJ"}
     was = was if isinstance(was, dict) else {}
@@ -1232,8 +1338,8 @@ def adopt(dir, songs, there):
                 continue
             if genres.norm(new) == genres.norm(s.get("tag_genre")):
                 continue
-            parts = [genres.match(p, table) for p in re.split(r"[;/,|]", new)]
-            mine = [genres.match(new, table)] if genres.match(new, table) else [p for p in parts if p][:3] or [new]
+            parts = [match(p) for p in re.split(r"[;/,|]", new)]
+            mine = [match(new)] if match(new) else [p for p in parts if p][:3] or [new]
             if s["genres"][:1] == mine[:1]:
                 continue  # it already says what the page says, written another way
             picks[s["key"]] = list(dict.fromkeys(mine))
@@ -1259,4 +1365,5 @@ if __name__ == "__main__":
     elif "--cues-back" in sys.argv:
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes"))
     else:
-        run(d, s, os.environ.get("VOLUMES") or "/Volumes", "--wait" in sys.argv)
+        # (75: it waited its whole time for another run and gave up: usb.sh then doesn't eject under that run)
+        sys.exit(75 if run(d, s, os.environ.get("VOLUMES") or "/Volumes", "--wait" in sys.argv) is False else 0)
