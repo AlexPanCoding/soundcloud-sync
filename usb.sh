@@ -104,7 +104,12 @@ python3 "$DIR/usb_ask.py" check "$DIR" "$DEST" || {
 # One copy at a time (a sync, a plugged-in drive and the Copy Now button can all start one). While it runs,
 # .usb-copy says how far it is ("pid stage new-tracks", then "keep NAME" for a kept stick's) and .usb-progress lists each file copied: the page shows both.
 STATE="$DIR/.usb-copy"
-kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null && exit 0
+if kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null; then
+  # (the sync's last copy, asked while another copy or its full check still runs: kept for later, never lost. That
+  # run doesn't eject while it waits, and app.usb_follow runs it as soon as that run is done: .usb-again)
+  [ -n "$CRATE_FINAL" ] && [ -z "$KEEP" ] && touch "$DIR/.usb-again"
+  exit 0
+fi
 # (a kept stick's copy marks itself "keep": the page's copy line, its result and .usb-done are Main's alone)
 echo "$$ checking 0${KEEP:+ keep $NAME}" >"$STATE"; : >"$DIR/.usb-progress"
 trap 'rm -f "$STATE" "$DIR/.usb-err"' EXIT
@@ -114,6 +119,11 @@ kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
 # A copy while a sync is still getting tracks (not the sync's own last one) never ejects: more tracks are coming, and
 # the page copies them over as they arrive. The sync's last copy ejects once, at the end.
 MID=""; [ -z "$CRATE_FINAL" ] && kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && MID=1
+# (the sync's last copy that waited for another: this run is it, so it ejects even with no new tracks left to copy.
+# CRATE_AGAIN: app.usb_follow ran it for that; a .usb-again still here: the copy it waited for just ended)
+AGAIN="${CRATE_AGAIN:+1}"
+[ -z "$KEEP" ] && [ -z "$MID" ] && [ -e "$DIR/.usb-again" ] && rm -f "$DIR/.usb-again" && AGAIN=1
+[ -n "$KEEP" ] && AGAIN=""
 fail() {
   if [ -n "$KEEP" ]; then echo "$(date '+%F %R')  USB \"$NAME\" (kept up to date): copy failed: $1" >> "$DIR/usb.log"
   else echo "$(date '+%F %R')  COPY FAILED to \"$NAME\": $1" >> "$DIR/usb.log"; fi
@@ -225,15 +235,15 @@ fi
 # New tracks landed: say so, and eject the USB only if "Eject" is ticked on the page (off unless chosen).
 if [ -n "$MID" ]; then
   [ "$NEW" -gt 0 ] && [ -z "$VOLUMES" ] && osascript -e "display notification \"$NEW new on $NAME so far. Still syncing: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
-elif { [ "$NEW" -gt 0 ] || [ -e "$DIR/.usb-mid" ] || [ -n "$HELD" ]; } && [ -z "$VOLUMES" ]; then
+elif { [ "$NEW" -gt 0 ] || [ -e "$DIR/.usb-mid" ] || [ -n "$HELD" ] || [ -n "$AGAIN" ]; } && [ -z "$VOLUMES" ]; then
   [ -z "$KEEP" ] && rm -f "$DIR/.usb-mid"
   [ "$NEW" = 0 ] && MSG="All $TOTAL tracks on $NAME." || { [ "$NEW" = 1 ] && MSG="1 new track on $NAME." || MSG="$NEW new tracks on $NAME."; }
   if [ -n "$HELD" ]; then  # (not done yet: no eject and not the done sound)
     osascript -e "display notification \"$MSG Its decks' libraries are still updating: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
     exit 0
   fi
-  if [ -e "$DIR/usb-eject.txt" ]; then
-    sync; diskutil eject "$DEST" >/dev/null 2>&1 && { MSG="$MSG Safe to unplug."; echo "$(date '+%F %R')  ejected \"$NAME\"" >> "$DIR/usb.log"; }
+  if [ -e "$DIR/usb-eject.txt" ] && { [ -n "$KEEP" ] || [ ! -e "$DIR/.usb-again" ]; }; then  # (a copy waits: .usb-again)
+    sync; diskutil eject "$DEST" >/dev/null 2>&1 && { MSG="$MSG Safe to unplug."; echo "$(date '+%F %R')  $([ -n "$KEEP" ] && echo "USB \"$NAME\" (kept up to date): ejected" || echo "ejected \"$NAME\"")" >> "$DIR/usb.log"; }  # (a kept one's own line: app.usb_result reads Main's alone)
   fi
   osascript -e "display notification \"$MSG\" with title \"The Crate\" sound name \"Glass\"" 2>/dev/null
 fi

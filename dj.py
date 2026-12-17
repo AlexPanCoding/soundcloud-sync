@@ -542,7 +542,8 @@ def grids(dir, src, songs, stick, usb, follow=False):
     edit and goes everywhere. Quietly nothing when you set none, or the private Python isn't there."""
     if not os.path.exists(PY) or not os.path.exists(os.path.join(dir, "grid-edits.json")):
         return
-    job = {"dir": dir, "src": src, "usb": stick, "songs": songs, **({"follow": True} if follow else {})}
+    job = {"dir": dir, "src": src, "usb": stick, "songs": songs, **({"follow": True} if follow else {}),
+           **({"label": label(dir, stick, follow)} if stick else {})}  # (its baselines under its lasting name)
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gridedit.py")],
@@ -616,9 +617,12 @@ def run(dir, src, volumes="/Volumes", wait=False):
             if first and os.environ.get("CRATE_USB"):  # usb.sh's run for its one stick
                 once(dir, src, volumes)
             else:  # the whole update: a run asked for meanwhile (the note) may be anyone's, so it always goes to all
-                once(dir, src, volumes, usb=usbroles.main_name(dir, volumes), keep=False)
-                for name, _ in usbroles.kept(dir, volumes):  # then each USB you keep up to date that's plugged in
-                    once(dir, src, volumes, usb=name, keep=True)
+                # (never under the stick usb.sh started on: each one is pinned by its own id, in once(), so Main
+                # and every kept stick get the edit, not only the one this run began for)
+                with usbroles.pin("", ""):
+                    once(dir, src, volumes, usb=usbroles.main_name(dir, volumes), keep=False)
+                    for name, _ in usbroles.kept(dir, volumes):  # then each USB you keep up to date that's plugged in
+                        once(dir, src, volumes, usb=name, keep=True)
             first = False
         try:  # what waits for rekordbox to close: one notice, and "USB ready" once it's all there (waiting.py)
             usb = usbroles.main_name(dir, volumes)
@@ -800,6 +804,10 @@ def _once(dir, src, volumes, usb, keep, stick):
             return
         stick = ""
     there = seen(dir, src, songs, stick) if not keep else {}
+    if gone():  # (seen() reads for minutes: still that very stick before its genres count and anything on it is filed)
+        if keep:
+            return
+        stick, there = "", {k: v for k, v in there.items() if "@" not in k}
     if not keep and adopt(dir, songs, there):  # a genre you changed on the decks' side is now your pick
         songs = library(dir, src)
     # What the USB's decks get: not the songs you took off it (Remove from USB), and still the ones you took off
@@ -1292,6 +1300,15 @@ def relearn(dir, src, songs):
         pass
 
 
+def label(dir, stick, follow=False):
+    """What a USB's deck baselines (cues, grids, genres) are kept under: a kept stick's its id alone, Main's its lasting
+    tag (usbroles.tag): the same stick under "Lexar 1" one day is still it. "" without a stick."""
+    if not stick:
+        return ""
+    uid = usbroles.info(stick, os.path.dirname(stick))["id"]
+    return (uid if follow else usbroles.tag(dir, uid)) or os.path.basename(stick.rstrip("/"))
+
+
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False):
     """Cue points in step (cues.py, through the private Python): hot cues, memory cues and loops set on the Prime 4,
     in rekordbox on this Mac or on a club's decks reach the other two. Nothing is ever deleted; undo puts the last
@@ -1303,8 +1320,8 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
                                                                                    "look": look or {}}),
            # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
            # "Lexar 1" one day is still it)
-           **({"follow": True, "label": usbroles.info(stick, os.path.dirname(stick))["id"]} if follow and stick else
-              {"label": usbroles.tag(dir, usbroles.info(stick, os.path.dirname(stick))["id"])} if stick else {})}
+           **({"follow": True, "label": label(dir, stick, True)} if follow and stick else
+              {"label": label(dir, stick)} if stick else {})}
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
@@ -1344,8 +1361,8 @@ def cues_back(dir, src, volumes):
 
 def seen(dir, src, songs, stick):
     """The genre each deck library shows for each track right now: {"rekordbox": {rel: genre}, "rekordbox-usb@<USB>":
-    {...}, "engine@<USB>": {...}}. A USB's libraries are kept by the stick's name, so a stick last synced months ago
-    is never compared with what another stick showed.
+    {...}, "engine@<USB>": {...}}. A USB's libraries are kept by the stick's lasting tag (label(): its first name, kept
+    when macOS mounts it as "Lexar 1"), so a stick last synced months ago is never compared with what another showed.
     A library that isn't there is left out. Reads only. A library that can't be read is left out too: the write
     that follows says what's wrong with it."""
     out = {}
@@ -1368,7 +1385,7 @@ def seen(dir, src, songs, stick):
         except (subprocess.TimeoutExpired, ValueError):
             got = None
         if isinstance(got, dict):
-            out["rekordbox-usb@" + os.path.basename(stick)] = got
+            out["rekordbox-usb@" + label(dir, stick)] = got
     if stick:
         import engine
         try:
@@ -1376,7 +1393,7 @@ def seen(dir, src, songs, stick):
         except Exception:
             got = None
         if got is not None:
-            out["engine@" + os.path.basename(stick)] = got
+            out["engine@" + label(dir, stick)] = got
     return out
 
 

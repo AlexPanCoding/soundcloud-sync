@@ -409,7 +409,8 @@ class RestoreGuard(unittest.TestCase):
             self.assertIn("another USB is plugged in under its name", said)
         self.assertEqual(sorted(os.listdir(self.new)), before)
         src = open(os.path.join(HERE, "app.py"), encoding="utf-8").read()
-        self.assertIn('r["day"], usbroles.which(DIR, at)[0]]', src)
+        self.assertIn('uid = usbroles.which(DIR, at)[0]', src)
+        self.assertIn('job = ["restore", DIR, at, OUT, r["name"], r["day"], uid]', src)
 
     def files(self, top):
         return sorted((os.path.relpath(os.path.join(d, f), top), os.path.getsize(os.path.join(d, f)))
@@ -435,7 +436,12 @@ class RestoreGuard(unittest.TestCase):
                 with mock.patch.object(backup, name, late):
                     said = backup.restore(self.dir, self.new, self.src, "Lexar", got["id"], "N-1")
                 self.assertIn("another USB is plugged in under its name", said, name)
-                self.assertEqual(self.files(self.new), before, name)
+                now = self.files(self.new)
+                if name == "copy":  # (never removed by its path once the stick isn't the one: it may be the other's)
+                    left = [f for f in now if f not in before]
+                    self.assertEqual([f[0].endswith(".crate-tmp") for f in left], [True], left)
+                    now = [f for f in now if f not in left]
+                self.assertEqual(now, before, name)
             os.environ["CRATE_UUIDS"] = json.dumps({os.path.realpath(self.new): "N-1"})
             self.assertNotIn("PROBLEM", backup.restore(self.dir, self.new, self.src, "Lexar", got["id"], "N-1"))
             self.assertNotEqual(self.files(self.new), before)  # (the very stick: put back)
@@ -713,6 +719,52 @@ class SameStickThroughout(MainOnly):
         self.assertEqual(usbroles.tag(self.dir, "AAAA-1111"), "Lexar")
         self.assertEqual(usbroles.first_tag(self.dir, ["Mix 2"]), "Mix 2")  # (no history: the name as it is)
 
+    def test_grid_and_genre_baselines_follow_main_under_a_new_mount_name(self):
+        import dj, gridedit
+        self.unplug("Lexar")
+        again = self.plug("Lexar 1", "AAAA-1111")  # Main, mounted under another name today
+        tag = usbroles.tag(self.dir, "AAAA-1111")
+        self.assertEqual(dj.label(self.dir, again), tag)
+        self.assertEqual(dj.label(self.dir, again, follow=True), "AAAA-1111")
+        self.assertEqual(gridedit.label({"label": tag}, again), tag)
+        self.assertEqual(gridedit.label({}, again), "Lexar 1")  # (none given: the mount name, as before)
+        out = mock.Mock(returncode=0, stdout=json.dumps({"a.mp3": "House"}))
+        with mock.patch.object(dj, "PY", sys.executable), mock.patch.object(dj.subprocess, "run", lambda *a, **k: out), \
+                mock.patch("engine.genres_there", lambda stick, songs: {"a.mp3": "House"}):
+            got = dj.seen(self.dir, self.dir, [{"rel": "a.mp3"}], again)
+        self.assertEqual(sorted(got), ["engine@" + tag, "rekordbox", "rekordbox-usb@" + tag])
+        jobs = []
+        with mock.patch.object(dj, "PY", sys.executable), \
+                mock.patch.object(dj.subprocess, "run", lambda a, input, **k: jobs.append(json.loads(input)) or out):
+            open(os.path.join(self.dir, "grid-edits.json"), "w").close()
+            dj.grids(self.dir, self.dir, [], again, "Lexar 1")
+        self.assertEqual(jobs[0]["label"], tag)
+        src = open(os.path.join(HERE, "dj.py"), encoding="utf-8").read()
+        body = src[src.index("    there = seen(dir, src, songs, stick) if not keep else {}"):
+                   src.index("    place(dir, songs + kept, stick, usb, file=True)")]
+        self.assertIn("    if gone():", body)  # (after the long reads, before anything on it is filed)
+
+    def test_a_new_main_under_the_old_ones_name_gets_its_own_tag(self):
+        rec = usbroles.load(self.dir)
+        old = usbroles.main_id(rec)
+        rec["sticks"][old].pop("tag", None)  # (a record from before tags)
+        usbroles.save(self.dir, rec)
+        with open(os.path.join(self.dir, "cues-state.json"), "w") as f:
+            json.dump({"tracks": {"a.mp3": {"truth": {}, "usbdb@Lexar": {"hot1": 1.0}, "mac": {}}}}, f)
+        self.unplug("Lexar")  # the old Main out; a new stick called the same chosen as Main
+        new = self.plug("Lexar", "CCCC-3333")
+        usbroles.set_role(self.dir, new, "main", self.vol)
+        self.assertEqual(usbroles.tag(self.dir, old), "Lexar")  # (the old one keeps its cue history's name)
+        self.assertEqual(usbroles.tag(self.dir, "CCCC-3333"), "Lexar#CCCC-333")
+        usbroles.set_by_id(self.dir, old, "main")  # chosen back in Options while it's out
+        usbroles.set_by_id(self.dir, "CCCC-3333", "main")
+        self.assertEqual((usbroles.tag(self.dir, old), usbroles.tag(self.dir, "CCCC-3333")), ("Lexar", "Lexar#CCCC-333"))
+        rec = usbroles.load(self.dir)  # an offline promotion: a stick known only by name, never Main before
+        rec["sticks"]["DDDD-4444"] = {"name": "Lexar", "role": "off"}
+        usbroles.save(self.dir, rec)
+        usbroles.set_by_id(self.dir, "DDDD-4444", "main")
+        self.assertEqual(usbroles.tag(self.dir, "DDDD-4444"), "Lexar#DDDD-444")
+
     def test_a_library_that_couldnt_take_the_cues_is_a_problem(self):
         import dj
         out = "PROBLEM: the USB's rekordbox couldn't take the cues: locked\ncues: 3 set\n"
@@ -723,6 +775,10 @@ class SameStickThroughout(MainOnly):
         self.assertEqual(autodecks.problems(self.log()), "the USB's rekordbox couldn't take the cues: locked")
         import cues
         self.assertTrue(any(w in "Engine on the USB couldn't take the cues: x" for w in cues.FAILS))
+        src = open(os.path.join(HERE, "cues.py"), encoding="utf-8").read()
+        full = re.findall(r'problems\.append\(f"(Serato\'s cues on \{rel\} couldn\'t be changed: no room in its tag)"\)', src)
+        self.assertEqual(len(full), 2)  # (both Serato writers: a tag with no room is a write that didn't happen)
+        self.assertTrue(all(any(w in line for w in cues.FAILS) for line in full))
 
     def test_a_kept_run_never_touches_mains_waiting_counts(self):
         import waiting
@@ -813,7 +869,14 @@ class SentPin(HealthOnce):
 
 
 class EachTargetsFailure(Folders):
+    def keep(self, *ids, role="keep"):
+        rec = usbroles.load(self.dir)
+        for i in ids:
+            rec["sticks"].setdefault(i, {"name": "Lexar 1"})["role"] = role
+        usbroles.save(self.dir, rec)
+
     def test_a_failure_is_cleared_by_its_own_targets_good_run(self):
+        self.keep("BBBB-2222")
         autodecks.mark(self.dir)
         autodecks.result(self.dir, None, ok=False, why="locked", who="BBBB-2222")  # (a kept stick, Main away)
         self.assertIn("locked", autodecks.status(self.dir, False)["fail"])
@@ -824,6 +887,36 @@ class EachTargetsFailure(Folders):
         autodecks.result(self.dir, autodecks.gen(self.dir), ok=True, why="full")  # (Main's own)
         autodecks.result(self.dir, None, ok=False, who="BBBB-2222")
         self.assertIn("full", autodecks.status(self.dir, True)["fail"])
+
+    def test_a_kept_sticks_failure_goes_once_it_isnt_kept_any_more(self):
+        self.keep("BBBB-2222")
+        autodecks.result(self.dir, None, ok=False, why="locked", who="BBBB-2222")
+        self.assertIn("locked", autodecks.status(self.dir, True)["fail"])
+        for role in ("off", "main"):  # switched off, or made Main: its own good run never comes
+            self.keep("BBBB-2222", role=role)
+            self.assertEqual(autodecks.status(self.dir, True)["fail"], "")
+        rec = usbroles.load(self.dir)
+        del rec["sticks"]["BBBB-2222"]  # forgotten
+        usbroles.save(self.dir, rec)
+        self.assertEqual(autodecks.status(self.dir, True)["fail"], "")
+        autodecks.result(self.dir, autodecks.gen(self.dir), ok=True, why="full")  # (Main's own stays)
+        self.assertIn("full", autodecks.status(self.dir, True)["fail"])
+        with open(os.path.join(self.dir, usbroles.FILE), "w") as f:
+            f.write("{not json")  # (the roles can't be read: nothing hidden)
+        autodecks.result(self.dir, None, ok=False, why="locked again", who="BBBB-2222")
+        self.assertIn("locked again", autodecks.status(self.dir, True)["fail"])
+
+    def test_songs_not_on_main_yet_wait_for_it_even_with_no_edit(self):
+        self.assertEqual(autodecks.status(self.dir, False, "Lexar", new_songs=True)["say"],
+                         "New songs go on “Lexar” next time you plug it in")
+        self.assertEqual(autodecks.status(self.dir, False, "Lexar", new_songs=3)["say"],
+                         "3 new songs go on “Lexar” next time you plug it in")
+        autodecks.mark(self.dir)
+        self.assertEqual(autodecks.status(self.dir, False, "Lexar", new_songs=True)["say"],
+                         "1 change and new songs go on “Lexar” next time you plug it in")
+        self.assertEqual(autodecks.status(self.dir, False, "Lexar")["say"], "1 change go on “Lexar” next time you plug it in")
+        src = open(os.path.join(HERE, "app.py"), encoding="utf-8").read()
+        self.assertIn('new_songs=bool(usb) and newer("safety-ok.tsv", ".usb-done")', src)
 
     def test_a_file_that_couldnt_be_moved_on_the_usb_is_a_failure(self):
         line = 'USB "Lexar": 1 song moved or renamed to match the Mac; PROBLEM: 2 files couldn\'t be moved (is the USB locked or full?)'
@@ -899,6 +992,17 @@ class AskEachStick(AppMainOnly):
         self.assertIn('&& same && "$PY" "$DIR/usb_mp3.py" start', sh)
         self.assertIn('same\n  python3 "$DIR/usbsafe.py" clean', sh)
 
+    def test_a_kept_sticks_eject_never_says_main_is_safe_to_unplug(self):
+        now = time.strftime("%Y-%m-%d %H:%M")
+        main = now + '  copied to "Lexar" (0 new, 9 on it)'
+        sh = open(os.path.join(HERE, "usb.sh"), encoding="utf-8").read()
+        self.assertIn('echo "USB \\"$NAME\\" (kept up to date): ejected" || echo "ejected \\"$NAME\\""', sh)
+        kept = now + '  USB "Lexar 1" (kept up to date): ejected'
+        self.assertNotIn("Ejected", self.app.usb_result([main, now + '  USB "Lexar 1" (kept up to date): 2 new copied, 9 on it',
+                                                         kept])["text"])
+        self.assertNotIn("Ejected", self.app.usb_result([main, now + '  ejected "Lexar 1"'])["text"])  # (another's)
+        self.assertIn("Ejected: safe to unplug.", self.app.usb_result([main, kept, now + '  ejected "Lexar"'])["text"])
+
     def test_each_kept_run_never_reads_the_lists_pipe(self):
         sh = open(os.path.join(HERE, "usb.sh"), encoding="utf-8").read()
         loop = sh[sh.index('usbroles.py" kept "$DIR"'):sh.index("done", sh.index('usbroles.py" kept "$DIR"'))]
@@ -944,15 +1048,34 @@ class EveryPass(Folders):
 
         def once(dir, src, volumes, usb=None, keep=None):
             calls.append((usb, keep))
+            pins.append(os.environ.get(dj.usbroles.PIN))
             if len(calls) == 1:  # (the page asks for a run while usb.sh's one for a kept stick goes)
                 open(os.path.join(dir, ".dj-again"), "w").close()
-        with mock.patch.dict(os.environ, {"CRATE_USB": "Lexar 1", "CRATE_USB_KEEP": "1"}), \
+        pins = []
+        with mock.patch.dict(os.environ, {"CRATE_USB": "Lexar 1", "CRATE_USB_KEEP": "1",
+                                          dj.usbroles.PIN: "KEPT-ID", dj.usbroles.PIN_ROLE: "keep"}), \
                 mock.patch.object(dj, "once", once), \
                 mock.patch.object(dj.usbroles, "main_name", lambda *a: "Lexar"), \
                 mock.patch.object(dj.usbroles, "kept", lambda *a: [("Lexar 1", "/x")]), \
                 mock.patch.object(dj.waiting, "told", lambda *a, **k: None):
             dj.run(self.dir, self.dir, self.vol)
         self.assertEqual(calls, [(None, None), ("Lexar", False), ("Lexar 1", True)])
+        self.assertEqual(pins, ["KEPT-ID", None, None])  # (the pass for all: never under the first stick's pin)
+
+    def test_the_pass_for_all_reaches_main_after_a_kept_sticks_run(self):
+        import dj
+        main, kept = os.path.join(self.vol, "Lexar"), os.path.join(self.vol, "Lexar 1")
+        for d in (main, kept):
+            os.makedirs(d, exist_ok=True)
+        ids = {main: "MAIN-ID", kept: "KEPT-ID"}
+        went = []
+        with mock.patch.dict(os.environ, {dj.usbroles.PIN: "KEPT-ID", dj.usbroles.PIN_ROLE: "keep"}), \
+                mock.patch.object(dj.usbroles, "which", lambda d, p, v=None: (ids.get(p, ""), "")), \
+                mock.patch.object(dj, "_once", lambda d, s, v, usb, keep, stick: went.append((usb, stick))):
+            with dj.usbroles.pin("", ""):
+                dj.once(self.dir, self.dir, self.vol, usb="Lexar", keep=False)
+            dj.once(self.dir, self.dir, self.vol, usb="Lexar", keep=False)  # (as before the fix: still pinned)
+        self.assertEqual(went, [("Lexar", main), ("Lexar", "")])  # (Main reached; under the old pin, left alone)
 
 
     def test_a_kept_sticks_run_never_counts_tempos_of_its_own(self):
@@ -975,6 +1098,24 @@ class FollowCues(unittest.TestCase):
         src = open(os.path.join(HERE, "cues.py"), encoding="utf-8").read()
         self.assertIn("    name = serato_name(usb)\n", src)
         self.assertIn("    here = (serato_name(usb)\n", src)
+
+    def test_a_kept_sticks_newer_cue_never_sets_your_edit_aside(self):
+        import cues
+        rel, key = "a.mp3", "hot0"
+        mine, its = {"ms": 1000, "name": "Mine"}, {"ms": 9000, "name": "Stick"}
+        edit = {"t": 10.0, "base": {}, "cues": {key: mine}}
+
+        def places():
+            mac = cues.Place("mac", "mac", {rel: {"cues": {}, "time": 1.0, "times": {}}}, True)
+            usb = cues.Place("usbdb@Lexar 1", "usbdb", {rel: {"cues": {key: cues.project("usbdb", key, its, rel)},
+                                                               "time": 1.0, "times": {key: 50.0}}}, True)
+            return [mac, usb]
+        for follow, kept in ((True, True), (False, False)):
+            truth = {}
+            with mock.patch.object(cues, "FOLLOW", follow):
+                cues.pad_apply(rel, edit, places(), truth, {}, {}, [], set(), {})
+            self.assertEqual(key in truth, kept, follow)
+        # (a kept stick's run: your edit goes in, as merge() never takes the stick's; Main's run: the newer one wins)
 
     def test_undo_takes_back_only_the_macs_part_of_its_run(self):
         import cues

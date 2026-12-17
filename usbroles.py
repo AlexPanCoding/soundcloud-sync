@@ -338,9 +338,24 @@ def tag(dir, uid):
         if s is None:
             return ""
         if not s.get("tag"):
-            s["tag"] = first_tag(dir, [n for n in (read(dir, "usb.txt"), s.get("name", "")) if n])
+            s["tag"] = own_tag(rec, uid, first_tag(dir, [n for n in (read(dir, "usb.txt"), s.get("name", "")) if n]))
             save(dir, rec)
         return s["tag"]
+
+
+def own_tag(rec, uid, name):
+    """NAME as this stick's tag, unless another stick's cue state is already kept under it (an old Main of the same
+    name): then its own, "<name>#<its id>", so two sticks never share baselines or Undo."""
+    taken = {str(t.get("tag")) for k, t in rec["sticks"].items() if k != uid and isinstance(t, dict) and t.get("tag")}
+    return name if name not in taken else f"{name}#{uid[:8]}"
+
+
+def keep_tags(dir, rec):
+    """Before another stick becomes Main: the one that was Main keeps the tag its cue state is under, for good (an
+    older record has none written yet), so the new one never takes it."""
+    for k, t in rec["sticks"].items():
+        if t.get("role") == "main" and not t.get("tag"):
+            t["tag"] = own_tag(rec, k, first_tag(dir, [n for n in (read(dir, "usb.txt"), t.get("name", "")) if n]))
 
 
 def first_tag(dir, names):
@@ -375,6 +390,7 @@ def set_role(dir, path, role, vol=None, uid=None):
         if role != "main" and main_id(rec) == i["id"]:
             raise ValueError("choose another USB as your main one first")
         if role == "main":
+            keep_tags(dir, rec)
             for s in rec["sticks"].values():
                 if s.get("role") == "main":
                     s["role"] = "off"
@@ -382,8 +398,8 @@ def set_role(dir, path, role, vol=None, uid=None):
                 f.write(name)
         s = rec["sticks"].setdefault(i["id"], {})
         s.update(name=name, role=role, size=i["size"] or s.get("size", 0), seen=time.time())
-        if role == "main":
-            s.setdefault("tag", name)
+        if role == "main" and not s.get("tag"):
+            s["tag"] = own_tag(rec, i["id"], name)
         save(dir, rec)
     return i["id"]
 
@@ -424,10 +440,13 @@ def _set_by_id(dir, rec, uid, role):
             return False  # (Main is changed by making another USB Main)
         del rec["sticks"][uid]
     elif role == "main":
+        keep_tags(dir, rec)
         for s in rec["sticks"].values():
             if s.get("role") == "main":
                 s["role"] = "off"
         rec["sticks"][uid]["role"] = "main"
+        if not rec["sticks"][uid].get("tag"):  # (chosen while it's out: its own tag all the same)
+            rec["sticks"][uid]["tag"] = own_tag(rec, uid, rec["sticks"][uid].get("name") or "")
         with open(os.path.join(dir, "usb.txt"), "w") as f:
             f.write(rec["sticks"][uid].get("name") or "")
     elif role in ROLES:

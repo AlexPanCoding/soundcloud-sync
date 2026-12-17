@@ -1590,8 +1590,11 @@ def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t):
     whole = True
     for key, want in sorted(cueedit.changed(edit).items()):
         now = truth.get(key)
+        # (a kept stick's run only follows (FOLLOW): its libraries are never where a newer edit comes from, as in
+        # merge(), so your edit is never set aside for one of its cues and then dropped as done)
         later = [p for p in there if p.cues(rel).get(key) is not None
                  and p.cues(rel).get(key) != bases.setdefault(p.name, {}).get(key)
+                 and not (FOLLOW and p.kind != "mac")
                  and p.cues(rel).get(key) != (project(p.kind, key, now, rel) if now else None)
                  and p.time(rel, key) > (edit.get("times") or {}).get(key, edit.get("t", 0))]
         if later:  # the newer one stays; yours is kept in this run's history, so Undo puts it back (never dropped)
@@ -1892,7 +1895,8 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0, un
 FOLLOW, LABEL = False, ""
 
 
-FAILS = ("couldn't take the cues", "couldn't be read", "couldn't be put in")  # (a write that didn't happen)
+FAILS = ("couldn't take the cues", "couldn't be read", "couldn't be put in",  # (a write that didn't happen)
+         "couldn't be changed")  # (Serato's tag with no room left: the edit stays, so the decks aren't up to date)
 
 
 def serato_name(usb):

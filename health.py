@@ -151,9 +151,22 @@ class Cache:
                 self.d = json.load(f)
         except (OSError, ValueError):
             self.d = {}
-        self.n, self.lock = 0, threading.Lock()
+        self.n, self.lock, self.missed = 0, threading.Lock(), set()
 
     def get(self, path, what, work, keep=lambda got: got == ""):
+        got = self._get(path, what, work, keep)
+        if got is None:  # (not looked at: a check that missed a file of the USB isn't a whole one: missed_in)
+            with self.lock:
+                self.missed.add(path)
+        return got
+
+    def missed_in(self, top):
+        """Any file under this folder this run couldn't read (gone, changed or unreadable while it was read)."""
+        top = top.rstrip("/") + "/"
+        with self.lock:
+            return any(p.startswith(top) for p in self.missed)
+
+    def _get(self, path, what, work, keep):
         try:
             st = os.stat(path)
         except OSError:
@@ -1094,17 +1107,20 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     except (OSError, ValueError, TypeError, AttributeError):
         known, fulls = set(), {}
     stamp = int(time.time())
-    if usb and full and not read_only:  # (each USB's last full check, read afresh: app.usb_weekly's week counts from it,
-        fulls = fulls | {usb_name: stamp}  # and rebuild.tidy lets what a rebuild held go only after one)
+    # (a whole check: every file of the USB read, and still that very stick, plugged in, at the end. One pulled out
+    # mid-check, or swapped, is neither gig ready nor fully checked: its files that went were never looked at)
+    whole = bool(usb) and not cache.missed_in(usb) and os.path.isdir(usb) and not gone()
+    if usb and full and not read_only and whole:  # (each USB's last full check, read afresh: app.usb_weekly's week
+        fulls = fulls | {usb_name: stamp}  # counts from it, and rebuild.tidy lets what a rebuild held go only after one)
     press = [i for i in left if i.get("act") and i["act"] != "wait"]  # (a note, or a fix under way, isn't a problem)
     now = {(i["part"], i["where"]) for i in press}
     new = [i for i in press if (i["part"], i["where"]) not in known]
     out = {"at": stamp, "usb": usb_name if usb else "", "readOnly": said, "counts": rep.counts,
            "parts": rep.parts, "items": left[:LIST] + [i for i in rep.items if i["fix"] == "fixed"][:LIST],
            "left": len(left), "more": max(0, len(left) - LIST), "acts": acts(press),
-           "said": sorted(map(list, known & now if read_only else now)), "gig": gig(rep.items, usb, usb_name),
+           "said": sorted(map(list, known & now if read_only else now)), "gig": gig(rep.items, usb, usb_name, whole),
            "songs": rep.parts.get("Songs on the USB", [0, 0])[0], "fixedSongs": fixed, "damaged": broken,
-           "full": fulls}
+           "full": fulls, "uid": uid if whole else ""}  # (uid: that very stick, by its id: rebuild.tidy)
     # One prompt per plug-in at most, and only for what it couldn't put right by itself: the damaged songs left, or
     # a USB that keeps getting them (Rebuild this USB), or one worn out after a rebuild (Use a new USB)
     if usb and not read_only and (broken or worn):
@@ -1122,10 +1138,11 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     return out
 
 
-def gig(items, usb, name):
+def gig(items, usb, name, whole=True):
     """Gig ready: the USB alone, as the decks will read it (the Mac doesn't count). Every song on it plays through,
     has a readable waveform and grid, every deck library reads and each of its rows points at a song that's there,
-    every playlist is the same in every library, and nothing is on it twice. None without a USB."""
+    every playlist is the same in every library, and nothing is on it twice. None without a USB. whole: every file
+    of it was read this run (not when one couldn't be: it was pulled out mid-check, say), else never gig ready."""
     if not usb:
         return None
     on = [i for i in items if i["fix"] != "fixed" and (i["where"] == usb or i["where"].startswith(usb + "/"))]
@@ -1133,6 +1150,10 @@ def gig(items, usb, name):
     n = len(on)
     # (what Put it right can do: never Rebuild this USB or Use a new USB, each only ever by its own button)
     fix = sum(1 for i in on if i.get("act") not in (None, "", "wait", "goahead") + STANDALONE)
+    if not whole:
+        return {"usb": name, "ready": False, "left": n, "fixed": fixed, "fix": fix, "whole": False,
+                "say": f"{name} isn't gig ready yet: not every file on it could be read (was it unplugged?). Plug it "
+                       f"in again to check it"}
     return {"usb": name, "ready": not n, "left": n, "fixed": fixed, "fix": fix,
             "say": f"{name} is gig ready: every song plays, has its waveform and is in the right playlists in every "
                    f"deck library" if not n else
