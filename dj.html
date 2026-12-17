@@ -630,7 +630,7 @@
     </ol>
 
     <h3>Backup and repair</h3>
-    <p>Each time you plug in your USB, its deck libraries (cues, grids, playlists, history) and any song only it has are backed up to your iCloud Drive, or this Mac when iCloud is off. Lost USB? Plug in a new one and press <b class="ui">New USB</b>: every song, playlist and cue comes back. Damaged songs? <b class="ui">Repair USB</b> checks and fixes them. Erasing a USB is never done for you.</p>
+    <p>Each time you plug in your USB, its deck libraries (cues, grids, playlists, history) and any song only it has are backed up to your iCloud Drive, or this Mac when iCloud is off. Lost USB? Plug in a new one and press <b class="ui">New USB</b>: every song, playlist and cue comes back. Damaged songs? <b class="ui go">Update now</b> checks and fixes them. Erasing a USB is never done for you.</p>
 
     <h3>Your USB is asked first</h3>
     <p>A USB that already has things on it is not touched until you press <b class="ui go">Go ahead</b>. After that, songs go only into The Crate's own folder and playlists into its own <b>The Crate</b> folder. Your files, folders and playlists are never moved, renamed or deleted. You can stop any time.</p>
@@ -1795,7 +1795,6 @@ function draw() {
   bk.append(el('h2', {}, 'Backup & repair', el('small', { textContent: '' }), ask('backup', 'How backup and repair work')),
     notes2('backup', ['Each time you plug in your USB, its rekordbox, Engine DJ and Serato libraries (cues, grids, playlists, history) and any song only it has are copied ' + (B.place === 'off' ? 'nowhere while backup is off (Back up now still makes one, on this Mac)' : placeIs) + '. That only reads the USB.',
       'Lost or broken USB? Plug in a new one and press New USB: every song, playlist and cue comes back. What is on it now is backed up first.',
-      'Damaged songs? Repair USB checks and fixes them.',
       'A USB that will not open at all has to be erased first, in Disk Utility: that step is yours.',
       'Options picks where: iCloud Drive (spares this Mac\'s room), this Mac, or your own cloud (OneDrive, Dropbox or pCloud).']));
   fixUsb = fixUsb && good.length > 0 && (!!doing || S.usbIn || !!fixFrom);  // (also when opened from the alert's Use a new USB)
@@ -1803,8 +1802,10 @@ function draw() {
     el('small', { textContent: doing.what === 'restore' ? 'Keep the USB plugged in until it is done.' : doing.of ? num(doing.done) + ' of ' + num(doing.of) + ' files' : 'Reading what is on it.' }));
   const new1 = mine && mine.snaps[0], hurt = mine && (mine.repair || (new1 && !new1.ok && mine.fine !== new1.id ? { why: new1.why } : null));
   if (hurt && !doing) {
-    const back = good.find(g => g.mine && g.day === hurt.day) || good[0];
-    const sm = el('small', {}, back ? 'New USB puts back the backup from ' + at(back.when) + '.  ' : 'There is no good backup of it yet.  ');
+    const back = good.find(g => g.mine && g.day === hurt.day) || good.find(g => g.mine);  // (only its own: never another USB's)
+    const sm = el('small', {}, back ? 'Its last good backup is from ' + at(back.when) + '.  ' : 'There is no good backup of it yet.  ');
+    if (back) sm.append(el('button', { className: 'ghost mini', textContent: 'Put back the last good backup', disabled: !S.usbIn,
+      onclick: async () => { if (await post('/api/dj/backup', { restore: { name: back.name, day: back.day } })) say('Putting the backup back on ' + stickName + '. Keep it plugged in.'); } }), '  ');
     sm.append(link('It\'s fine', () => post('/api/dj/backup', { fine: mine.name })));
     bkRow(el('span', { className: 'dot warn' }), stickName + ' looks damaged: ' + (hurt.why || 'its library could not be read') + '.', sm);
   }
@@ -1834,12 +1835,10 @@ function draw() {
     up.out ? mb(up.out) + ' that macOS kept out of iCloud: being put right' : '', B.free != null && (up.why === 'full' || B.free < 10e9) ? 'iCloud has ' + size(Math.round(B.free / 1e6)) + ' free' : '',
     up.why === 'full' ? 'your iCloud is full: make room there and they carry on' : up.left && !S.usbIn ? 'plug the USB in and they carry on'
       : up.why === 'room' ? 'more go once these are up, so this Mac keeps its room' : up.why === 'unread' ? 'some could not be read: tried again at the next backup' : up.left && !mine.going ? 'they carry on at the next backup' : ''].filter(Boolean).join(' · ') }));
-  const now = el('button', { className: 'ghost mini', textContent: 'Back up now', disabled: !S.usbIn || !!doing }), fixB = el('button', { className: 'ghost mini', textContent: 'New USB', disabled: !S.usbIn || !!doing }),
-    repB = el('button', { className: 'ghost mini', textContent: 'Repair USB', disabled: !S.usbIn || !!doing || !!S.busy });  // (as Update now is: a click on it then does nothing)
+  const now = el('button', { className: 'ghost mini', textContent: 'Back up now', disabled: !S.usbIn || !!doing }), fixB = el('button', { className: 'ghost mini', textContent: 'New USB', disabled: !S.usbIn || !!doing });
   now.onclick = async () => { if (await post('/api/dj/backup', { now: true })) say('Backing up ' + stickName + '.'); };
   fixB.onclick = () => { fixUsb = true; fixPick = ''; fixFrom = ''; draw(); };
-  repB.onclick = () => $('run').click();  // the same as Update now: checks and fixes it (Rebuild this USB in its result, when needed)
-  if (!fixUsb) bk.append(el('div', { className: 'acts' }, now, good.length ? fixB : '', repB));
+  if (!fixUsb) bk.append(el('div', { className: 'acts' }, now, good.length ? fixB : ''));
   else if (fixFrom && (fixFrom === S.usb || !S.usbIn)) {  // (the worn-out stick is still the one chosen: nothing to put back onto yet)
     const no = el('button', { className: 'ghost mini', textContent: 'Cancel' });
     no.onclick = () => { fixUsb = false; fixFrom = ''; draw(); };
