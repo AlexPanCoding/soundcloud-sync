@@ -254,8 +254,10 @@ def engine_apply(qc, lp, rate, want, off=0.0):
             color = v.get("color") or ENGINE_DEFAULT[i]
             cues[i] = [v.get("name") or f"Cue {i + 1}", eng_pos(v["ms"], rate, off), b"\xff" + bytes(rgb(color))]
             continue
-        at = [j for j, l in enumerate(loops) if l[3] and l[4] and eng_ms(l[1], rate, off) == v["ms"]]
-        at = at or [j for j, l in enumerate(loops) if not (l[3] and l[4])]
+        # (two loops that start together: the one engine_cues shows, the last whole one, is the one changed)
+        same = [j for j, l in enumerate(loops) if l[3] and l[4] and eng_ms(l[1], rate, off) == v["ms"]]
+        at = [j for j in same if loops[j][2] > loops[j][1]][-1:] or same[:1] or \
+            [j for j, l in enumerate(loops) if not (l[3] and l[4])]
         if not at:
             full.append(key)
             continue

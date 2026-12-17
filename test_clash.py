@@ -233,6 +233,22 @@ class Clash(unittest.TestCase):
 
 
 
+class EngineLoopsStartingTogether(unittest.TestCase):
+    """Two of Engine's saved loops that start at the same time: engine_cues shows the last one, so a change to that
+    cue (Undo, a merge) changes that very loop, never the other."""
+
+    def test_the_loop_shown_is_the_one_changed(self):
+        rate, red = 44100, b"\xff" + bytes(cues.rgb("#ff0000"))
+        lp = cues.loops_build([["Short", 8.0 * rate, 12.0 * rate, 1, 1, red], ["Long", 8.0 * rate, 16.0 * rate, 1, 1, red]]
+                              + [["", -1.0, -1.0, 0, 0, bytes(4)] for _ in range(6)])
+        shown = cues.engine_cues(b"", lp, rate)["mem:8000"]
+        self.assertEqual(shown["name"], "Long")
+        _, lp2, full = cues.engine_apply(b"", lp, rate, {"mem:8000": dict(shown, end=20000, name="Mine")})
+        after = cues.loops_parse(lp2)
+        self.assertEqual([l[0] for l in after[:2]], ["Short", "Mine"])
+        self.assertEqual(after[0][2], 12.0 * rate)
+
+
 class UndoApart(unittest.TestCase):
     """Undo of an edit that lost to a newer one also reaches Engine's cues kept apart for an MP3 (its start there
     not measured): those are on Engine's own clock, where The Crate puts its cues by the song's lead."""
