@@ -687,6 +687,41 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual(self.cues_of(self.cid("off.mp3")), [(1, 300, "1.1 Bars"), (2, 1331, "1.1Bars")])
         self.assertEqual(self.cues_of(self.cid("later.mp3")), [(1, 300, "1.1 Bars"), (2, 4831, "1.1Bars")])
 
+    def test_a_start_cue_of_a_name_the_song_has_never_comes_twice(self):
+        """Two old rows of one song each hold the same 1.1Bars: the first comes along, the second (it would be a
+        memory cue of that very name, wherever it sits) is the same start again: not carried."""
+        self.put("tw.aiff", 11, where=self.src)
+        self.write(["tw.aiff"])
+        rows = [self.old_row("tw.flac"), self.old_row("tw.wav")]
+        for c, at in zip(rows, (4831, 6831)):  # (each on its own file's first downbeat, two bars apart)
+            self.cue(c, 1, at, "1.1Bars")
+        p = os.path.join(self.src, "tw.aiff")
+        self.write(["tw.aiff"], {os.path.join(self.src, "tw.flac"): p, os.path.join(self.src, "tw.wav"): p},
+                   dir=self.dir)
+        self.assertTrue(all(self.db.get_content(ID=c.ID) is None for c in rows))
+        self.assertEqual([c[1:] for c in self.cues_of(self.cid("tw.aiff"))], [(4831, "1.1Bars")])
+
+    def test_a_hot_cue_where_the_song_has_only_a_memory_cue_comes_to_a_free_pad(self):
+        """The song's row has a memory cue at 5.000 s; the old row a hot cue (pad B) 20 ms on: not the same cue
+        (a pad he plays), so it comes to its pad. With every pad taken, it is that memory cue: not carried."""
+        import cues
+        for name in ("free", "full"):
+            self.put(name + ".mp3", 11, where=self.src)
+        self.write(["free.mp3", "full.mp3"])
+        moves = {}
+        for name in ("free", "full"):
+            live = self.db.get_content(ID=self.cid(name + ".mp3"))
+            self.cue(live, 0, 5000, "Drop")
+            if name == "full":
+                for i in range(8):
+                    self.cue(live, cues.KIND[i], 60000 + 1000 * i, f"Pad {i}")
+            dead = self.old_row(name + ".flac")
+            self.cue(dead, 2, 5020, "Drop")
+            moves[os.path.join(self.src, name + ".flac")] = os.path.join(self.src, name + ".mp3")
+        self.write(["free.mp3", "full.mp3"], moves, dir=self.dir)
+        self.assertEqual(self.cues_of(self.cid("free.mp3")), [(0, 5000, "Drop"), (2, 5020, "Drop")])
+        self.assertNotIn(5020, [c[1] for c in self.cues_of(self.cid("full.mp3"))])
+
     def test_a_grid_history_that_cant_be_written_stops_the_join(self):
         import gridedit
         from unittest import mock

@@ -923,9 +923,12 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
     # live row has a cue of that name somewhere else) it comes as a memory cue at its time: none is lost. A 1.1 Bars
     # hot cue (not a loop) on the pad where the live row has its own, sitting on the first downbeat of the old row's own grid (grid: its
     # [bpm, downbeat ms], on its own clock), is that start cue made on the old file's grid (the grid itself is kept in
-    # grid-history.json): not carried. One anywhere else is proof of nothing: it comes like any other.
+    # grid-history.json): not carried, nor is a plain 1.1 Bars whose very name the song has a cue of already (it would
+    # come as a second start, a memory cue of the same name). One anywhere else is proof of nothing: it comes like any
+    # other. A hot cue at the time of a memory cue only (no hot cue there) comes to a free pad; none free, it's that.
     pads, times, names, moved, start = set(), [], set(), False, set()
     bare = smartedit.START.replace(" ", "").lower()
+    is_start = lambda r: (r.Comment or "").replace(" ", "").lower() == bare and not (r.OutMsec or 0) > 0
     for r in db.query(models.DjmdCue).filter_by(ContentID=live.ID).all():
         if getattr(r, "rb_local_deleted", 0):  # (a cue he deleted is no cue there: cues.mac_read)
             continue
@@ -934,7 +937,7 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
             pads.add(k)
             if (r.Comment or "").replace(" ", "").lower() == bare:
                 start.add(k)
-        times.append((r.InMsec or 0, r.OutMsec if (r.OutMsec or 0) > 0 else None))
+        times.append((r.InMsec or 0, r.OutMsec if (r.OutMsec or 0) > 0 else None, bool(k and k.startswith("hot:"))))
         names.add((r.Comment or "").strip())
     for r in db.query(models.DjmdCue).filter_by(ContentID=dead.ID).all():
         k, v = cues.rb_cue(r.Kind, r.InMsec, r.OutMsec, r.Comment, r.Color, r.ColorTableIndex)
@@ -942,20 +945,25 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
             continue
         ms = max(0, (r.InMsec or 0) + shift)
         end = r.OutMsec + shift if (r.OutMsec or 0) > 0 else None  # (a saved loop: the same only with the same end)
-        if any(abs(ms - t) <= 50 and (e is None) == (end is None) and (end is None or abs(end - e) <= 50)
-               for t, e in times) or (k in start and (r.Comment or "").replace(" ", "").lower() == bare
-                                                       and not (r.OutMsec or 0) > 0 and downbeat(grid, r.InMsec or 0)):
-            continue
         name = (r.Comment or "").strip()
-        if k.startswith("hot:") and (k in pads or (name and name in names)):
-            free = [i for i, letter in enumerate(cues.LETTERS) if f"hot:{letter}" not in pads]
+        if is_start(r) and (name in names or (k in start and downbeat(grid, r.InMsec or 0))):
+            continue  # (a 1.1 Bars of that very name there already: the same start again, never a second one)
+        same = [h for t, e, h in times
+                if abs(ms - t) <= 50 and (e is None) == (end is None) and (end is None or abs(end - e) <= 50)]
+        free = [i for i, letter in enumerate(cues.LETTERS) if f"hot:{letter}" not in pads]
+        if same:  # (a cue there already: the same one, unless it's a hot cue where only a memory cue is: a free pad)
+            if not k.startswith("hot:") or any(same) or not free:
+                continue
+            if k in pads:
+                r.Kind, k = cues.KIND[free[0]], f"hot:{cues.LETTERS[free[0]]}"
+        elif k.startswith("hot:") and (k in pads or (name and name in names)):
             if free and not (name and name in names):
                 r.Kind, k = cues.KIND[free[0]], f"hot:{cues.LETTERS[free[0]]}"
             else:
                 r.Kind, r.Color = 0, -1  # (a memory cue: rekordbox's own colour for one)
         if k.startswith("hot:"):
             pads.add(k)
-        times.append((ms, end))
+        times.append((ms, end, k.startswith("hot:")))
         names.add(name)
         r.ContentID, r.ContentUUID, r.InMsec, r.InFrame = live.ID, live.UUID, ms, ms * 150 // 1000
         if r.OutMsec and r.OutMsec > 0:
