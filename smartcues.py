@@ -757,7 +757,7 @@ def ruled(have, got, step=None):
     return out
 
 
-def rerun(have, got, lock=(), step=None):
+def rerun(have, got, lock=(), step=None, his=()):
     """A cued song worked out again once after VERSION was raised (smartedit.redo_due): as remap(), but only the
     cues The Crate put that are still as it put them follow; lock: the ids of the ones a deck shows you renamed,
     moved or took off (cues.smart_lock), and the ones the page did (smartedit.his()) stay exactly as they are, each
@@ -765,8 +765,9 @@ def rerun(have, got, lock=(), step=None):
     page ("cut"). A fresh look that hears fewer drops
     than the cues there now keeps them (ruled()). Returns the song's new points as remap() does, with "fill": the
     new points' ids for the empty pads (only a song with none of yours: cues.smart_place), or None when nothing of
-    The Crate's is left to move."""
-    import smartedit
+    The Crate's is left to move. his: your own cues on the decks [(seconds, name, colour)]: no point goes where
+    one is, nor one of the same part within 8 bars of it ("1.1Bars" and "1.1 Bars" are one name)."""
+    import cuelearn, smartedit
     mine = smartedit.placed(have)
     pts = smartedit.ids(have)
     locked = {p["id"] for p in pts if p["id"] in mine and (p["id"] in set(lock) or smartedit.his(have, p))}
@@ -779,8 +780,14 @@ def rerun(have, got, lock=(), step=None):
     keep = [dict(p, you=True) for p in pts if p["id"] in locked]
     cut = [c[0] for c in have.get("cut") or []]  # (ones you took off on the page: yours too, never put back)
     near = 1.5 * float(have.get("bar") or got.get("bar") or 2.0)
+    size = float(have.get("bar") or got.get("bar") or 2.0)
+    kind = lambda p: "Hit" if p["label"].endswith("Hit") else head(p)  # noqa: E731
+    yours = [(float(t), cuelearn.kinds(n, cuelearn.code(c))) for t, n, c in his] + \
+        [(p["s"], {kind(p)}) for p in keep]
+    clash = lambda p: any(abs(p["s"] - t) <= smartedit.SAME_S or  # noqa: E731  (one there already, or the same
+                          kind(p) in k and abs(p["s"] - t) < 7.75 * size for t, k in yours)  # part within 8 bars)
     clear = lambda g: dict(g, points=[p for p in g.get("points") or [] if all(  # noqa: E731
-        abs(p["s"] - k["s"]) > near for k in keep) and all(abs(p["s"] - s) > near for s in cut)])
+        abs(p["s"] - k["s"]) > near for k in keep) and all(abs(p["s"] - s) > near for s in cut) and not clash(p)])
     if drops(clear(got)["points"]) < drops([p for p in pts if p["id"] in free]):  # (it would lose a drop: counted
         got = ruled(part, got, step) or got  # without the ones heard where yours are)
     got = clear(got)
@@ -928,6 +935,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
             # and still as it put them follow)
             again = not upgrade(have)  # (smartedit.redo_due)
             lock = ahead(rel, have) if ahead is not None else None
+            lock, his = lock if isinstance(lock, tuple) else (lock, ())  # (and your own cues on the decks)
             if again and lock is None:  # (its cues on the decks couldn't be read: not now)
                 continue
             got, phrases = None, have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
@@ -943,7 +951,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 changed = True
                 continue
             if again:
-                new = rerun(have, got, lock, step) if got and got["points"] else None
+                new = rerun(have, got, lock, step, his) if got and got["points"] else None
                 if new is None:  # (nothing found, or every cue The Crate put is yours now: it stays exactly as it is)
                     have["re"] = VERSION
                     have.pop("tries", None)

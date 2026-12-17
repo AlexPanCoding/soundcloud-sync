@@ -320,6 +320,33 @@ class Redo(unittest.TestCase):
         self.sync([mac, usb], keep=False)
         self.assertEqual(self.by_name(mac, "pure.mp3"), before)
 
+    def test_his_1_1bars_gets_no_second_one_at_its_spot(self):
+        """His own "1.1Bars" on bar 1: The Crate's cue there doesn't become a "1.1 Bars" beside it (one name, spelt
+        two ways); it comes off, and his stays (review: GRiZ, FUNKONAUT)."""
+        mac, usb = self.placed()
+        mac.have["pure.mp3"]["cues"]["hot:H"] = {"ms": int(at(1) * 1000), "name": "1.1Bars"}
+        self.sync([mac, usb])
+        self.due()
+        self.new[0] = {"s": at(1), "label": "Start"}
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            there = [v["name"] for v in p.cues("pure.mp3").values() if v and abs(v["ms"] - at(1) * 1000) <= 150]
+            self.assertEqual(there, ["1.1Bars"], (p.name, p.cues("pure.mp3")))
+            self.assertIn("Build-up (9.1)", self.by_name(p, "pure.mp3"))
+
+    def test_no_crate_cue_of_a_part_within_8_bars_of_his(self):
+        """His own Breakdown on 43.1: The Crate's doesn't go to 41.1, two bars from it (review: Disco Lines, Swim)."""
+        mac, usb = self.placed()
+        mac.have["pure.mp3"]["cues"]["hot:H"] = {"ms": int(at(43) * 1000), "name": "Breakdown (43.1)"}
+        self.sync([mac, usb])
+        self.due()
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            names = self.by_name(p, "pure.mp3")
+            self.assertEqual([n for n in names if n.startswith("Breakdown")], ["Breakdown (43.1)"], (p.name, names))
+            self.assertEqual(names["Breakdown (43.1)"], int(at(43) * 1000))
+            self.assertIn("Build-up (9.1)", names)
+
     def test_a_song_on_no_deck_here_waits_for_its_redo(self):
         """Plugged in: another USB without the song, rekordbox away. Its cues can't be read anywhere, so its redo
         waits for a run that can, not marked done (Codex)."""
@@ -467,6 +494,63 @@ class Redo(unittest.TestCase):
             self.assertEqual(names.get("mine"), 150000, (p.name, names))
         truth = cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"]["pure.mp3"]["truth"]
         self.assertEqual((truth.get("hot:H") or {}).get("name"), "mine")  # (in the shared cues too, Codex)
+
+    def test_undo_after_a_redo_rekordbox_opened_in_the_middle_of(self):
+        """rekordbox opened as the redo was being written: the USB got it, the Mac next run. Undo of that next run
+        puts the Mac's back too, the part it took off included (review)."""
+        mac, usb = self.placed()
+        self.due()
+        self.new = [p for p in self.new if p["label"] != "Breakdown"]
+
+        def opened(places, usb_, writes, backups, problems, is_open):
+            mac.writable = False
+            try:
+                return fake_apply(places, usb_, writes, backups, problems, is_open)
+            finally:
+                mac.writable = True
+        cues.apply = opened
+        self.sync([mac, usb])
+        self.assertIn("Breakdown (49.1)", self.by_name(mac, "pure.mp3"))  # (not written yet)
+        self.assertNotIn("Breakdown (49.1)", self.by_name(usb, "pure.mp3"))
+        cues.apply = fake_apply
+        self.sync([mac, usb])
+        names = self.by_name(mac, "pure.mp3")
+        self.assertNotIn("Breakdown (49.1)", names)
+        self.assertIn("Build-up (9.1)", names)
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        names = self.by_name(mac, "pure.mp3")
+        self.assertEqual(names.get("Breakdown (49.1)"), int(at(49) * 1000), names)
+        self.assertEqual(names.get("Build-up (13.1)"), int(at(13) * 1000), names)
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        self.assertEqual([p["label"] for p in song["points"]], [p["label"] for p in OLD])  # (as before the redo)
+        self.assertNotIn("redid", song)
+
+    def test_a_mac_library_there_but_unreadable_holds_the_redo(self):
+        """rekordbox's library on this Mac is there but can't be read: not taken for no rekordbox; the redo waits,
+        and the problems line says so (review)."""
+        mac, usb = self.placed()
+        self.due()
+        old = cues.mac_open
+
+        def broken(path):
+            raise RuntimeError("file is not a database")
+        cues.mac_open = broken
+        try:
+            problems, unread = [], set()
+            places, closers, waiting = self.old[0](self.src, "", [], "", lambda: False, problems, unread=unread)
+            self.assertEqual((places, unread), ([], {"mac"}))
+            self.assertIn("the cue redo waits", problems[0])
+
+            def gather(src, usb_, rels, mac_db, is_open, problems, dir=None, unread=None, **k):
+                problems.append("rekordbox on this Mac couldn't be read: x (the cue redo waits until it can be)")
+                unread.add("mac")
+                return [usb], [], []
+            cues.gather = gather
+            cues.sync(self.dir, self.src, "", rels=self.rels, smart="all", keep=True, is_open=lambda: False, bars=True)
+        finally:
+            cues.mac_open = old
+        self.assertIn("Build-up (13.1)", self.by_name(usb, "pure.mp3"))  # (not moved)
+        self.assertTrue(smartedit.redo_due(smartcues.load(self.dir)["songs"]["pure.mp3"]))
 
     def test_a_nameless_usb_cue_on_a_crate_time_is_his_unless_its_pad_says_so(self):
         song = {"points": [{"id": "0", "s": at(13), "label": "Build-up"}], "put": ["0"], "bar": round(BAR, 4),
