@@ -1247,17 +1247,21 @@ def smart_lock(rel, song, places, truth, more=()):
     mine = smartedit.placed(song)
     pts = {p["id"]: p for p in smartedit.ids(song)}
     named = smart_named(rel, places, truth)
-    every = [("mac", truth)] + [(p.kind, p.mp3[rel]["cues"] if p.kind == "engine" and rel in getattr(p, "mp3", {})
-                                 else p.cues(rel)) for p in places] + list(more)
-    found = [(kind, cues, smart_ours(song, kind, rel, cues, named if kind == "usbanlz" else None))
-             for kind, cues in every if cues]
-    pads = {k for _, _, ours in found for k, pid in ours.items() if pid is not None and not k.startswith("mem:")}
+    every = [("truth", "mac", truth)] + [(p.name, p.kind, p.mp3[rel]["cues"] if p.kind == "engine" and
+                                          rel in getattr(p, "mp3", {}) else p.cues(rel)) for p in places] + [
+        (None, kind, cues) for kind, cues in more]
+    if not truth and all(cues is None for _, _, cues in every[1:]):
+        return None  # (the song is on no library here: nothing to tell, its redo waits for one that has it)
+    put = set(song.get("done") or [])  # (the libraries The Crate put them on)
+    found = [(name, kind, cues, smart_ours(song, kind, rel, cues, named if kind == "usbanlz" else None))
+             for name, kind, cues in every if cues or (cues is not None and name in put)]
+    pads = {k for *_, ours in found for k, pid in ours.items() if pid is not None and not k.startswith("mem:")}
     given = smart_names(song)
     seen, lock = set(), set()
-    for kind, cues, ours in found:
+    for name, kind, cues, ours in found:
         got = {pid for pid in ours.values() if pid is not None}
         at = [ms for ms, _, pid in smart_marks(song, kind, rel) if pid is not None]
-        if not got and not any(v and (v.get("name") in given or any(abs(v["ms"] - ms) <= smartedit.NEAR_MS for ms in at)
+        if not got and name not in put and not any(v and (v.get("name") in given or any(abs(v["ms"] - ms) <= smartedit.NEAR_MS for ms in at)
                                       if v.get("name") else kind == "usbanlz" and k in pads) for k, v in cues.items()):
             continue  # (none of the song's smart cues here, by name or at their times: it never got them)
         seen |= got
@@ -1422,6 +1426,7 @@ def smart_refill(rel, song, places, truth, writes, marks, keep, more=lambda: ())
             put = []
             add, left = smart_fill(pts, have, smart_clock("mac", rel, 0), bar, True, put, named, colored)
             truth.update({k: clean(v) for k, v in add.items()})
+            song["put"] = sorted(smartedit.placed(song) | set(put))  # (in the shared cues now: The Crate's)
             marks.append((rel, "truth", len(add), left, put))
         for p in places:
             if p.kind == "engine" and rel in getattr(p, "mp3", {}) and p.name in done and p.name not in filled:
@@ -2009,7 +2014,11 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
 
     def ahead(rel, song):
         own[rel] = smart_own(rel, song, places, truth(rel), more(rel))
-        held[rel] = set(smart_lock(rel, song, places, truth(rel), more(rel)) or ())
+        lock = smart_lock(rel, song, places, truth(rel), more(rel))
+        if lock is None:  # (on no library here: smartcues.find tries it on a later run)
+            own.pop(rel, None)
+            return None
+        held[rel] = set(lock)
         return held[rel]
     if want or fix:
         data = stamp(smart_find(dir, src, want + fix, places, budget, data,  # (a song worked out just now too)
@@ -2178,8 +2187,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                     if v is None and k in redid and (p.cues(rel) or {}).get(k) is not None:
                         hist.append({"rel": rel, "key": k, "place": p.name, "old": p.cues(rel)[k], "new": None,
                                      "redo": True})
-            if truth != before:
-                old_truth[rel] = before
+            if truth != before:  # (as it was, but for the pads you set in the Cue Editor this run: Undo leaves those)
+                old_truth[rel] = {k: v for k, v in {**before, **{k: truth.get(k) for k in force.get(rel, ())}}.items()
+                                  if v is not None}
             for name, n in b.items():
                 brought[name] = brought.get(name, 0) + n
             for name, keys in w.items():

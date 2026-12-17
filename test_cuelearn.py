@@ -416,6 +416,35 @@ class Learning(unittest.TestCase):
             self.assertIn("Mark songs", cuelearn.run(d, d))
             self.assertIn("Mark songs", cuelearn.load(d)["last"]["line"])
 
+    def test_a_song_you_say_not_to_learn_from_stays_out(self):
+        """The × on a song ("Don't learn from this song") keeps it out of Learn's other songs too, until it's marked
+        again (Codex)."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            cuelearn.mark(d, "a.mp3")
+            cuelearn.mark(d, "a.mp3", False)
+            with mock.patch.object(cuelearn, "others", return_value={}) as o:
+                cuelearn.run(d, d)
+            self.assertIn("a.mp3", o.call_args[0][1])
+            cuelearn.mark(d, "a.mp3")
+            with mock.patch.object(cuelearn, "others", return_value={}) as o:
+                cuelearn.run(d, d)
+            self.assertEqual(cuelearn.load(d).get("never") or [], [])
+
+    def test_a_mark_made_while_groups_are_read_stays(self):
+        """group_more() reads the library (slow): a song marked meanwhile isn't lost when it saves (Codex)."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            cuelearn.save_style(d, {"all": {}, "groups": {"bass": {}}})
+
+            def scan(dir, src):
+                cuelearn.mark(dir, "b.mp3")
+                return {"a.mp3": "bass"}
+            with mock.patch.object(cuelearn, "groups_of", side_effect=scan):
+                self.assertEqual(cuelearn.group_more(d, d, ["a.mp3"]).get("a.mp3"), "bass")
+            self.assertEqual(cuelearn.marked(d), ["b.mp3"])
+            self.assertEqual(cuelearn.load(d)["group_of"], {"a.mp3": "bass"})
+
     def test_learn_runs_on_the_marked_songs(self):
         from unittest import mock
         with tempfile.TemporaryDirectory() as d:
@@ -748,6 +777,19 @@ class Ruled(unittest.TestCase):
         self.assertEqual(len(got["points"]), 8)
         self.assertFalse(got.get("gone"))
         self.assertEqual(smartcues.off_lines(got["points"], 0.0, 2.0), [])
+
+    def test_no_cue_goes_past_the_songs_end(self):
+        """An Outro on bar 62 of a 63-bar song goes back to 57.1, not on to 65.1 past the end (Codex)."""
+        have = self.have([(1, "Intro"), (9, "Build-up"), (17, "Drop"), (62, "Outro")])
+        got = smartcues.ruled(have, {"points": [], "till": 63 * 2.0}, {"number": False})
+        self.assertEqual({l: b for b, l, _ in self.bars(got)}["Outro"], 57.0)
+        self.assertTrue(all(b <= 62.0 for b, _, _ in self.bars(got)), self.bars(got))
+
+    def test_a_first_drop_with_its_hit_gets_no_second_hit(self):
+        """Unnumbered: a Drop off the line that has its "Drop 1 Hit" already doesn't get another one (Codex)."""
+        have = self.have([(1, "Intro"), (9, "Build-up"), (18, "Drop"), (19, "Drop 1 Hit")])
+        b = [l for _, l, _ in self.bars(smartcues.ruled(have, {"points": []}, {"number": False}))]
+        self.assertEqual(b.count("Drop 1 Hit"), 1, b)
 
     def test_breakdown_only_where_the_fresh_look_agrees(self):
         have = self.have([(1, "Start"), (17, "Build-up 1"), (25, "Drop 1"), (65, "Drop 2"), (81, "Outro")])

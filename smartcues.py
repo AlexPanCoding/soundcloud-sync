@@ -550,6 +550,7 @@ def points(path, pssi=None, step=None, grid=None):
         pts.insert(0, {"s": round(max(float(song["at"][0]), 0.0), 3), "label": "Start"})  # "1.1 Bars" (smartedit.name)
     out = {"points": pts, "bar": song["bar"], "lead": song["lead"], "from": "rekordbox" if song["parts"] else "sound"}
     if len(song["at"]):
+        out["till"] = round(float(song["at"][-1]) + float(song["bar"]), 3)  # (where the last bar ends: ruled())
         d = float(song["at"][0])
         if {**STEP, **(step or {})}["grid"] == "phrase" and len(song["at"]) > 1:  # (1.1 half a bar early: count from it)
             d += anchor(song.get("parts") or []) * (float(song["at"][1]) - d)
@@ -689,6 +690,7 @@ def ruled(have, got, step=None):
     # Dec 17, the hard rule: every cue on the 8-bar lines (or 4 bars on, for the whole song, when the drops sit
     # there); a drop off them goes to the nearest (on a tie, the one the fresh look hears a drop nearer, else the
     # later), and where it really hit stays as its Drop hit when it came 1 to 3 bars after that line
+    end = (float(got["till"]) - first) / size if got.get("till") else None  # (the song's end, in bars from 1.1)
     res = [round(x(d)) % 8 for d in drops if abs(x(d) - round(x(d))) < 0.1]
     off = 4 if res and res.count(4) > res.count(0) and res.count(4) * 2 > len(res) else 0
     hits = []
@@ -705,8 +707,11 @@ def ruled(have, got, step=None):
             on = lo if near is not None and abs(near - lo) < abs(near - hi) else hi
         else:
             on = lo if b - lo < hi - b else hi
-        if head(p) == "Drop" and 0.9 < b - on < 3.1 and not any(q["label"] == p["label"] + " Hit" for q in pts):
-            hits.append({"s": p["s"], "label": p["label"] + " Hit" if " " in p["label"] else "Drop 1 Hit"})
+        if end is not None and on > end - 2 and on == hi:  # (past the song's end: the line before)
+            on = lo
+        hit = p["label"] + " Hit" if " " in p["label"] else "Drop 1 Hit"  # (as phrased() names it)
+        if head(p) == "Drop" and 0.9 < b - on < 3.1 and not any(q["label"] == hit for q in pts):
+            hits.append({"s": p["s"], "label": hit})
         p["s"] = round(first + on * size, 3)
     near = lambda b, but=None: any(abs(x(q) - b) < 1 and q is not but for q in pts)  # noqa: E731
     for i, d in enumerate(drops):
@@ -743,7 +748,7 @@ def ruled(have, got, step=None):
     nine = [q for q in new if q["label"] in ("Start", "Intro")]  # (always: a Fill puts what has no pad on a memory cue)
     new = nine + [q for q in new if q not in nine][:max(PADS - len(pts) - len(nine), 0)]
     every = pts + new + hits
-    kept = lines([(x(q), q["label"]) for q in every], cut=False)
+    kept = lines([(x(q), q["label"]) for q in every], end, cut=False)
     out = [next(q for q in every if q["label"] == lab and abs(x(q) - b) < 0.01) if any(
         q["label"] == lab and abs(x(q) - b) < 0.01 for q in every) else {"s": round(first + b * size, 3), "label": lab}
         for b, lab in kept]
@@ -781,11 +786,13 @@ def rerun(have, got, lock=(), step=None):
     got = clear(got)
     out = remap(part, got)
     new = [p["id"] for p in out["points"] if p["id"] not in {q["id"] for q in pts}]
-    out["points"] = sorted(out["points"] + keep, key=lambda p: p["s"])
-    out["put"] = sorted(set(out["put"]) | locked)
     was = {str(w[1]).split(" ")[0] for w in have.get("gone") or []}  # (parts taken off before: by you on the page
-    out["fill"] = [] if keep or cut else sorted(  # before "cut" was kept, or by an earlier redo; the two can't be told
-        p["id"] for p in out["points"] if p["id"] in new and head(p) not in was)  # apart: never put back on a pad)
+    # before "cut" was kept, or by an earlier redo; the two can't be told apart: not put back, on any deck, now or
+    # when one is plugged in later)
+    out["points"] = sorted([p for p in out["points"] if not (p["id"] in new and head(p) in was)] + keep,
+                           key=lambda p: p["s"])
+    out["put"] = sorted(set(out["put"]) | locked)
+    out["fill"] = [] if keep or cut else sorted(p["id"] for p in out["points"] if p["id"] in new)
     return out
 
 

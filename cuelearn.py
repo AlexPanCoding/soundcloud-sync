@@ -254,11 +254,21 @@ def marked(dir):
 
 
 def mark(dir, rel, on=True):
-    """Marks a song to learn from (on) or takes the mark off."""
+    """Marks a song to learn from (on), or takes the mark off: "Don't learn from this song", so it stays out of
+    Learn's other songs too (never) until it's marked again."""
     data = load(dir)
     got = [r for r in data.get("songs") or [] if isinstance(r, str) and r != rel]
     data["songs"] = sorted(got + [rel]) if on else got
+    never = [r for r in data.get("never") or [] if isinstance(r, str) and r != rel]
+    data["never"] = never if on else sorted(never + [rel])
+    if not data["never"]:
+        data.pop("never")
     save(dir, data)
+
+
+def never(dir):
+    """The songs you said not to learn from (mark(rel, False))."""
+    return [r for r in load(dir).get("never") or [] if isinstance(r, str)]
 
 
 def code(color):
@@ -675,7 +685,9 @@ def group_more(dir, src, rels):
     more = groups_of(dir, src)
     if not more:
         return of
-    of.update({r: more.get(r) for r in missing})  # (None: not in the library; the overall style)
+    data = load(dir)  # (afresh: a mark or a Learn made while the library was read stays)
+    of = data.get("group_of") or {}
+    of.update({r: more.get(r) for r in missing if r not in of})  # (None: not in the library; the overall style)
     data["group_of"] = of
     save(dir, data)
     return of
@@ -720,7 +732,8 @@ def run(dir, src):
     WEIGHT times), read and analysed, teach the setter (learn). Returns the line for the page."""
     import smartedit
     rels = [r for r in marked(dir) if os.path.isfile(os.path.join(src, r))]
-    more = {r: c for r, c in others(dir, set(marked(dir))).items() if os.path.isfile(os.path.join(src, r))}
+    more = {r: c for r, c in others(dir, set(marked(dir)) | set(never(dir))).items()
+            if os.path.isfile(os.path.join(src, r))}
     every = rels + sorted(more)
     if not every:
         line = "Mark songs you cued the way you want first (Cue Editor: Learn on a song)"

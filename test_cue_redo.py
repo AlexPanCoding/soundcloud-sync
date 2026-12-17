@@ -234,6 +234,11 @@ class Redo(unittest.TestCase):
             for p in (mac, usb):
                 names = self.by_name(p, "pure.mp3")
                 self.assertFalse([n for n in names if n.startswith("Breakdown")], (p.name, names))
+        new = Fake("usbdb@Y", "usbdb", {r: {} for r in self.rels})  # (nor on a deck plugged in later, Codex)
+        self.sync([mac, usb, new], keep=False)
+        self.assertFalse([n for n in self.by_name(new, "pure.mp3") if n.startswith("Breakdown")])
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        self.assertFalse([p for p in smartedit.ids(song) if p["label"].startswith("Breakdown")])
 
     def test_a_cue_taken_off_on_the_page_goes_off_a_usb_with_no_names(self):
         """A USB with only its analysis files (no names on its cues): The Crate's Breakdown taken off on the page
@@ -299,6 +304,47 @@ class Redo(unittest.TestCase):
         self.assertIn("Build-up (9.1)", [n for n, _ in names()])
         cues.undo(self.dir, self.src, "", is_open=lambda: False)
         self.assertEqual(names(), first)
+
+    def test_every_cue_moved_and_renamed_on_one_deck_makes_the_song_his(self):
+        """Cues kept apart: he moved and renamed every one of The Crate's cues on the USB. The USB got them (it's in
+        the song's record), so they're all his, and the redo leaves rekordbox's as they are too (Codex)."""
+        self.rels = ["pure.mp3"]
+        mac, usb = self.placed(keep=False)
+        for k, v in usb.have["pure.mp3"]["cues"].items():
+            usb.have["pure.mp3"]["cues"][k] = dict(v, ms=v["ms"] + 3000, name=f"mine {k}")
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        self.assertIn(usb.name, song.get("done") or [])
+        self.assertEqual(cues.smart_lock("pure.mp3", song, [mac, usb], {}), smartedit.placed(song))
+        before = self.by_name(mac, "pure.mp3")
+        self.due()
+        self.sync([mac, usb], keep=False)
+        self.assertEqual(self.by_name(mac, "pure.mp3"), before)
+
+    def test_a_song_on_no_deck_here_waits_for_its_redo(self):
+        """Plugged in: another USB without the song, rekordbox away. Its cues can't be read anywhere, so its redo
+        waits for a run that can, not marked done (Codex)."""
+        self.rels = ["pure.mp3"]
+        mac, usb = self.placed(keep=False)
+        self.due()
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        other = Fake("usbdb@Z", "usbdb", {})
+        self.assertIsNone(cues.smart_lock("pure.mp3", song, [other], {}))
+        self.sync([other], keep=False)
+        self.assertTrue(smartedit.due(smartcues.load(self.dir)["songs"]["pure.mp3"]))
+        self.sync([mac, usb], keep=False)
+        self.assertIn("Build-up (9.1)", self.by_name(mac, "pure.mp3"))
+
+    def test_a_new_part_filled_in_is_the_crates_at_once(self):
+        """The redo's new part, put in the shared cues, counts as The Crate's in that same run: the page doesn't show
+        it among his cues (Codex)."""
+        self.rels = ["pure.mp3"]
+        mac, usb = self.placed()
+        self.due()
+        self.new.append({"s": at(65), "label": "Outro"})
+        self.sync([mac, usb])
+        self.assertIn("Outro", " ".join(self.by_name(mac, "pure.mp3")))
+        seen = cues.load(os.path.join(self.dir, "cues-seen.json"), {})
+        self.assertFalse([c for c in json.dumps(seen).split('"') if c.startswith("Outro")], seen)
 
     def test_a_song_filled_everywhere_isnt_looked_at_again(self):
         """Once each place has had a redo's new part, later runs don't read the song's Serato tags again (Codex)."""
@@ -419,6 +465,8 @@ class Redo(unittest.TestCase):
             names = self.by_name(p, "pure.mp3")
             self.assertEqual(names.get("Breakdown (49.1)"), int(at(49) * 1000), (p.name, names))
             self.assertEqual(names.get("mine"), 150000, (p.name, names))
+        truth = cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"]["pure.mp3"]["truth"]
+        self.assertEqual((truth.get("hot:H") or {}).get("name"), "mine")  # (in the shared cues too, Codex)
 
     def test_a_nameless_usb_cue_on_a_crate_time_is_his_unless_its_pad_says_so(self):
         song = {"points": [{"id": "0", "s": at(13), "label": "Build-up"}], "put": ["0"], "bar": round(BAR, 4),
