@@ -73,6 +73,21 @@ the one account that sees the requests. In that account's Crate, on the Mac and 
 ("Jordan asked for more · $4.90 of $5 · 31.2 GB · 1,240 songs · limit reached") with one button, **Give $5 more**,
 which does what `./deploy.sh extend` does and closes the request; the Mac's 10-minute cloud check shows a macOS
 notification for each new one. Those calls check `ADMIN_EMAIL` on the server: anyone else gets 403.
+**The bell and the panel** (`migrations/0004_admin.sql`, applied by `deploy.sh` with the others). Every account has
+a bell on the Mac and the phone with its unread count; its messages are kept in D1 (`inbox`): "Michael gave you $5
+more", "You've used 80% of this month", the limit, and for the administrator each Ask for more. The administrator's
+Crate also shows **Admin**: the month's $ against the $10, people and GB, then one row per account (last active,
+songs, GB, $ this month, limit, ok/warned/limited/paused) with Give $5, Limit, Pause/Resume and Delete (it shows
+what goes, asks for the address typed, and deletes the cloud copy only). Every one of those is written to
+`admin_log`; the server checks `ADMIN_EMAIL` on each call, and anyone else gets 403 and never sees the button.
+
+**Cue styles.** What Learn from my cues worked out (its settings and naming, never song names, paths or sound) is
+kept with each account (`users.style`, 16 KB at most, one save a minute, the newest wins), so a reinstall or another
+Mac gets it. Options' **Help improve auto cues: share my cue style (no songs or names)** is off by default; on, each
+install's style goes to `style_pool` as its own record per genre group (a random install id, genre group, song
+count, app version, date; no account), never merged with another; off deletes them. The panel shows how many per
+genre group and **Export** downloads every record. Nothing reads them back: no one's cues change from them.
+
 `./deploy.sh extend <email or invite name> <usd>` raises one account's month (up to $10; `default` puts it back); it
 works at once and closes that account's request; `./deploy.sh status` lists open requests first. Five accounts at $5 each would pass $10, so the per-account limit is fairness: the account-wide caps
 below are what hold the bill.

@@ -147,7 +147,7 @@ test("the administrator's view: each request in one line with Give $5 more; only
   assert.ok(page.includes(`data-give="${jo.id}">Give $5 more</button>`));
   // Give $5 more (from the Mac here): as ./deploy.sh extend, and the request is answered
   const g = await boss.mac('/api/mac/admin/give', {method: 'POST', json: {id: jo.id}});
-  assert.deepEqual(g.data, {ok: true, cap: 10, asks: []});
+  assert.deepEqual({ok: g.data.ok, cap: g.data.cap, asks: g.data.asks}, {ok: true, cap: 10, asks: []});
   assert.equal(await env.db.prepare('SELECT cap_usd FROM users WHERE id = ?').bind(jo.id).first().then(r => r.cap_usd), 10);
   assert.ok(await env.db.prepare('SELECT closed FROM asks WHERE user_id = ?').bind(jo.id).first().then(r => r.closed > 0));
   assert.deepEqual((await jo.web('/api/me')).data.cost.cap, 10);

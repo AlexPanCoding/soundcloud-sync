@@ -621,6 +621,7 @@ def version():
 
 
 VERSION = version()
+cloud.VERSION = VERSION  # (carried by a shared cue style)
 
 
 def update_check():
@@ -2136,6 +2137,8 @@ def learn_go(more=False, quiet=0):
         if _learn_more.is_set() and learn_go(True, quiet):  # (marked as this one let go)
             return
         dj_run(0)
+        if cloud.status(DIR)["on"]:
+            _cloud_now.set()  # (what it learnt goes to the account, and shared if that's on)
     threading.Thread(target=go, daemon=True).start()
     return True
 
@@ -3627,6 +3630,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad request"})
             bad = review_post(body)
             return self.send(400, {"error": bad}) if bad else self.send(200, review_list())
+        if self.path == "/api/cloud/call":
+            return self.send(*cloud_call(body))
         if self.path.startswith("/api/dj/"):
             if not isinstance(body, dict):
                 return self.send(400, {"error": "bad request"})
@@ -4087,11 +4092,45 @@ def cloud_post(body):
             cloud.ask(DIR)
         elif op == "give":  # (the administrator's Give $5 more)
             cloud.give(DIR, str(body.get("id") or ""))
+        elif op == "share":  # Options: share my cue style (off unless switched on; off takes out what was shared)
+            on = body.get("on") is True
+            if on:
+                with cloud.change(DIR) as c:
+                    c["share_cues"] = True
+                _cloud_now.set()  # (shared on the run, with its songs' genre group)
+            else:
+                cloud.share(DIR, False)
         else:
             return "bad request"
     except cloud.CloudError as e:
         return str(e)
     return None
+
+
+CLOUD_CALLS = {  # the bell and the administrator's panel on the Mac's page, through this Mac's cloud token
+    "inbox": lambda b: cloud.inbox(DIR),
+    "read": lambda b: cloud.read(DIR, b.get("id") if b.get("id") is not None else None),
+    "users": lambda b: cloud.admin_users(DIR),
+    "user": lambda b: cloud.admin_user(DIR, str(b.get("id") or "")),
+    "act": lambda b: cloud.admin_act(DIR, b),
+    "styles": lambda b: cloud.admin_styles(DIR),
+}
+
+
+def cloud_call(body):
+    """POST /api/cloud/call {call, ...}: (status, the cloud's answer). The cloud itself says who may (the panel: its
+    administrator only, 403 for anyone else)."""
+    f = CLOUD_CALLS.get(body.get("call")) if isinstance(body, dict) else None
+    if not f:
+        return 400, {"error": "bad request"}
+    if not cloud.token(DIR):
+        return 401, {"error": "Connect this Mac to the cloud first."}
+    try:
+        return 200, f(body)
+    except (TypeError, ValueError):
+        return 400, {"error": "bad request"}
+    except cloud.CloudError as e:
+        return (e.status or 503), {"error": str(e)}
 
 
 def picked_up(got):

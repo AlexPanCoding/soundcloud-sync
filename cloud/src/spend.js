@@ -9,7 +9,12 @@
 // any of them or of ACCOUNT_USD (the halt row, read in the same count), walks the bucket for files D1 doesn't count
 // (stops it on a mismatch), and ./deploy.sh stop stops it by hand.
 import {json} from './util.js';
+import {noteAdmin} from './inbox.js';
 import {bill, budget, cost, costSql, GB, limits, PRICE, WARN, WATCH} from './limits.js';
+
+/** A paused account (the administrator's panel, admin.js): its words, everywhere it's refused. */
+export const PAUSED = 'Your cloud is paused for now.';
+const paused = () => json({error: PAUSED, paused: true}, 503, {'Retry-After': '3600'});
 
 /** An R2 call that wasn't made: `response` is the answer to give (index.js sends it). */
 export class Refused extends Error {
@@ -53,17 +58,18 @@ export const usd = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
 export const meterWords = m => m.limited ? m.text : m.warn ? `You've used ${usd(m.usd)} of your ${usd(m.cap)} this month.`
   : `${usd(m.usd)} of ${usd(m.cap)} this month`;
 
-/** This account's month so far, for its page: {usd, cap, warn, limited, asked} (dollars; asked: Ask for more today). */
+/** This account's month so far, for its page: {usd, cap, warn, limited, asked} (dollars; asked: Ask for more today;
+ * paused: by the administrator, and limited with it). */
 export async function meter(env, id, at = new Date()) {
-  const r = await env.DB.prepare(`SELECT u.bytes_used, u.cap_usd, s.peak, s.a, s.b,
+  const r = await env.DB.prepare(`SELECT u.bytes_used, u.cap_usd, u.paused, s.peak, s.a, s.b,
         EXISTS (SELECT 1 FROM asks WHERE user_id = u.id AND day = ?3) AS asked FROM users u
       LEFT JOIN spend s ON s.period = ?1 AND s.who = u.id WHERE u.id = ?2`)
     .bind(at.toISOString().slice(0, 7), id, at.toISOString().slice(0, 10)).first() || {};
   const usd = cost({peak: Math.max(r.peak || 0, r.bytes_used || 0), a: r.a || 0, b: r.b || 0}, at);
   const cap = r.cap_usd ?? limits(env).perUser;
   const full = usd + PRICE.b > cap;  // (no room for one more read: where plays are refused too)
-  return {usd: Math.round(usd * 100) / 100, cap, warn: usd >= WARN * cap, limited: full, asked: !!r.asked,
-    ...(full ? {text: limitText(env)} : {})};
+  return {usd: Math.round(usd * 100) / 100, cap, warn: usd >= WARN * cap, limited: full || !!r.paused, asked: !!r.asked,
+    ...(r.paused ? {paused: true, text: PAUSED} : full ? {text: limitText(env)} : {})};
 }
 
 /** What the Ask for more button says once pressed (today's request kept, or one already kept today). */
@@ -84,6 +90,11 @@ export async function ask(env, user, at = new Date()) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, day) DO NOTHING`)
     .bind(user.id, at.toISOString().slice(0, 10), Math.floor(at / 1000), r.label || user.email || user.id, m.usd, m.cap,
       r.bytes_used, r.n, m.limited ? 1 : 0).run();
+  if (ins.meta.changes === 1 && admin(env)) {  // (his bell: the request, with Give $5 more)
+    const day = at.toISOString().slice(0, 10);
+    await noteAdmin(env, admin(env), 'ask', askLine({who: r.label || user.email || user.id, usd: m.usd, cap: m.cap,
+      bytes: r.bytes_used, songs: r.n, limited: m.limited}), `${user.id}:${day}`).run();
+  }
   return json({ok: true, sent: ins.meta.changes === 1, text: ASKED});
 }
 
@@ -101,21 +112,6 @@ export async function openAsks(env) {
 export const askLine = r => [`${r.who} asked for more`, `${money(r.usd)} of ${money(r.cap)}`, `${(r.bytes / GB).toFixed(1)} GB`,
   `${Number(r.songs).toLocaleString('en-US')} song${r.songs === 1 ? '' : 's'}`].concat(r.limited ? ['limit reached'] : []).join(' · ');
 const money = v => '$' + (Number.isInteger(v) ? v : Number(v).toFixed(2));
-
-/** POST {id, usd}: as ./deploy.sh extend, `usd` more a month for that account (to ACCOUNT_USD at most), and its
- * requests answered. The administrator only (403 for anyone else). */
-export async function give(req, env, user) {
-  if (!isAdmin(env, user)) return json({error: 'Only the administrator can do that.'}, 403);
-  const b = await req.json().catch(() => ({})), more = Number(b.usd ?? 5), L = limits(env);
-  if (typeof b.id !== 'string' || !/^[0-9a-f]{32}$/.test(b.id) || !(more > 0 && more <= L.usd)) return json({error: 'Which account, and how much?'}, 400);
-  const [u] = await env.DB.batch([
-    env.DB.prepare(`UPDATE users SET cap_usd = min(?3, round(coalesce(cap_usd, ?2) + ?1, 2)) WHERE id = ?4 RETURNING cap_usd`)
-      .bind(more, L.perUser, L.usd, b.id),
-    env.DB.prepare('UPDATE asks SET closed = ? WHERE user_id = ? AND closed IS NULL').bind(Math.floor(Date.now() / 1000), b.id),
-  ]);
-  if (!u.results.length) return json({error: 'That account is gone.'}, 404);
-  return json({ok: true, cap: u.results[0].cap_usd, asks: await openAsks(env)});
-}
 
 const halted = (h, at) => h.mode === 'resting' ? resting(at)
   : h.mode === 'stopped' ? json({error: "The Crate's cloud is resting for now."}, 503, {'Retry-After': '3600'})
@@ -141,7 +137,7 @@ export async function spend(env, who, a, b, at = new Date()) {
   const today = c => `CASE WHEN day = excluded.day THEN ${c} ELSE 0 END`;
   const row = await env.DB.prepare(`INSERT INTO spend (period, who, a, b, day, da, db, peak)
         SELECT ?1, ?2, ?3, ?4, ?5, ?3, ?4, ${bytes}
-        WHERE ${open} AND ${all('a')} + ?3 <= ?10 AND ${all('b')} + ?4 <= ?11
+        WHERE ${open} AND NOT coalesce((SELECT paused FROM users WHERE id = ?2), 0) AND ${all('a')} + ?3 <= ?10 AND ${all('b')} + ?4 <= ?11
           AND ${all('da', 1)} + ?3 <= ?12 AND ${all('db', 1)} + ?4 <= ?13
           AND ?3 <= ?8 AND ?4 <= ?9 AND ${costSql(bytes, '?3', '?4', at)} <= ${cap}
       ON CONFLICT (period, who) DO UPDATE SET a = a + excluded.a, b = b + excluded.b, peak = max(peak, excluded.peak),
@@ -155,12 +151,13 @@ export async function spend(env, who, a, b, at = new Date()) {
 /** Why `a`, `b` more calls for this account would be refused now (the answer to give), or null: one read. */
 async function why(env, who, a, b, at = new Date()) {
   const B = budget(env), iso = at.toISOString(), month = iso.slice(0, 7), day = iso.slice(0, 10);
-  const r = await env.DB.prepare(`SELECT h.mode, h.why, s.a, s.b, s.peak, s.day, s.da, s.db,
+  const r = await env.DB.prepare(`SELECT h.mode, h.why, s.a, s.b, s.peak, s.day, s.da, s.db, u.paused,
         coalesce(u.bytes_used, 0) AS bytes, coalesce(u.cap_usd, ?4) AS cap, t.a AS ta, t.b AS tb, t.da AS tda, t.db AS tdb
       FROM (SELECT coalesce(sum(a), 0) AS a, coalesce(sum(b), 0) AS b, coalesce(sum(CASE WHEN day = ?3 THEN da END), 0) AS da,
           coalesce(sum(CASE WHEN day = ?3 THEN db END), 0) AS db FROM spend WHERE period = ?1 AND who <> '*') t
       LEFT JOIN halt h ON h.id = 1 LEFT JOIN spend s ON s.period = ?1 AND s.who = ?2 LEFT JOIN users u ON u.id = ?2`)
     .bind(month, who, day, limits(env).perUser).first();
+  if (r.paused) return paused();
   if (r.mode && (r.mode !== 'readonly' || a > 0)) return halted(r, at);
   const da = r.day === day ? r.da : 0, db = r.day === day ? r.db : 0;
   if (da + a > B.dayA || db + b > B.dayB) return tired(at);
@@ -211,6 +208,14 @@ export async function watch(env, at = new Date()) {
       console.log('The Crate\'s cloud is open again:', JSON.stringify(state));
     }
   }
+  // (each account at 80% of its limit, and at it, told once a month for each limit it has: its bell)
+  const mine = costSql('max(coalesce(s.peak, 0), u.bytes_used)', 'coalesce(s.a, 0)', 'coalesce(s.b, 0)', at), cap = 'coalesce(u.cap_usd, ?3)';
+  await env.DB.batch([
+    ['warn', `'You''ve used 80% of this month''s $' || printf('%g', ${cap}) || '.'`, `${mine} >= ${WARN} * ${cap}`],
+    ['limit', `'You''ve reached this month''s $' || printf('%g', ${cap}) || ' limit.'`, `${mine} + ${PRICE.b} > ${cap}`],
+  ].map(([kind, text, when]) => env.DB.prepare(`INSERT INTO inbox (user_id, at, kind, text, ref)
+      SELECT u.id, ?2, '${kind}', ${text}, ?1 || ':' || ${cap} FROM users u LEFT JOIN spend s ON s.period = ?1 AND s.who = u.id
+      WHERE ${cap} > 0 AND ${when} ON CONFLICT (user_id, kind, ref) DO NOTHING`).bind(month, t, L.perUser)));
   // (rows older than last month go)
   const last = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
   await env.DB.prepare('DELETE FROM spend WHERE period < ?').bind(last).run();

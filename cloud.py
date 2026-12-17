@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import cuelearn
 import phone
 
 CONF = "cloud.json"   # {"on", "url", "email", "bytes", "quota", "seq", "sent": {rel: hash}, "media": {rel: {...}}}
@@ -41,6 +42,7 @@ def _default_url():
 URL = _default_url()
 BATCH = 20
 _lock = threading.Lock()   # one run at a time
+VERSION = ""                # the app's version (app.py sets it), carried by a shared cue style
 _conf = threading.RLock()  # cloud.json: every read-change-write under this (the run, the page and a connect)
 SKIP_DAYS = 1              # a song the cloud refused (too large, the plan's song limit) is tried again after this
 
@@ -211,14 +213,21 @@ def connect_wait(dir, every=5):
 
 
 def disconnect(dir):
-    """This Mac leaves the cloud: its token is ended there and forgotten here. The songs in the cloud stay."""
+    """This Mac leaves the cloud: its token is ended there and forgotten here. The songs in the cloud stay. Its shared
+    cue styles (if it shared them) are taken out first."""
+    if load(dir).get("share_cues"):
+        try:
+            share(dir, False)
+        except CloudError as e:  # (sharing stays on, under the same install id: switching it off later takes them out)
+            _log(dir, f"CLOUD PROBLEM: the shared cue style was not taken out ({e})")
     try:
         api(dir, "POST", "/api/mac/signout", {})
     except CloudError:
         pass
     _drop_token(dir)
     with change(dir) as c:  # (seq and account stay: connecting this account again takes no edit twice)
-        for k in ("on", "pending", "email", "sent", "media", "skip", "wait", "full", "asks", "asks_seen"):
+        for k in ("on", "pending", "email", "sent", "media", "skip", "wait", "full", "asks", "asks_seen", "unread", "admin",
+                  "style_sent", "shared"):
             c.pop(k, None)
 
 
@@ -231,6 +240,8 @@ def status(dir):
             "note": "" if c.get("audio", True) else OFF,
             "cost": c.get("cost"),  # (this month's estimate against the account's limit: {usd, cap, warn, limited, asked})
             "asks": c.get("asks") or [],  # (the administrator only: who asked for more, each with Give $5 more)
+            "unread": int(c.get("unread") or 0), "admin": bool(c.get("admin")),  # (the bell; the panel's menu item)
+            "share": bool(c.get("share_cues")),  # (Options: share my cue style; off unless switched on)
             "last": c.get("last", 0), "busy": _lock.locked(),
             "code": p.get("code") if p and time.time() < p.get("until", 0) else ""}
 
@@ -284,6 +295,186 @@ def give(dir, id, usd=5):
     with change(dir) as c:
         c["asks"] = r.get("asks") or []
     return r.get("cap")
+
+
+# ---- the bell, the administrator's panel ------------------------------------------------------------------------
+
+def inbox(dir):
+    """The account's messages: {unread, messages: [{id, at, kind, text, read, from}]} (newest first)."""
+    r = api(dir, "GET", "/api/mac/inbox")
+    with change(dir) as c:
+        c["unread"] = int(r.get("unread") or 0)
+    return r
+
+
+def read(dir, id=None):
+    """A message opened (id), or all of them (None): marked read. {ok, unread} back."""
+    r = api(dir, "POST", "/api/mac/inbox/read", {"id": int(id)} if id is not None else {"all": True})
+    with change(dir) as c:
+        c["unread"] = int(r.get("unread") or 0)
+    return r
+
+
+def admin_users(dir):
+    """The administrator's panel: {month, styles, users} (403 for anyone else, from the cloud itself)."""
+    return api(dir, "GET", "/api/mac/admin/users")
+
+
+def admin_user(dir, id):
+    """What deleting an account's cloud copy takes away: {id, email, songs, files, bytes, confirm}."""
+    return api(dir, "GET", "/api/mac/admin/user?id=" + urllib.parse.quote(str(id)))
+
+
+def admin_act(dir, body):
+    """give, limit, pause, resume or delete ({op, id, usd?, confirm?}); the panel back."""
+    r = api(dir, "POST", "/api/mac/admin/act", {k: body[k] for k in ("op", "id", "usd", "confirm") if k in body})
+    with change(dir) as c:
+        c["asks"] = r.get("asks") or []
+    return r
+
+
+def admin_styles(dir):
+    """The administrator's export of the shared cue styles, every record on its own. Read only for him to look at:
+    nothing here ever sets a cue from it."""
+    return api(dir, "GET", "/api/mac/admin/styles")
+
+
+# ---- the cue style -----------------------------------------------------------------------------------------------
+# Learn from my cues' result (cuelearn.py: its settings and how you name cues), kept with the account so it survives a
+# reinstall and reaches your other Macs; the newest wins. Never a song's name, path or sound: "last" (with the songs
+# it learnt from) and the marks stay on this Mac.
+
+def _plain(v):
+    return isinstance(v, bool) or (isinstance(v, (int, float)) and v == v) or (isinstance(v, str) and len(v) <= 40)
+
+
+def my_style(dir):
+    """This Mac's learnt style as it goes to the cloud: {"step": settings Learn may choose, "style": naming}."""
+    data = cuelearn.load(dir)
+    st = data.get("style") if isinstance(data.get("style"), dict) else {}
+    return {"step": cuelearn.step(dir), "style": {k: v for k, v in st.items() if isinstance(k, str) and len(k) <= 40 and _plain(v)}}
+
+
+def _style_hash(s):
+    return _sha(json.dumps(s or {}, sort_keys=True).encode())
+
+
+def _take_style(dir, got):
+    """The account's style, newer than this Mac's: written into smart-learn.json (the rest of it stays)."""
+    data = cuelearn.load(dir)
+    step = {k: v for k, v in (got.get("step") or {}).items() if k in cuelearn.CHOICES and v in cuelearn.CHOICES[k]}
+    st = {k: v for k, v in (got.get("style") or {}).items() if isinstance(k, str) and _plain(v)}
+    for k, v in (("step", step), ("style", st)):
+        if v:
+            data[k] = v
+        else:
+            data.pop(k, None)
+    cuelearn.save(dir, data)
+
+
+def sync_style(dir, at=None):
+    """This Mac's style and the account's: a new one here goes up (when it was learnt: smart-learn.json's time), a
+    newer one there comes down. A Mac that never learnt sends nothing, so a fresh install takes the saved one.
+    at: the account's style time from /api/mac/state (fetched only when newer than this Mac's). True when this Mac's
+    style changed."""
+    c, mine = load(dir), my_style(dir)
+    sent, h = c.get("style_sent") or {}, _style_hash(mine)
+    learnt = bool(mine["step"] or mine["style"])
+    if (sent and h != sent.get("hash")) or (not sent and learnt):
+        try:
+            at = int(os.path.getmtime(os.path.join(dir, cuelearn.FILE)))
+        except OSError:
+            at = int(time.time())
+        try:
+            r = api(dir, "POST", "/api/mac/style", {"style": mine, "at": max(at, int(sent.get("at") or 0) + 1)})
+        except CloudError as e:
+            if e.status not in (413, 429):
+                raise
+            _log(dir, f"cloud: the cue style waits ({e})")
+            return False
+    elif at is not None and int(at or 0) <= int(sent.get("at") or 0):
+        return False
+    else:
+        r = api(dir, "GET", "/api/mac/style")
+    theirs, at, changed = r.get("style"), int(r.get("at") or 0), False
+    if theirs and at > int(sent.get("at") or 0) and _style_hash(theirs) != h and not r.get("kept"):
+        _take_style(dir, theirs)
+        changed = True
+    with change(dir) as c:
+        c["style_sent"] = {"hash": _style_hash(my_style(dir)), "at": max(at, int(sent.get("at") or 0))}
+    return changed
+
+
+# genre groups the shared records are kept by (cloud/src/style.js GENRES), from The Crate's genres (genres.py)
+GROUPS = (("dnb", r"drum|dnb|d&b|jungle|liquid|neuro"), ("dubstep", r"dubstep|riddim|brostep|tearout"),
+          ("trap", r"trap"), ("house", r"house|garage|ukg|disco|funk|nu.?disco"), ("techno", r"techno"),
+          ("trance", r"trance|psy"), ("bass", r"bass|midtempo|electro|wave|glitch"),
+          ("hiphop", r"hip.?hop|rap|r&b|rnb"), ("latin", r"latin|reggaeton|dembow|baile"),
+          ("afro", r"afro|amapiano|gqom"), ("pop", r"pop|rock|indie|k-?pop"))
+
+
+def genre_group(names):
+    """The genre group most of these songs' genres fall in ("other" when none does)."""
+    import re
+    count = {}
+    for n in names:
+        for g, pat in GROUPS:
+            if re.search(pat, str(n or ""), re.I):
+                count[g] = count.get(g, 0) + 1
+                break
+    return max(count, key=lambda g: (count[g], -[x for x, _ in GROUPS].index(g))) if count else "other"
+
+
+def _install(dir):
+    """This install's own random id (made once, kept in cloud.json): what its shared records are kept under, so it can
+    replace or take out its own. Nothing about the account is in it."""
+    with change(dir) as c:
+        if not c.get("install"):
+            c["install"] = os.urandom(16).hex()
+        return c["install"]
+
+
+def share(dir, on, genres=None):
+    """Options' "Help improve auto cues: share my cue style (no songs or names)". On: this Mac's style is shared
+    (sync_shared does it, now and after each Learn). Off: every record this install shared is taken out."""
+    if not on:
+        if load(dir).get("install"):
+            api(dir, "POST", "/api/mac/style/unshare", {"install": _install(dir)})
+        with change(dir) as c:
+            c["share_cues"] = False
+            c.pop("shared", None)
+        return None
+    with change(dir) as c:
+        c["share_cues"] = True
+    return sync_shared(dir, genres)
+
+
+def sync_shared(dir, genres=None):
+    """When sharing is on and the learnt style changed since it was last shared: shared as its own record, under the
+    genre group of the songs it learnt from (genres: their genres), with how many songs and the app's version."""
+    c = load(dir)
+    if not c.get("share_cues"):
+        return False
+    mine = my_style(dir)
+    if not (mine["step"] or mine["style"]):
+        return False
+    last = cuelearn.load(dir).get("last") or {}
+    group = genre_group(genres or [])
+    key = _style_hash([mine, group])
+    if c.get("shared") == key:
+        return False
+    try:
+        api(dir, "POST", "/api/mac/style/share", {"install": _install(dir), "genre": group,
+                                                  "songs": max(1, int(last.get("songs") or len(last.get("from") or []) or 1)),
+                                                  "version": VERSION or "", "style": mine})
+    except CloudError as e:
+        if e.status not in (413, 429):
+            raise
+        _log(dir, f"cloud: the shared cue style waits ({e})")
+        return False
+    with change(dir) as c:
+        c["shared"] = key
+    return True
 
 
 def _notify(dir, asks):
@@ -355,11 +546,21 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
             return False
         c.update(email=st.get("email", ""), bytes=st.get("bytes", 0), quota=st.get("quota", 0), cost=st.get("cost"),
-                 asks=st.get("asks") or [])
+                 asks=st.get("asks") or [], unread=int(st.get("unread") or 0), admin=bool(st.get("admin")))
         if st.get("email"):
             c["account"] = st["email"]
     if st.get("asks"):
         _notify(dir, st["asks"])
+    listing = None
+    try:  # the cue style both ways (never holds up the songs)
+        sync_style(dir, st.get("styleAt", 0))
+        if load(dir).get("share_cues"):
+            rels, listing = set((cuelearn.load(dir).get("last") or {}).get("from") or []), songs()
+            sync_shared(dir, [g for r in (listing.get("songs") or []) if r.get("f") in rels for g in (r.get("g") or [])[:1]])
+    except CloudError as e:
+        if e.status == 401:
+            raise
+        _log(dir, f"CLOUD PROBLEM: the cue style was not synced ({e})")
 
     # 1. the phone's edits made in the cloud, merged here as phone.sync does for the phone itself
     seq, changed = int(load(dir).get("seq") or 0), False
@@ -405,7 +606,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
 
     # 2. what changed here goes up, a few songs at a time
     have, server = set(st.get("blobs") or []), st.get("songs") or {}
-    listing = songs()
+    listing = listing or songs()
     rows = listing.get("songs") or []
     c = load(dir)
     sent, media, skip = dict(c.get("sent") or {}), dict(c.get("media") or {}), dict(c.get("skip") or {})

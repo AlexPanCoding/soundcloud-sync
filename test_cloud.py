@@ -1,10 +1,10 @@
 """The Crate cloud, the Mac's side (cloud.py), against a stand-in cloud: connecting with a code, only changed songs
 sent, the phone's edits merged back through phone.sync, songs gone from the Mac taken off, a signed-out Mac said."""
-import json, os, tempfile, threading, time, unittest, urllib.parse
+import json, os, re, tempfile, threading, time, unittest, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-import cloud, cueedit, phone
+import app, cloud, cuelearn, cueedit, phone
 from test_phone import A, B, keyed, pads
 
 
@@ -21,6 +21,7 @@ class Fake:
         self.audio, self.resting, self.limited = True, False, False
         self.asks, self.asked, self.given = [], 0, []
         self.lists, self.lists_hash = None, None
+        self.style, self.style_at, self.style_posts, self.pool, self.inbox = None, 0, [], {}, []
 
     def handler(fake):
         class H(BaseHTTPRequestHandler):
@@ -61,6 +62,7 @@ class Fake:
                                             {"usd": 0.12, "cap": 5, "warn": False, "limited": False},
                                             **({"hold": LIMIT} if fake.limited else {}),
                                             **({"asks": fake.asks} if fake.asks else {}),
+                                            "styleAt": fake.style_at,
                                             "bytes": sum(map(len, fake.blobs.values())), "quota": 2e9,
                                             "songs": {f: s["hash"] for f, s in fake.songs.items()},
                                             "blobs": list(fake.blobs)})
@@ -102,6 +104,35 @@ class Fake:
                     fake.given.append(b)
                     fake.asks = [a for a in fake.asks if a["id"] != b["id"]]
                     return self.reply(200, {"ok": True, "cap": 10, "asks": fake.asks})
+                if u.path == "/api/mac/style" and self.command == "GET":
+                    return self.reply(200, {"style": fake.style, "at": fake.style_at})
+                if u.path == "/api/mac/style":
+                    b = json.loads(raw)
+                    fake.style_posts.append(b)
+                    kept = b["at"] > fake.style_at
+                    if kept:
+                        fake.style, fake.style_at = b["style"], b["at"]
+                    return self.reply(200, {"ok": True, "kept": kept, "style": fake.style, "at": fake.style_at})
+                if u.path == "/api/mac/style/share":
+                    b = json.loads(raw)
+                    fake.pool[(b["install"], b["genre"])] = b
+                    return self.reply(200, {"ok": True})
+                if u.path == "/api/mac/style/unshare":
+                    b = json.loads(raw)
+                    gone = [k for k in fake.pool if k[0] == b["install"]]
+                    for k in gone:
+                        del fake.pool[k]
+                    return self.reply(200, {"ok": True, "removed": len(gone)})
+                if u.path == "/api/mac/inbox":
+                    return self.reply(200, {"unread": sum(not m["read"] for m in fake.inbox), "messages": fake.inbox})
+                if u.path == "/api/mac/inbox/read":
+                    b = json.loads(raw)
+                    for m in fake.inbox:
+                        if b.get("all") or m["id"] == b.get("id"):
+                            m["read"] = True
+                    return self.reply(200, {"ok": True, "unread": sum(not m["read"] for m in fake.inbox)})
+                if u.path.startswith("/api/mac/admin/") and fake.email != "boss@example.test":
+                    return self.reply(403, {"error": "Only the administrator can do that."})
                 if u.path in ("/api/mac/gc", "/api/mac/signout"):
                     return self.reply(200, {"ok": True})
                 return self.reply(404, {"error": "not found"})
@@ -423,6 +454,139 @@ class Cloud(unittest.TestCase):
         self.assertEqual(cloud.give(self.dir, "a" * 32), 10)
         self.assertEqual(self.fake.given, [{"id": "a" * 32, "usd": 5}])
         self.assertEqual([a["id"] for a in cloud.status(self.dir)["asks"]], ["b" * 32])
+
+    # ---- the bell, the cue style kept with the account, and the opt-in shared records ----------------------------
+    def learnt(self, step=None, style=None, songs=("song.aiff", "two.aiff")):
+        data = cuelearn.load(self.dir)
+        data.update({"step": step or {"gap": 8}, "style": style or {"bars": True, "start": False},
+                     "last": {"songs": len(songs), "from": list(songs), "line": "Learnt", "at": 1}})
+        cuelearn.save(self.dir, data)
+
+    def test_the_bell_counts_the_unread_and_opening_one_reads_it(self):
+        self.connect()
+        self.fake.inbox = [{"id": 2, "at": 1, "kind": "warn", "text": "You've used 80% of this month.", "read": False},
+                           {"id": 1, "at": 1, "kind": "give", "text": "Michael gave you $5 more.", "read": False}]
+        self.assertEqual(cloud.inbox(self.dir)["unread"], 2)
+        self.assertEqual(cloud.status(self.dir)["unread"], 2)
+        cloud.read(self.dir, 2)
+        self.assertEqual(cloud.status(self.dir)["unread"], 1)
+        cloud.read(self.dir)
+        self.assertEqual(cloud.status(self.dir)["unread"], 0)
+        with self.assertRaises(cloud.CloudError) as e:  # (the panel: the cloud says who may)
+            cloud.admin_users(self.dir)
+        self.assertEqual(e.exception.status, 403)
+
+    def test_the_pages_cloud_calls_are_only_the_listed_ones(self):
+        with mock.patch.object(app, "DIR", self.dir):
+            self.assertEqual(app.cloud_call({"call": "api", "path": "/api/mac/remove"})[0], 400)
+            self.assertEqual(app.cloud_call(["inbox"])[0], 400)
+            self.assertEqual(app.cloud_call({"call": "inbox"})[0], 401)  # (not connected)
+            self.connect()
+            self.fake.inbox = [{"id": 1, "at": 1, "kind": "give", "text": "Michael gave you $5 more.", "read": False}]
+            self.assertEqual(app.cloud_call({"call": "inbox"}), (200, {"unread": 1, "messages": self.fake.inbox}))
+            code, got = app.cloud_call({"call": "users"})
+            self.assertEqual((code, got["error"]), (403, "Only the administrator can do that."))
+        self.assertEqual(set(app.CLOUD_CALLS), {"inbox", "read", "users", "user", "act", "styles"})
+
+    def test_the_learnt_style_goes_with_the_account_and_a_fresh_install_takes_it(self):
+        self.connect()
+        self.run_once()
+        self.assertEqual(self.fake.style_posts, [])  # (nothing learnt: nothing sent)
+        self.learnt()
+        self.run_once()
+        self.assertEqual(self.fake.style, {"step": {"gap": 8}, "style": {"bars": True, "start": False}})
+        self.assertNotIn("from", json.dumps(self.fake.style_posts))  # (never the songs it learnt from)
+        self.assertNotIn("song.aiff", json.dumps(self.fake.style_posts))
+        self.run_once()
+        self.assertEqual(len(self.fake.style_posts), 1)  # (unchanged: not sent again)
+        # a reinstall (or another Mac): nothing learnt here, so the account's comes down
+        other = tempfile.mkdtemp()
+        cfg = cloud.load(self.dir)
+        cfg.pop("style_sent")
+        with open(os.path.join(other, cloud.CONF), "w") as g:
+            json.dump(cfg, g)
+        with open(os.path.join(self.dir, cloud.TOKEN)) as f, open(os.path.join(other, cloud.TOKEN), "w") as g:
+            g.write(f.read())
+        self.assertTrue(cloud.sync_style(other))
+        self.assertEqual(cuelearn.step(other), {"gap": 8})
+        self.assertEqual(cuelearn.load(other)["style"], {"bars": True, "start": False})
+        self.assertNotIn("last", cuelearn.load(other))
+        self.assertEqual(len(self.fake.style_posts), 1)
+
+    def test_the_newest_style_wins(self):
+        self.connect()
+        self.learnt(step={"gap": 8})
+        self.run_once()
+        self.fake.style, self.fake.style_at = {"step": {"gap": 4, "made_up": 1}, "style": {"bars": False}}, self.fake.style_at + 50
+        self.assertTrue(cloud.sync_style(self.dir))  # (another Mac learnt later: it comes here)
+        self.assertEqual(cuelearn.step(self.dir), {"gap": 4})
+        self.assertEqual(cuelearn.load(self.dir)["last"]["songs"], 2)  # (the rest of smart-learn.json stays)
+        self.learnt(step={"gap": 8}, style={"bars": True})  # (learnt again here, later still)
+        t = self.fake.style_at + 100
+        os.utime(os.path.join(self.dir, cuelearn.FILE), (t, t))
+        self.assertFalse(cloud.sync_style(self.dir))
+        self.assertEqual(self.fake.style, {"step": {"gap": 8}, "style": {"bars": True}})
+
+    def test_sharing_is_off_until_switched_on_and_off_takes_it_out(self):
+        self.connect()
+        self.learnt()
+        self.assertFalse(cloud.status(self.dir)["share"])
+        self.run_once()
+        self.assertEqual(self.fake.pool, {})
+        self.assertNotIn(("POST", "/api/mac/style/share"), self.fake.calls)
+        with mock.patch.object(cloud, "VERSION", "9.9"):
+            self.assertTrue(cloud.share(self.dir, True, ["Dubstep", "Riddim", "House"]))
+        self.assertTrue(cloud.status(self.dir)["share"])
+        (key, rec), = self.fake.pool.items()
+        self.assertEqual(key[1], "dubstep")
+        self.assertRegex(key[0], r"^[0-9a-f]{32}$")
+        self.assertEqual({k: rec[k] for k in ("genre", "songs", "version")}, {"genre": "dubstep", "songs": 2, "version": "9.9"})
+        self.assertEqual(set(rec), {"install", "genre", "songs", "version", "style"})  # (no account, no songs)
+        self.assertNotIn("song.aiff", json.dumps(rec))
+        self.assertNotIn(self.fake.email, json.dumps(rec))
+        self.assertFalse(cloud.sync_shared(self.dir, ["Dubstep"]))  # (unchanged: not again)
+        self.assertTrue(cloud.sync_shared(self.dir, ["House"]))  # (another genre group: its own record)
+        self.assertEqual(len(self.fake.pool), 2)
+        cloud.share(self.dir, False)
+        self.assertEqual(self.fake.pool, {})
+        self.assertFalse(cloud.status(self.dir)["share"])
+        self.assertFalse(cloud.sync_shared(self.dir, ["House"]))
+
+    def test_leaving_the_cloud_takes_the_shared_style_out_first(self):
+        self.connect()
+        self.learnt()
+        cloud.share(self.dir, True, ["Techno"])
+        self.assertEqual(len(self.fake.pool), 1)
+        cloud.disconnect(self.dir)
+        self.assertEqual(self.fake.pool, {})
+
+    def test_genre_groups(self):
+        g = cloud.genre_group
+        self.assertEqual(g([]), "other")
+        self.assertEqual(g(["Drum & Bass"]), "dnb")
+        self.assertEqual(g(["Riddim", "Dubstep", "House"]), "dubstep")
+        self.assertEqual(g(["Bass House", "UK Garage"]), "house")
+        self.assertEqual(g(["Midtempo", "Future Bass"]), "bass")
+        self.assertEqual(g(["Hip Hop", "R&B"]), "hiphop")
+        self.assertEqual(g(["Trap"]), "trap")
+        self.assertEqual(g(["Ambient"]), "other")
+        with open(os.path.join(os.path.dirname(__file__), "cloud", "src", "style.js")) as f:
+            groups = re.search(r"GENRES = \[(.*?)\]", f.read()).group(1)
+        self.assertEqual({x for x, _ in cloud.GROUPS} | {"other"}, set(re.findall(r"'(\w+)'", groups)))
+
+    def test_nothing_reads_the_shared_styles_into_the_cue_setter(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        for name in ("cuelearn.py", "smartcues.py", "app.py", "phone.py"):
+            with open(os.path.join(here, name)) as f:
+                src = f.read()
+            for word in ("style_pool", "admin/styles", "admin_styles(", "/style/share"):
+                if name == "app.py" and word == "admin_styles(":
+                    continue  # (the administrator's Export button only)
+                self.assertNotIn(word, src, name)
+        with open(os.path.join(here, "cloud.py")) as f:
+            src = f.read()
+        self.assertEqual(src.count("/api/mac/admin/styles"), 1)
+        self.assertIn('return api(dir, "GET", "/api/mac/admin/styles")', src)  # (handed back as it came, never kept)
 
     def test_over_the_plans_songs_nothing_is_encoded(self):
         self.connect()
