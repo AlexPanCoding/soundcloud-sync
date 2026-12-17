@@ -20,7 +20,8 @@ reads what changed; a failure is always looked at again.
 import contextlib, fcntl, hashlib, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
-import usbcopy  # (which files on a USB The Crate put there itself; anything else is his and stays)
+import decklock, usbcopy  # (decklock: the deck runs' lock, re-entrant and never waited on forever;
+# usbcopy: which files on a USB The Crate put there itself; anything else is his and stays)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -471,10 +472,15 @@ class Report:
                           | ({"act": act} if act is not None else {}))
 
 
-def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=None, hold=contextlib.nullcontext,
+def free(exclusive=False):
+    return contextlib.nullcontext(True)
+
+
+def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=None, hold=free,
         workers=max(2, (os.cpu_count() or 4) // 2)):
     """hold: what each write step holds while it writes (once(): the deck runs' lock, shared), never the long
-    reads. Whether rekordbox is open is asked again before each write step (a run can take an hour)."""
+    reads; it yields False when the step is left out (another run held the library too long). Whether rekordbox
+    is open is asked again before each write step (a run can take an hour)."""
     import cues, place, usb_ask, usb_tidy
     rep, cache, tool = Report(), Cache(dir), ffmpeg()
     WHERE.clear()
@@ -526,8 +532,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         # in Finder is his: usbcopy.py)
         ours = ours and not (crate and p.startswith(crate + "/") and not usbcopy.mine(dir, crate, p))
         if good and ours:
-            with hold():
-                done = may() and fix_copy(dir, p, other, src, crate)
+            with hold() as ok:
+                done = ok and may() and fix_copy(dir, p, other, src, crate)
             if done:
                 rep.bad(part, f"didn't play through ({played[p]}): the good copy from the "
                               f"{'Mac' if other.startswith(src) else 'USB'} put in its place", p, "fixed")
@@ -546,8 +552,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             if (asked or mine) and not read_only and mac not in looked and os.path.isfile(mac) and not coming(dir, src, mac):
                 looked.add(mac)  # a good copy here, or SoundCloud's again: swapped in on the next run, no Soulseek
                 good, came = good_copy(dir, src, mac, played, lambda m: log(dir, m))
-                with hold():
-                    if good and take_good(dir, src, mac, good):
+                with hold() as ok:
+                    if ok and good and take_good(dir, src, mac, good):
                         log(dir, f"a good copy of {os.path.basename(mac)} was found ({came}): it goes in on the "
                                  "next run, cues and grid kept")
                         asked = True
@@ -589,8 +595,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             older = sure and crate and p.startswith(crate + "/") and (
                 usbcopy.mine(dir, crate, p) or usb_tidy.before(dir, crate, p, mac))
             if same and (p in agreed(dir) or older):  # his press said yes, or a copy of ours
-                with hold():
-                    done = may() and fix_copy(dir, p, mac, src, crate)
+                with hold() as ok:
+                    done = ok and may() and fix_copy(dir, p, mac, src, crate)
                 if done:
                     rep.bad(part, f"didn't play through ({played[p]}): the Mac's good copy put in its place", p, "fixed")
                     cache.drop(p)
@@ -755,8 +761,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 continue
             broken_anlz.pop(p, None)  # (not a song's analysis: never counted as one broken)
             rep.tick("Stray analysis files")
-            with hold():
-                to = settled and may() and usb_tidy.trash(os.path.join(usb, "PIONEER"), p)
+            with hold() as ok:
+                to = ok and settled and may() and usb_tidy.trash(os.path.join(usb, "PIONEER"), p)
             if to:
                 cache.drop(p)
                 rep.bad("Stray analysis files", "no song on the USB uses it: moved to the USB's Trash", p, "fixed")
@@ -778,8 +784,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             mac = root != usb
             if not may_anlz() or mac and is_open():
                 continue
-            with hold():
-                if mac and is_open():
+            with hold() as ok:
+                if not ok or mac and is_open():
                     continue
                 n, bad = cues.anlz_mend(root, sorted({a for r, a in base.values() if r == root}), backups,
                                         settled=60 if is_open() else 0)
@@ -829,9 +835,9 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                     his.append(sorted(twins_))
         if his and not blind and may():
             import usb_dedupe
-            with hold():
+            with hold(exclusive=True) as ok:  # (it writes the deck libraries: no backup reads them meanwhile)
                 try:
-                    got = usb_dedupe.merge(dir, usb, his) if may() else {"done": [], "unsure": []}
+                    got = usb_dedupe.merge(dir, usb, his) if ok and may() else {"done": [], "unsure": []}
                 except Exception as e:  # (every library was put back as it was: both copies stay, said below)
                     log(dir, f"the same song twice on the USB couldn't be made one ({type(e).__name__}: {e}); "
                              "every library was put back as it was")
@@ -864,8 +870,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                     spare = crate and p.startswith(crate + "/") and nfc(p).casefold() not in pointed and not blind \
                         and usbcopy.mine(dir, crate, p)  # (a second copy he made by hand stays: usbcopy.py)
                     if spare:
-                        with hold():
-                            to = may() and usb_tidy.trash(crate, p, dir)
+                        with hold() as ok:
+                            to = ok and may() and usb_tidy.trash(crate, p, dir)
                         if to:
                             rep.bad("Songs twice on the USB", f"the same song as {rel(keep, usb)}: moved to the USB's"
                                                               f" Trash", p, "fixed")
@@ -1290,20 +1296,24 @@ def once(dir, src, read_only=False):
             return None
         if read_only:
             return run(dir, src, read_only=True)
-        return run(dir, src, hold=lambda: held(dir))
+        busy = []
+        return run(dir, src, hold=lambda exclusive=False: held(dir, exclusive, busy))
 
 
 @contextlib.contextmanager
-def held(dir):
-    """The deck runs' lock, shared, for one write step: never while a deck run writes the libraries, and a deck run
-    waits only for that one step, never for the whole check."""
-    with open(os.path.join(dir, ".dj.lock"), "a") as runs:
-        fcntl.flock(runs, fcntl.LOCK_SH)
-        try:
-            yield
-        finally:
-            fcntl.flock(runs, fcntl.LOCK_UN)
-
+def held(dir, exclusive=False, busy=None):
+    """The deck runs' lock, shared, for one write step (exclusive for one that writes the deck libraries itself):
+    never while a deck run writes the libraries, and a deck run waits only for that one step, never for the whole
+    check. Yields False when it stayed taken for the whole wait (decklock.WAIT): that step is left out, said once
+    in dj.log, and every later step of this check is left out at once (busy), so a long deck run never makes it
+    wait again and again. Re-entrant (decklock.py): a step inside a step never waits on itself."""
+    if busy:
+        yield False
+        return
+    with decklock.step(os.path.join(dir, ".dj.lock"), exclusive, what="The health check's fixes") as ok:
+        if not ok and busy is not None:
+            busy.append(True)
+        yield ok
 
 if __name__ == "__main__":
     got = once(sys.argv[1], sys.argv[2].rstrip("/"), "--read-only" in sys.argv)
