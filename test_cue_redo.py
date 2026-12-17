@@ -148,6 +148,77 @@ class Redo(unittest.TestCase):
         self.assertEqual(got.pop("re"), smartedit.VERSION)
         self.assertEqual(json.dumps(got, sort_keys=True), json.dumps(before, sort_keys=True))
 
+    def test_every_crate_cue_moved_in_one_library_makes_them_all_his(self):
+        """He moved every one of The Crate's cues on the USB (a bar later), or in rekordbox, or dragged one and took
+        the rest off: no library still shows them all as The Crate put them, so none is The Crate's to move; his
+        times and The Crate's old names stay on every library (a redo once renamed them where he'd moved them)."""
+        for where, how in (("usb", "moved"), ("mac", "moved"), ("usb", "one moved, rest off")):
+            with self.subTest(where=where, how=how):
+                self.tearDown(), self.setUp()
+                mac, usb = self.placed()
+                self.due()  # (the redo is due when he edits: the next run is the redo)
+                p = usb if where == "usb" else mac
+                keys = sorted(k for k, v in p.cues("pure.mp3").items() if v)
+                old = {k: dict(v) for k, v in p.cues("pure.mp3").items() if v}
+                for i, k in enumerate(keys):
+                    if how == "moved" or i == 0:
+                        p.have["pure.mp3"]["cues"][k] = dict(old[k], ms=old[k]["ms"] + int(BAR * 1000))
+                    else:
+                        p.have["pure.mp3"]["cues"].pop(k)
+                his = {k: (v["ms"], v["name"]) for k, v in p.cues("pure.mp3").items() if v}
+                self.sync([mac, usb])
+                got = {k: (v["ms"], v["name"]) for k, v in p.cues("pure.mp3").items() if v}
+                self.assertEqual({k: got.get(k) for k in his}, his)  # (his times, The Crate's old names)
+                for q in (mac, usb):
+                    names = self.by_name(q, "pure.mp3")
+                    self.assertFalse({"Build-up (9.1)", "Breakdown (41.1)"} & set(names), (q.name, names))
+                self.sync([mac, usb])  # (and it stays so)
+                self.assertEqual({k: (v["ms"], v["name"]) for k, v in p.cues("pure.mp3").items() if v and k in his},
+                                 his)
+
+    def test_a_colour_only_change_is_his(self):
+        """He only recoloured The Crate's Build-up on the USB: it's his, so it stays where it is, named as it was."""
+        mac, usb = self.placed()
+        self.due()
+        k = next(k for k, v in usb.cues("pure.mp3").items() if v and v["name"].startswith("Build-up"))
+        usb.have["pure.mp3"]["cues"][k] = dict(usb.cues("pure.mp3")[k], color="#28e214")
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            names = self.by_name(p, "pure.mp3")
+            self.assertEqual(names.get("Build-up (13.1)"), int(at(13) * 1000), (p.name, names))
+            self.assertNotIn("Build-up (9.1)", names)
+            self.assertEqual(names.get("Breakdown (41.1)"), int(at(41) * 1000), (p.name, names))  # (the rest move)
+
+    def test_undo_after_a_redo_sticks(self):
+        """Undo of the run that redid the songs puts their cues back, takes off the new ones it added, and the next
+        runs leave them so: not redone again for this VERSION."""
+        mac, usb = self.placed()
+        self.due()
+        self.new.append({"s": at(65), "label": "Outro"})
+        before = {p.name: {r: {k: dict(v) for k, v in p.cues(r).items() if v} for r in self.rels} for p in (mac, usb)}
+        self.sync([mac, usb])
+        self.assertIn("Build-up (9.1)", self.by_name(usb, "pure.mp3"))
+        self.assertIn("Outro (65.1)", self.by_name(usb, "pure.mp3"))
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        back = lambda: {p.name: {r: {k: dict(v) for k, v in p.cues(r).items() if v} for r in self.rels}  # noqa: E731
+                        for p in (mac, usb)}
+        self.assertEqual(back(), before)
+        data = smartcues.load(self.dir)
+        self.assertFalse(any(smartedit.due(s) for s in data["songs"].values()))
+        for _ in range(2):
+            self.sync([mac, usb])
+            self.assertEqual(back(), before)
+
+    def test_a_nameless_usb_cue_on_a_crate_time_is_his_unless_its_pad_says_so(self):
+        song = {"points": [{"id": "0", "s": at(13), "label": "Build-up"}], "put": ["0"], "bar": round(BAR, 4),
+                "down": DOWN, "lead": 0}
+        ms = cues.smart_clock("usbanlz", "pure.mp3", 0)(at(13))
+        named = {"hot:B": {"ms": ms, "name": smartedit.shown(song, song["points"][0])}}
+        self.assertEqual(cues.smart_ours(song, "usbanlz", "pure.mp3", {"hot:B": {"ms": ms}}, named), {"hot:B": "0"})
+        self.assertEqual(cues.smart_ours(song, "usbanlz", "pure.mp3", {"hot:E": {"ms": ms}}, named), {})  # (quantised
+        # onto The Crate's time on the deck: his)
+        self.assertEqual(cues.smart_ours(song, "usbanlz", "pure.mp3", {"hot:E": {"ms": ms}}, None), {"hot:E": "0"})
+
     def test_kept_apart_too(self):
         """Cues not kept in step: each library moves its own."""
         mac, usb = self.placed(keep=False)
@@ -193,9 +264,35 @@ class Redo(unittest.TestCase):
             self.due()
             dj.relearn(self.dir, self.src, songs)
             self.assertEqual([c[2:] for c in ran], [["learn", self.dir, self.src]])
+            self.assertIsNone(cuelearn.load(self.dir).get("for"))  # (it didn't note it learnt: tried again, TRIES at most)
             cuelearn.save(self.dir, {**cuelearn.load(self.dir), "for": smartedit.VERSION})  # (as run() notes it)
             dj.relearn(self.dir, self.src, songs)
             self.assertEqual(len(ran), 1)
+
+    def test_a_failed_learn_isnt_noted_as_done(self):
+        """A Learn that fails doesn't note "for" (the version it learnt for): tried again while a redo is due, at most
+        dj.LEARN_TRIES runs; and cuelearn.run notes it only once it learnt."""
+        import subprocess
+        from unittest import mock
+        import cuelearn, dj
+        self.placed()
+        self.due()
+        songs = [{"rel": r} for r in self.rels]
+        ran = []
+        bad = lambda cmd, **k: (ran.append(cmd), subprocess.CompletedProcess(cmd, 1, "", "boom"))[1]  # noqa: E731
+        with mock.patch.object(dj.subprocess, "run", side_effect=bad), mock.patch.object(dj, "PY", __file__):
+            dj.relearn(self.dir, self.src, songs)
+            self.assertIsNone(cuelearn.load(self.dir).get("for"))
+            for _ in range(dj.LEARN_TRIES + 2):
+                dj.relearn(self.dir, self.src, songs)
+            self.assertEqual(len(ran), dj.LEARN_TRIES)
+        self.assertIsNone(cuelearn.load(self.dir).get("for"))
+        with mock.patch.object(cuelearn, "marked", lambda d: ["pure.mp3"]), \
+                mock.patch.object(cuelearn, "others", lambda d, m: {}), mock.patch.object(cuelearn, "pssi_of", lambda s, e: {}), \
+                mock.patch.object(cuelearn, "examples", side_effect=RuntimeError("can't read")):
+            with self.assertRaises(RuntimeError):
+                cuelearn.run(self.dir, self.src)
+        self.assertIsNone(cuelearn.load(self.dir).get("for"))
 
 
 class Lines(unittest.TestCase):
@@ -244,6 +341,11 @@ class Lines(unittest.TestCase):
                          [(8, "Build-up 2"), (16, "Drop 1"), (32, "Outro")])  # (a Build-up goes a line back)
         self.assertEqual(smartcues.lines([(16, "Build-up 1"), (16, "Breakdown 1"), (24, "Drop 1")]),
                          [(16, "Build-up 1"), (24, "Drop 1")])  # (no free line: it goes)
+
+    def test_two_cues_a_hair_apart_are_on_one_line(self):
+        out = smartcues.lines([(16.0, "Drop 1"), (16.002, "Breakdown 1")])
+        self.assertEqual(len(out), 2)
+        self.assertGreaterEqual(abs(out[0][0] - out[1][0]), 7.9, out)
 
     def test_four_bar_offset_for_the_whole_song(self):
         s = self.song(96, [(20, 52), (60, 92)])
@@ -318,6 +420,35 @@ class Style(unittest.TestCase):
             self.assertNotIn("Music", out)
             self.assertNotIn(".mp3", out)
             self.assertIn('"bass"', out)
+
+    def test_style_file_keeps_only_known_keys_and_numbers(self):
+        """style.json is an allow-list: a song name, a path or an email can't get in, wherever it's put."""
+        import cuelearn
+        junk = "Artist - Song Name", "me@example.com", "Music/Artist - Title.mp3"
+        sty = {"all": {"step": {"full": 2.0, "names": "Artist - Song Name", "evil": junk[2], "snap": True},
+                       "flags": {"number": True, junk[1]: True, "bars": "yes"},
+                       "shape": {"songs": 4, "names": ["Intro", junk[0], junk[1], "Drop"],
+                                 "at": {"Drop": 33, junk[0]: 9}, "pads": {"Drop": "D", "Intro": junk[0]},
+                                 "colors": {"Drop": "#e62828", "Intro": junk[1]}, "secret": junk[0], "intro": junk[2]},
+                       "songs": 4, "rel": junk[2]},
+               "groups": {"bass": {"step": {"full": 4.5}, "shape": {"songs": 5}}, junk[0]: {"songs": 3}},
+               "counts": {"bass": 5, junk[1]: 2}, "rel": junk[2], "email": junk[1]}
+        with tempfile.TemporaryDirectory() as d:
+            cuelearn.save_style(d, sty, at=1000)
+            with open(os.path.join(d, cuelearn.STYLE)) as f:
+                text = f.read()
+            for bad in junk + ("Artist", "Song", "@", ".mp3", "evil", "secret", "rel", "email"):
+                self.assertNotIn(bad, text)
+            got = cuelearn.load_style(d)["style"]
+            self.assertEqual(got["all"]["step"], {"full": 2.0})
+            self.assertEqual(got["all"]["flags"], {"number": True})
+            self.assertEqual(got["all"]["shape"]["names"], ["Intro", "Drop"])
+            self.assertEqual((got["all"]["shape"]["at"], got["all"]["shape"]["pads"], got["all"]["shape"]["colors"]),
+                             ({"Drop": 33}, {"Drop": "D"}, {"Drop": "#e62828"}))
+            self.assertEqual((list(got["groups"]), got["counts"]), (["bass"], {"bass": 5}))
+            cloud = {"version": 1, "updated": 2000, "style": {"all": {"step": {"outro": 8}, "x": junk[0]}}}
+            self.assertNotIn("Artist", json.dumps(cuelearn.load_style(d, cloud)))  # (an account's copy too)
+            self.assertNotIn("Artist", json.dumps(cuelearn.summary(d)))
 
     def test_genre_groups(self):
         import cuelearn

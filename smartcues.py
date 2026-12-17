@@ -283,6 +283,9 @@ def phrased(song, step=None):
     return [{"s": round(max(t(x), 0.0), 3), "label": label} for x, label in out]
 
 
+LINE = 0.25  # (bars: two cues nearer than this are on one line, lines())
+
+
 def lines(pts, end=None, step=8, cut=True):
     """Michael's hard rule (Dec 17) on [(bar, label)], bars from 1.1 on the song's 8-bar lines: never two cues on one
     line (the one that matters more, FIRST, keeps it; the other goes to the next free line, a Build-up the one before,
@@ -290,15 +293,16 @@ def lines(pts, end=None, step=8, cut=True):
     out a cue on a line)."""
     hits = [p for p in pts if p[1].endswith("Hit")]
     order = sorted((p for p in pts if p not in hits), key=lambda p: (rank(p[1]), p[0]))
-    taken, out = set(), []
+    taken, out = [], []
+    on = lambda k: any(abs(k - t) < LINE for t in taken)  # noqa: E731 (one line: within a quarter bar, not exactly)
     for x, label in order:
         k = round(x, 3)
-        if k in taken:
+        if on(k):
             way = -step if label.startswith("Build-up") else step
             k = round(x + way, 3)
-            if k in taken or k < -0.6 or (end is not None and k > end - 2):
+            if on(k) or k < -0.6 or (end is not None and k > end - 2):
                 continue
-        taken.add(k)
+        taken.append(k)
         out.append((k, label))
     out = sorted(out[:PADS] if cut else out)  # (cut=False: none taken off, ruled())
     room = PADS - len(out)
@@ -933,6 +937,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                     continue
                 song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **new}
                 song["pst"], song["pgs"] = tag, gs
+                song["redid"] = json.loads(json.dumps({k: v for k, v in have.items() if k != "redid"}))  # (as it
+                # was: the run that takes the move to the decks keeps it, so an Undo of that run puts it back, cues.undo)
                 if not song["fill"]:
                     song.pop("fill")
             elif got and got["points"]:

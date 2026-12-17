@@ -11,7 +11,7 @@ first downbeat.
 Settings learnt here are this Mac's own (smart-learn.json); Reset puts back the built-in ones. The marks, the
 settings and the last result need only the standard library (the page's server reads them); learning itself runs
 on The Crate's own python: `python3 cuelearn.py learn <The Crate's folder> <music folder>`."""
-import bisect, json, os, re, sys, time
+import bisect, json, math, os, re, sys, time
 
 FILE = "smart-learn.json"
 PROGRESS = "smart-learn-progress.json"  # how far a Learn has got, for the page: {"step", "done", "total"}
@@ -562,22 +562,40 @@ def groups_of(dir, src):
 STYLE = "style.json"
 CLOUD = "style-cloud.json"  # (where the account's copy is put when it comes down: the newer one wins)
 STYLE_VERSION = 1
-_SAFE = re.compile(r"^[A-Za-z0-9 #&+._-]{0,40}$")
+_FLAGS = ("number", "bars", "start", "nine")
+_NUMS = ("songs", "eight", "sixteen", "four", "cues", "on8", "lines", "hit", "build_to_drop", "intro", "outro_left")
+_HEX = re.compile(r"#[0-9a-f]{6}")
 
 
-def clean(x, depth=0):
-    """Only numbers, flags, short plain words and nested dicts/lists of them: nothing a song or a path could hide in."""
-    if isinstance(x, bool) or x is None or isinstance(x, (int, float)):
-        return x
-    if isinstance(x, str):
-        return x if _SAFE.match(x) and "/" not in x else None
-    if depth > 4:
-        return None
-    if isinstance(x, (list, tuple)):
-        return [clean(v, depth + 1) for v in x[:40]]
-    if isinstance(x, dict):
-        return {str(k): clean(v, depth + 1) for k, v in list(x.items())[:60] if _SAFE.match(str(k))}
-    return None
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def _part(d):
+    """One style ({"step", "flags", "shape", "songs"}) with only its known keys, each a number, a flag, one of the
+    settings' own choices, a part name (ORDER), a pad letter or a colour: nothing else can get in."""
+    d = d if isinstance(d, dict) else {}
+    st, fl, sh = (d.get(k) if isinstance(d.get(k), dict) else {} for k in ("step", "flags", "shape"))
+    per = lambda m, ok: {k: v for k, v in (m if isinstance(m, dict) else {}).items() if k in ORDER and ok(v)}  # noqa: E731
+    shape = {k: _num(sh.get(k)) for k in _NUMS}
+    shape.update(names=[n for n in (sh.get("names") if isinstance(sh.get("names"), list) else []) if n in ORDER][:len(ORDER)],
+                 at=per(sh.get("at"), lambda v: _num(v) is not None),
+                 pads=per(sh.get("pads"), lambda v: v in tuple("ABCDEFGH")),
+                 colors=per(sh.get("colors"), lambda v: isinstance(v, str) and bool(_HEX.fullmatch(v))))
+    return {"step": {k: v for k, v in st.items() if k in CHOICES and not isinstance(v, bool) and
+                     isinstance(v, (int, float, str)) and v in CHOICES[k]},
+            "flags": {k: v for k, v in fl.items() if k in _FLAGS and isinstance(v, bool)},
+            "shape": shape, "songs": _num(d.get("songs"))}
+
+
+def clean(sty):
+    """style.json's style, allow-listed: the overall style and each genre group's (_part), and the songs counted in
+    each group; no other key, and no text but the settings' choices and part names (a song, path or email can't)."""
+    sty = sty if isinstance(sty, dict) else {}
+    named = (*GROUPS, "open")
+    groups, counts = (sty.get(k) if isinstance(sty.get(k), dict) else {} for k in ("groups", "counts"))
+    return {"all": _part(sty.get("all")), "groups": {g: _part(v) for g, v in groups.items() if g in named},
+            "counts": {g: _num(v) for g, v in counts.items() if g in named and _num(v) is not None}}
 
 
 def save_style(dir, sty, at=None):
@@ -614,7 +632,7 @@ def load_style(dir, cloud=None):
     where, best = max(docs, key=lambda wd: (wd[1]["updated"], wd[0] == STYLE))
     if where != STYLE:
         best = save_style(dir, best["style"], best["updated"])
-    return best
+    return {**best, "style": clean(best["style"])}  # (only what a style holds, whoever wrote the file)
 
 
 def summary(dir):
@@ -623,13 +641,8 @@ def summary(dir):
     doc = load_style(dir)
     if not doc:
         return None
-    keep = ("songs", "eight", "sixteen", "four", "lines", "hit", "names", "at", "build_to_drop", "intro",
-            "outro_left", "pads", "colors")
-    part = lambda d: {"step": clean((d or {}).get("step") or {}), "flags": clean((d or {}).get("flags") or {}),  # noqa: E731
-                      "shape": {k: clean(((d or {}).get("shape") or {}).get(k)) for k in keep}}
-    sty = doc["style"]
-    return {"version": doc["version"], "updated": doc["updated"], "all": part(sty.get("all")),
-            "groups": {g: part(v) for g, v in (sty.get("groups") or {}).items() if g in (*GROUPS, "open")}}
+    sty = clean(doc["style"])
+    return {"version": doc["version"], "updated": doc["updated"], "all": sty["all"], "groups": sty["groups"]}
 
 
 def styled(dir, rel=None):
@@ -687,9 +700,6 @@ def run(dir, src):
     rels = [r for r in marked(dir) if os.path.isfile(os.path.join(src, r))]
     more = {r: c for r, c in others(dir, set(marked(dir))).items() if os.path.isfile(os.path.join(src, r))}
     every = rels + sorted(more)
-    data = load(dir)
-    data["for"] = smartedit.VERSION  # (dj.relearn: once per VERSION)
-    save(dir, data)
     if not every:
         line = "Mark songs you cued the way you want first (Cue Editor: Learn on a song)"
     else:
@@ -714,9 +724,14 @@ def run(dir, src):
                 data.setdefault("last", {})["style_error"] = f"{type(e).__name__}: {e}"[:200]
                 save(dir, data)
                 print(f"STYLE PROBLEM: {e}", file=sys.stderr)
+                return line  # (not noted as learnt for this VERSION: dj.relearn tries again)
+            data = load(dir)
+            data["for"] = smartedit.VERSION  # (dj.relearn: once per VERSION, only once it learnt)
+            save(dir, data)
             return line
     data = load(dir)
     data["last"] = {**(data.get("last") or {}), "line": line, "at": int(time.time())}
+    data["for"] = smartedit.VERSION  # (nothing to learn from: not a failure, not tried again for this VERSION)
     save(dir, data)
     return line
 

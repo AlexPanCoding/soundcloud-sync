@@ -1131,13 +1131,20 @@ def smart_due(dir, src, songs, how="all", bars=None, look=None, usb=False):
                for s in todo)
 
 
+LEARN_TRIES = 3  # (relearn: runs that may try a Learn that failed, per VERSION)
+
+
 def relearn(dir, src, songs):
     """Once per smartedit.VERSION, before the songs whose smart cues are still as The Crate put them are worked out
     again (smartedit.redo_due): Learn runs on its own (cuelearn.py: the songs you marked, and every song with cues
     you set yourself), so they get your style. Quietly nothing when the private Python isn't there; a Learn that
-    fails is said in dj.log and the redo goes on with the settings there are."""
+    fails is said in dj.log, isn't noted as done ("for": only cuelearn.run notes it, when it learnt), and is tried
+    again at the next runs while a redo is still due, TRIES times at most; the redo goes on with the settings there
+    are."""
     import cuelearn
-    if not os.path.exists(PY) or cuelearn.load(dir).get("for") == smartedit.VERSION:
+    got = cuelearn.load(dir)
+    if not os.path.exists(PY) or got.get("for") == smartedit.VERSION or \
+            (got.get("failed") or {}).get(str(smartedit.VERSION), 0) >= LEARN_TRIES:
         return
     data = smartedit.load(dir)
     if not any(smartedit.redo_due(data["songs"].get(s["rel"]) or {}) for s in songs):
@@ -1148,12 +1155,15 @@ def relearn(dir, src, songs):
                            text=True, timeout=900)
     except subprocess.TimeoutExpired:
         r = None
-    if r is None or r.returncode:  # (said once: not tried again at every run until VERSION is raised)
-        got = cuelearn.load(dir)
-        got["for"] = smartedit.VERSION
+    got = cuelearn.load(dir)
+    if r is None or r.returncode or got.get("for") != smartedit.VERSION:  # (not learnt, or its style not: counted,
+        # so it isn't tried at every run for ever)
+        got.pop("for", None)
+        failed = got.setdefault("failed", {})
+        failed[str(smartedit.VERSION)] = failed.get(str(smartedit.VERSION), 0) + 1
         cuelearn.save(dir, got)
         log(dir, "LEARN PROBLEM: " + ("took over 15 minutes and was stopped" if r is None else
-                                      (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+                                      (r.stderr.strip().splitlines() or ["its style wasn't learnt"])[-1][:300])
             + "; smart cues go by the settings there are")
         return
     try:
