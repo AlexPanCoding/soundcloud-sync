@@ -3,6 +3,7 @@
 import {now, random, json, fail, body} from './util.js';
 import {tidy, keyed, unkeyed, view, merge, changed, clean} from './cues.js';
 import {limits} from './limits.js';
+import {forget as forgetStyle} from './style.js';
 import {signedUrl} from './media.js';
 import {hold, isAdmin, limited, meter, openAsks, r2, refusal, Refused, withinLimit} from './spend.js';
 import {unread} from './inbox.js';
@@ -280,6 +281,11 @@ export async function blob(req, env, user) {
   return json({ok: true});
 }
 
+/** The Mac has taken the phone's edits up to `seq` (it asks for those after it): kept, so the administrator's delete
+ * can tell the edits it hasn't taken yet (admin.js). Only ever forward, and never past the newest edit there is. */
+const macTook = (env, user, seq) => seq > 0 && env.DB.prepare(`UPDATE users SET mac_seq = ?1 WHERE id = ?2 AND mac_seq < ?1
+    AND ?1 <= coalesce((SELECT max(seq) FROM edits WHERE user_id = ?2), 0)`).bind(seq, user.id).run();
+
 /**
  * The Mac's songs, changed or new: each as the Mac has it now, after the phone edits up to `ack` (seq) went in there.
  * Phone edits after `ack` stay on top until the Mac takes them.
@@ -288,6 +294,7 @@ export async function putSongs(req, env, user) {
   const b = await body(req, 8_000_000);
   if (!b || !Array.isArray(b.songs) || b.songs.length > MAX_SONGS) return fail(400, 'bad request');
   const ack = Number.isInteger(b.ack) && b.ack >= 0 ? b.ack : 0, t = now(), p = limits(env);
+  await macTook(env, user, ack);
   // (edits the Mac has taken, older than 30 days, go: undo stops there)
   await env.DB.prepare('DELETE FROM edits WHERE user_id = ? AND seq <= ? AND t < ?').bind(user.id, ack, t - 30 * 86400).run();
   if (typeof b.liked === 'string' && b.liked.length <= 200)
@@ -397,6 +404,7 @@ export async function lists(env, user) {
 /** The phone's edits after `since` (as the phone sent them: the Mac runs phone.sync on them) and every review. */
 export async function macEdits(req, env, user) {
   const since = Math.max(0, Number.parseInt(new URL(req.url).searchParams.get('since') || '0', 10) || 0);
+  await macTook(env, user, since);
   const {results} = await env.DB.prepare(`SELECT seq, id, f, source, edit_t, raw FROM edits
       WHERE user_id = ? AND seq > ? AND raw IS NOT NULL ORDER BY seq LIMIT 500`).bind(user.id, since).all();
   const {results: ok} = await env.DB.prepare('SELECT f, ok FROM songs WHERE user_id = ? AND ok != 0').bind(user.id).all();
@@ -435,6 +443,7 @@ export async function deleteAccount(env, user, first = []) {  // (first: stateme
     ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox'].map(tb =>
       env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)),
     env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(user.id),  // (a used invite gone: never usable again)
+    ...forgetStyle(env, user.id),  // (its installs' shared cue styles, and their claims)
     env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id)))).slice(first.length);
   // the files by name (deletes are free at R2), then one listing for anything that landed meanwhile (Class A, counted;
   // past the budget it is skipped and logged: the files named in D1 are gone already)

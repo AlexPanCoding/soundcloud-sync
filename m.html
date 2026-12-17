@@ -145,9 +145,10 @@
 <dialog id="inbox" class="sheet" aria-label="Messages"><div class="top"><b>Messages</b><button id="inboxAll">Mark all read</button><button data-close aria-label="Close">✕</button></div><div id="msgs"></div></dialog>
 <dialog id="admin" class="sheet" aria-label="Admin"><div class="top"><b>Admin</b><button id="styleExport">Export</button><button data-close aria-label="Close">✕</button></div>
   <div class="dim" id="admTop"></div><table class="adm"><tbody id="admRows"></tbody></table></dialog>
-<dialog id="admDel" class="sheet" aria-label="Delete cloud copy"><div class="top"><b>Delete cloud copy</b><button data-close aria-label="Close">✕</button></div>
+<dialog id="admDel" class="sheet" aria-label="Delete account"><div class="top"><b>Delete account</b><button data-close aria-label="Close">✕</button></div>
   <p class="dim" id="admDelWhat"></p><input id="admDelIn" autocomplete="off" autocapitalize="off" spellcheck="false" style="width:100%" aria-label="Type the address to delete">
-  <p><button id="admDelGo" class="danger" disabled>Delete</button></p></dialog>
+  <p class="dim" id="admDelEdWhat" hidden></p><input id="admDelEd" autocomplete="off" inputmode="numeric" style="width:100%" aria-label="Type the number of phone edits to delete" hidden>
+  <p><button id="admDelGo" class="danger" disabled>Delete account</button></p></dialog>
 <dialog id="menu"><div class="dim" id="menuTitle" style="padding:6px 8px"></div>
   <div class="nudge"><button data-a="-1" aria-label="One beat earlier">◀ 1 beat</button><button data-a="+1" aria-label="One beat later">1 beat ▶</button></div>
   <button data-a="here">Move to playhead</button><button data-a="name">Rename</button>
@@ -320,7 +321,7 @@ function drawAdmin(P) {
     <tr class="u"><td class="who">${esc(u.name)}${u.email && u.email !== u.name ? `<br><span class="dim">${esc(u.email)}</span>` : ''}</td>
       <td>${ago(u.last)}</td><td>${u.songs}</td><td>${gb(u.bytes)}</td><td>${money(u.usd)}</td><td>${money(u.cap)}</td><td class="st-${esc(u.status)}">${esc(u.status)}</td></tr>
     <tr class="acts"><td colspan="7" data-u="${esc(u.id)}"><button data-op="give">Give $5</button><button data-op="limit">Limit</button>
-      <button data-op="${u.status === 'paused' ? 'resume' : 'pause'}">${u.status === 'paused' ? 'Resume' : 'Pause'}</button><button data-op="delete" class="danger">Delete</button></td></tr>`).join('');
+      <button data-op="${u.status === 'paused' ? 'resume' : 'pause'}">${u.status === 'paused' ? 'Resume' : 'Pause'}</button><button data-op="delete" class="danger">Delete account</button></td></tr>`).join('');
 }
 $('#adminOpen').onclick = async () => {
   $('#admin').showModal();
@@ -343,12 +344,15 @@ async function askDelete(u, b) {
   let p; b.disabled = true;
   try { p = await api('/api/admin/user?id=' + enc(u.id)); } catch (e) { b.disabled = false; return toast(e.status ? e.message : 'That needs the cloud: try again online.'); }
   b.disabled = false;
-  $('#admDelWhat').textContent = `Deletes ${p.songs} songs, ${p.files} files, ${gb(p.bytes)} GB from the cloud. Nothing on their Mac. Type ${p.confirm} to delete.`;
-  const i = $('#admDelIn'), go = $('#admDelGo'); i.value = ''; go.disabled = true;
-  i.oninput = () => { go.disabled = i.value.trim().toLowerCase() !== p.confirm.toLowerCase(); };
+  $('#admDelWhat').textContent = `${p.text} Type ${p.confirm} to delete.`;
+  const i = $('#admDelIn'), e2 = $('#admDelEd'), go = $('#admDelGo'); i.value = ''; e2.value = ''; go.disabled = true;
+  // (phone edits their Mac hasn't taken yet: lost with the account, so their number is typed too)
+  $('#admDelEdWhat').hidden = e2.hidden = !p.edits;
+  $('#admDelEdWhat').textContent = p.edits ? `Their Mac hasn't taken ${p.edits} phone edit${p.edits === 1 ? '' : 's'} yet. Type ${p.edits} to delete them too.` : '';
+  i.oninput = e2.oninput = () => { go.disabled = i.value.trim().toLowerCase() !== p.confirm.toLowerCase() || (p.edits && e2.value.trim() !== String(p.edits)); };
   go.onclick = async () => {
     go.disabled = true;
-    try { drawAdmin(await api('/api/admin/act', {op: 'delete', id: u.id, confirm: i.value})); $('#admDel').close(); toast(`Deleted ${p.confirm}'s cloud copy.`); }
+    try { drawAdmin(await api('/api/admin/act', {op: 'delete', id: u.id, confirm: i.value, edits: e2.value})); $('#admDel').close(); toast(`Deleted ${p.confirm}'s account.`); }
     catch (e) { go.disabled = false; toast(e.status ? e.message : 'That needs the cloud: try again online.'); }
   };
   $('#admDel').showModal();

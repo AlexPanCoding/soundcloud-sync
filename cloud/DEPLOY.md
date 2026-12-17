@@ -79,7 +79,9 @@ a bell on the Mac and the phone with its unread count; its messages are kept in 
 more", "You've used 80% of this month", the limit, and for the administrator each Ask for more. The administrator's
 Crate also shows **Admin**: the month's $ against the $10, people and GB, then one row per account (last active,
 songs, GB, $ this month, limit, ok/warned/limited/paused) with Give $5, Limit, Pause/Resume and Delete (it shows
-what goes, asks for the address typed, and deletes the cloud copy only). Every one of those is written to
+what goes and asks for the address typed; it deletes the whole account: its sign-in and sessions, linked devices,
+invite, songs and files, requests and messages, shared cue styles, and any phone edits its Mac hasn't taken yet,
+which it refuses to delete unless their number is typed too; nothing on their Mac). Every one of those is written to
 `admin_log`; the server checks `ADMIN_EMAIL` on each call, and anyone else gets 403 and never sees the button.
 
 **Cue styles.** What Learn from my cues worked out (its settings and naming, never song names, paths or sound) is

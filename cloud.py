@@ -321,13 +321,14 @@ def admin_users(dir):
 
 
 def admin_user(dir, id):
-    """What deleting an account's cloud copy takes away: {id, email, songs, files, bytes, confirm}."""
+    """What deleting an account takes away: {id, email, songs, files, bytes, edits, confirm, text} (edits: phone edits
+    its Mac hasn't taken yet, lost with it; their number typed too to delete)."""
     return api(dir, "GET", "/api/mac/admin/user?id=" + urllib.parse.quote(str(id)))
 
 
 def admin_act(dir, body):
-    """give, limit, pause, resume or delete ({op, id, usd?, confirm?}); the panel back."""
-    r = api(dir, "POST", "/api/mac/admin/act", {k: body[k] for k in ("op", "id", "usd", "confirm", "ask") if k in body})
+    """give, limit, pause, resume or delete ({op, id, usd?, confirm?, edits?}); the panel back."""
+    r = api(dir, "POST", "/api/mac/admin/act", {k: body[k] for k in ("op", "id", "usd", "confirm", "edits", "ask") if k in body})
     with change(dir) as c:
         c["asks"] = r.get("asks") or []
     return r

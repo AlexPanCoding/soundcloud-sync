@@ -11,6 +11,21 @@ export const EVERY = 60;                  // seconds between two saves (or two s
 export const GENRES = ['house', 'techno', 'trance', 'dnb', 'dubstep', 'bass', 'trap', 'hiphop', 'pop', 'latin', 'afro', 'other'];
 const INSTALL = /^[0-9a-f]{32}$/;
 const NO = () => json({error: 'Only the administrator can do that.'}, 403);
+const NOT_YOURS = () => json({error: 'That install shares for another account.'}, 403);
+
+/** This install for this account: claimed by the first account to share from it; true when it is this account's. */
+async function mine(env, user, install) {
+  await env.DB.prepare('INSERT INTO style_installs (install, user_id) VALUES (?, ?) ON CONFLICT (install) DO NOTHING')
+    .bind(install, user.id).run();
+  const r = await env.DB.prepare('SELECT user_id FROM style_installs WHERE install = ?').bind(install).first();
+  return !!r && r.user_id === user.id;
+}
+
+/** The account's delete (library.js deleteAccount): its installs' shared records and their claims, in its batch. */
+export const forget = (env, id) => [
+  env.DB.prepare('DELETE FROM style_pool WHERE install IN (SELECT install FROM style_installs WHERE user_id = ?)').bind(id),
+  env.DB.prepare('DELETE FROM style_installs WHERE user_id = ?').bind(id),
+];
 
 /** The request's JSON, read with the size cap: null when larger, undefined when not JSON. */
 async function read(req) {
@@ -83,6 +98,7 @@ export async function share(req, env, user) {
   if (typeof b.install !== 'string' || !INSTALL.test(b.install)) return json({error: 'Which install?'}, 400);
   if (!GENRES.includes(b.genre)) return json({error: 'Which genre group?'}, 400);
   if (!(songs > 0) || songs > 100000) return json({error: 'From how many songs?'}, 400);
+  if (!await mine(env, user, b.install)) return NOT_YOURS();  // (only the account that shares from this install)
   const t = now();
   // the account's own clock for the rate limit (one share a minute); the record itself carries no account
   const r = await env.DB.prepare('UPDATE users SET style_shared = ?1 WHERE id = ?2 AND style_shared <= ?1 - ?3')
@@ -94,11 +110,13 @@ export async function share(req, env, user) {
   return json({ok: true});
 }
 
-/** POST {install}: sharing switched off; every record of that install taken out. */
-export async function unshare(req, env) {
+/** POST {install}: sharing switched off; every record of that install taken out (only by the account it shares for). */
+export async function unshare(req, env, user) {
   const b = await read(req);
   if (!b || typeof b.install !== 'string' || !INSTALL.test(b.install)) return json({error: 'Which install?'}, 400);
-  const r = await env.DB.prepare('DELETE FROM style_pool WHERE install = ?').bind(b.install).run();
+  if (!await mine(env, user, b.install)) return NOT_YOURS();
+  const r = await env.DB.prepare(`DELETE FROM style_pool WHERE install = ?1
+      AND EXISTS (SELECT 1 FROM style_installs WHERE install = ?1 AND user_id = ?2)`).bind(b.install, user.id).run();
   return json({ok: true, removed: r.meta.changes});
 }
 

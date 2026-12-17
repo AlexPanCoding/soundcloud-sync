@@ -1,6 +1,7 @@
 // The bell and the administrator's panel: each account's messages kept in D1 with an unread count; the panel (only
-// ADMIN_EMAIL's account: everyone else 403) with Give $5 more, the limit, pause and resume, and delete (typed confirm,
-// the cloud copy only, through the account's own delete); every action in admin_log.
+// ADMIN_EMAIL's account: everyone else 403) with Give $5 more, the limit, pause and resume, and delete (the whole
+// account, typed confirm, and the phone edits its Mac hasn't taken typed too, through the account's own delete); every
+// action in admin_log.
 import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {start, signIn, connectMac, sha} from './harness.mjs';
@@ -153,12 +154,14 @@ test('the panel: the month against the ceiling, a row an account; limit, pause a
   assert.deepEqual(JSON.parse(l[0].detail), {usd: 3, was: 5, cap: 3});
 });
 
-test('delete: shows what goes, needs the address typed, takes the cloud copy only through the safe path, logged', async () => {
+test('delete: shows what goes, needs the address typed, takes the whole account through the safe path, logged', async () => {
   const ann = await account('ann@example.com');
   assert.equal((await put(ann.mac, 'ann-cover')).status, 200);
   await ann.mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'A.mp3', hash: 'h'}]}});
   const pv = (await boss.web(`/api/admin/user?id=${ann.id}`)).data;
-  assert.deepEqual(pv, {id: ann.id, email: 'ann@example.com', songs: 1, files: 1, bytes: 9, confirm: 'ann@example.com'});
+  assert.deepEqual(pv, {id: ann.id, email: 'ann@example.com', songs: 1, files: 1, bytes: 9, edits: 0, confirm: 'ann@example.com',
+    text: 'Deletes ann@example.com account: its sign-in, invite, 1 songs, 1 files (0.0 GB), requests, messages and shared ' +
+      'cue styles. Nothing on their Mac. They need a new invite to come back.'});
   assert.deepEqual((await boss.mac(`/api/mac/admin/user?id=${ann.id}`)).data, pv);
   assert.equal((await boss.web('/api/admin/user?id=nope')).status, 404);
   // a file on its way when the account goes (as the race fix: kept counted a day, and its late put takes it out)
@@ -193,4 +196,42 @@ test('delete: shows what goes, needs the address typed, takes the cloud copy onl
   assert.deepEqual(l.map(x => [x.admin, x.action, x.target]), [[boss.id, 'delete', ann.id]]);
   assert.deepEqual(JSON.parse(l[0].detail), {email: 'ann@example.com', songs: 1, files: 2, bytes: 609});
   assert.equal((await act(boss, {op: 'delete', id: ann.id, confirm: 'ann@example.com'})).status, 404);
+});
+
+test('delete: phone edits the Mac has not taken yet are refused unless their number is typed too', async () => {
+  const pat = await account('pat@example.com'), pad = ms => ({ms, name: '', color: '#28e214'});
+  const pads = (...x) => [...x, ...Array(8 - x.length).fill(null)];
+  await pat.mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'P.mp3', hash: 'h', cues: {'hot:A': pad(1000)}}]}});
+  const edit = (id, ms) => pat.web('/m/api/sync', {method: 'POST', json: {edits: [{id, f: 'P.mp3', t: Date.now() / 1000,
+    base: {pads: pads(pad(1000)), mem: []}, pads: pads(pad(1000), pad(ms)), mem: []}]}});
+  assert.deepEqual((await edit('p1', 2000)).data.done, ['p1']);
+  let pv = (await boss.web(`/api/admin/user?id=${pat.id}`)).data;
+  assert.equal(pv.edits, 1);
+  assert.match(pv.text, /, and 1 phone edit their Mac hasn't taken yet\. Nothing on their Mac\./);
+  // the Mac takes it (asks for the ones after it): none left
+  const seq = (await pat.mac('/api/mac/edits?since=0')).data.edits[0].seq;
+  await pat.mac(`/api/mac/edits?since=${seq}`);
+  assert.equal((await boss.web(`/api/admin/user?id=${pat.id}`)).data.edits, 0);
+  await pat.mac('/api/mac/edits?since=999999');  // (a Mac can't claim edits that aren't there)
+  assert.deepEqual([(await edit('p2', 3000)).data.done, (await edit('p3', 4000)).data.done], [['p2'], ['p3']]);
+  pv = (await boss.web(`/api/admin/user?id=${pat.id}`)).data;
+  assert.equal(pv.edits, 2);
+  const n = (await logs()).length;
+  for (const edits of [undefined, '', '1', 'two']) {
+    const r = await act(boss, {op: 'delete', id: pat.id, confirm: 'pat@example.com', edits});
+    assert.equal(r.status, 409);
+    assert.equal(r.data.error, "Their Mac hasn't taken 2 phone edits yet: they would be lost. Type 2 to delete them too.");
+  }
+  assert.equal((await logs()).length, n);
+  assert.ok(await env.db.prepare('SELECT 1 FROM users WHERE id = ?').bind(pat.id).first());
+  assert.equal((await env.db.prepare('SELECT count(*) n FROM edits WHERE user_id = ?').bind(pat.id).first()).n, 3);
+  // the Mac's ack on its songs counts too: one taken, one left
+  await pat.mac('/api/mac/songs', {method: 'POST', json: {ack: seq + 1, songs: []}});
+  assert.equal((await boss.web(`/api/admin/user?id=${pat.id}`)).data.edits, 1);
+  assert.equal((await act(boss, {op: 'delete', id: pat.id, confirm: 'pat@example.com', edits: '2'})).status, 409);
+  const d = await act(boss, {op: 'delete', id: pat.id, confirm: 'pat@example.com', edits: ' 1 '});
+  assert.equal(d.status, 200);
+  assert.equal(await env.db.prepare('SELECT 1 FROM users WHERE id = ?').bind(pat.id).first(), null);
+  assert.equal((await env.db.prepare('SELECT count(*) n FROM edits WHERE user_id = ?').bind(pat.id).first()).n, 0);
+  assert.equal(JSON.parse((await logs()).at(-1).detail).edits, 1);
 });

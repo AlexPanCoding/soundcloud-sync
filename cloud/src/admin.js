@@ -1,5 +1,6 @@
 // The administrator's panel: every account at a glance, and what he can do to one (Give $5 more, its limit, pause or
-// resume, delete its cloud copy). Only the account whose address is ADMIN_EMAIL (spend.js isAdmin, checked here on
+// resume, delete the whole account: its sign-in, invite, songs, files, requests, messages, shared cue styles and the
+// phone edits its Mac hasn't taken yet; nothing on its Mac). Only the account whose address is ADMIN_EMAIL (spend.js isAdmin, checked here on
 // every call); anyone else gets 403. Every action is kept in admin_log, and the account is told in its inbox.
 import {json, now} from './util.js';
 import {bill, cost, limits, PRICE, WARN} from './limits.js';
@@ -51,21 +52,36 @@ export async function users(env, user) {
   return isAdmin(env, user) ? json(await table(env)) : NO();
 }
 
-/** GET ?id=: what deleting this account's cloud copy takes away (its songs, files, bytes), and the word to type. */
+/** The phone edits this account's Mac hasn't taken yet (after the newest it asked for: library.js macTook). */
+const UNTAKEN = `(SELECT count(*) FROM edits e WHERE e.user_id = ?1 AND e.raw IS NOT NULL
+    AND e.seq > (SELECT mac_seq FROM users WHERE id = ?1))`;
+
+/** What deleting an account takes away, in words: the whole account, not only its songs. */
+export const deleteWords = p => `Deletes ${p.email || 'this'} account: its sign-in, invite, ${p.songs} songs, ${p.files} files ` +
+  `(${(p.bytes / 1e9).toFixed(1)} GB), requests, messages and shared cue styles` +
+  (p.edits ? `, and ${p.edits} phone edit${p.edits === 1 ? '' : 's'} their Mac hasn't taken yet` : '') +
+  `. Nothing on their Mac. They need a new invite to come back.`;
+
+/**
+ * GET ?id=: what deleting this account takes away (everything of it: deleteWords), the word to type, and the phone
+ * edits its Mac hasn't taken yet (edits: their number, typed too when there are any).
+ */
 export async function preview(env, user, id) {
   if (!isAdmin(env, user)) return NO();
   const r = ID.test(id || '') && await env.DB.prepare(`SELECT id, email, bytes_used AS bytes, lists_bytes,
-      (SELECT count(*) FROM songs WHERE user_id = ?1) AS songs, (SELECT count(*) FROM blobs WHERE user_id = ?1) AS files
-      FROM users WHERE id = ?1`).bind(id).first();
+      (SELECT count(*) FROM songs WHERE user_id = ?1) AS songs, (SELECT count(*) FROM blobs WHERE user_id = ?1) AS files,
+      ${UNTAKEN} AS edits FROM users WHERE id = ?1`).bind(id).first();
   if (!r) return json({error: 'That account is gone.'}, 404);
-  return json({id: r.id, email: r.email || '', songs: r.songs, files: r.files + (r.lists_bytes ? 1 : 0), bytes: r.bytes,
-    confirm: r.email || r.id});
+  const p = {id: r.id, email: r.email || '', songs: r.songs, files: r.files + (r.lists_bytes ? 1 : 0), bytes: r.bytes,
+    edits: r.edits, confirm: r.email || r.id};
+  return json({...p, text: deleteWords(p)});
 }
 
 /**
  * POST {op, id, usd?, confirm?}: give (usd more a month, default 5, as ./deploy.sh extend), limit (its limit set to
- * usd), pause, resume, delete (confirm: its address typed; its cloud copy only, through the same path as the account's
- * own delete: library.js deleteAccount). Each is logged in admin_log in the same batch as the change itself.
+ * usd), pause, resume, delete (confirm: its address typed, and edits: the number of phone edits its Mac hasn't
+ * taken yet, typed too when there are any; the whole account, through the same path as the account's own delete:
+ * library.js deleteAccount). Each is logged in admin_log in the same batch as the change itself.
  * {ok, cap, asks, month, users} back.
  */
 export async function act(req, env, user, fixed) {
@@ -107,10 +123,14 @@ export async function act(req, env, user, fixed) {
     const want = (u.email || u.id).toLowerCase();
     if (String(b.confirm ?? '').trim().toLowerCase() !== want) return json({error: `Type ${u.email || u.id} to delete it.`}, 400);
     const r = await env.DB.prepare(`SELECT (SELECT count(*) FROM songs WHERE user_id = ?1) AS songs,
-        (SELECT count(*) FROM blobs WHERE user_id = ?1) AS files`).bind(u.id).first();
+        (SELECT count(*) FROM blobs WHERE user_id = ?1) AS files, ${UNTAKEN} AS edits`).bind(u.id).first();
+    // (phone edits its Mac hasn't taken yet would be lost with it: refused unless their number is typed too)
+    if (r.edits && Number(String(b.edits ?? '').trim()) !== r.edits) return json({error: `Their Mac hasn't taken ${r.edits} ` +
+      `phone edit${r.edits === 1 ? '' : 's'} yet: they would be lost. Type ${r.edits} to delete them too.`, edits: r.edits}, 409);
     // (logged in the same batch as the rows going: the delete itself is the account's own, rows then files, and safe
     // against uploads on their way; its requests go with its rows)
-    await deleteAccount(env, {id: u.id}, [log({email: u.email || '', songs: r.songs, files: r.files, bytes: u.bytes_used})]);
+    await deleteAccount(env, {id: u.id}, [log({email: u.email || '', songs: r.songs, files: r.files, bytes: u.bytes_used,
+      ...(r.edits ? {edits: r.edits} : {})})]);
   }
   const cap = await env.DB.prepare('SELECT cap_usd FROM users WHERE id = ?').bind(u.id).first();
   return json({ok: true, cap: cap ? cap.cap_usd ?? L.perUser : null, asks: await openAsks(env), ...await table(env)});

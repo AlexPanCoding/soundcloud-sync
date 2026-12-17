@@ -13,10 +13,10 @@ function phone(me) {
     classList: {on: false, add() { this.on = true; }, remove() { this.on = false; }}});
   const timers = [], asked = [];
   const api = async path => { if (path === '/api/ask') { asked.push(path); return {text: 'Sent. Michael will get back to you.'}; } return me; };
-  const code = cut("const money = v =>", 'async function loadLists') + cut('let toastTimer = 0;', '// ---- waveforms');
-  const run = new Function('$', 'api', 'esc', 'setTimeout', 'clearTimeout',
+  const code = cut("const money = v =>", "$('#asks').onclick") + cut('let toastTimer = 0;', '// ---- waveforms');
+  const run = new Function('$', 'api', 'esc', 'setTimeout', 'clearTimeout', 'bell',
     code + "\nreturn {costNote};");
-  const f = run(sel => el(sel.slice(1)), api, s => String(s), fn => { timers.push(fn); return timers.length; }, () => {});
+  const f = run(sel => el(sel.slice(1)), api, s => String(s), fn => { timers.push(fn); return timers.length; }, () => {}, () => {});
   return {f, el, timers, asked};
 }
 

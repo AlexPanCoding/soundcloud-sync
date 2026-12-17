@@ -129,3 +129,27 @@ test('nothing reads the pool back: only the share, switch-off, count and export 
   const idx = readFileSync(new URL('index.js', dir), 'utf8');
   assert.deepEqual(idx.match(/style\.exportAll/g).length, 2);  // (both behind isAdmin, tested above)
 });
+
+test('an install shares for one account: another account can neither replace nor take out its records', async () => {
+  const ivy = await account('ivy@example.com'), rex = await account('rex@example.com');
+  const share = (who, body) => post(who, '/api/mac/style/share', {version: '1', songs: 5, style: STYLE, ...body});
+  assert.equal((await share(ivy, {install: install('e'), genre: 'house'})).status, 200);
+  const was = await pool();
+  await rewind(rex.id);
+  const r = await share(rex, {install: install('e'), genre: 'house', songs: 99});
+  assert.equal(r.status, 403);
+  assert.equal(r.data.error, 'That install shares for another account.');
+  assert.equal((await share(rex, {install: install('e'), genre: 'techno'})).status, 403);
+  const off = await post(rex, '/api/mac/style/unshare', {install: install('e')});
+  assert.equal(off.status, 403);
+  assert.deepEqual(await pool(), was);
+  // ivy's own switch-off still works; her account's delete takes her records and her install's claim with it
+  assert.deepEqual((await post(ivy, '/api/mac/style/unshare', {install: install('e')})).data, {ok: true, removed: 1});
+  await rewind(ivy.id);
+  assert.equal((await share(ivy, {install: install('e'), genre: 'house'})).status, 200);
+  assert.equal((await ivy.web('/api/account/delete', {method: 'POST', json: {confirm: 'ivy@example.com'}})).status, 200);
+  assert.equal((await pool()).some(x => x.install === install('e')), false);
+  assert.equal(await env.db.prepare('SELECT 1 FROM style_installs WHERE install = ?').bind(install('e')).first(), null);
+  await rewind(rex.id);
+  assert.equal((await share(rex, {install: install('e'), genre: 'house'})).status, 200);  // (free again once she's gone)
+});

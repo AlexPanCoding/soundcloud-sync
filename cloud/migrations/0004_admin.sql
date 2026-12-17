@@ -51,3 +51,16 @@ CREATE TABLE style_pool (
   style TEXT NOT NULL,
   PRIMARY KEY (install, genre)
 ) WITHOUT ROWID;
+
+-- which account shares from each install (the first to share from it): only that account may replace or take out
+-- its records. Kept apart from the pool, so no record carries an account and the export never shows one; it goes,
+-- with that install's records, when the account is deleted
+CREATE TABLE style_installs (
+  install TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX style_installs_user ON style_installs(user_id);
+
+-- the newest phone edit this account's Mac has asked for after (/api/mac/edits since, /api/mac/songs ack): edits
+-- after it are ones the Mac hasn't taken yet (the administrator's delete says so and asks for them typed too)
+ALTER TABLE users ADD COLUMN mac_seq INTEGER NOT NULL DEFAULT 0;

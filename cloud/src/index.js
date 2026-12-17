@@ -112,7 +112,7 @@ async function mac(req, env, path, m) {
   if (m === 'GET' && path === '/api/mac/style') return style.get(env, user);
   if (m === 'POST' && path === '/api/mac/style') return style.put(req, env, user);
   if (m === 'POST' && path === '/api/mac/style/share') return style.share(req, env, user);
-  if (m === 'POST' && path === '/api/mac/style/unshare') return style.unshare(req, env);
+  if (m === 'POST' && path === '/api/mac/style/unshare') return style.unshare(req, env, user);
   if (m === 'GET' && path === '/api/mac/admin/styles') return style.exportAll(env, user);
   if (m === 'POST' && path === '/api/mac/inbox/read') return inbox.read(req, env, user);
   if (m === 'POST' && path === '/api/mac/signout') return auth.signOut(req, env);

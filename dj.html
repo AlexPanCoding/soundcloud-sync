@@ -678,10 +678,12 @@
     <div class="admWrap"><table class="adm"><thead><tr><th>Account</th><th>Last active</th><th>Songs</th><th>GB</th><th>This month</th><th>Limit</th><th>Status</th><th></th></tr></thead><tbody id="admRows"></tbody></table></div>
   </dialog>
   <dialog id="admDel" class="sheet" aria-labelledby="admDelHead">
-    <div class="faqTop"><h2 id="admDelHead">Delete cloud copy</h2><button class="ghost" id="admDelClose" aria-label="Close">&times;</button></div>
+    <div class="faqTop"><h2 id="admDelHead">Delete account</h2><button class="ghost" id="admDelClose" aria-label="Close">&times;</button></div>
     <p id="admDelWhat"></p>
     <input class="confirm" id="admDelIn" autocomplete="off" spellcheck="false" aria-label="Type the address to delete">
-    <button class="ghost mini" id="admDelGo" disabled>Delete</button>
+    <p id="admDelEdWhat" hidden></p>
+    <input class="confirm" id="admDelEd" autocomplete="off" spellcheck="false" inputmode="numeric" aria-label="Type the number of phone edits to delete" hidden>
+    <button class="ghost mini" id="admDelGo" disabled>Delete account</button>
   </dialog>
 
   <div class="alert" id="alert" hidden></div>
@@ -2285,17 +2287,20 @@ function drawAdmin(P) {
         btn('Give $5', b => act({ op: 'give' }, b)),
         btn('Limit', b => { const v = prompt('Monthly limit in $ for ' + u.name, u.cap); if (v === null || v.trim() === '') return; const usd = dollars(v); if (usd === null) return toast('A limit in dollars, like 5 or 2.50.', true); act({ op: 'limit', usd }, b); }),
         btn(u.status === 'paused' ? 'Resume' : 'Pause', b => act({ op: u.status === 'paused' ? 'resume' : 'pause' }, b)),
-        btn('Delete', b => askDelete(u, b)))));
+        btn('Delete account', b => askDelete(u, b)))));
   }
 }
 async function askDelete(u, b) {
   b.disabled = true;
   let p; try { p = await cloudCall({ call: 'user', id: u.id }); } catch (e) { toast(e.message, true); b.disabled = false; return; }
   b.disabled = false;
-  $('admDelWhat').textContent = 'Deletes ' + num(p.songs) + ' songs, ' + num(p.files) + ' files, ' + gb(p.bytes) + ' GB from the cloud. Nothing on their Mac. Type ' + p.confirm + ' to delete.';
-  const i = $('admDelIn'), go = $('admDelGo'); i.value = ''; go.disabled = true;
-  i.oninput = () => { go.disabled = i.value.trim().toLowerCase() !== p.confirm.toLowerCase(); };
-  go.onclick = async () => { go.disabled = true; try { drawAdmin(await cloudCall({ call: 'act', op: 'delete', id: u.id, confirm: i.value })); $('admDel').close(); toast('Deleted ' + p.confirm + '\'s cloud copy.'); } catch (e) { go.disabled = false; toast(e.message, true); } };
+  $('admDelWhat').textContent = p.text + ' Type ' + p.confirm + ' to delete.';
+  const i = $('admDelIn'), e2 = $('admDelEd'), go = $('admDelGo'); i.value = ''; e2.value = ''; go.disabled = true;
+  // (phone edits their Mac hasn't taken yet: lost with the account, so their number is typed too)
+  $('admDelEdWhat').hidden = e2.hidden = !p.edits;
+  $('admDelEdWhat').textContent = p.edits ? 'Their Mac hasn\'t taken ' + p.edits + ' phone edit' + (p.edits === 1 ? '' : 's') + ' yet. Type ' + p.edits + ' to delete them too.' : '';
+  i.oninput = e2.oninput = () => { go.disabled = i.value.trim().toLowerCase() !== p.confirm.toLowerCase() || (p.edits && e2.value.trim() !== String(p.edits)); };
+  go.onclick = async () => { go.disabled = true; try { drawAdmin(await cloudCall({ call: 'act', op: 'delete', id: u.id, confirm: i.value, edits: e2.value })); $('admDel').close(); toast('Deleted ' + p.confirm + '\'s account.'); } catch (e) { go.disabled = false; toast(e.message, true); } };
   $('admDel').showModal(); i.focus();
 }
 $('adminOpen').onclick = async () => { $('admin').showModal(); try { drawAdmin(await cloudCall({ call: 'users' })); } catch (e) { $('admTop').textContent = e.message; } };
