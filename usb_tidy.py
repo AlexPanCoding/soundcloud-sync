@@ -751,6 +751,9 @@ def tidy(d, src, dest):
     off = moved = stuck = 0
     if not os.path.isdir(dest):
         return 0, 0, 0, 0, 0
+    import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
+    if not usbroles.guard(d, dest, "Tidying"):
+        return 0, 0, 0, 0, 0
     spots = layout.where(dest)
     for was, now in rows(d, MOVED):
         a, b = inside(src, was), inside(src, now)

@@ -248,7 +248,7 @@ def going(dir):
     try:
         with open(os.path.join(dir, HOLD, backup.safe(g["held"]), "plan.json")) as f:
             plan = json.load(f)
-        return plan | {"erased": g.get("erased") is True, "after": g.get("disk") or {},
+        return plan | {"erased": g.get("erased") is True, "after": g.get("disk") or {}, "was": str(g.get("was") or ""),
                        "mounts": [m for m in g.get("mounts") or () if isinstance(m, str)]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise Refused(BROKEN)
@@ -741,6 +741,9 @@ def _go(dir, usb, src, shown, st):
                     st.get("missing")):
                 return refused("check it again first: it isn't the disk that was made safe")
             plan, missing = cut | {"usb": at}, mode == "missing"
+            if at:  # (that very disk, proven, erased or not on record: the role its old id had goes to its new one)
+                import usbroles
+                usbroles.rekey(dir, cut.get("was"), at)
         else:
             try:
                 if not os.path.isdir(usb):
@@ -758,7 +761,9 @@ def _go(dir, usb, src, shown, st):
             except Refused as e:
                 return refused(str(e))
             # (from here a cut short is judged by resume: nothing goes back without proof of the erase)
-            _write(os.path.join(dir, HOLD, GOING), {"held": plan["held"], "erased": False})
+            import usbroles  # (the erase gives it a new volume id: it stays your main USB, even after a cut short)
+            was = usbroles.info(usb)["id"]
+            _write(os.path.join(dir, HOLD, GOING), {"held": plan["held"], "erased": False, "was": was})
             try:
                 last = info(usb)  # (the last word before the erase: still that very disk, and a removable one)
             except Refused as e:
@@ -778,8 +783,10 @@ def _go(dir, usb, src, shown, st):
             except OSError as e:
                 return stopped(dir, plan, shown, str(e))
             _write(os.path.join(dir, HOLD, GOING), {"held": plan["held"], "erased": True, "disk": back["disk"],
-                                                    "mounts": [os.path.basename(os.path.normpath(back["mount"]))]})
+                                                    "mounts": [os.path.basename(os.path.normpath(back["mount"]))],
+                                                    "was": was})
             plan = plan | {"usb": back["mount"]}
+            usbroles.rekey(dir, was, plan["usb"])
         say(dir, stage="restoring", usb=shown, songs=plan["songs"])
         bad = put_back(dir, plan, missing)
     usb = plan["usb"]

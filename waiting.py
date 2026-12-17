@@ -49,6 +49,8 @@ def begin(dir, stick):
 
 
 def put(dir, part, songs):
+    if os.environ.get("CRATE_USB_ROLE") == "keep":  # (a USB you keep up to date's run: these counts are Main's)
+        return
     data = load(dir)
     parts = data.setdefault("parts", {})
     if "now" in data and part not in data["now"]:

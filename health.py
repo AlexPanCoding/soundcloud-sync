@@ -494,19 +494,27 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     import cues, place, usb_ask, usb_tidy
     rep, cache, tool = Report(), Cache(dir, volumes if full else None), ffmpeg()  # (full: every USB file read afresh)
     WHERE.clear()
-    usb_name = (read(dir, "usb.txt") or "").strip()
+    import usbroles  # (your main USB, by its id: a different stick with its name is never checked or fixed)
+    usb_name = usbroles.main_name(dir, volumes)
     usb = os.path.join(volumes, usb_name) if usb_name and os.path.isdir(os.path.join(volumes, usb_name)) else ""
+    usb = usb if usb and usbroles.guard(dir, usb, "The USB check", volumes, role="main") else ""
+    uid = usbroles.which(dir, usb, volumes)[0] if usb else ""
     is_open = (lambda: rb_open) if rb_open is not None else cues.running
+
+    def gone():  # (asked again before each fix, after the long reads: still that very stick, still your main one)
+        return bool(usb) and not (usbroles.which(dir, usb, volumes)[0] == uid
+                                  and usbroles.allowed(dir, usb, volumes, "main"))
 
     def why():
         return "you asked for a look only" if read_only else "rekordbox is open" if is_open() else \
+            "the USB isn't the one this check read any more" if gone() else \
             "the USB is waiting for your Go ahead" if usb and not usb_ask.ready(dir, usb) else ""
 
     def may():  # songs and second copies: only with rekordbox closed and the USB allowed
         return not why()
 
     def may_anlz():  # analysis files: also while rekordbox is open (files settled a minute), as the minute mend does
-        return not read_only and (not usb or usb_ask.ready(dir, usb))
+        return not read_only and (not usb or not gone() and usb_ask.ready(dir, usb))
     crate = place.folder(usb, dir) if usb else ""
     backups = os.path.join(dir, "dj-backups")
     cache.prune(src, usb)

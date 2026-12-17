@@ -14,7 +14,7 @@ os.environ["REKORDBOX_DB"] = "/nonexistent/master.db"  # (never rekordbox's own 
 
 import numpy as np  # noqa: E402
 
-import anlz, cues, engine, place, rekordbox_usb, serato, tempo, usb_ask, usbedit, usbsongs, waiting  # noqa: E402
+import anlz, cues, engine, place, rekordbox_usb, serato, tempo, usb_ask, usbedit, usbroles, usbsongs, waiting  # noqa: E402
 from test_gridedit import G, wav  # noqa: E402
 from test_handmade import ENGINE  # noqa: E402
 
@@ -537,10 +537,12 @@ class Page(unittest.TestCase):
                 self.assertTrue(usbedit.path(d, "usb:Contents/x.wav").endswith("LEXAR/Contents/x.wav"))
                 self.assertEqual(usbedit.path(d, "usb:../usb.txt"), "")
                 self.assertEqual(usbedit.path(d, "Contents/x.wav"), "")  # (a Mac song isn't a USB one)
-                for bad in ("../x", ".hidden", "a/b"):
+                for bad in ("../x", ".hidden", "a/b"):  # (your main USB is known by its id: a name leads nowhere)
                     with open(os.path.join(d, "usb.txt"), "w") as f:
                         f.write(bad)
-                    self.assertEqual(usbedit.stick(d), "")
+                    self.assertEqual(usbedit.stick(d), os.path.join(vol, "LEXAR"))
+                usbroles.save(d, {"sticks": {}})  # (no Main known: none by a name alone)
+                self.assertEqual(usbedit.stick(d), "")
                 with open(os.path.join(d, "usb.txt"), "w") as f:
                     f.write("LEXAR")
                 self.assertEqual(usbedit.grid(d, {"file": "usb:Contents/x.wav", "undo": True}),

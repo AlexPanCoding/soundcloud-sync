@@ -584,6 +584,49 @@ class Rebuild(unittest.TestCase):
         got.pop("new since.mp3")
         self.assertEqual(got, before)
 
+    def test_main_stays_main_through_an_erase_cut_short(self):
+        import usbroles
+        env = mock.patch.dict(os.environ, {"CRATE_UUIDS": json.dumps({os.path.realpath(self.usb): "V-1"})})
+        env.start()
+        self.addCleanup(env.stop)
+        usbroles.set_role(self.dir, self.usb, "main")
+        self.rebuild.check(self.dir, self.usb, self.src)
+        real = self.rebuild.erase
+
+        def erase(plan):  # (a new volume id, and the Mac goes off before the roles hear of it)
+            back = real(plan)
+            os.environ["CRATE_UUIDS"] = json.dumps({os.path.realpath(self.usb): "V-2"})
+            return back
+        with mock.patch.object(self.rebuild, "erase", erase), \
+                mock.patch.object(usbroles, "rekey", mock.Mock(side_effect=KeyboardInterrupt)), \
+                self.assertRaises(KeyboardInterrupt):
+            self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None)
+        self.assertEqual(self.rebuild.going(self.dir)["was"], "V-1")
+        self.assertEqual(usbroles.which(self.dir, self.usb)[1], "")  # (not known by its new id yet)
+        self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
+        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertEqual(usbroles.which(self.dir, self.usb), ("V-2", "main"))
+
+    def test_main_stays_main_through_an_erase_the_record_never_heard_of(self):
+        import usbroles
+        env = mock.patch.dict(os.environ, {"CRATE_UUIDS": json.dumps({os.path.realpath(self.usb): "V-1"})})
+        env.start()
+        self.addCleanup(env.stop)
+        usbroles.set_role(self.dir, self.usb, "main")
+        self.rebuild.check(self.dir, self.usb, self.src)
+        real = self.rebuild.erase
+
+        def erase(plan):  # (erased under a new volume id; the Mac goes off before the record says so)
+            real(plan)
+            os.environ["CRATE_UUIDS"] = json.dumps({os.path.realpath(self.usb): "V-2"})
+            raise KeyboardInterrupt
+        with mock.patch.object(self.rebuild, "erase", erase), self.assertRaises(KeyboardInterrupt):
+            self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None)
+        self.assertFalse(self.rebuild.going(self.dir)["erased"])
+        self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
+        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertEqual(usbroles.which(self.dir, self.usb), ("V-2", "main"))
+
     def test_a_second_press_never_runs_two(self):
         self.rebuild.check(self.dir, self.usb, self.src)
         with self.rebuild.alone(self.dir) as got:  # (the first press, still going)
@@ -1283,7 +1326,7 @@ class PlugIn(unittest.TestCase):
         self.assertIn('.rebuilding', self.sh)
         self.assertLess(self.sh.index('.rebuilding'), self.sh.index('rsync'))
         # looked at again once the copy has its mark: a rebuild that started in between goes first
-        mark = self.sh.index('echo "$$ checking 0" >"$STATE"')
+        mark = self.sh.index('echo "$$ checking 0${KEEP:+ keep $NAME}" >"$STATE"')
         self.assertLess(mark, self.sh.index('.rebuilding', mark), self.sh.index('rsync'))
 
     def test_no_eject_while_another_check_holds_it(self):
@@ -1293,10 +1336,10 @@ class PlugIn(unittest.TestCase):
 
     def test_the_tour_and_faq_say_it(self):
         with open(os.path.join(HERE, "tour.js"), encoding="utf-8") as f:
-            self.assertIn("Plug in your USB. The Crate checks and fixes it by itself. Sync & fix USB runs it now.", f.read())
+            self.assertIn("Your USB updates by itself a minute after each change.", f.read())
         with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
             page = f.read()
-        self.assertIn("Sync &amp; fix USB</button><small>rekordbox · Engine · Serato</small>", page)
+        self.assertIn('Update now</button><small id="decksSay">rekordbox · Engine · Serato</small>', page)
         self.assertIn("'USB synced and checked: '", page)
         self.assertNotIn("Update decks now", page)
         # the words match the buttons: a cut-short rebuild offers putting it all back; only Rebuild this USB erases

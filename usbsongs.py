@@ -848,7 +848,9 @@ def apply(job, base, want, grid, only=None, loaded=0, saved=None, gbase=None, se
     """Writes one song's edit into each place that can take it now ({place: "ok" | why it waits | the problem}).
     loaded: when the page read the song; saved: when you saved it (a kept edit, at flush); see edit_for. seen gets
     the grid the page showed (kept with an edit that waits)."""
-    import usb_ask
+    import usb_ask, usbroles
+    if not usbroles.guard(job["dir"], job["usb"], "The Cue Editor", role="main"):  # (by its id: never a stick
+        return {"*": "plug in your main USB"}  # that only has its name)
     if not usb_ask.ready(job["dir"], job["usb"]):
         return {"*": "say Go ahead for this USB first"}
     if os.path.splitext(str(job.get("key") or ""))[1].lower() in cues.NOT_ENGINE and not timed(job):
