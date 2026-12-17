@@ -192,7 +192,8 @@ def put(d, dest, p, rel, data=None, mac=None, sig=None):
     a later swap of that file on the Mac (a good copy for a damaged one, a better copy) is known (usb_tidy.older).
     sig: instead of mac, what the Mac's file was when the copy was made ({"mac": [size, time], "mf": its Serato
     frames}: a swap put right after an unplug, swapping()), so a Mac file changed again since is still seen as newer.
-    Serato's frames in both copies are noted too ("uf", "mf"), so a later swap knows which side changed them."""
+    Serato's frames in both copies are noted too, as a whole ("uf", "mf") and each by its name ("ufs", "mfs"), so a
+    later swap knows which side changed each one."""
     if not d:
         return
     if data is None:
@@ -211,14 +212,22 @@ def put(d, dest, p, rel, data=None, mac=None, sig=None):
         s["files"][at]["mac"] = list(sig["mac"])
         if sig.get("mf") is not None:
             s["files"][at]["mf"] = sig["mf"]
+        if sig.get("mfs") is not None:
+            s["files"][at]["mfs"] = dict(sig["mfs"])
     elif mac and stat(mac)[0] >= 0:
         s["files"][at]["mac"] = list(stat(mac))
         f = serato_sum(mac)
         if f is not None:
             s["files"][at]["mf"] = f
+        f = serato_sums(mac)
+        if f is not None:
+            s["files"][at]["mfs"] = f
     u = serato_sum(p) if "mf" in s["files"][at] else None
     if u is not None:
         s["files"][at]["uf"] = u
+    u = serato_sums(p) if "mfs" in s["files"][at] else None
+    if u is not None:
+        s["files"][at]["ufs"] = u
     s["trashed"].pop(at, None)
     s["off"].pop(nfc(rel), None)
     (s.get("swap") or {}).pop(at, None)
@@ -263,6 +272,52 @@ SERATO_WORDS = tuple("Serato".encode(e) for e in ("latin-1", "utf-16-le", "utf-1
 # ID3 keeps it in Latin-1, UTF-8 or UTF-16 either way round)
 
 
+def _text(body, enc, at):
+    """One encoded, ended string in an ID3 frame's body from at: (its bytes, where the next starts)."""
+    if enc in (1, 2):  # (UTF-16: ended by two zero bytes on a character's boundary)
+        i = at
+        while True:
+            j = body.index(b"\x00\x00", i)
+            if (j - at) % 2 == 0:
+                return body[at:j], j + 2
+            i = j + 1
+    j = body.index(b"\x00", at)
+    return body[at:j], j + 1
+
+
+def desc(body):
+    """A GEOB frame's description ("Serato Markers2"), or None when its body can't be read."""
+    try:
+        enc = body[0]
+        at = body.index(b"\x00", 1) + 1  # (its MIME type, always Latin-1)
+        _, at = _text(body, enc, at)  # (its file name)
+        d, _ = _text(body, enc, at)
+        return d.decode({0: "latin-1", 1: "utf-16", 2: "utf-16-be", 3: "utf-8"}[enc])
+    except (IndexError, ValueError, KeyError, UnicodeDecodeError):
+        return None
+
+
+def serato_frames(p):
+    """Serato's frames in p's tag, each by its own name: {"Serato Markers2": its bytes, ...}; None when it can't tell.
+    Each frame is told apart, so a swap takes each from the side that changed it (usb_tidy.carry)."""
+    f = frames(p)
+    if f is None:
+        return None
+    out = {}
+    for body in f:
+        k = desc(body)
+        if k is None:
+            return None
+        out.setdefault(k, body)
+    return out
+
+
+def serato_sums(p):
+    """A short sum of each of Serato's frames in p's tag, by its name ({} for none; None when it can't tell)."""
+    f = serato_frames(p)
+    return None if f is None else {k: hashlib.sha256(v).hexdigest()[:16] for k, v in f.items()}
+
+
 def serato_sum(p):
     """A short sum of the Serato frames in p's tag ("" for none; None when it can't tell): which side changed them."""
     f = frames(p)
@@ -281,6 +336,9 @@ def swapping(d, dest, p, digest, src=None, rel=None):
         f = serato_sum(src)
         if f is not None:
             e["mf"] = f
+        f = serato_sums(src)
+        if f is not None:
+            e["mfs"] = f
     if rel:
         e["rel"] = nfc(rel)
     with held(d):

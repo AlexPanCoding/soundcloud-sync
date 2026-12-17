@@ -167,7 +167,7 @@ class SameSizeSwap(Base):
     def test_serato_that_cant_be_carried_keeps_the_old_copy(self):
         self.write(self.usbfile, b"\xff\xfb" + b"Serato Markers2" + self.old[17:], T0)
         self.retired(self.read(self.usbfile))
-        with mock.patch.object(usb_tidy, "carry", lambda old, new, rec=None: False):
+        with mock.patch.object(usb_tidy, "carry", lambda old, new, rec=None, *a: False):
             off, moved, stuck, swapped, twice = usb_tidy.tidy(self.dir, self.src, self.crate)
         self.assertEqual((swapped, stuck), (0, 0))  # (kept, not a USB problem; his Serato cues never dropped)
         self.assertIn(b"Serato Markers2", self.read(self.usbfile))
@@ -462,19 +462,55 @@ class SeratoCarried(Base):
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[2:4], (0, 0))
         self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 9100)
 
-    def test_a_newer_set_on_the_usb_is_never_dropped(self):
-        import serato
+    def test_a_frame_changed_on_both_sides_keeps_the_usbs_and_the_macs_goes_to_the_history(self):
+        import base64, serato
         self.noted()
         self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x55" * 6000, T0 + MONTH)
         serato.add_cues(self.mac, {0: {"ms": 5000, "name": "Mac", "color": "#00cc00"}})
+        mine = usbcopy.serato_frames(self.mac)["Serato Markers2"]
         serato.add_cues(self.usbfile, {1: {"ms": 7000, "name": "Drop", "color": "#0000cc"}})  # (set on the USB too)
         os.utime(self.usbfile, (T0, T0))  # (an older time: still no say)
         self.kept()
         off, moved, stuck, swapped, twice = usb_tidy.tidy(self.dir, self.src, self.crate)
-        self.assertEqual((swapped, stuck), (0, 0))  # (kept as it is: not a USB problem)
-        self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 9100)
-        self.assertIs(usb_tidy.carry(self.usbfile, self.mac), False)
+        self.assertEqual((swapped, stuck), (1, 0))
+        cues = serato.cues(self.usbfile)
+        self.assertEqual((cues[0]["ms"], cues[1]["ms"]), (9100, 7000))  # (the deck's, the newest)
+        self.assertEqual(serato.grid(self.usbfile)[0], 128.0)
+        with open(os.path.join(self.dir, usb_tidy.SERATO_HISTORY)) as f:
+            rows = json.load(f)
+        self.assertEqual([(r["rel"], r["frame"]) for r in rows], [("a.mp3", "Serato Markers2")])
+        self.assertEqual(base64.b64decode(rows[0]["data"]), mine)  # (the Mac's, kept)
         self.assertIsNone(usb_tidy.carry(self.usbfile, self.usbfile))  # (the very same set: nothing to do)
+
+    def test_gig_cues_carried_once_stay_when_serato_on_the_mac_adds_its_own_frames(self):
+        """The review's case: swap 1 carries the USB's cues into a Mac file with none; Serato on the Mac then writes
+        its Overview and BeatGrid only; swap 2 must keep the gig cues (Markers2) and take the Mac's new frames."""
+        import serato
+        from mutagen.id3 import ID3, GEOB
+        self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x11" * 6000, T0 + MONTH)
+        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)  # (swap 1: the cues carried)
+        self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 9100)
+        serato.set_grid(self.mac, 120.0, 0.1)  # (Serato on the Mac analyses it)
+        t = ID3(self.mac)
+        t.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Overview", data=b"\x01\x05" + b"o" * 64))
+        t.save(self.mac, v2_version=4)
+        os.utime(self.mac, (T0 + 2 * MONTH, T0 + 2 * MONTH))
+        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)  # (swap 2)
+        self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 9100)  # (the gig cues, never dropped)
+        self.assertIn("Serato Overview", usbcopy.serato_frames(self.usbfile))  # (the Mac's new frame)
+        self.assertEqual(serato.grid(self.usbfile)[0], 120.0)  # (the grid changed on the Mac only: the Mac's)
+
+    def test_each_frame_comes_from_the_side_that_changed_it(self):
+        import serato
+        self.noted()
+        self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x77" * 6000, T0 + MONTH)
+        serato.add_cues(self.mac, {0: {"ms": 5000, "name": "Mac", "color": "#00cc00"}})  # (cues: the Mac's changed)
+        serato.set_grid(self.usbfile, 126.0, 0.05)  # (the grid: the USB's changed)
+        self.kept()
+        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
+        self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 5000)
+        self.assertEqual(serato.grid(self.usbfile)[0], 126.0)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, usb_tidy.SERATO_HISTORY)))  # (nothing lost)
 
     def test_without_mutagen_here_the_analysers_python_carries_them(self):
         import serato
@@ -482,7 +518,7 @@ class SeratoCarried(Base):
         calls = []
         real = serato.carry
 
-        def no_mutagen(old, new):
+        def no_mutagen(old, new, only=None):
             calls.append(old)
             raise ImportError("no mutagen in the Mac's own Python")
         with mock.patch.object(serato, "carry", no_mutagen), mock.patch.object(usb_tidy, "analyser", lambda: "py"), \
@@ -563,7 +599,7 @@ class ReviewFixes(Base):
         self.assertEqual(usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["a.mp3"], before)
 
     def test_without_his_cues_the_copy_is_made_again_after_a_failed_carry(self):
-        def spoil(old, new, rec=None):
+        def spoil(old, new, rec=None, *a):
             with open(new, "r+b") as f:
                 f.write(b"\xff\xfbHALF")  # (a transfer cut part way)
             return False
@@ -709,7 +745,7 @@ class HealthSwapsTheUsbCopy(Base):
     def test_serato_that_cant_go_along_keeps_it_and_asks(self):
         old = self.read(self.usbfile)
         self.retired(old)
-        with mock.patch.object(usb_tidy, "carry", lambda a, b, rec=None: False):
+        with mock.patch.object(usb_tidy, "carry", lambda a, b, rec=None, *x: False):
             out = self.go()
             self.assertEqual(out["counts"]["fixed"], 0)
             self.assertEqual((out["items"][0]["fix"], out["items"][0]["act"]), ("yours", "mac"))
@@ -734,7 +770,7 @@ class HealthSwapsTheUsbCopy(Base):
         os.utime(self.mac, (T0, T0))  # (its twin: the copy usb.sh made, the times agree)
         usbcopy.put(self.dir, self.crate, self.usbfile, "Frostbite.mp3")  # (The Crate's on record)
         old = self.read(self.usbfile)
-        with mock.patch.object(usb_tidy, "carry", lambda a, b, rec=None: False):
+        with mock.patch.object(usb_tidy, "carry", lambda a, b, rec=None, *x: False):
             out = self.go()
             self.assertEqual(out["counts"]["fixed"], 0, json.dumps(out["items"]))
             self.assertEqual((out["items"][0]["fix"], out["items"][0]["act"]), ("yours", "mac"))
