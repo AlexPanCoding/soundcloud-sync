@@ -19,6 +19,7 @@ QUEUE = ".soulseek-only"  # links asked for now, waiting for their run (soulseek
 RUNNING = ".soulseek-only.now"  # the links the run going now is for
 WAITING = ".soulseek-waiting"  # when the run's next search may start (Soulseek's search limit, soulseek.sh)
 ASKED = "soulseek-asked.json"  # link -> [when Search now was pressed, when its run ended (0: not yet)]
+LOCK = ".searchname.lock"  # one change at a time to NAMES and ASKED (the page's requests, soulseek-now.sh's ended)
 KEEP = 3600  # a result shows on the song's row for an hour after its run ended
 # Names tried per song. Each is searched in both passes (lossless, then 320 MP3), so up to twice that many
 # searches; sockseek spaces them out under Soulseek's limit (34 every 220 s), so more names only take longer.
@@ -99,9 +100,10 @@ def save(d, link, artist, title):
     artist, title = (re.sub(r"[\t\r\n]+", " ", str(x or "")).strip()[:200] for x in (artist, title))
     if not title:
         return "Type the song's name."
-    names = soulseek.load_names(d)
-    names[link] = (artist, title, time.time())
-    _write(os.path.join(d, soulseek.NAMES), "".join(f"{k}\t{a}\t{t}\t{int(w)}\n" for k, (a, t, w) in names.items()))
+    with soulseek.locked(d, LOCK):  # (read, changed and written whole: never over another change made meanwhile)
+        names = soulseek.load_names(d)
+        names[link] = (artist, title, time.time())
+        _write(os.path.join(d, soulseek.NAMES), "".join(f"{k}\t{a}\t{t}\t{int(w)}\n" for k, (a, t, w) in names.items()))
     return None
 
 
@@ -144,20 +146,22 @@ def _keep(d, asked):
 
 def ask(d, link):
     """Search now: the song joins the queue for its own run (soulseek-now.sh), and its row shows how it goes."""
-    if link not in _links(d, QUEUE):
-        with open(os.path.join(d, QUEUE), "a") as f:
-            f.write(link + "\n")
-    asked = {k: v for k, v in _asked(d).items() if max(v) > time.time() - 86400}
-    asked[link] = (time.time(), 0.0)
-    _keep(d, asked)
+    with soulseek.locked(d, LOCK):
+        if link not in _links(d, QUEUE):
+            with open(os.path.join(d, QUEUE), "a") as f:
+                f.write(link + "\n")
+        asked = {k: v for k, v in _asked(d).items() if max(v) > time.time() - 86400}
+        asked[link] = (time.time(), 0.0)
+        _keep(d, asked)
 
 
 def ended(d):
     """soulseek-now.sh, as its run ends (or stops): the songs it was for show their result for KEEP from now."""
-    run, asked = _links(d, RUNNING), _asked(d)
-    now = time.time()
-    if any(link in asked for link in run):
-        _keep(d, {k: (v[0], now) if k in run else v for k, v in asked.items()})
+    with soulseek.locked(d, LOCK):
+        run, asked = _links(d, RUNNING), _asked(d)
+        now = time.time()
+        if any(link in asked for link in run):
+            _keep(d, {k: (v[0], now) if k in run else v for k, v in asked.items()})
 
 
 def only(d):
@@ -200,7 +204,7 @@ def status(d, now=None):
     asked, queued = _asked(d), set(_links(d, QUEUE))
     running = set(_links(d, RUNNING)) if _alive(d) else set()
     got = {g[0]: g[2] for g in soulseek.load_got(d)}
-    rows, names = {}, {g[0]: g[1] for g in soulseek.load_got(d)}
+    rows, names, thrown = {}, {g[0]: g[1] for g in soulseek.load_got(d)}, soulseek.strikes(d)
     for link, name, artist, title, _ in soulseek.to_get(d):
         rows[link], names[link] = (artist, title), name
     out = {}
@@ -239,6 +243,8 @@ def status(d, now=None):
         elif when > now - KEEP and link in rows:
             m = soulseek.load_missed(d).get(link)
             nxt = soulseek.next_look(m) if m and m[0] == soulseek.query(*rows[link]) else 0
+            if soulseek.resting(thrown.get(link), now):  # only wrong files, 3 in a row: a rest first (prepare)
+                nxt = max(nxt, thrown[link][1] + soulseek.STRIKE_DAYS * 86400)
             out[link] = {"state": "missing",
                          "again": time.strftime("%b %-d", time.localtime(nxt)) if nxt > now else "next sync"}
     for link in out:  # (a found song is off the to-get list: its row on the page is drawn from this)

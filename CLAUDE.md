@@ -28,7 +28,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   other ways, in that sync's both passes and then with its waits (`also()`, `soulseek-also.tsv`): whoever made the
   version first ("Levity - Toxic" for "Toxic (Levity Remix)"), its featured artists as artists, then plain spelling
   (no feat, prod., catalogue number, emoji, [FREE DL], doubled artist); a file found that way must name the maker,
-  a file another track holds is never taken, and a second file for one track goes to the Trash. Into the music folder with everything else (no folder of its own; `soulseek.py`
+  a file another track holds is never taken, and a second file for one track goes to the Trash. A file counts only for the track its run searched it for, by the name searched (`soulseek-searched.tsv`); one found by its title alone must name the artist. Into the music folder with everything else (no folder of its own; `soulseek.py`
   `flatten` moves an older `From Soulseek/` in once (`soulseek-flattened`: never again), noting each move in `soulseek-moved.tsv` so the records, the
   decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives (the copy to the Trash).
   Sign-in: `soulseek-login.sh` once (Keychain `soundcloud-sync-soulseek`). Searches: at most 34 per 220 seconds,

@@ -877,6 +877,15 @@ def _custom():
     return got
 
 
+def custom_group(c, st, why, before):
+    """(state, why) of a song's row after "Search with a different name" (c: its searchname.status): it stays on the
+    tab it was pressed on while its search runs, its pill saying how it goes. One never looked for before stays on
+    Waiting (never on Getting now); one looked for before, or whose search is over, is on Not found."""
+    if c.get("state") in ("queued", "waiting", "searching") and not before and not why:
+        return "queued", ""
+    return "missing", why or "Not found yet."
+
+
 def soulseek_ready():
     """True once a Soulseek sign-in is saved (reads only the item's name, never the password). Never in the app for
     sale, even with a sign-in left from a git install: it has no Soulseek."""
@@ -1393,12 +1402,13 @@ def state():
     # "Search with a different name": the name each song is searched by (the form starts from it), and how a search
     # asked for that way goes (its row shows it, and stays where it is meanwhile)
     custom, names = _custom()
+    before = set(soulseek.load_missed(DIR)) | set(soulseek.strikes(DIR)) if custom else set()
     for line in read("to-buy.tsv").splitlines():
         name, link, free = (line.split("\t") + ["", ""])[:3]
         if name and link not in got:
             st, why = prog.get(link, ("missing", ""))
             if link in custom:
-                st, why = "missing", why or "Not found yet."
+                st, why = custom_group(custom[link], st, why, link in before)
             artist, title = names.get(link) or searchname.guess(name)
             buy.append({"name": name, "link": link, "free": free, "state": st, "why": why, "artist": artist, "title": title,
                         **({"needs": links.status(ls, link, free)} if re.match(r"https?://", free) else {})})

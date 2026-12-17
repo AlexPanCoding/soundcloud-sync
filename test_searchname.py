@@ -3,6 +3,7 @@ later passes, and what the song's row shows while its search runs (status)."""
 import csv
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -203,6 +204,192 @@ class Kept(unittest.TestCase):
         self.assertEqual(searchname.name_file(q, "Eric Reprid", "KPOP"), q)  # that name's taken: left as it is
 
 
+def index(slsk, *rows):
+    """sockseek's index of what it got: (file, artist, title) each."""
+    with open(os.path.join(slsk, ".index.sldl"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["filepath", "artist", "title", "state"])
+        w.writerows([p, a, t, "1"] for p, a, t in rows)
+
+
+def song(slsk, name):
+    p = os.path.join(slsk, name)
+    with open(p, "wb") as f:
+        f.write(b"x" * 100)
+    return p
+
+
+class RightSong(unittest.TestCase):
+    """What a search brings back is checked as the song it was searched for, by the name it was searched by."""
+    ADELE, LIONEL = "https://soundcloud.com/adele/hello", "https://soundcloud.com/lionel/hello"
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.slsk = os.path.join(self.d, "music")
+        os.mkdir(self.slsk)
+        self.thrown = []
+
+    def record(self, tags, judge=True):
+        stand = [mock.patch.object(soulseek, "check_all"), mock.patch.object(soulseek, "strays"),
+                 mock.patch.object(soulseek, "suspects", return_value={}),
+                 mock.patch.object(soulseek, "inside", return_value=(185.0, *tags)),
+                 mock.patch.object(soulseek, "throw_back", lambda *a, **k: self.thrown.append(a[4]) or True)]
+        if judge:
+            stand.append(mock.patch.object(soulseek, "judge", return_value=""))
+        for s in stand:
+            s.start()
+        try:
+            soulseek.record(self.d, self.slsk)
+        finally:
+            for s in stand:
+                s.stop()
+        return {g[0]: os.path.basename(g[2]) for g in soulseek.load_got(self.d)}
+
+    def test_the_same_word_written_joined_hyphenated_or_spaced_is_the_same_song(self):
+        import audio
+        p = song(self.slsk, "x.mp3")
+        with mock.patch.object(audio, "fake", return_value=""):
+            for name, tags in [("Eric Reprid - KPOP", ("Eric Reprid", "K-POP")), ("Eric Reprid - K-POP", ("Eric Reprid", "KPOP")),
+                               ("Eric Reprid - KPOP", ("Eric Reprid", "K Pop")), ("DJ - Hip Hop Song", ("DJ", "HipHop Song")),
+                               ("DJ - HipHop Song", ("DJ", "Hip-Hop Song"))]:
+                with mock.patch.object(soulseek, "inside", return_value=(185.0, *tags)):
+                    self.assertEqual(soulseek.judge(p, name, 185.0), "", (name, tags))
+            # and another song is still another song
+            with mock.patch.object(soulseek, "inside", return_value=(185.0, "Eric Reprid", "JPOP")):
+                self.assertTrue(soulseek.judge(p, "Eric Reprid - KPOP", 185.0).startswith("inside it is another song"))
+
+    def test_found_by_its_title_alone_the_artist_must_be_named_on_it(self):
+        tsv(self.d, "to-buy.tsv", ["adele - Hello", self.ADELE, "", "185"])
+        searchname.save(self.d, self.ADELE, "Adele", "Hello")
+        tsv(self.d, soulseek.SEARCHED, [self.ADELE, "Adele", "Hello", 1], [self.ADELE, "", "Hello", 0])
+        p = song(self.slsk, "Hello.flac")
+        index(self.slsk, (p, "", "Hello"))
+        self.assertEqual(self.record(("Someone Else", "Hello")), {})
+        self.assertEqual(self.thrown, ["Adele isn't named on it"])
+        p = song(self.slsk, "Hello.flac")
+        self.assertEqual(self.record(("Adele", "Hello")), {self.ADELE: "Adele - Hello.flac"})
+
+    def test_a_file_counts_only_for_the_song_its_run_searched_it_for(self):
+        """Adele's Hello was searched by its title alone in an earlier sync; now Search now runs for Lionel Richie's
+        Hello alone, by its title too. What it brings is Lionel's, never Adele's (first on the list)."""
+        tsv(self.d, "to-buy.tsv", ["adele - Hello", self.ADELE, "", "185"], ["lionel - Hello", self.LIONEL, "", "185"])
+        searchname.save(self.d, self.ADELE, "Adele", "Hello")
+        searchname.save(self.d, self.LIONEL, "Lionel Richie", "Hello")
+        tsv(self.d, soulseek.ALSO, [self.ADELE, "", "Hello", int(time.time())])
+        searchname.ask(self.d, self.LIONEL)
+        os.replace(os.path.join(self.d, searchname.QUEUE), os.path.join(self.d, searchname.RUNNING))
+        with mock.patch.dict(os.environ, {"SLSK_ONLY": os.path.join(self.d, searchname.RUNNING)}):
+            soulseek.prepare(self.d, self.slsk)
+        self.assertIn(self.LIONEL, {r[0] for r in soulseek.rows_of(self.d, soulseek.SEARCHED, 4)})
+        self.assertNotIn(self.ADELE, {r[0] for r in soulseek.rows_of(self.d, soulseek.SEARCHED, 4)})
+        p = song(self.slsk, "Hello.flac")
+        index(self.slsk, (p, "", "Hello"))
+        self.assertEqual(self.record(("Lionel Richie", "Hello")), {self.LIONEL: "Lionel Richie - Hello.flac"})
+        self.assertEqual(self.thrown, [])
+
+    def test_a_name_changed_while_its_search_runs_keeps_what_that_search_brings(self):
+        tsv(self.d, "to-buy.tsv", [NAME, LINK, "", "185"])
+        soulseek.prepare(self.d, self.slsk)  # searched as the playlist names it
+        searchname.save(self.d, LINK, "Eric Reprid", "K-POP")  # renamed meanwhile, from the page
+        p = song(self.slsk, "Eric Reprid - KPOP.flac")
+        index(self.slsk, (p, "Eric Reprid", "KPOP"))
+        self.assertEqual(self.record(("Eric Reprid", "KPOP")), {LINK: "Eric Reprid - KPOP.flac"})
+        with open(os.path.join(self.d, "to-buy.tsv")) as f:
+            self.assertNotIn(LINK, f.read())  # got: off the to-get list
+
+    def test_later_checks_use_the_name_you_gave_it_too(self):
+        """check_all (the look at every kept file) and sounds_wrong (what AcoustID heard), unmocked."""
+        import audio
+        link, odd = "https://soundcloud.com/budigod/thing", "budigod - korean pop thing"
+        searchname.save(self.d, link, "Eric Reprid", "KPOP")
+        p = song(self.slsk, "Eric Reprid - KPOP.mp3")
+        tsv(self.d, "soulseek.tsv", [link, odd, p])
+        with mock.patch.object(soulseek, "inside", return_value=(185.0, "Eric Reprid", "KPOP")), \
+                mock.patch.object(audio, "fake", return_value=""):
+            self.assertEqual(soulseek.check_all(self.d, self.slsk)[p][2], "")
+        with open(os.path.join(self.d, "recognised.json"), "w") as f:
+            json.dump({"x": {"path": os.path.realpath(p), "names": [["Eric Reprid", "K-POP"]], "score": 0.95}}, f)
+        self.assertEqual(soulseek.sounds_wrong(self.d), {})
+
+    def test_a_song_you_said_not_to_get_mid_search_is_not_kept_by_its_given_name(self):
+        import ignore
+        link, odd = "https://soundcloud.com/budigod/thing", "budigod - korean pop thing"
+        tsv(self.d, "to-buy.tsv", [odd, link, "", "185"])
+        searchname.save(self.d, link, "Eric Reprid", "KPOP")
+        soulseek.prepare(self.d, self.slsk)
+        ignore.add(self.d, link=link, name=odd)  # "Don't get this song", while it's searched
+        p = song(self.slsk, "Eric Reprid - KPOP.mp3")
+        self.assertEqual(soulseek.late_ignored(self.d, {("eric reprid", "kpop"): p}, []), [p])
+
+
+class OneAtATime(unittest.TestCase):
+    """The saved names and the Search now record are read, changed and written by one at a time (the page's
+    requests, soulseek-now.sh's ended): never one change written over another made meanwhile."""
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        tsv(self.d, "to-buy.tsv", [NAME, LINK, "", "185"])
+
+    def held(self):
+        import fcntl
+        with open(os.path.join(self.d, searchname.LOCK), "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(f, fcntl.LOCK_UN)
+            return False
+
+    def test_names_and_asks_are_changed_one_at_a_time(self):
+        seen = []
+        real_names, real_asked = soulseek.load_names, searchname._asked
+        with mock.patch.object(soulseek, "load_names", lambda d: seen.append(self.held()) or real_names(d)):
+            searchname.save(self.d, LINK, "Eric Reprid", "KPOP")
+        with mock.patch.object(searchname, "_asked", lambda d: seen.append(self.held()) or real_asked(d)):
+            searchname.ask(self.d, LINK)
+            os.replace(os.path.join(self.d, searchname.QUEUE), os.path.join(self.d, searchname.RUNNING))
+            searchname.ended(self.d)
+        self.assertEqual(seen, [True, True, True])
+
+
+class Rows(unittest.TestCase):
+    """The song's row on the page while its search runs and after."""
+    def test_a_song_stays_on_its_tab_while_its_search_runs(self):
+        import app
+        for c in ("queued", "waiting", "searching"):
+            # never looked for before: on Waiting, even while its search runs (never on Getting now), its pill on it
+            self.assertEqual(app.custom_group({"state": c}, "searching", "", False), ("queued", ""))
+            self.assertEqual(app.custom_group({"state": c}, "missing", "", False), ("queued", ""))
+            # looked for before: on Not found meanwhile
+            self.assertEqual(app.custom_group({"state": c}, "searching", "", True), ("missing", "Not found yet."))
+        # its search over: on Not found, with why
+        self.assertEqual(app.custom_group({"state": "missing"}, "missing", "", False), ("missing", "Not found yet."))
+        self.assertEqual(app.custom_group({"state": "queued"}, "missing", "No match", False), ("missing", "No match"))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_rows_buttons_stay_beside_the_search_pill(self):
+        """index.html's own missRow and waitRow, run in node: "Use this file" and "Not right?" stay with the pill."""
+        page = open(os.path.join(HERE, "index.html"), encoding="utf-8").read()
+        code = page[page.index("  const BY = { claude:"):page.index("  const byTurn = ")]
+        js = r"""
+function el(tag, props, ...kids) { return Object.assign({ tag, kids }, props || {}); }
+const texts = n => !n ? [] : typeof n === 'string' ? [n] : [n.textContent || '', ...(n.kids || []).flatMap(texts)];
+const buttons = n => !n || typeof n === 'string' ? [] : [...(n.tag === 'button' ? [texts(n).join('')] : []), ...(n.kids || []).flatMap(buttons)];
+const nameEl = t => el('span', {}, t.name), shopLinks = () => [], getMenu = () => [], call = () => Promise.resolve();
+const why = () => ['', 'Checked', '', 'claude'], searchPill = link => el('span', { className: 'why' }, 'Waiting to search…');
+const s = { inboxFile: { L: 'x.mp3' }, soulseekReady: true };
+""" + code + r"""
+const t = { link: 'L', name: 'A - B', state: 'queued' };
+console.log(JSON.stringify({ miss: buttons(missRow(t)), missText: texts(missRow(t)).join(''), wait: texts(waitRow(t)).join('') }));
+"""
+        r = subprocess.run([shutil.which("node"), "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        got = json.loads(r.stdout)
+        self.assertEqual(got["miss"], ["Not right?", "Use this file"])
+        self.assertIn("Waiting to search…", got["missText"])
+        self.assertIn("Waiting to search…", got["wait"])
+        self.assertNotIn("Next up", got["wait"])
+
+
 class Status(unittest.TestCase):
     """What the row shows after Search now, read by the page (/api/state "custom", /api/search-name)."""
     def setUp(self):
@@ -254,6 +441,14 @@ class Status(unittest.TestCase):
         self.assertEqual(searchname.status(self.d, now)[LINK], {"state": "missing", "again": "next sync", "name": NAME})
         # an hour on, the row is back to how it always looks
         self.assertEqual(searchname.status(self.d, now + searchname.KEEP + 5), {})
+
+    def test_after_three_wrong_files_it_says_when_it_really_tries_again(self):
+        os.replace(os.path.join(self.d, searchname.QUEUE), os.path.join(self.d, "q.old"))
+        now = time.time()
+        tsv(self.d, soulseek.WRONG, *[(LINK, int(now) - 60 + i, 100 + i, "peer", "f.mp3", "check", "another song")
+                                      for i in range(3)])
+        again = time.strftime("%b %-d", time.localtime(int(now) - 58 + soulseek.STRIKE_DAYS * 86400))
+        self.assertEqual(searchname.status(self.d, now)[LINK], {"state": "missing", "again": again, "name": NAME})
 
     def test_the_result_shows_for_an_hour_from_when_its_run_ended(self):
         """Queued behind a long sync, its run ends hours after the press: the result still shows an hour from then."""

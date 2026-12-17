@@ -1229,19 +1229,21 @@ function draw() {
   // ⋯ on a song still to get: "Don't get this song" by its link (ignore.py); its Undo: the toast, the Skipped tab, Options on /dj.
   const skipMenu = getMenu;
   const missRow = t => { const [k, txt, chip, by] = why(t, s), say = txt || chip || BY[by] || (s.inboxFile || {})[t.link];
+    // (a "Search with a different name" pill takes the explanation's place, never its buttons)
     const pill = searchPill(t.link);
-    const row = el('li', { className: 'shop' }, nameEl(t), ...(pill ? [pill] : say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
+    // set by Claude, Codex or you: who said so, and a way to take it back
+    const undo = BY[by] ? [el('button', { className: 'undo', title: 'Clear this, so the song counts as free again', onclick: () => call('/api/needs', { link: t.link, kind: '' }) }, 'Not right?')] : [];
+    // The file was turned away only for its length: one tap says it IS this song (still quality and safety checked)
+    const take = (s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }).catch(e => alert(e.message)) }, 'Use this file')] : [];
+    const row = el('li', { className: 'shop' }, nameEl(t), ...(pill ? [pill, ...undo, ...take] : say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
       ...(chip ? [el('b', { className: 'chip', textContent: chip })] : []), txt,
-      // set by Claude, Codex or you: who said so, and a way to take it back
-      ...(BY[by] ? [el('span', { className: 'by', textContent: ' · ' + (by === 'you' ? 'set by you' : 'checked by ' + BY[by]) }),
-        el('button', { className: 'undo', title: 'Clear this, so the song counts as free again', onclick: () => call('/api/needs', { link: t.link, kind: '' }) }, 'Not right?')] : []),
-      // The file was turned away only for its length: one tap says it IS this song (still quality and safety checked)
-      ...((s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }).catch(e => alert(e.message)) }, 'Use this file')] : []))] : []),
+      ...(BY[by] ? [el('span', { className: 'by', textContent: ' · ' + (by === 'you' ? 'set by you' : 'checked by ' + BY[by]) }), ...undo] : []),
+      ...take)] : []),
     ...shopLinks(t), ...skipMenu(t));
     if (t.why) row.title = t.why;
     return row; };
   const waitRow = t => el('li', { className: s.soulseekReady ? '' : 'shop' }, nameEl(t),
-    ...(t.state === 'queued' ? [el('span', { className: 'state' }, el('i', { className: 'dot' }), 'Next up')] : []),
+    ...(searchPill(t.link) ? [searchPill(t.link)] : t.state === 'queued' ? [el('span', { className: 'state' }, el('i', { className: 'dot' }), 'Next up')] : []),
     ...(s.soulseekReady ? [] : shopLinks(t)), ...skipMenu(t));
   const byTurn = l => l.sort((a, b) => (b.state === 'queued') - (a.state === 'queued'));
   const skipRow = r => { const x = unskipped.get(r.id), done = x && x.at !== Infinity;
