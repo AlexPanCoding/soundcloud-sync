@@ -55,7 +55,7 @@ prep() { python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"; pyt
 # would show in the list of running programs). --no-skip-existing: soulseek.py's list (soulseek.tsv: got once,
 # never again) alone decides what to search.
 CONF="$(mktemp "$DIR/.sockseek-XXXXXX")" || { say "Soulseek FAILED: could not write its settings"; exit 1; }
-trap 'rm -f "$CONF"; python3 "$DIR/slskshare.py" unclaim "$DIR" $$ 2>/dev/null' EXIT
+trap 'rm -f "$CONF" "$DIR/.soulseek-pass"; python3 "$DIR/slskshare.py" unclaim "$DIR" $$ 2>/dev/null' EXIT
 printf 'username = %s\npassword = %s\n' "$SUSER" "$SPASS" >"$CONF"
 # A sync's Soulseek turn ends after SLSK_HOURS (3 to start): a long list (a Liked Songs batch) otherwise held the
 # rekordbox update, the USB copy and the next sync back for a day. What it didn't reach waits for the next sync;
@@ -144,6 +144,7 @@ if [ "$(rows)" -gt 0 ]; then
   LOGS=(); RESULT=""
   if [ "$FAST" != True ]; then
     UNTIL=$(( START + HOURS * 2400 ))
+    echo lossless >"$DIR/.soulseek-pass"  # the pass going now, for the page (searchname.status)
     RESULT="lossless pass: $(pass --format flac,wav,aiff,aif,alac --pref-format flac,wav,aiff,aif)"
     cp "$DIR/soulseek-run.log" "$DIR/soulseek-lossless.log"
     LOGS=(soulseek-lossless.log)
@@ -151,6 +152,7 @@ if [ "$(rows)" -gt 0 ]; then
   fi
   if [ "$(rows)" -gt 0 ]; then
     UNTIL=$END
+    echo mp3 >"$DIR/.soulseek-pass"
     RESULT="${RESULT:+$RESULT; }320 MP3 pass: $(pass --format mp3 --min-bitrate 320 --strict-conditions)"
   fi
   # Tracks no pass found at all are searched again after a wait (soulseek.py: 1, 2, 4, then 7 days). Only tracks

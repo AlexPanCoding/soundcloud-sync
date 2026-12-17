@@ -366,6 +366,28 @@ def asked(d):
     return [r[:3] for r in alsos(d) if r[0] in known and (r[1].lower(), r[2].lower()) not in own] + rows
 
 
+def searched(d):
+    """What the latest run searched (SEARCHED, written by prepare): link -> ([its own search], [the other ways]),
+    each (artist, title). None before the first run that kept one (an older install)."""
+    if not os.path.exists(os.path.join(d, SEARCHED)):
+        return None
+    ran = {}
+    for r in rows_of(d, SEARCHED, 4):
+        ran.setdefault(r[0], ([], []))[r[3] != "1"].append((r[1], r[2]))
+    return ran
+
+
+def run_asked(d):
+    """(link, artist, title) for every search the latest run made, as that run made it (searched()): a search is
+    the track's it was made for, never another track's that once shared the words (ALSO keeps every way ever
+    tried, "Hello" for two artists). Before a run kept one: every way a track is searched (asked())."""
+    ran = searched(d)
+    if ran is None:
+        return asked(d)
+    return [(link, a, t) for link, (mine, alt) in ran.items() for a, t in alt] + \
+        [(link, a, t) for link, (mine, alt) in ran.items() for a, t in mine]
+
+
 ORIG_BAD = "originals-damaged.json"  # {original's path: [size, time, why]}: an artist's file that doesn't play
 # through beside a Soulseek copy that doesn't either: both kept, played again only when it changes
 
@@ -545,7 +567,7 @@ def due(entry, q, now):
 
 def outcomes(d, log):
     """link -> set of (state, reason) for every finished sockseek job in DIR/log."""
-    label = {query(artist, title): link for link, artist, title in asked(d)}
+    label = {query(artist, title): link for link, artist, title in run_asked(d)}
     out = {}
     try:
         with open(os.path.join(d, log), errors="replace") as f:
@@ -594,7 +616,7 @@ def got_links(d, slsk):
     finished (so the page never shows a track as both downloaded and still to get)."""
     links = {g[0] for g in load_got(d)}
     done = finished(slsk)
-    return links | {link for link, artist, title in asked(d) if (artist.lower(), title.lower()) in done}
+    return links | {link for link, artist, title in run_asked(d) if (artist.lower(), title.lower()) in done}
 
 
 def finished(slsk):
@@ -635,15 +657,50 @@ def spelled(s):
     return re.sub(r"\b(?![AaIi]\b)([A-Za-z]) (?=[A-Za-z]{2,}\b)", r"\1", s)
 
 
-def _toks(s):
-    return re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", spelled(s)).lower())
+def _toks(s, spell=True):
+    return re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", spelled(s) if spell else str(s or "")).lower())
+
+
+def _seen(text):
+    """Every word of text as it can be compared: as written and as spelled() joins it, and each two words in a row
+    joined ("Hip Hop" -> "hiphop"). text: one string, or several kept apart (an artist tag and a title tag: the
+    "X" ending "Lil Nas X" never joins "Montero" into "xmontero")."""
+    out = set()
+    for piece in [text] if isinstance(text, str) else text:
+        for t in (_toks(piece), _toks(piece, False)):
+            out |= set(t) | {a + b for a, b in zip(t, t[1:])}
+    return out
+
+
+# "A & B", "A x B", "A feat. B", "A, B": each one an artist of its own (as searchname.SPLIT)
+ARTISTS = re.compile(r"\s+(?:&|and|x|vs\.?|b2b|with|feat\.?|ft\.?|featuring)\s+|\s*[,&]\s*", re.I)
+
+
+def named_on(artist, text):
+    """Is the artist named in text (a peer's file and its folders, a file's tags)? Every word of one of its names
+    must be there ("A & B": A's or B's), short ones too ("U2", "Lil Nas X"), so another artist sharing only a first
+    name ("Calvin Klein" for "Calvin Harris") isn't taken for it. False when the name has no word to look for
+    (symbols, another alphabet): nothing says it's theirs."""
+    seen = _seen(text)
+    for part in ARTISTS.split(artist or ""):
+        need = (set(_toks(part)) - FILLER) or set(_toks(part))
+        if need and need <= seen:
+            return True
+    return False
+
+
+def titled(title, text):
+    """Is the song's title in text (a peer's file name, a file's title tag)? Every word of its main name (outside
+    brackets, edit words aside), short ones too."""
+    bare = re.sub(r"[(\[{][^)\]}]*[)\]}]", " ", str(title or ""))
+    need = (set(_toks(bare)) - FILLER - EDITS) or set(_toks(bare)) or set(_toks(title))
+    return bool(need) and need <= _seen(text)
 
 
 def alike(want, said, text):
     """The words of want (from the name said) that text has, one written joined in one and apart in the other
-    counting the same: "Hip Hop" / "HipHop", "K-POP" / "KPOP"."""
-    t = _toks(text)
-    got = set(t) | {a + b for a, b in zip(t, t[1:])}
+    counting the same: "Hip Hop" / "HipHop", "K-POP" / "KPOP". text: as _seen()."""
+    got = _seen(text)
     out = want & got
     s = _toks(said)
     for a, b in zip(s, s[1:]):
@@ -753,7 +810,7 @@ def judge(path, name, secs, remote="", thrown=(), damage=None, sound=True):
     main = words(spelled(bare)) - EDITS
     named = None  # nothing written inside: no say
     if want and words(title):
-        got = artist + " " + title
+        got = (artist, title)  # (apart: a tag's last letter never joins the next one's first word)
         named = len(alike(want, asked, got)) * 2 >= len(want) and len(alike(main, bare, got)) * 2 >= len(main)
     if secs and real:
         off = abs(real - secs)
@@ -1258,22 +1315,24 @@ def record(d, slsk):
         # what the run whose files these are searched for each track (SEARCHED): a file counts only for the track
         # it was searched for, by the name it was searched by (the name changed since, or another run searched the
         # same words for another song). Before that file was kept: its own search, then the other ways (ALSO).
-        ran = {}
-        for r in rows_of(d, SEARCHED, 4):
-            ran.setdefault(r[0], ([], []))[r[3] != "1"].append((r[1], r[2]))
+        # With that record, a track that run didn't search gets nothing from it, even a file under its own name: Search
+        # now for one of two tracks with the same name leaves the other's alone.
+        ran = searched(d)
         other = {}
-        for r in (alsos(d) if not ran else ()):
+        for r in (alsos(d) if ran is None else ()):
             other.setdefault(r[0], []).append((r[1], r[2]))
         # a file another track already holds (its own search, a free download, a library copy) is never this
         # track's: never judged against this one's length, never trashed as its second copy
         held = {os.path.realpath(g[2]) for g in got} | {os.path.realpath(r[2]) for f in ("free.tsv", "library.tsv")
                                                          for r in rows_of(d, f, 3)}
         for link, name, artist, title, _ in to_get(d):
+            if ran is not None and link not in ran:
+                continue
             # its own search first, then the other way it was searched (also())
-            mine_, alt = ran.get(link, ([], []))
+            mine_, alt = (ran or {}).get(link, ([], []))
             if mine_:
                 artist, title = mine_[0]
-            ways = [(artist, title)] + (alt if ran else other.get(link, []))
+            ways = [(artist, title)] + (alt if ran is not None else other.get(link, []))
             mykey = (artist.lower(), title.lower())
             own = done.get(mykey)
             found, by = [], {}
@@ -1306,10 +1365,18 @@ def record(d, slsk):
                         at[1].replace("\\", "/").rsplit("/", 1)[-1] + " " + " ".join(inside(p)[1:])):
                     why = f"{who} isn't named on it"
                 # found by its title alone: the artist must be named on the peer's file (its folders too: the
-                # artist wasn't searched, so they say something) or in its tags, or it's another artist's song
-                if not why and not ok and p != own and not by[p][0] and words(artist) and not alike(
-                        words(artist), artist, at[1].replace("\\", "/") + " " + " ".join(inside(p)[1:])):
+                # artist wasn't searched, so they say something) or in its tags, or it's another artist's song.
+                # Every word of the artist's name, short ones too ("U2"): one shared first name says nothing.
+                if not why and not ok and p != own and not by[p][0] and artist.strip() and not named_on(
+                        artist, [at[1].replace("\\", "/"), *inside(p)[1:]]):
                     why = f"{artist} isn't named on it"
+                # found by a search whose title wasn't the song's (title and artist the other way round: sockseek may
+                # then have asked for the artist's name alone, and with no length to check, any song of theirs would
+                # do): the song's own title must be on the peer's file name or in its title tag
+                if not why and not ok and p != own and by[p][1] and \
+                        not (set(_toks(title)) - FILLER) & set(_toks(by[p][1])) and not titled(
+                        title, [at[1].replace("\\", "/").rsplit("/", 1)[-1], inside(p)[2]]):
+                    why = f"{title} isn't named on it"[:160]
                 if why and throw_back(d, p, link, "check", why, at, usb=True):  # (harmless if it never reached the USB)
                     print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
                     continue
@@ -1411,7 +1478,7 @@ def progress(d, live):
     """SoundCloud link -> (state, why) for each track still to get, from sockseek's logs: "searching" or
     "downloading" while a sync is on it right now, "queued" when this sync will look for it, else "missing" with
     the reason from the last time Soulseek looked. live: a sync is running and its Soulseek step has started."""
-    label = {query(artist, title): link for link, artist, title in asked(d)}
+    label = {query(artist, title): link for link, artist, title in run_asked(d)}
     def events(log):
         last = {}
         try:
@@ -1436,7 +1503,7 @@ def progress(d, live):
         try:
             with open(os.path.join(d, "soulseek.csv"), newline="") as f:
                 want = {(r["Artist"], r["Title"]) for r in csv.DictReader(f)}
-            queued = {link for link, artist, title in asked(d) if (artist, title) in want}
+            queued = {link for link, artist, title in run_asked(d) if (artist, title) in want}
         except (OSError, KeyError):
             pass
     miss, t, thrown = load_missed(d), time.time(), strikes(d)

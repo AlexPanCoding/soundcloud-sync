@@ -18,7 +18,7 @@ The other USB is only ever read: its library is read from a copy made on the Mac
 Also kept here: the songs you asked a better copy of (better.tsv; soulseek.py looks for them with the rest).
 Standard library only; reading a rekordbox library needs the private Python (dj-setup.sh). Without it, folders can
 still be copied."""
-import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, zlib
+import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time, unicodedata, zlib
 
 import place
 
@@ -360,12 +360,47 @@ def offer(dir, vol):
     return shown, sorted(songs.values(), key=lambda x: x["name"].casefold()), name, own
 
 
+# Every song on a USB, kept a short while: the page asks for a page of them on each key typed in its search box,
+# and walking a big USB again each time would be slow. The look at what's plugged in (scan) reads it afresh.
+SONGS_KEEP = 60
+_songs, _songs_lock = {}, threading.Lock()
+
+
+def _usb_key(dir, vol):
+    base = os.path.join(root(), vol)
+    try:
+        st = os.stat(base)
+        return (dir, base, st.st_dev, st.st_ino)  # (another USB plugged in under the same name: another key)
+    except OSError:
+        return None
+
+
+def songs_on(dir, vol, fresh=False):
+    """Every song on a plugged-in USB, as offer() lists them; read again after SONGS_KEEP seconds, or with fresh.
+    One read at a time: requests that come meanwhile wait for it and share it."""
+    key = _usb_key(dir, vol)
+    with _songs_lock:
+        hit = _songs.get(key)
+        if key and hit and not fresh and time.time() - hit[0] < SONGS_KEEP:
+            return hit[1]
+        got = offer(dir, vol)[1]
+        if key:
+            _songs[key] = (time.time(), got)
+            for k in [k for k, v in _songs.items() if time.time() - v[0] >= SONGS_KEEP]:
+                del _songs[k]
+        return got
+
+
 def scan(dir, src):
     """For the page: every plugged-in USB with songs that can be copied, and what each offers. Its songs only as
     counts ("songs", and "outside" the ones not in "Everything on it"): the page asks songs() for the ones it shows."""
     usbs = []
     for vol in volumes():
         shown, songs, name, own = offer(dir, vol)
+        key = _usb_key(dir, vol)
+        if key:
+            with _songs_lock:
+                _songs[key] = (time.time(), songs)
         if shown:
             base = os.path.join(root(), vol)
             older = not any(s["id"].startswith("rb:") for s in shown) and \
@@ -390,7 +425,7 @@ def songs(dir, vol, words="", outside=False, start=0, n=SONGS_PAGE, ids=False):
     if vol not in volumes():
         return {"total": 0, "mb": 0, "songs": []}
     want = [w for w in str(words or "").casefold().split() if w][:20]
-    got = [t for t in offer(dir, vol)[1] if not (outside and t.get("all"))
+    got = [t for t in songs_on(dir, vol) if not (outside and t.get("all"))
            and all(w in t["name"].casefold() for w in want)]
     start, n = max(0, int(start)), max(0, min(int(n), 1000))
     out = {"total": len(got), "mb": round(sum(t["mb"] for t in got)), "songs": got[start:start + n]}

@@ -878,7 +878,8 @@ let shown = 80;               // how many rows are drawn (more on "Show more")
 let saving = 0;
 let usbs = null, usbKey = null;  // what each other plugged-in USB offers to copy (asked only when what's plugged in changes)
 let openUsb = '', ticked = new Set(), allLists = false;  // the USB opened to copy from, and what is ticked on it
-let tickedSongs = new Map(), songFind = '', songMore = 0;  // single songs ticked on it ({id: {mb, all}}), the search over them, and how many shown
+let tickedSongs = new Map(), songFind = '';  // single songs ticked on it ({id: {mb, all}}), and the search over them
+let songSess = 0, songWait = null, songBusy = false;  // which opening of a USB an answer is for; the search's pause; a "Show more" asked
 let tunes = null, tunesKey = '', selAll = null;  // the page of its songs shown (asked for, never all of them), and what Select all ticked
 let copying = false;          // a copy was running at the last look
 let playing = '';             // the file in the player
@@ -1071,15 +1072,26 @@ async function post(path, body) {
   end(); saving--; draw(); return false;
 }
 
-async function songsOf(usb, outside, n, ids) {  // songs on another USB, n of them from the top (friend.songs)
+async function songsOf(usb, outside, q, from, n, ids) {  // songs on another USB matching q, n of them from "from" (friend.songs)
   try {
-    const r = await fetch('/api/dj/usbs/songs?' + new URLSearchParams({ usb, q: songFind, outside: outside ? 1 : 0, n, ids: ids ? 1 : 0 }));
+    const r = await fetch('/api/dj/usbs/songs?' + new URLSearchParams({ usb, q, outside: outside ? 1 : 0, from, n, ids: ids ? 1 : 0 }));
     return r.ok ? await r.json() : null;
   } catch (e) { return null; }
 }
-async function lookSongs(usb, outside, key) {
-  const r = await songsOf(usb, outside, 100 + songMore, false);
-  if (r && key === tunesKey) { tunes = { ...r, key }; draw(); }
+// the next 100 of them after the "from" shown: added to the list only while it is still that list, that long
+async function lookSongs(usb, outside, q, key, from) {
+  const r = await songsOf(usb, outside, q, from, 100, false);
+  if (!r || key !== tunesKey) return;
+  if (!from) tunes = { ...r, key };
+  else if (tunes && tunes.key === key && tunes.songs.length === from) tunes = { ...r, key, songs: [...tunes.songs, ...r.songs] };
+  else return;
+  draw();
+}
+// "Select all": every id the search finds; null when the answer is no longer for what's shown (the USB closed or
+// copied, or searched again, meanwhile: still() says), so another USB never gets this one's ticks; false: unread
+async function allSongs(usb, outside, q, still) {
+  const sess = songSess, r = await songsOf(usb, outside, q, 0, 0, true);
+  return sess === songSess && still() ? r || false : null;
 }
 async function lookUsbs() {
   try { const r = await fetch('/api/dj/usbs'); if (r.ok) { usbs = await r.json(); draw(); } } catch (e) { /* asked again at the next change */ }
@@ -1950,7 +1962,7 @@ function draw() {
     const lists = u.lists.filter(l => l.kind !== 'all'), songsOn = every ? every.count : lists.reduce((n, l) => n + l.count, 0);
     const go = el('button', { className: 'ghost', textContent: isOpen ? 'Close' : 'Copy songs', disabled: !!S.copy });
     go.setAttribute('aria-expanded', isOpen);
-    go.onclick = () => { openUsb = isOpen ? '' : u.usb; ticked.clear(); tickedSongs.clear(); songFind = ''; songMore = 0; tunes = selAll = null; tunesKey = ''; allLists = false; draw(); };
+    go.onclick = () => { openUsb = isOpen ? '' : u.usb; ticked.clear(); tickedSongs.clear(); songFind = ''; songSess++; tunes = selAll = null; tunesKey = ''; allLists = false; draw(); };
     ot.append(el('div', { className: 'head' }, el('b', {}, u.own ? num(songsOn) + ' songs on "' + u.usb + '" aren\'t in your library' : '"' + u.usb + '": ' + num(songsOn) + ' songs',
       el('small', { textContent: (lists.length ? num(lists.length) + (u.rekordbox ? ' playlist' : ' folder') + (lists.length === 1 ? '' : 's') : '')
         + (u.older ? '. It has only the older rekordbox list, which can\'t be read here: its folders are shown instead.' : '') })), go));
@@ -1968,17 +1980,19 @@ function draw() {
     // (friend.songs), never all of them; with "Everything on it" ticked, only the ones outside it (loose songs
     // beside a rekordbox library)
     const all = every && ticked.has(every.id), many = all ? u.outside : u.songs, find = songFind.trim().toLowerCase();
-    const key = [u.usb, u.songs, find, all ? 1 : 0, songMore].join('\n'), selKey = [u.usb, find, all ? 1 : 0].join('\n');
-    if (many && key !== tunesKey) { tunesKey = key; lookSongs(u.usb, all, key); }
+    const key = [u.usb, u.songs, find, all ? 1 : 0].join('\n'), selKey = [u.usb, find, all ? 1 : 0].join('\n');
+    if (many && key !== tunesKey) { tunesKey = key; lookSongs(u.usb, all, songFind, key, 0); }
     const page = tunes && tunes.key === key ? tunes : null;
     if (many) {
       const q = el('input', { id: 'songFind', type: 'search', value: songFind, placeholder: 'Search its ' + num(many) + ' songs' });
       q.setAttribute('aria-label', 'Search the songs on this USB');
-      q.oninput = () => { songFind = q.value; songMore = 0; draw(); };
+      q.oninput = () => { songFind = q.value; clearTimeout(songWait); songWait = setTimeout(draw, 250); };  // (asked once typing pauses)
       const allShown = !!selAll && selAll.key === selKey;
       const sel = link(allShown ? 'Clear' : 'Select all' + (find && page ? ' ' + num(page.total) : ''), async () => {
         if (allShown) { selAll.ids.forEach(([id]) => tickedSongs.delete(id)); selAll = null; return draw(); }
-        const r = await songsOf(u.usb, all, 0, true);
+        const r = await allSongs(u.usb, all, songFind,
+          () => [openUsb, songFind.trim().toLowerCase(), every && ticked.has(every.id) ? 1 : 0].join('\n') === selKey);
+        if (r === null) return;
         if (!r) return say('The songs on "' + u.usb + '" couldn\'t be read. Try again.', true);
         r.ids.forEach(([id, mb, a]) => tickedSongs.set(id, { mb, all: a })); selAll = { key: selKey, ids: r.ids }; draw();
       });
@@ -1989,7 +2003,11 @@ function draw() {
         box.onchange = () => { box.checked ? tickedSongs.set(t.id, { mb: t.mb, all: !!t.all }) : tickedSongs.delete(t.id); draw(); };
         ot.append(el('label', {}, box, el('span', { textContent: t.name }), el('small', { textContent: size(t.mb) })));
       });
-      if (page && page.total > page.songs.length) { const m = link('Show ' + num(Math.min(100, page.total - page.songs.length)) + ' more', () => { songMore += 100; draw(); }); m.className = 'more'; ot.append(m); }
+      if (page && page.total > page.songs.length) { const m = link('Show ' + num(Math.min(100, page.total - page.songs.length)) + ' more', async () => {
+        if (songBusy) return;
+        songBusy = true;
+        try { await lookSongs(u.usb, all, songFind, key, page.songs.length); } finally { songBusy = false; }
+      }); m.className = 'more'; ot.append(m); }
       if (page && !page.total) ot.append(el('small', { className: 'none', textContent: 'No song matches.' }));
     }
     const one = [...tickedSongs].filter(([, t]) => !(all && t.all));
@@ -2002,7 +2020,7 @@ function draw() {
       if (body.lists.length > 10000) return say('Up to 10,000 songs at a time: tick a playlist or folder for more.');
       copy.disabled = true;  // the ticks stay until the copy has started, so a refused one keeps them
       if (!await post('/api/dj/copy', body)) { copy.disabled = false; return; }
-      openUsb = ''; ticked.clear(); tickedSongs.clear(); selAll = null; say('Copying. New songs show up here as they are checked.'); draw();
+      openUsb = ''; ticked.clear(); tickedSongs.clear(); selAll = null; songSess++; say('Copying. New songs show up here as they are checked.'); draw();
     };
     const foot = el('div', { className: 'foot' });
     if (lists.length > 12 && !allLists) { const m = link('Show all ' + num(lists.length), () => { allLists = true; draw(); }); m.className = 'more'; foot.append(m); }
