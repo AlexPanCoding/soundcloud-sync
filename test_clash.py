@@ -239,22 +239,22 @@ class UndoApart(unittest.TestCase):
     REL, LEAD = "song.mp3", 0.05  # (rekordbox starts it 50 ms after ffmpeg: Engine's clock is 40 ms behind)
 
     def setUp(self):
-        import smartcues
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = self.tmp.name
-        smartcues.save(self.dir, {"songs": {self.REL: {"points": [], "lead": self.LEAD}}})
+        cues.save(os.path.join(self.dir, "smart-cues.json"), {"songs": {self.REL: {"points": [], "lead": self.LEAD}}})
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_undo(self, engine_has, writable=True):
-        new, old = {"ms": 8000, "name": "Deck"}, {"ms": 4000, "name": "Mine"}  # (the newer one won; yours lost)
-        mac = cues.Place("mac", "mac", {self.REL: {"cues": {"hot:A": dict(new)}, "time": 1.0}}, True)
+    def run_undo(self, engine_has, writable=True, key="hot:A", new=None, old=None, at=None):
+        new = new or {"ms": 8000, "name": "Deck"}  # (the newer one won; yours lost)
+        old = old or {"ms": 4000, "name": "Mine"}
+        mac = cues.Place("mac", "mac", {self.REL: {"cues": {key: dict(new)}, "time": 1.0}}, True)
         eng = cues.Place("engine@LEXAR", "engine", {}, writable)
-        eng.mp3 = {self.REL: {"cues": {"hot:A": engine_has}, "time": 1.0}}
+        eng.mp3 = {self.REL: {"cues": {at or key: engine_has}, "time": 1.0}}
         cues.save(os.path.join(self.dir, "cues-history.json"), [{"time": "2026-12-17 10:00:00", "truth": {},
-            "changes": [{"rel": self.REL, "key": "hot:A", "place": "page", "old": old, "new": new, "lost": True}]}])
-        cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {self.REL: {"truth": {"hot:A": new}}}})
+            "changes": [{"rel": self.REL, "key": key, "place": "page", "old": old, "new": new, "lost": True}]}])
+        cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {self.REL: {"truth": {key: new}}}})
 
         def apply(places, usb, writes, backups, problems, is_open):
             for p in places:
@@ -266,11 +266,17 @@ class UndoApart(unittest.TestCase):
             line = cues.undo(self.dir, "/src", os.path.join(self.dir, "LEXAR"))  # (a temp stick, never /Volumes)
         return mac, eng, line
 
+    def test_undo_finds_a_memory_loop_by_its_time_on_engines_clock(self):
+        """A saved loop there is known by its start on Engine's clock (mem:7960 for 8000 with a 50 ms lead)."""
+        new, old = {"ms": 8000, "end": 12000, "name": "Deck"}, {"ms": 8000, "end": 16000, "name": "Mine"}
+        mac, eng, line = self.run_undo({"ms": 7960, "end": 11960, "name": "Deck"}, key="mem:8000", new=new, old=old,
+                                       at="mem:7960")
+        self.assertEqual(eng.mp3[self.REL]["cues"]["mem:7960"], {"ms": 7960, "end": 15960, "name": "Mine"})
+
     def test_undo_goes_by_the_lead_the_cue_was_placed_by_not_the_grids(self):
         """A song whose smart cues hold no lead: The Crate placed its Engine cues by none (smart_place), so Undo
         looks there too, even when the beat grid has a lead of its own."""
-        import smartcues
-        smartcues.save(self.dir, {"songs": {self.REL: {"points": []}}})
+        cues.save(os.path.join(self.dir, "smart-cues.json"), {"songs": {self.REL: {"points": []}}})
         cues.save(os.path.join(self.dir, "dj-tempo.json"), {self.REL: {"grid": {"lead": 0.05}}})
         mac, eng, line = self.run_undo({"ms": 8000, "name": "Deck"})  # (placed with no lead: 8000 on Engine)
         self.assertEqual(eng.mp3[self.REL]["cues"]["hot:A"]["ms"], 4000)

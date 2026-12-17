@@ -2456,13 +2456,16 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
                 for p in places:
                     if p.kind == "engine" and p.cues(c["rel"]) is None and c["rel"] in getattr(p, "mp3", {}):
                         if not known:  # (Engine's cues kept apart, on its own clock: there too)
-                            import smartcues
-                            known.append(smartcues.load(dir)["songs"])
+                            import smartedit
+                            known.append(smartedit.load(dir)["songs"])
                         new, old = (apart_form(dir, c["rel"], c["key"], c[k], known[0]) for k in ("new", "old"))
+                        # (a memory cue there is known by its time on Engine's clock, the way smart_fill put it)
+                        key = f"mem:{new['ms']}" if c["key"].startswith("mem:") and new is not None else c["key"]
                         have = p.mp3[c["rel"]].get("cues") or {}
-                        if new is not None and old is not None and have.get(c["key"]) == new:
+                        if new is not None and old is not None and have.get(key) == new and \
+                                (key == c["key"] or old["ms"] == new["ms"]):
                             if p.writable:
-                                writes.setdefault(p.name, {}).setdefault(c["rel"], {})[c["key"]] = old
+                                writes.setdefault(p.name, {}).setdefault(c["rel"], {})[key] = old
                             else:
                                 left.append(c)
                         continue
