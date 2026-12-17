@@ -682,7 +682,7 @@ def _go(dir, usb, src, shown, st):
                     st.get("missing")):
                 return refused("check it again first: it isn't the disk that was made safe")
             plan, missing = cut | {"usb": at}, mode == "missing"
-            if cut["erased"] and at:  # (that very disk, proven: the role its old id had goes to its new one)
+            if at:  # (that very disk, proven, erased or not on record: the role its old id had goes to its new one)
                 import usbroles
                 usbroles.rekey(dir, cut.get("was"), at)
         else:

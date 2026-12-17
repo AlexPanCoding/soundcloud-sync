@@ -762,6 +762,8 @@ def _once(dir, src, volumes, usb, keep, stick):
             step(dir, src)
         except Exception as e:  # never silent: the page shows the last lines of dj.log
             log(dir, f"COPY PROBLEM: {e!r}"[:300])
+    def gone():  # after a long step (converting, analysing): still that very stick? Else the USB is left alone
+        return bool(stick) and not usbroles.guard(dir, stick, "The deck update", volumes, role="keep" if keep else "main")
     convert(dir, src)
     analyse(dir, src)
     fetched_names(dir, src)  # a file fetched from elsewhere takes the playlist's name inside it, not its own tags
@@ -771,9 +773,17 @@ def _once(dir, src, volumes, usb, keep, stick):
             songs = library(dir, src)
     except Exception as e:  # never silent: the page shows the last lines of dj.log
         log(dir, f"TWINS PROBLEM: {e!r}"[:300])
+    if gone():
+        if keep:
+            return
+        stick = ""
     place(dir, songs, stick)  # where each sits on the USB now: its library there is read by that
     grids(dir, src, songs, stick, usb, follow=keep)  # a beat grid you set in the Cue Editor: into every library first
     settle(dir, src, songs, stick, follow=keep)  # whose tempo each song goes by: rekordbox's, a deck's, or an agreed count
+    if gone():  # (before its genres are read, and before anything on it is filed)
+        if keep:
+            return
+        stick = ""
     there = seen(dir, src, songs, stick) if not keep else {}
     if not keep and adopt(dir, songs, there):  # a genre you changed on the decks' side is now your pick
         songs = library(dir, src)
@@ -846,13 +856,16 @@ def _once(dir, src, volumes, usb, keep, stick):
     # (and Main is still here, the same stick, still yours to change: else what it was due stays waiting)
     ready = ready and not keep and usbroles.allowed(dir, stick, volumes, "main") and usb_ask.ready(dir, stick)
     try:
-        autodecks.result(dir, gen, ok=ready, why=autodecks.problems("\n".join(SAID[start:])))
+        autodecks.result(dir, gen, ok=ready, why=autodecks.problems("\n".join(SAID[start:])),
+                         who=os.environ.get(usbroles.PIN, "") if keep else "")
     except OSError as e:
         log(dir, f"DECKS PROBLEM: {e!r}"[:300])
     here = os.path.dirname(os.path.abspath(__file__))
-    if os.path.exists(PY) and os.path.realpath(dir) == os.path.realpath(here) and not os.environ.get("CRATE_NO_HEALTH"):
+    if not keep and os.path.exists(PY) and os.path.realpath(dir) == os.path.realpath(here) and \
+            not os.environ.get("CRATE_NO_HEALTH"):
         # the health check (health.py), on its own: it plays every new song through to the end. (Only for the app's
-        # own folder: never a test's scratch one. Not for usb.sh's run: it checks right after, before any eject)
+        # own folder: never a test's scratch one. Not for usb.sh's run: it checks right after, before any eject.
+        # Main's run alone: a kept stick's would check without Main and put its own report over Main's)
         subprocess.Popen([PY, os.path.join(here, "health.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=open(os.path.join(dir, "dj.log"), "a"))
@@ -1187,8 +1200,10 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
     job = {"dir": dir, "src": src, "usb": stick, **({"undo": True} if undo else {"rels": rels, "smart": smart,
                                                                                    "keep": keep, "bars": bars,
                                                                                    "look": look or {}}),
-           # (a kept stick's cue state is under its id alone: the same stick under "Lexar 1" one day is still it)
-           **({"follow": True, "label": usbroles.info(stick, os.path.dirname(stick))["id"]} if follow and stick else {})}
+           # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
+           # "Lexar 1" one day is still it)
+           **({"follow": True, "label": usbroles.info(stick, os.path.dirname(stick))["id"]} if follow and stick else
+              {"label": usbroles.tag(dir, usbroles.info(stick, os.path.dirname(stick))["id"])} if stick else {})}
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],

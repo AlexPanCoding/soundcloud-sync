@@ -6,7 +6,9 @@ of dj.py's runs for Main says how it went (result()): its changes count as done 
 One run at a time is dj.py's own lock (.dj.lock, .dj-again).
 
 decks-pending.json: {"gen": changes ever made, "acked": the last one Main has, "n": gen - acked (waiting), "last":
-when the last one came, "running": {"at"}, "fail": {"at", "why"}, "done": when the USB last got everything, "mac": the last change the
+when the last one came, "running": {"at"}, "fails": {target: {"at", "why"}}
+(target: "main", a kept stick's id, or "run" for a run that stopped short; each cleared by that target's own good
+run), "fail": the latest of them (shown), "done": when the USB last got everything, "mac": the last change the
 Mac's own libraries had, "rb":
 rekordbox was open on the last run}. Each run acks only the changes made before it started (gen then), so one made
 during a run, or by another run going at once, stays waiting.
@@ -14,6 +16,7 @@ CLI: `autodecks.py run DIR OUT` (one update, then what it left), `mark DIR KIND`
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -22,6 +25,9 @@ FILE = "decks-pending.json"
 QUIET = 60  # seconds after the last change before the update runs
 # dj.log lines that mean the USB's part didn't go through (each writer says so there; dj.py never stops for one)
 BAD = ("USB PROBLEM", "ENGINE PROBLEM", "SERATO PROBLEM", "REKORDBOX USB PROBLEM", "CUES PROBLEM", "GRID PROBLEM")
+# a writer's own word inside a line about the USB (usb_tidy.say, layout.say: 'USB "Lexar": ...; PROBLEM: 2 files
+# couldn't be moved'): a file that couldn't be moved, written or given room is a failure too
+SAID_BAD = re.compile(r'USB "[^"]*": (?:.*?; )?PROBLEM: ((?:[^;]*?)(?:couldn\'t|no room)[^;]*)')
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -90,20 +96,41 @@ def done(dir, upto):
         if not rec["n"]:
             rec.pop("kinds", None)
         rec["done"] = time.time()
-        rec.pop("fail", None)
+        failed(rec, "main")
+        failed(rec, "run")
     return change(dir, fn)
 
 
-def result(dir, upto, ok, why=""):
+def failed(rec, who, why=None):
+    """Sets (why) or clears (None) one target's failure in rec; the one shown is the latest still standing."""
+    fails = rec.get("fails")
+    if not isinstance(fails, dict):  # (a record from before: its failure was Main's)
+        fails = {"main": rec["fail"]} if isinstance(rec.get("fail"), dict) else {}
+    if why is None:
+        fails.pop(who, None)
+    else:
+        fails[who] = {"at": time.time(), "why": why[:200]}
+    rec["fails"] = fails
+    if fails:
+        rec["fail"] = max(fails.values(), key=lambda f: f.get("at") or 0)
+    else:
+        rec.pop("fail", None)
+
+
+def result(dir, upto, ok, why="", who=""):
     """A deck run's word on the USB's part (dj.once): a problem a writer said is shown; else, when it was Main's run
     and Main itself took it (plugged in, its OK given), the changes made before it started are done. upto: gen() at
-    its start (None: a USB you keep up to date, which never acks Main's)."""
+    its start (None: a USB you keep up to date, which never acks Main's). who: that kept stick's id: its failure is
+    its own, shown until its own good run (a good run of Main's never clears it, nor the other way round)."""
     if upto is not None:  # (the Mac's own libraries took these, whatever the USB did: mac_due)
         change(dir, lambda rec: rec.update(mac=max(int(rec.get("mac") or 0), int(upto))))
+    who = "main" if upto is not None else (who or "keep")
     if why:
-        return change(dir, lambda rec: rec.update(fail={"at": time.time(), "why": why[:200]}))
+        return change(dir, lambda rec: failed(rec, who, why))
     if ok and upto is not None:
         return done(dir, upto)
+    if upto is None:
+        return change(dir, lambda rec: (failed(rec, who), failed(rec, "run")))
     return load(dir)
 
 
@@ -121,6 +148,9 @@ def problems(text):
             if b in line:
                 why = line.split(b, 1)[1].lstrip(" :")
                 return why.split(": ", 1)[-1].strip() if why.startswith("on ") else why.strip()
+        m = SAID_BAD.search(line)
+        if m:
+            return m.group(1).strip()
     return ""
 
 
@@ -134,7 +164,7 @@ def finish(dir, rc, new_log, rb_open):
         rec.pop("running", None)
         rec["rb"] = bool(rb_open)
         if why:
-            rec["fail"] = {"at": time.time(), "why": why[:200]}
+            failed(rec, "run", why)
     return change(dir, fn)
 
 

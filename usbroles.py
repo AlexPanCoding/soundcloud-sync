@@ -24,7 +24,8 @@ import time
 
 FILE = "usb-roles.json"
 ROLES = ("main", "keep", "off")
-SKIP = {"Macintosh HD", "Recovery", "Preboot", "VM", "Update", "Data"}
+SKIP = {"Macintosh HD"}  # (the Mac's own disk; anything else internal is told apart by info()["usb"], never by
+# its name: a USB stick may well be called "Data" or "Update")
 
 
 def base(vol=None):
@@ -328,6 +329,20 @@ def kept(dir, vol=None):
     return [(v, p) for v, p in plugged(vol) if info(p, vol)["id"] in ids]
 
 
+def tag(dir, uid):
+    """What Main's cue state, history and deck baselines are kept under: the name it was chosen by (usb.txt then),
+    kept for good, so Main plugged in as "Lexar 1" one day (another stick has its name) still finds its own."""
+    with locked(dir):
+        rec = load(dir)
+        s = rec["sticks"].get(uid)
+        if s is None:
+            return ""
+        if not s.get("tag"):
+            s["tag"] = read(dir, "usb.txt") or s.get("name", "")
+            save(dir, rec)
+        return s["tag"]
+
+
 def set_role(dir, path, role, vol=None, uid=None):
     """Your press: Use as main (the old Main is then left alone until you choose it again in Options), Also keep up
     to date, or Ignore. Main itself is changed only by making another USB Main. uid: the stick the page showed (one
@@ -353,6 +368,8 @@ def set_role(dir, path, role, vol=None, uid=None):
                 f.write(name)
         s = rec["sticks"].setdefault(i["id"], {})
         s.update(name=name, role=role, size=i["size"] or s.get("size", 0), seen=time.time())
+        if role == "main":
+            s.setdefault("tag", name)
         save(dir, rec)
     return i["id"]
 

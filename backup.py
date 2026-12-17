@@ -1466,9 +1466,11 @@ def restore(dir, usb, src, name, day, uid=""):
         if not isinstance(e, decklock.Busy):
             raise
         return f'BACKUP PROBLEM: "{shown}" was not repaired: {e.why}. Nothing on it was changed.'
+    def still():  # still the stick you pressed it for, still your main one (asked again after every long wait)
+        return usbroles.which(dir, usb)[0] == uid and usbroles.allowed(dir, usb, role="main")
     with hold:
-        if usbroles.which(dir, usb)[0] != uid or not usbroles.allowed(dir, usb, role="main"):
-            return moved  # (every wait is over: still the stick you pressed it for, still your main one)
+        if not still():
+            return moved  # (every wait is over)
         try:
             todo, stale, pre = [], [], []
             if place == "icloud":
@@ -1513,6 +1515,8 @@ def restore(dir, usb, src, name, day, uid=""):
             # Room is checked before anything on it is changed, file by file in the order they go back: each one is
             # written whole beside the one it replaces first, and a file that is set aside stays on the USB, in its
             # Trash. So a repair never stops half way for want of room, with libraries from two different days.
+            if not still():  # (the downloads took minutes: nothing is written unless it is that very stick still)
+                return moved
             todo.sort(key=lambda t: t[1][2] == "song")  # the libraries first: they hold the cues
             room = short = shutil.disk_usage(usb).free
             for rel, row, _, b in todo:
@@ -1534,6 +1538,8 @@ def restore(dir, usb, src, name, day, uid=""):
                 if back and not fetch(a):
                     done["away"] += 1
                     continue
+                if not still():
+                    return moved
                 try:
                     os.makedirs(os.path.dirname(b), exist_ok=True)
                     if own and row[2] == "song":  # straight from your own cloud onto the USB, checked before it counts
@@ -1544,6 +1550,10 @@ def restore(dir, usb, src, name, day, uid=""):
                             continue
                     else:
                         copy(a, b + ".crate-tmp", row[1])
+                    if not still():  # (a download onto it can take minutes too)
+                        if os.path.exists(b + ".crate-tmp"):
+                            os.remove(b + ".crate-tmp")
+                        return moved
                     if os.path.lexists(b) and (not held(rel, b) or rel in bad):
                         # what is there could not be read into that backup (or changed since): it is not written
                         # over, it goes to the USB's Trash, where it can still be got at

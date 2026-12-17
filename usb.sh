@@ -103,7 +103,8 @@ python3 "$DIR/usb_ask.py" check "$DIR" "$DEST" || {
 # .usb-copy says how far it is ("pid stage new-tracks") and .usb-progress lists each file copied: the page shows both.
 STATE="$DIR/.usb-copy"
 kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null && exit 0
-echo "$$ checking 0" >"$STATE"; : >"$DIR/.usb-progress"
+# (a kept stick's copy marks itself "keep": the page's copy line, its result and .usb-done are Main's alone)
+echo "$$ checking 0${KEEP:+ keep}" >"$STATE"; : >"$DIR/.usb-progress"
 trap 'rm -f "$STATE" "$DIR/.usb-err"' EXIT
 # (a rebuild that started between the look above and this copy's mark: it goes first; rebuild.py waits for a copy
 # already marked here)
@@ -112,7 +113,8 @@ kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
 # the page copies them over as they arrive. The sync's last copy ejects once, at the end.
 MID=""; [ -z "$CRATE_FINAL" ] && kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && MID=1
 fail() {
-  echo "$(date '+%F %R')  COPY FAILED to \"$NAME\": $1" >> "$DIR/usb.log"
+  if [ -n "$KEEP" ]; then echo "$(date '+%F %R')  USB \"$NAME\" (kept up to date): copy failed: $1" >> "$DIR/usb.log"
+  else echo "$(date '+%F %R')  COPY FAILED to \"$NAME\": $1" >> "$DIR/usb.log"; fi
   [ -z "$VOLUMES" ] && osascript -e "display notification \"Copy to $NAME failed: $1\" with title \"The Crate\"" 2>/dev/null
   exit 1
 }
@@ -156,15 +158,19 @@ python3 "$DIR/layout.py" missing "$CRATE" <"$LIST" >"$LIST.new" && mv "$LIST.new
 # its record follows it): it is not copied back (usbcopy.py, usb-copied.json, per USB).
 python3 "$DIR/usbcopy.py" keep "$DIR" "$SRC" "$CRATE" <"$LIST" >"$LIST.new" && mv "$LIST.new" "$LIST"
 NEW=$(wc -l <"$LIST" | tr -d ' ')
-echo "$$ copying $NEW" >"$STATE"
+echo "$$ copying $NEW${KEEP:+ keep}" >"$STATE"
 same
 rm -f "$CRATE/To Buy.txt"  # The Crate's own list, put there by older versions: not music
 if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$CRATE/" \
      >"$DIR/.usb-progress" 2>"$DIR/.usb-err"; then
-  echo "$(date '+%F %R')  copied to \"$NAME\" ($NEW new, $TOTAL on it${MID:+, sync still running})" >> "$DIR/usb.log"
+  if [ -n "$KEEP" ]; then  # (Main's copy result and "new tracks wait for it" are Main's alone: app.usb_result)
+    echo "$(date '+%F %R')  USB \"$NAME\" (kept up to date): $NEW new copied, $TOTAL on it" >> "$DIR/usb.log"
+  else
+    echo "$(date '+%F %R')  copied to \"$NAME\" ($NEW new, $TOTAL on it${MID:+, sync still running})" >> "$DIR/usb.log"
+  fi
   python3 "$DIR/usbcopy.py" note "$DIR" "$SRC" "$CRATE" <"$DIR/.usb-progress" 2>>"$DIR/usb.log"  # what The Crate put there
-  touch "$DIR/.usb-done"
-  [ -n "$MID" ] && [ "$NEW" -gt 0 ] && touch "$DIR/.usb-mid"  # tracks went on mid-sync: the last copy ejects
+  [ -z "$KEEP" ] && touch "$DIR/.usb-done"
+  [ -z "$KEEP" ] && [ -n "$MID" ] && [ "$NEW" -gt 0 ] && touch "$DIR/.usb-mid"  # tracks went on mid-sync: the last copy ejects
   # The decks' libraries (dj.py): the tracks now on the USB join its Engine DJ library, and rekordbox on this Mac
   # catches up. Before any eject, and not back until it's written. A sync does the listening itself, at its end.
   # (75: another run held the libraries past its whole wait, said in dj.log: no eject under that run, and the deck
@@ -199,10 +205,13 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   # The USB's own lossless songs (outside The Crate's folder) become 320 MP3s too, in the background, with their
   # playlists, cues and analysis kept (usb_mp3.py: each original kept in iCloud Drive before it leaves the USB). Only
   # while "Keep MP3 copies" is on and the USB stays in after the copy.
+  # (the deck update and check above can take long: that very stick still, checked again first, and by usb_mp3.py
+  # itself after every wait)
   [ -z "$MID" ] && [ -z "$KEEP" ] && [ -z "$VOLUMES" ] && [ ! -e "$DIR/usb-eject.txt" ] && [ -x "$PY" ] && grep -q '"on": true' "$DIR/mp3.json" 2>/dev/null \
-    && "$PY" "$DIR/usb_mp3.py" start "$DIR" "$DEST" 2>>"$DIR/dj.log"
+    && same && "$PY" "$DIR/usb_mp3.py" start "$DIR" "$DEST" 2>>"$DIR/dj.log"
   # The 4 KB "._" file macOS writes beside each file on a USB that isn't Mac-formatted: decks and phone apps show
   # them as broken tracks, so they're taken off The Crate's folder (usbsafe.py; only those files, nothing else).
+  same
   python3 "$DIR/usbsafe.py" clean "$CRATE" 2>>"$DIR/usb.log"
 else
   cat "$DIR/.usb-err" >> "$DIR/usb.log"
@@ -215,7 +224,7 @@ fi
 if [ -n "$MID" ]; then
   [ "$NEW" -gt 0 ] && [ -z "$VOLUMES" ] && osascript -e "display notification \"$NEW new on $NAME so far. Still syncing: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
 elif { [ "$NEW" -gt 0 ] || [ -e "$DIR/.usb-mid" ] || [ -n "$HELD" ]; } && [ -z "$VOLUMES" ]; then
-  rm -f "$DIR/.usb-mid"
+  [ -z "$KEEP" ] && rm -f "$DIR/.usb-mid"
   [ "$NEW" = 0 ] && MSG="All $TOTAL tracks on $NAME." || { [ "$NEW" = 1 ] && MSG="1 new track on $NAME." || MSG="$NEW new tracks on $NAME."; }
   if [ -n "$HELD" ]; then  # (not done yet: no eject and not the done sound)
     osascript -e "display notification \"$MSG Its decks' libraries are still updating: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null

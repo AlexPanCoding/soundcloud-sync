@@ -2188,10 +2188,10 @@ if __name__ == "__main__":
     if job.get("usb") and not usbroles.guard(job["dir"], job["usb"], "The cues"):
         job["usb"] = ""
         print("PROBLEM: the USB isn't the one this run started on any more, so its cues were left alone")
+    FOLLOW, LABEL = bool(job.get("follow")), str(job.get("label") or "")  # (undo reads under the same label)
     if job.get("undo"):
         print(undo(job["dir"], job["src"], job.get("usb") or ""))
     else:
-        FOLLOW, LABEL = bool(job.get("follow")), str(job.get("label") or "")
         got = sync(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"), smart=job.get("smart") or False,
                    keep=job.get("keep", True), bars=job.get("bars", True),
                    look=job.get("look"))

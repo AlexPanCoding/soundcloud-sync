@@ -662,8 +662,10 @@ def usb_copy():
     """The copy to the USB running now (usb.sh writes .usb-copy): its stage ("checking" the files first, then
     "copying"), the tracks copied so far and how many it's copying. None when no copy runs."""
     try:
-        pid, stage, total = read(".usb-copy").split()[:3]
+        pid, stage, total, *who = read(".usb-copy").split()
         os.kill(int(pid), 0)
+        if who:  # (a USB you keep up to date: the page's copy line is Main's)
+            return None
         total = int(total)
     except (ValueError, OSError):
         return None
@@ -1520,10 +1522,10 @@ def usb_mine():
 
 
 def asked():
-    """(id, path, state) of the stick the page asks about: the first of yours waiting for your Go ahead, else Main
-    (or the first plugged in). ("", "", "") with none."""
+    """(id, path, state) of the stick the page asks about: the first of yours never asked yet, else the first you
+    said Not now to, else Main (or the first plugged in). ("", "", "") with none."""
     sticks = [(i, at, usb_ask.state(DIR, at)) for i, at in usb_mine()]
-    return next((x for x in sticks if x[2] != "ok"), sticks[0]) if sticks else ("", "", "")
+    return min(sticks, key=lambda x: ("ask", "no").index(x[2]) if x[2] in ("ask", "no") else 2) if sticks else ("", "", "")
 
 
 def usb_asking():
