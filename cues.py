@@ -2464,8 +2464,9 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
                         # (a memory cue there is known by its time on Engine's clock, the way smart_fill put it)
                         key = f"mem:{new['ms']}" if c["key"].startswith("mem:") and new is not None else c["key"]
                         have = p.mp3[c["rel"]].get("cues") or {}
+                        # (a loop is found there by its start: Undo of one that moved would put it on another)
                         if new is not None and old is not None and have.get(key) == new and \
-                                (key == c["key"] or old["ms"] == new["ms"]):
+                                (not key.startswith("mem:") or old["ms"] == new["ms"]):
                             if p.writable:
                                 writes.setdefault(p.name, {}).setdefault(c["rel"], {})[key] = old
                             else:

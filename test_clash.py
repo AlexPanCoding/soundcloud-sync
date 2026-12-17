@@ -289,6 +289,14 @@ class UndoApart(unittest.TestCase):
                                        at="mem:7960")
         self.assertEqual(eng.mp3[self.REL]["cues"]["mem:7960"], {"ms": 7960, "end": 15960, "name": "Mine"})
 
+    def test_undo_never_moves_a_loop_onto_another_with_no_lead(self):
+        """No lead (both clocks the same) and a loop that moved under its old key: Undo would put it in at another
+        start, over whatever loop sits there, so it leaves Engine's loops as they are."""
+        cues.save(os.path.join(self.dir, "smart-cues.json"), {"songs": {self.REL: {"points": [], "lead": 0}}})
+        new, old = {"ms": 8000, "end": 12000, "name": "Deck"}, {"ms": 8100, "end": 12100, "name": "Mine"}
+        mac, eng, line = self.run_undo(dict(new), key="mem:8000", new=new, old=old)
+        self.assertEqual(eng.mp3[self.REL]["cues"], {"mem:8000": new})
+
     def test_undo_goes_by_the_lead_the_cue_was_placed_by_not_the_grids(self):
         """A song whose smart cues hold no lead: The Crate placed its Engine cues by none (smart_place), so Undo
         looks there too, even when the beat grid has a lead of its own."""
