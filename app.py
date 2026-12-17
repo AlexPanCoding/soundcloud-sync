@@ -1383,19 +1383,20 @@ def open_for_setup(what):
 _dj = {"timer": None}  # the wait after a genre edit before the decks' libraries are written (several edits, one write)
 
 
-def dj_run(wait=0, kind=None):
-    """Brings the decks' libraries in step (dj.py, through autodecks.py, which notes how it went), now or after a
-    quiet moment. On its own, so a page restart never stops it halfway. kind: a change the decks carry (a cue, a
-    grid, smart cues, a genre, a playlist): noted as waiting for your main USB, and run a minute after the last
-    one, so a burst of edits is one run (autodecks.QUIET). Your USB plugged in: it goes on then; else at its next
-    plug-in."""
-    if kind:
-        try:
-            autodecks.mark(DIR, kind)
-        except OSError as e:
-            dj.log(DIR, f"DECKS PROBLEM: a change wasn't noted ({e!r})"[:300])
-        wait = max(wait, autodecks.QUIET)
+def dj_change(kind, wait=0):
+    """A change the decks carry (a cue, a grid, smart cues, a genre, a playlist): noted as waiting for your main USB,
+    and the decks updated a minute after the last one, so a burst of edits is one run (autodecks.QUIET). Your USB
+    plugged in: it goes on then; else at its next plug-in."""
+    try:
+        autodecks.mark(DIR, kind)
+    except OSError as e:
+        dj.log(DIR, f"DECKS PROBLEM: a change wasn't noted ({e!r})"[:300])
+    dj_run(max(wait, autodecks.QUIET))
 
+
+def dj_run(wait=0):
+    """Brings the decks' libraries in step (dj.py, through autodecks.py, which notes how it went), now or after a
+    quiet moment. On its own, so a page restart never stops it halfway."""
     def go():
         _dj["timer"] = None
         subprocess.Popen([sys.executable, os.path.join(DIR, "autodecks.py"), "run", DIR, OUT], start_new_session=True,
@@ -2279,7 +2280,7 @@ def grid_save(body):
     if body.get("undo") or body.get("reset"):
         if (gridedit.undo(DIR, rel) if body.get("undo") else gridedit.reset(DIR, rel)) is None:
             return "There's nothing to undo." if body.get("undo") else "This song's grid is the one it came with."
-        dj_run(8, "grid")
+        dj_change("grid", 8)
         return None
     try:
         bpm, t0, b0 = float(body["bpm"]), float(body["t0"]), int(body.get("b0") or 1)
@@ -2296,7 +2297,7 @@ def grid_save(body):
         gridedit.put(DIR, rel, *gridedit.from_page(bpm, t0, b0, shift), was=was)
     except ValueError as e:
         return str(e)
-    dj_run(8, "grid")  # (each change waits again: a few nudges in a row go out in one run)
+    dj_change("grid", 8)  # (each change waits again: a few nudges in a row go out in one run)
     return None
 
 
@@ -2367,7 +2368,7 @@ def pad_save(body):
             kept = {c["ms"] for c in sent if isinstance(c.get("ms"), int) and not isinstance(c.get("ms"), bool)}
             want = cueedit.quantize(base, want, g, shift, kept)
     cueedit.queue(DIR, rel, base, want)
-    dj_run(8, "cue")  # (each save waits again: a few edits in a row go out in one run)
+    dj_change("cue", 8)  # (each save waits again: a few edits in a row go out in one run)
     return None
 
 
@@ -2405,7 +2406,7 @@ def smart_do(body):
             except (TypeError, ValueError):
                 return "Drag it along the waveform."
         smartedit.queue(DIR, o)
-    dj_run(3, "smart")
+    dj_change("smart", 3)
     return None
 
 
@@ -2619,7 +2620,7 @@ def song_do(body):
     if do == "ignore" and not ignore.add(DIR, link, os.path.splitext(os.path.basename(file))[0], file, to):
         said = "Moved to the Trash, but it couldn't go on the never-get list (no link and no name to know it by)."
     better_back(file, gone=True)  # a better copy being looked for: looked for no more
-    dj_run(0, "playlist")  # the decks' playlists follow, and its copy on the USB goes (now, or when the USB is next in)
+    dj_change("playlist", 0)  # the decks' playlists follow, and its copy on the USB goes (now, or when the USB is next in)
     return said
 
 
@@ -2647,7 +2648,7 @@ def unskip(ident):
     if err:
         return err
     if how == "back":
-        dj_run(0, "playlist")  # into the decks' playlists again, and onto the USB at its next copy
+        dj_change("playlist", 0)  # into the decks' playlists again, and onto the USB at its next copy
     elif how == "again":
         search_again()
     return None
@@ -2709,7 +2710,7 @@ def remove_songs(body):
         better_back(rel, gone=True)  # a better copy being looked for: looked for no more
     if not rows:
         return "Those songs aren't on your Mac any more.", {}
-    dj_run(0, "playlist")  # the decks' lists follow, and the USB's copies go (now, or when the USB is next in)
+    dj_change("playlist", 0)  # the decks' lists follow, and the USB's copies go (now, or when the USB is next in)
     return None, {"id": bid, "n": len(rows)}
 
 
@@ -3278,7 +3279,7 @@ def dj_post(path, body):
         sync_fix_usb()
         return None
     genres.save(DIR, g)
-    dj_run(15, "genre")
+    dj_change("genre", 15)
     return None
 
 
@@ -3631,7 +3632,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self.send(404, {"error": "not found"})
         if got["files"]:
-            dj_run(8, "cue")  # on to every library, as a save in the Cue Editor
+            dj_change("cue", 8)  # on to every library, as a save in the Cue Editor
         return self.send(200, {**got, "packs": {r: pad_cues(r) for r in got["songs"] if song_path(r)}})
 
     def liked(self, text):
@@ -3912,7 +3913,7 @@ class Handler(BaseHTTPRequestHandler):
             if not went or isinstance(went, str):
                 return self.send(400, {"error": went or "That file couldn't be moved to the Trash."})
             better_back(file)  # (a better copy asked for on the Library Manager page keeps its own list)
-            dj_run(0, "playlist")  # the decks' playlists follow, and its copy on the USB goes too (now, or when the USB is next in)
+            dj_change("playlist", 0)  # the decks' playlists follow, and its copy on the USB goes too (now, or when the USB is next in)
             search_again()  # and Soulseek is asked for another copy now, not at the next sync
         elif self.path == "/api/unskip":  # Undo of "Don't get this song" or "Wrong or bad file" (skipped.py)
             err = unskip(body.get("id"))
@@ -4237,7 +4238,7 @@ _cloud_now = threading.Event()
 
 def cloud_once():
     if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists):
-        dj_run(8, "cue")  # the phone's edits, on to every library as a save in the Cue Editor
+        dj_change("cue", 8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 
 def cloud_loop():

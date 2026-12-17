@@ -200,10 +200,10 @@ def touch(dir, path, vol=None):
 
 def main_name(dir, vol=None):
     """The name Main is plugged in under now (a second stick with its name makes it "Lexar 1"): usb.txt follows
-    it. Main not plugged in: usb.txt's name, for the page and the log."""
+    it. Main not plugged in: usb.txt's name, for the page and the log. No usb.txt: no main USB chosen."""
     rec, name = migrate(dir, vol), read(dir, "usb.txt")
     m = main_id(rec)
-    if not m:
+    if not m or not name:
         return name
     for v, p in plugged(vol):
         if info(p, vol)["id"] == m:
@@ -217,8 +217,10 @@ def main_name(dir, vol=None):
 
 
 def main_in(dir, vol=None):
-    """Main's path when it's plugged in, else ""."""
+    """Main's path when it's plugged in, else "" (and "" with no usb.txt: no main USB chosen)."""
     m = main_id(migrate(dir, vol))
+    if not read(dir, "usb.txt"):
+        return ""
     if not m:
         name = read(dir, "usb.txt")
         at = os.path.join(base(vol), name) if name else ""

@@ -61,10 +61,10 @@ class Debounce(Folders):
         started = []
         with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "_dj", {"timer": None}), \
                 mock.patch.object(app.subprocess, "Popen", lambda *a, **k: started.append(a)):
-            app.dj_run(kind="cue")
+            app.dj_change("cue")
             first = app._dj["timer"]
-            app.dj_run(kind="grid")
-            app.dj_run(15, "genre")
+            app.dj_change("grid")
+            app.dj_change("genre", 15)
             last = app._dj["timer"]
             self.assertTrue(first.finished.is_set())  # (the earlier wait was called off)
             self.assertFalse(last.finished.is_set())
@@ -84,7 +84,7 @@ class Debounce(Folders):
         with open(os.path.join(HERE, "app.py"), encoding="utf-8") as f:
             src = f.read()
         for kind in ("cue", "grid", "smart", "genre", "playlist"):
-            self.assertIn(f'"{kind}")', src, kind)
+            self.assertIn(f'dj_change("{kind}"', src, kind)
 
 
 class Pending(Folders):
