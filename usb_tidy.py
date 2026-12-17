@@ -12,7 +12,11 @@ the decks' libraries were made from (usb.sh itself only ever adds):
     file (name.mp3 beside name.flac) that isn't in the library is a double, and goes. Both to the USB's Trash.
     Songs on the USB that aren't in this library at all are someone's own, and are left alone;
   a song whose cover or details were filled in on the Mac since it was copied (details-changed.tsv, kept by
-    details.py): the USB's copy is the older file, so it is swapped for the library's the same way.
+    details.py): the USB's copy is the older file, so it is swapped for the library's the same way;
+  a song whose file was swapped on the Mac since it was copied (a good copy for one that didn't play through, a
+    better copy, the same name kept): the USB's copy is the older file even at the very same size (older()), so it is
+    swapped too. Serato's cues and grid in the old copy's tag go into the new one (carry()); every other deck keeps
+    them in its own library, by the file's place, which stays.
 
   usb_tidy.py DIR SRC DEST    DIR: the app folder; SRC: the music folder on the Mac; DEST: its copy on the USB
 
@@ -124,17 +128,103 @@ def same(a, b):
         unicodedata.normalize("NFC", b).lower().translate(LOOK)
 
 
-def swap(dest, src_file, p, d=None, rel=None):
+def older(d, dest, mine, p, changed=False, data=None):
+    """Is the USB's copy p an older file than the library's (mine), even at the very same size? By the copy record
+    (usbcopy.py): the Mac's file changed since this copy was made from it. With no record of that (a copy from
+    before it was kept): another size, or the Mac's file is the newer and its bytes differ (a copy whose Serato tag
+    The Crate wrote keeps its size and is the newer: seratoswap.py). changed: its tags were filled in on the Mac."""
+    (a, at), (b, bt) = usbcopy.stat(mine), usbcopy.stat(p)
+    if a < 0 or b < 0:
+        return False
+    e = usbcopy.entry(data if data is not None else usbcopy.load(d), dest).get("files", {}).get(
+        usbcopy.inside(dest, p)) if d else None
+    was = e.get("mac") if e and usbcopy.matches(e, p) else None
+    if was and not changed:
+        if a == was[0] and abs(at - was[1]) <= usbcopy.SLACK:
+            return False  # (the Mac's file is the one this was copied from)
+        if a == b and alike(mine, p):  # (only its time moved on: the record catches up, nothing copied)
+            usbcopy.put(d, dest, p, e["rel"], mac=mine)
+            return False
+        return True
+    if a != b:
+        return True
+    return (changed or at > bt + usbcopy.SLACK) and not alike(mine, p)
+
+
+def before(d, dest, p, mine, data=None):
+    """Is the file at p, at the place The Crate copies the Mac's song mine and with no record there, The Crate's own
+    copy from before the record was kept, left behind when the Mac's file was swapped (the same name kept)? The very
+    size of the Mac's file, which is the newer. One he put there by hand is another size; a place the record says is
+    another file stays his."""
+    (a, at), (b, bt) = usbcopy.stat(mine), usbcopy.stat(p)
+    return a >= 0 and a == b and at > bt + usbcopy.SLACK and not usbcopy.known(d, dest, p, data)
+
+
+def alike(a, b):
+    try:
+        return filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return True  # (unreadable now: nothing swapped, looked at again next run)
+
+
+SERATO = b"Serato "  # (Serato's own frames in a song's tag: "Serato Markers2", "Serato BeatGrid", ...)
+
+
+def serato_in(p):
+    """Does the file hold anything of Serato's (cues, loops, grid, overview)? Its tag is at the start of an MP3, and
+    may be at the end of an AIFF or WAV."""
+    try:
+        with open(p, "rb") as f:
+            head = f.read(1 << 21)
+            f.seek(max(0, os.path.getsize(p) - (1 << 21)))
+            return SERATO in head or SERATO in f.read()
+    except OSError:
+        return False
+
+
+def analyser():
+    """The analyser's Python (it has mutagen), or "" when this Mac hasn't it."""
+    return next((p for p in map(os.path.expanduser, ("~/.local/share/crate-dj/python/bin/python3",
+                                                     "~/.local/share/crate-dj/venv/bin/python")) if os.path.exists(p)), "")
+
+
+def carry(old, new):
+    """Serato's cues, loops and grid from the old copy's tag into the new one (serato.carry; it needs mutagen: in
+    the analyser's Python when this one hasn't it). None: there was nothing; True: carried; False: they couldn't."""
+    if not serato_in(old):
+        return None
+    try:
+        import serato
+        try:
+            serato.carry(old, new)
+            return True
+        except ImportError:
+            pass
+    except Exception:
+        return False
+    py = analyser()
+    if not py:
+        return False
+    import subprocess
+    try:
+        return subprocess.run([py, os.path.join(os.path.dirname(os.path.abspath(__file__)), "serato.py"), "carry",
+                               old, new], capture_output=True, timeout=120).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def swap(dest, src_file, p, d=None, rel=None, keep=True):
     """The library's file in place of the one at p (which goes to the USB's Trash). Copied beside it first, so a
-    copy that fails (a full USB) leaves what was there."""
+    copy that fails (a full USB) leaves what was there. Serato's cues and grid in the old copy's tag go along
+    (carry()); keep: when they can't, the old copy stays (tried again next run)."""
     tmp = os.path.join(os.path.dirname(p), ".crate-" + os.path.basename(p))
     try:
         shutil.copy2(src_file, tmp)
-        if size(tmp) != size(src_file) or not trash(dest, p):
+        if size(tmp) != size(src_file) or carry(p, tmp) is False and keep or not trash(dest, p):
             raise OSError("not swapped")
         os.rename(tmp, p)
         if rel:
-            usbcopy.put(d, dest, p, rel)
+            usbcopy.put(d, dest, p, rel, mac=src_file)
         return True
     except OSError:
         try:
@@ -176,8 +266,8 @@ def doubles(src, dest, rels, changed=(), d=None):
     ours = lambda p: usbcopy.mine(d, dest, p, data)
     for rel in rels:
         mine, p = os.path.join(src, rel), os.path.join(dest, layout.spot(spots, rel))
-        if size(p) >= 0 and size(mine) >= 0 and (size(p) != size(mine) or (
-                rel in changed and not filecmp.cmp(mine, p, shallow=False))) and ours(p):
+        if size(p) >= 0 and size(mine) >= 0 and (ours(p) or before(d, dest, p, mine, data)) and \
+                older(d, dest, mine, p, rel in changed, data):
             if swap(dest, mine, p, d, rel):
                 swapped += 1
             else:

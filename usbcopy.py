@@ -4,7 +4,7 @@ is never undone: a song he deleted is not copied back, a file he moved or rename
 his own is never swapped or taken off.
 
 usb-copied.json: {the stick (stick()): {"files": {place in The Crate's folder: {"rel": the song in the music folder, "size",
-"mtime"}}, "trashed": {place: when The Crate took it off}, "off": {rel: when he took it off by hand}}}
+"mtime", "mac": [size, time] of the Mac's file it was copied from}}, "trashed": {place: when The Crate took it off}, "off": {rel: when he took it off by hand}}}
 
 A file counts as The Crate's own only while it is at the place on record with the same size and time (rsync -a and
 a move keep the time). A file never on record counts as The Crate's only when it sits where The Crate copies a song
@@ -182,14 +182,15 @@ def known(d, dest, p, data=None):
     return inside(dest, p) in entry(data, dest).get("files", {})
 
 
-def put(d, dest, p, rel, data=None):
-    """p (inside dest) is The Crate's copy of the song rel, as it is now."""
+def put(d, dest, p, rel, data=None, mac=None):
+    """p (inside dest) is The Crate's copy of the song rel, as it is now. mac: the Mac's file it was copied from, so
+    a later swap of that file on the Mac (a good copy for a damaged one, a better copy) is known (usb_tidy.older)."""
     if not d:
         return
     if data is None:
         with held(d):
             data = load(d)
-            if put(d, dest, p, rel, data):
+            if put(d, dest, p, rel, data, mac):
                 save(d, data)
         return
     s = stick(data, dest)
@@ -198,6 +199,8 @@ def put(d, dest, p, rel, data=None):
         return False
     at = inside(dest, p)
     s["files"][at] = {"rel": nfc(rel), "size": size, "mtime": mtime}
+    if mac and stat(mac)[0] >= 0:
+        s["files"][at]["mac"] = list(stat(mac))
     s["trashed"].pop(at, None)
     s["off"].pop(nfc(rel), None)
     return True
@@ -263,7 +266,7 @@ def _seed(d, dest, src, places):
         size, mtime = stat(p)
         msize, mmtime = stat(os.path.join(src, rel))
         if size >= 0 and size == msize and abs(mtime - mmtime) <= SLACK:
-            s["files"][at] = {"rel": nfc(rel), "size": size, "mtime": mtime}
+            s["files"][at] = {"rel": nfc(rel), "size": size, "mtime": mtime, "mac": [msize, mmtime]}
             n += 1
     if n:
         save(d, data)
@@ -462,7 +465,7 @@ def note(d, src, dest, rels):
     with held(d):
         data = load(d)
         for rel in rels:
-            put(d, dest, os.path.join(dest, rel), rel, data)
+            put(d, dest, os.path.join(dest, rel), rel, data, os.path.join(src, rel))
         save(d, data)
 
 

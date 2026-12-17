@@ -6,7 +6,8 @@ there, and no song sits on the USB twice. What The Crate can put right it does, 
 never while rekordbox is open (analysis files aside: those it mends as the every-minute mend does) and only on a
 USB you said Go ahead to: an analysis file rekordbox left broken, any song's on the USB and on this Mac while
 rekordbox is closed (cues.anlz_mend: cues kept, every other part byte for byte), a song copy that no longer plays
-when the other side's copy does (a copy The Crate made: same name and time), a second copy of one of its own songs
+when the other side's copy does (a copy The Crate made: same name and time; on the USB, also an older copy of
+ours left behind when the Mac's was swapped for a good one: the USB's own file is played through, never the Mac's), a second copy of one of its own songs
 no deck lists (none while a deck library can't be read). The rest is listed on the page (health.json); a step for
 you only where nothing else can do it.
 
@@ -582,7 +583,12 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             same = here and played.get(mac) == "" and names.get(layout_cf(os.path.basename(p))) == 1 and \
                 alike(p, mac, unread=True)
             sure = same and alike(p, mac)  # (else the USB copy is too broken to read its length: he is asked plainly)
-            if same and p in agreed(dir):  # his press said yes: as for a copy of ours
+            # The Crate's own copy, or its older one from before the record was kept (usb_tidy.before: the Mac's
+            # file's very size, the Mac's the newer), left behind when the Mac's was swapped for a good one: swapped
+            # by itself (usb_tidy.older does the same for one that plays)
+            older = sure and crate and p.startswith(crate + "/") and (
+                usbcopy.mine(dir, crate, p) or usb_tidy.before(dir, crate, p, mac))
+            if same and (p in agreed(dir) or older):  # his press said yes, or a copy of ours
                 with hold():
                     done = may() and fix_copy(dir, p, mac, src, crate)
                 if done:
@@ -1021,14 +1027,17 @@ def fix_copy(dir, bad, good, src, crate):
         except OSError:
             pass
         return False
-    to = usb_tidy.trash(crate, bad) if crate and bad.startswith(crate + "/") else \
-        aiff.trash(dir, bad, "didn't play through")
+    usb = bool(crate and bad.startswith(crate + "/"))
+    if usb and usb_tidy.carry(bad, tmp) is False:  # (Serato's cues and grid in its tag: a copy that plays comes first)
+        log(dir, f"{os.path.basename(bad)}: Serato's cues and grid in the copy that didn't play couldn't be carried "
+                 "over (it is in the USB's Trash)")
+    to = usb_tidy.trash(crate, bad) if usb else aiff.trash(dir, bad, "didn't play through")
     if not to:
         os.remove(tmp)
         return False
     os.replace(tmp, bad)
-    if crate and bad.startswith(crate + "/"):  # (the new copy is The Crate's own, as the old one was)
-        usbcopy.put(dir, crate, bad, os.path.basename(good))
+    if usb:  # (the new copy is The Crate's own, as the old one was)
+        usbcopy.put(dir, crate, bad, os.path.basename(good), mac=good if good.startswith(src + "/") else None)
     return True
 
 
