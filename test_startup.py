@@ -289,7 +289,7 @@ const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await tick();
   await fetch('/api/state').catch(() => {});
   await until(() => els.crateWait);
   assert.strictEqual(els.crateWait.attrs.role, 'status');
-  assert.strictEqual(els.crateWait.children[0].children[0].textContent, 'The Crate');
+  assert.strictEqual(els.crateWait.children[0].children[1].textContent, 'The Crate');  // under the red logo
   await until(() => reloads === 1);
   assert.strictEqual(ready.length, 0);
   await tick(); await tick();

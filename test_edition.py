@@ -358,7 +358,8 @@ class PaidEdition(unittest.TestCase):
         for l in src.splitlines():  # a step that speaks of syncing has its own words there
             if "text: '" in l and "dl: 1" not in l and "sync" in l.split("text: '")[1].lower():
                 self.assertIn("app: '", l, l.strip()[:60])
-                self.assertNotIn("sync", l.split("app: '")[1].split("', text:")[0].lower())
+                said = l.split("app: '")[1].split("', text:")[0].lower()
+                self.assertNotIn("sync", said.replace("sync & fix usb", ""))  # (the USB button's own name: in both)
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_the_faq_answers_only_what_works(self):
@@ -387,7 +388,7 @@ class PaidEdition(unittest.TestCase):
         src = self.src("dj.html")
         start = src.index("  if (!NODL) {  // (a paid edition: no Soulseek, no free-download gates)")
         end = src.index("  const keep = (S.backup || {}).songs;")
-        for opt in ("Downloads from Soulseek", "Free downloads: follow, like and repost for me",
+        for opt in ("Downloads from Soulseek", "Free downloads: follow, like and repost for me", "line('Helper',",
                     "When a gate needs a comment"):
             self.assertTrue(start < src.index(opt) < end, opt)
         self.assertEqual(src[start:end].count("{"), src[start:end].count("}"))  # the block closes before the backup
