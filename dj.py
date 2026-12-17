@@ -1311,14 +1311,14 @@ def adopt(dir, songs, there):
     the other library and the genre playlists follow it instead of The Crate writing its own genre back over
     yours. Only a track whose genre is different from what The Crate last saw there counts; a genre you emptied
     doesn't, and neither does the file's own label showing up (the deck software read the file again, you didn't
-    type it). Returns how many picks changed."""
+    type it). The words you gave a genre never turn what you typed into another genre: "Bass House" typed on a deck
+    stays Bass House even when Bassline has the word "bass house". Returns how many picks changed."""
     try:
         was = json.load(open(os.path.join(dir, WRITTEN)))
     except (OSError, ValueError):
         return 0
-    g = genres.load(dir)
-    named, worded = genres.table_of(g, words=False), genres.table_of(g)
-    match = lambda x: genres.match(x, named) or genres.match(x, worded)  # a genre you typed is that genre, then words
+    named = genres.table_of(genres.load(dir), words=False)  # (never your words: what you typed on a deck wins)
+    match = lambda x: genres.match(x, named)  # a genre you typed is that genre; a name not on your list joins it
     picks, said = {}, []
     names = {"rekordbox": "rekordbox", "rekordbox-usb": "rekordbox on the USB", "engine": "Engine DJ"}
     was = was if isinstance(was, dict) else {}

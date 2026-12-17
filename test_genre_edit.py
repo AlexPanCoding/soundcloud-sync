@@ -254,8 +254,24 @@ class Page(unittest.TestCase):
             json.dump({"rekordbox": {"a.mp3": "Dubstep"}}, f)
         self.assertEqual(dj.adopt(self.dir, [song], {"rekordbox": {"a.mp3": "Bass House"}}), 1)
         self.assertEqual(genres.load(self.dir)["songs"]["k1"], ["Bass House"])
-        self.assertEqual(dj.adopt(self.dir, [song], {"rekordbox": {"a.mp3": "Wobblez"}}), 1)  # a word alone: its genre
-        self.assertEqual(genres.load(self.dir)["songs"]["k1"], ["Bassline"])
+        self.assertEqual(dj.adopt(self.dir, [song], {"rekordbox": {"a.mp3": "Wobblez"}}), 1)  # (typed: kept as typed)
+        self.assertEqual(genres.load(self.dir)["songs"]["k1"], ["Wobblez"])
+
+    def test_a_genre_typed_on_a_deck_wins_over_a_word_even_when_it_isnt_on_the_list(self):
+        """Bassline has the word "bass house" and Bass House isn't on the list: a Bassline song typed "Bass House"
+        in rekordbox becomes Bass House (a new genre), never skipped as unchanged and written back over."""
+        import json
+        g = genres.load(self.dir)
+        g["list"] = [x for x in g["list"] if genres.norm(x) != "bass-house"] + ["Bassline"]
+        genres.save(self.dir, g)
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Bassline", "words": "bass house"}))
+        song = {"rel": "a.mp3", "key": "k1", "genres": ["Bassline"], "tag_genre": "", "artist": "A", "title": "T"}
+        with open(os.path.join(self.dir, dj.WRITTEN), "w") as f:
+            json.dump({"rekordbox": {"a.mp3": "Bassline"}}, f)
+        self.assertEqual(dj.adopt(self.dir, [song], {"rekordbox": {"a.mp3": "Bass House"}}), 1)
+        g = genres.load(self.dir)
+        self.assertEqual(g["songs"]["k1"], ["Bass House"])
+        self.assertIn("Bass House", g["list"])
 
     def test_delete_into_other(self):
         """"Its songs to Other": a genre named Other is made for them, filed with the not-EDM songs."""
