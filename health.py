@@ -816,10 +816,12 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         again = set()
     ours = nfc(os.path.join(src, ""))
 
+    serato_memo = {}  # (the library, read once for every line)
+
     def serato_settles(f):  # (would the deck run's Serato step settle this line? serato.settles)
         try:
             import serato
-            return serato.settles(usb, dir, src, f)
+            return serato.settles(usb, dir, src, f, serato_memo)
         except Exception:
             return False
     mine_row = lambda f: bool(crate and nfc(f).startswith(nfc(os.path.join(crate, ""))))

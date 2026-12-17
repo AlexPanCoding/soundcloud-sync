@@ -144,7 +144,10 @@ def renamed(here, places, moves, follow, names):
     near = {r: n(p) for r, p in places.items() if os.path.dirname(n(p)).casefold() == folder.casefold()}
     if not near:
         return ""
-    hit = {k for a in moves if os.path.basename(n(a)).casefold() == base for k in [follow(a)] if k in near}
+    # (a record from a song straight in the music folder on the Mac: only such a song is filed in a layout folder
+    # by its name, layout.plain; one in a folder of its own sat at that very place, which follow(here) finds. So
+    # "Album/01 Intro.mp3" renamed is never the line of another "01 Intro.mp3" filed here)
+    hit = {k for a in moves if "/" not in n(a) and n(a).casefold() == base for k in [follow(a)] if k in near}
     if hit:
         return hit.pop() if len(hit) == 1 else ""
     stem, ext = os.path.splitext(os.path.basename(here))
@@ -152,8 +155,10 @@ def renamed(here, places, moves, follow, names):
     who, title = _artists(who), _fold(title)
     if not sep or not who or not title:
         return ""
+    # (its file name's own title too, mix and all: "Frostbite (Extended Mix)" tagged "Frostbite" is another cut)
+    named = lambda p: _fold((lambda t: t[2] if t[1] else t[0])(os.path.splitext(os.path.basename(p))[0].partition(" - ")))
     known = names()
-    hit = [r for r, p in near.items() if os.path.splitext(p)[1].lower() == ext.lower()
+    hit = [r for r, p in near.items() if os.path.splitext(p)[1].lower() == ext.lower() and named(p) == title
            and title in known.get(r, ((), ()))[0] and who in known.get(r, ((), ()))[1]]
     return hit[0] if len(hit) == 1 else ""
 
@@ -161,11 +166,13 @@ def renamed(here, places, moves, follow, names):
 GONE = "gone:"  # a crate line whose file The Crate took off the USB: it goes
 
 
-def settles(usb, app, src, f):
+def settles(usb, app, src, f, memo=None):
     """Would write() settle a crate line to f, a file gone from The Crate's folder on this USB (point it at its song,
     or let it go)? By write()'s own proofs, read only (a song: its file in the music folder src): the place The
     Crate wrote that song at before, its records of every step from that place, a spare copy it took off for a song
-    that stays, a file it took off with no song of that name left on the USB. health.py: any other line is his."""
+    that stays, a file it took off with no song of that name left on the USB, a song renamed in that very folder
+    (renamed(), with every song of the library at its place on the USB and its tags, as write() sees them). memo: a
+    {} kept across calls (health.py: the library read once). health.py: any other line is his."""
     import dj, ledger, usbcopy
     if not app:
         return False
@@ -205,12 +212,18 @@ def settles(usb, app, src, f):
                 return False
         return True
     keep = follow(here, moved=True)
-    if not keep:  # (renamed in its folder on the USB: write()'s own renamed(), by the places The Crate copied to)
-        import usbcopy as uc
-        places = {e["rel"]: at for at, e in uc.entry(uc.load(app), crate).get("files", {}).items()
-                  if isinstance(e, dict) and song(e.get("rel")) and os.path.isfile(os.path.join(crate, at))}
-        keep = renamed(here, places, full, lambda a: follow(a, moved=True), lambda: names_of(app, places))
-    return bool(keep) and on_usb(keep)
+    if not keep:  # (renamed in its folder on the USB: write()'s own renamed(), every song where it sits now)
+        memo = {} if memo is None else memo
+        if "songs" not in memo:
+            import layout
+            memo["songs"] = dj.library(app, src)
+            memo["at"] = layout.places(crate, [s["rel"] for s in memo["songs"]])
+        nf = {unicodedata.normalize("NFC", r): r for r in memo["at"]}
+        to = lambda a: (lambda k: nf.get(k, ""))(follow(a, moved=True))
+        keep = renamed(here, memo["at"], full, to,
+                       lambda: memo.setdefault("names", names_of(app, songs=memo["songs"])))
+        return bool(keep) and keep.lower().endswith(KINDS) and os.path.isfile(os.path.join(crate, memo["at"][keep]))
+    return on_usb(keep)
 
 
 def write(usb, songs, lists, app=None, src=None):
