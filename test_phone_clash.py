@@ -1,0 +1,116 @@
+"""The phone page's side of a clash (m.html): an edit is dated by the server's clock, not a phone clock set wrong, each
+one later than the one before on that phone; an edit for a song gone where it was sent is kept on the phone (never
+dropped) and sent again once the song is back."""
+import json, os, shutil, subprocess, tempfile, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NODE = shutil.which("node")
+
+STUBS = r"""
+let store = {kv: {}, edits: []}, sent = [], answer = null, serverAhead = 0;
+const clone = v => v === undefined ? v : JSON.parse(JSON.stringify(v));
+const kv = async (k, d) => k in store.kv ? clone(store.kv[k]) : d;
+const put = async (s, v, k) => { store.kv[k] = clone(v); };
+const get = async () => null;
+async function editTx(fn) {
+  const s = {put: e => { const i = store.edits.findIndex(x => x.n === e.n); if (i < 0) { e.n = store.edits.length + 1; store.edits.push(e); } else store.edits[i] = e; },
+             delete: n => { store.edits = store.edits.filter(x => x.n !== n); }};
+  return fn(s, store.edits.map(clone));
+}
+const API = '', location = {}, HOME = 'the Mac';
+const fetch = async (u, o) => {
+  const body = o && o.body ? JSON.parse(o.body) : null;
+  if (body) sent.push(body);
+  const date = new Date(Date.now() + serverAhead).toUTCString();
+  return {ok: true, status: 200, headers: {get: h => h === 'Date' ? date : null}, json: async () => answer(body)};
+};
+let songs = [], listAt = 0, cur = null;
+const notes = () => {}, toast = () => {}, online = () => {}, takePacks = () => {};
+let listed = 0, relist = null;
+const freshList = async () => { listed++; if (relist) { songs = relist; listAt = Date.now() + 1; } };
+"""
+
+SCENARIOS = r"""
+(async () => {
+  const out = {};
+  // a phone clock a day behind: the server's Date header puts its edits right
+  serverAhead = 86400 * 1000;
+  answer = () => ({});
+  await api('/m/api/songs');
+  const t1 = stamp([]);
+  out.skew = {t: t1, now: Date.now() / 1000, kept: store.kv.skew};
+  // each edit later than the last on this phone, whatever the clock says
+  out.counter = stamp([{t: t1 + 500}]) > t1 + 500;
+  // a phone clock within 2 s of the server's is left as it is
+  serverAhead = 500; await api('/m/api/songs'); out.close = skew;
+
+  // an edit for a song gone is held on the phone, never dropped, and sent again once the song is back
+  serverAhead = 0;
+  store.edits = [{n: 1, id: 'e1', f: 'gone.mp3', t: 1, sent: false, base: {}, pads: [], mem: []},
+                 {n: 2, id: 'e2', f: 'here.mp3', t: 2, sent: false, base: {}, pads: [], mem: []}];
+  songs = [{f: 'gone.mp3'}, {f: 'here.mp3'}];
+  answer = b => ({done: ['e2'], bad: ['e1'], conflicts: [], undo: [], packs: {}});
+  await send();
+  out.held = store.edits.map(e => ({id: e.id, held: !!e.held, sent: e.sent}));
+  songs = [{f: 'here.mp3'}];  // the song's gone from the list: not sent again
+  sent = []; await send(); out.whileGone = sent.length;
+  songs = [{f: 'gone.mp3'}, {f: 'here.mp3'}]; listAt = Date.now() + 1;  // back on a fresh list: sent again
+  answer = b => ({done: ['e1'], bad: [], conflicts: [], undo: [], packs: {}});
+  sent = []; await send(); out.back = {sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.length};
+  // the page left open: the list is asked for again (freshList: every 5 minutes at most), the edit goes once the
+  // song is back, and its notice goes with it
+  store.edits = []; store.kv = {}; listed = 0; relist = null; listAt = Date.now() - 1000; songs = [{f: 'gone.mp3'}];
+  store.edits = [{n: 1, id: 'e3', f: 'gone.mp3', t: 3, sent: false, base: {}, pads: [], mem: []}];
+  answer = b => ({done: [], bad: ['e3'], conflicts: [], undo: [], packs: {}});
+  await send();
+  out.noticed = (store.kv.notices || []).filter(n => n.bad).length;
+  relist = [{f: 'gone.mp3'}, {f: 'here.mp3'}];
+  answer = b => ({done: ['e3'], bad: [], conflicts: [], undo: [], packs: {}});
+  sent = []; await send();
+  out.relisted = {asked: listed > 0, sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.length,
+                  notices: (store.kv.notices || []).length};
+  console.log(JSON.stringify(out));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@unittest.skipUnless(NODE, "no node")
+class PhoneClash(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            html = f.read()
+        i = html.index("// An edit's time is the server's clock")
+        clock = html[i:html.index("const PACK_WAIT", i)]
+        j = html.index("async function send()")
+        send = html[j:html.index("async function takePacks", j)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "clash.js")
+            with open(path, "w") as f:
+                f.write(STUBS + clock + send + SCENARIOS)
+            r = subprocess.run([NODE, path], capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            raise AssertionError(r.stderr[-1500:])
+        cls.out = json.loads(r.stdout.strip().splitlines()[-1])
+
+    def test_an_edit_is_dated_by_the_servers_clock(self):
+        s = self.out["skew"]
+        self.assertAlmostEqual(s["t"] - s["now"], 86400, delta=5)
+        self.assertAlmostEqual(s["kept"] / 1000, 86400, delta=5)  # (kept for when there's no signal)
+        self.assertEqual(self.out["close"], 0)
+
+    def test_each_edit_is_later_than_the_last_on_this_phone(self):
+        self.assertTrue(self.out["counter"])
+
+    def test_an_edit_for_a_song_gone_is_held_never_dropped(self):
+        self.assertEqual(self.out["held"], [{"id": "e1", "held": True, "sent": False}])
+        self.assertEqual(self.out["whileGone"], 0)
+        self.assertEqual(self.out["back"], {"sent": [["e1"]], "left": 0})
+
+    def test_a_page_left_open_sends_a_held_edit_once_its_song_is_back(self):
+        self.assertEqual(self.out["noticed"], 1)
+        self.assertEqual(self.out["relisted"], {"asked": True, "sent": [["e3"]], "left": 0, "notices": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()

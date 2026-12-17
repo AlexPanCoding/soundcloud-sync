@@ -312,6 +312,33 @@ class Cloud(unittest.TestCase):
         self.run_once()
         self.assertEqual(set(self.fake.songs), {"song.aiff"})
 
+    def test_a_list_empty_or_mostly_gone_takes_nothing_out_of_the_cloud(self):
+        # (the music drive unmounted, a library half read: the phones would let their offline copies go)
+        self.connect()
+        self.run_once()
+        both = {"song.aiff", "two.aiff"}
+        for held in (False, True):
+            self.fake.limited = held
+            keep, self.mac = self.mac, {}
+            self.run_once()
+            self.assertEqual(set(self.fake.songs), both)
+            self.assertNotIn(("POST", "/api/mac/remove"), self.fake.calls)
+            self.mac = keep
+        with open(os.path.join(self.dir, "cloud.log")) as f:
+            self.assertIn("2 of the cloud's 2 songs are missing from this Mac's list (0 songs); none taken out", f.read())
+
+    def test_more_than_a_fifth_or_more_than_50_songs_gone_in_one_run_waits(self):
+        server = {f"s{i}.mp3": "h" for i in range(400)}
+        keep = lambda n: set(list(server)[n:])
+        self.assertEqual(cloud._gone(self.dir, server, keep(50)), list(server)[:50])   # 50 of 400: goes
+        self.assertEqual(cloud._gone(self.dir, server, keep(51)), [])                  # 51: waits
+        ten = dict(list(server.items())[:10])
+        self.assertEqual(len(cloud._gone(self.dir, ten, set(list(ten)[2:]))), 2)       # 2 of 10: goes
+        self.assertEqual(cloud._gone(self.dir, ten, set(list(ten)[3:])), [])           # 3 of 10 (over a fifth): waits
+        self.assertEqual(cloud._gone(self.dir, ten, set()), [])                        # an empty list: never
+        self.assertEqual(cloud._gone(self.dir, {"a": "h"}, set()), [])
+        self.assertEqual(cloud._gone(self.dir, {"a": "h", "b": "h"}, {"a"}), ["b"])     # (a small library still tidies)
+
     def test_signed_out_is_said(self):
         self.connect()
         self.fake.token = "another"
@@ -702,3 +729,85 @@ class Cloud(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Automatic(unittest.TestCase):
+    """Nothing for a friend to set up beyond signing in: the address ships with the app, and the library goes up soon
+    after The Crate opens (not 10 minutes later)."""
+    def test_the_address_is_never_in_git(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, ".gitignore")) as f:
+            self.assertIn("cloud-url.txt", [ln.strip() for ln in f])  # (public repo: the address would be public)
+        with open(os.path.join(here, "mac", "build-app.sh")) as f:
+            self.assertIn('cp -p cloud-url.txt "$C/Resources/crate/cloud-url.txt"', f.read())  # in the app instead
+
+    def test_the_address_beside_the_app_comes_first(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "cloud-url.txt"), "w") as f:
+            f.write("https://crate.example.workers.dev\n")
+        env = {k: v for k, v in os.environ.items() if k != "CRATE_CLOUD"}
+        with mock.patch.object(cloud, "__file__", os.path.join(d, "cloud.py")), mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(cloud._default_url(), "https://crate.example.workers.dev")
+
+    def answer(self, text, calls):
+        class R:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def read(self, n):
+                return text.encode()[:n]
+
+        def urlopen(url, timeout=None):
+            calls.append(url)
+            if text is None:
+                raise OSError("no connection")
+            return R()
+        return mock.patch.object(cloud.urllib.request, "urlopen", urlopen)
+
+    def test_a_git_install_looks_the_address_up_once_and_keeps_it(self):
+        d, calls = tempfile.mkdtemp(), []
+        with mock.patch.object(cloud, "URL", "http://localhost:8787"), self.answer("https://crate.example.workers.dev/\n", calls):
+            self.assertEqual(cloud.find(d), "https://crate.example.workers.dev")
+            self.assertEqual(cloud.find(d), "https://crate.example.workers.dev")
+            self.assertEqual(cloud.status(d)["url"], "https://crate.example.workers.dev")  # (the page asks for none)
+        self.assertEqual(calls, [cloud.RELEASE])
+
+    def test_an_odd_or_missing_answer_is_never_kept(self):
+        for text in (None, "<html>Not Found</html>", "http://crate.example.test", "https://x.example/../evil"):
+            d, calls = tempfile.mkdtemp(), []
+            with mock.patch.object(cloud, "URL", "http://localhost:8787"), self.answer(text, calls):
+                self.assertIsNone(cloud.find(d), text)
+            self.assertFalse(os.path.exists(os.path.join(d, cloud.KEPT)), text)
+
+    def test_an_address_that_came_with_the_app_is_never_looked_up(self):
+        calls = []
+        with mock.patch.object(cloud, "URL", "https://crate.example.workers.dev"), self.answer("https://other.example", calls):
+            self.assertEqual(cloud.find(tempfile.mkdtemp()), "https://crate.example.workers.dev")
+        self.assertEqual(calls, [])
+
+    def test_the_first_send_comes_half_a_minute_after_start(self):
+        import app
+        waits, runs = [], []
+
+        class Stop(Exception):
+            pass
+
+        class Ev:
+            def wait(self, t):
+                waits.append(t)
+                if len(waits) > 2:
+                    raise Stop
+
+            def clear(self):
+                pass
+
+        with mock.patch.object(app, "_cloud_now", Ev()), mock.patch.object(app, "cloud_once", lambda: runs.append(1)), \
+                mock.patch.object(app, "DIR", tempfile.mkdtemp()), mock.patch.object(cloud, "find", lambda d: None):
+            with self.assertRaises(Stop):
+                app.cloud_loop()
+        self.assertEqual(waits, [app.CLOUD_FIRST, 600, 600])
+        self.assertLessEqual(app.CLOUD_FIRST, 60)
+        self.assertEqual(len(runs), 2)

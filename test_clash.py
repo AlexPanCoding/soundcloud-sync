@@ -1,0 +1,236 @@
+"""When the same song's cues change in two places, end to end: the phone (offline), through the cloud, to the Mac's
+waiting edit, into rekordbox, Engine DJ and the USB (its cue table and analysis files) on the next deck run.
+  1. the same cue changed in two places: the latest wins, the other goes to Undo (never dropped)
+  2. different cues on one song: both kept
+  4. a song gone on the Mac while the phone edits it: the edit is kept and goes in once the song is back
+  5. two phones on one account: the same rules (the later edit wins, whichever reaches the Mac first)
+  6. clock skew: an edit is never dated later than the cloud got it (and the phone dates it by the cloud's clock)
+  7. after a run every place holds the same cues (cues.drift finds none)
+(3, playlists, are the Mac's own: the phone never changes them.)"""
+import json, os, time, unittest
+from unittest import mock
+
+import cloud, cues, cueedit, phone
+import test_cloud
+from test_phone import A, B, C, keyed, pads
+
+REL = "song.aiff"
+D = {"ms": 4000, "name": "Deck"}
+KINDS = [("mac", "mac"), ("usbdb@LEXAR", "usbdb"), ("usbanlz@LEXAR", "usbanlz"), ("engine@LEXAR", "engine")]
+
+
+class Clash(unittest.TestCase):
+    setUp, tearDown, fake_aac, current, listing, extra, connect, run_once, answer = (
+        test_cloud.Cloud.setUp, test_cloud.Cloud.tearDown, test_cloud.Cloud.fake_aac, test_cloud.Cloud.current,
+        test_cloud.Cloud.listing, test_cloud.Cloud.extra, test_cloud.Cloud.connect, test_cloud.Cloud.run_once,
+        test_cloud.Automatic.answer)
+
+    # ---- the Mac's side, as cues.sync does it for one song -------------------------------------------------------
+    def places(self, usb=True):
+        if not hasattr(self, "lib"):
+            self.lib = {name: cues.Place(name, kind, {REL: {"cues": {k: cues.project(kind, k, v, REL)
+                                                                     for k, v in self.mac[REL].items()},
+                                                            "time": 1.0, "times": {}}}, True)
+                        for name, kind in KINDS}
+            self.state = {"truth": dict(self.mac[REL])}
+        return [p for name, p in self.lib.items() if usb or name == "mac"]
+
+    def deck(self, name, key, v, t):
+        """A cue changed on a deck (the USB's cue table) or in rekordbox itself, at time t."""
+        p = self.lib[name]
+        p.have[REL]["cues"][key] = cues.project(p.kind, key, v, REL)
+        p.have[REL]["times"][key] = t
+
+    def mac_run(self, usb=True):
+        places, t = self.places(usb), self.state
+        truth = t["truth"]
+        bases = {p.name: dict(t.get(p.name, {})) for p in places}
+        writes, hist, held = {}, [], set()
+        edit = cueedit.pending(self.dir).get(REL)
+        whole = edit and cues.pad_apply(REL, edit, places, truth, bases, writes, hist, held, t)
+        w, _ = cues.merge(REL, places, truth, bases, hist, held, {})
+        cues.lost_merged(hist, lambda rel: truth)
+        for name, keys in w.items():
+            writes.setdefault(name, {}).setdefault(REL, {}).update(keys)
+        self.assertEqual(cues.drift(REL, places, truth, writes), [])  # 7: what each place gets is the same
+        for p in places:
+            for k, v in writes.get(p.name, {}).get(REL, {}).items():
+                if v is None:
+                    p.have[REL]["cues"].pop(k, None)
+                else:
+                    p.have[REL]["cues"][k] = v
+            t[p.name] = dict(p.cues(REL))
+        self.assertEqual(cues.drift(REL, places, truth), [])
+        if whole:
+            cueedit.take(self.dir, {REL: edit.get("t")})
+        self.mac[REL] = {k: v for k, v in truth.items() if v}
+        self.hist = hist
+        return hist
+
+    def everywhere(self, key):
+        """What every place holds in one slot, as the shared cue (each place's own form taken back to it)."""
+        got = {name: p.cues(REL).get(key) for name, p in self.lib.items()}
+        want = {name: cues.project(p.kind, key, self.state["truth"].get(key), REL) for name, p in self.lib.items()}
+        self.assertEqual(got, want)
+        return self.state["truth"].get(key)
+
+    def phone_edit(self, seq, id, t, base, mine):
+        self.fake.edits.append({"seq": seq, "id": id, "f": REL, "source": "phone", "t": t,
+                                "base": {"pads": base, "mem": []}, "pads": mine, "mem": []})
+
+    def start(self):
+        self.connect()
+        self.run_once()
+        self.mac_run()  # the USB in step first
+
+    # ---- the rules -------------------------------------------------------------------------------------------------
+    def test_a_phone_edit_made_offline_reaches_every_place_and_the_usb(self):
+        self.start()
+        self.phone_edit(1, "e1", time.time() - 3600, pads(A=A), pads(A=A, B=B))  # made an hour ago, no signal
+        self.assertTrue(self.run_once())
+        self.mac_run(usb=False)  # the Mac: rekordbox (and Serato from it) get it with the USB out
+        self.assertEqual(self.lib["mac"].cues(REL)["hot:B"], cues.project("mac", "hot:B", B, REL))
+        self.assertNotIn("hot:B", self.lib["usbdb@LEXAR"].cues(REL))
+        self.mac_run()  # the next deck run: the USB's table, its analysis files and Engine DJ
+        self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(B))
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(A))
+        self.assertEqual(cueedit.pending(self.dir), {})
+        self.run_once()  # and the cloud gets the Mac's cues back, the same
+        self.assertEqual(cues.clean(self.fake.songs[REL]["cues"]["hot:B"]), cues.clean(B))
+
+    def test_the_same_cue_changed_later_on_a_deck_wins_and_the_phones_goes_to_undo(self):
+        self.start()
+        t = time.time() - 600
+        self.phone_edit(1, "e1", t, pads(A=A), pads(A=C))  # the phone moves A, offline
+        self.run_once()
+        self.deck("usbdb@LEXAR", "hot:A", D, t + 60)  # a minute later, on a CDJ
+        hist = self.mac_run()
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(D))  # the latest wins everywhere
+        lost = [h for h in hist if h.get("lost")]
+        self.assertEqual([(h["key"], cues.clean(h["old"])) for h in lost], [("hot:A", cues.clean(C))])
+        self.undo(hist)  # Undo: the phone's goes in after all, everywhere the deck's is
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(C))
+
+    def undo(self, hist):
+        cues.save(os.path.join(self.dir, "cues-history.json"), [{"time": "2026-12-17 10:00:00", "changes": hist,
+                                                                  "truth": {}}])
+        cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {REL: self.state}})
+
+        def apply(places, usb, writes, backups, problems, is_open):
+            for p in places:
+                for k, v in writes.get(p.name, {}).get(REL, {}).items():
+                    p.have[REL]["cues"][k] = v
+            return set(writes)
+        with mock.patch.object(cues, "gather", lambda *a, **k: (list(self.lib.values()), [], [])), \
+                mock.patch.object(cues, "apply", apply):
+            cues.undo(self.dir, "/src", "/Volumes/LEXAR")
+        self.state = cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"][REL]
+
+    def test_undo_finds_a_loop_moved_on_engine_in_every_place(self):
+        loop = {"ms": 1000, "end": 1500, "name": "Intro"}  # (Engine's hot cues have no loop end: merged, rekordbox keeps it)
+        self.mac[REL] = {"hot:A": loop}
+        self.start()
+        t = time.time() - 600
+        self.phone_edit(1, "e1", t, pads(A=loop), pads(A=C))
+        self.run_once()
+        self.deck("engine@LEXAR", "hot:A", {"ms": 1200, "name": "Intro"}, t + 60)  # moved on the Prime 4 a minute later
+        hist = self.mac_run()
+        self.assertEqual(self.everywhere("hot:A"), {"ms": 1200, "end": 1500, "name": "Intro"})  # (the loop's end kept)
+        self.undo(hist)
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(C))
+
+    def test_the_same_cue_changed_later_on_the_phone_wins_and_the_decks_goes_to_undo(self):
+        self.start()
+        self.deck("usbdb@LEXAR", "hot:A", D, time.time() - 600)
+        self.phone_edit(1, "e1", time.time() - 60, pads(A=A), pads(A=C))
+        self.run_once()
+        hist = self.mac_run()
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(C))
+        self.assertIn(cues.clean(cues.project("usbdb", "hot:A", D, REL)),
+                      [cues.clean(h["old"]) for h in hist if h["place"] == "usbdb@LEXAR" and h["key"] == "hot:A"])
+
+    def test_different_cues_on_one_song_are_both_kept(self):
+        self.start()
+        t = time.time() - 600
+        self.phone_edit(1, "e1", t, pads(A=A), pads(A=A, B=B))
+        self.run_once()
+        self.deck("engine@LEXAR", "hot:C", C, t + 60)  # the Prime 4 sets C meanwhile
+        self.mac_run()
+        self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(B))
+        self.assertEqual(cues.clean(self.everywhere("hot:C")), cues.clean(C))
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(A))
+
+    def test_a_song_gone_on_the_mac_keeps_the_phones_edit_until_it_is_back(self):
+        self.start()
+        song = self.mac.pop(REL)
+        self.phone_edit(1, "e1", time.time() - 60, pads(A=A), pads(A=A, B=B))
+        self.run_once()
+        self.assertEqual([e["id"] for e in cloud.load(self.dir)["held"]], ["e1"])
+        self.run_once()  # still gone: still kept, never dropped
+        self.assertEqual([e["id"] for e in cloud.load(self.dir)["held"]], ["e1"])
+        self.mac[REL] = song  # back (out of the Trash, or downloaded again)
+        self.run_once()
+        self.assertEqual(cloud.load(self.dir)["held"], [])
+        self.mac_run()
+        self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(B))
+
+    def test_two_phones_the_later_edit_wins_whichever_reaches_the_mac_first(self):
+        self.start()
+        t = time.time() - 600
+        self.phone_edit(1, "friend", t + 60, pads(A=A), pads(A=A, B=C))  # the later one, first in
+        self.phone_edit(2, "mine", t, pads(A=A), pads(A=A, B=B))         # older, from the other phone
+        self.run_once()
+        self.mac_run()
+        self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(C))
+        conf = [c for x in phone._load(self.dir, phone.SYNCS, []) for c in x.get("conflicts") or []]
+        self.assertEqual([(c["key"], cues.clean(c["lost"]), c["mine"]) for c in conf], [("hot:B", cues.clean(B), False)])
+        # and in two goes (the other phone's edit a run later): the same
+        self.phone_edit(3, "friend2", t + 120, pads(A=A, B=C), pads(A=A, B=D))
+        self.run_once()
+        self.phone_edit(4, "mine2", t + 90, pads(A=A, B=C), pads(A=A, B=B))
+        self.run_once()
+        self.mac_run()
+        self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(D))
+
+    def test_a_phone_clock_running_ahead_never_beats_a_later_edit(self):
+        self.start()
+        self.phone_edit(1, "ahead", time.time() + 86400, pads(A=A), pads(A=A, B=B))  # its clock a day ahead
+        self.run_once()
+        got = phone._load(self.dir, phone.SYNCS, [])[-1]
+        self.assertLessEqual(got["edit_t"], time.time())  # dated no later than it came in
+        self.phone_edit(2, "real", time.time(), pads(A=A), pads(A=A, B=C))  # made after it, by the real clock
+        self.run_once()
+        self.mac_run()
+        self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(C))
+
+    def test_held_edits_never_go_to_another_account(self):
+        self.start()
+        self.mac.pop(REL)
+        self.phone_edit(1, "e1", time.time() - 60, pads(A=A), pads(A=A, B=B))
+        self.run_once()
+        self.assertEqual([e["id"] for e in cloud.load(self.dir)["held"]], ["e1"])
+        cloud.disconnect(self.dir)
+        self.connect()  # the same account again: still kept
+        self.assertEqual([e["id"] for e in cloud.load(self.dir)["held"]], ["e1"])
+        cloud.disconnect(self.dir)
+        self.fake.email = "someone-else@example.test"
+        self.connect()
+        self.assertEqual(cloud.load(self.dir)["held"], [])
+
+    def test_a_connected_macs_address_is_never_moved_by_one_looked_up(self):
+        self.connect()
+        calls = []
+        with mock.patch.object(cloud, "URL", "http://localhost:8787"), self.answer("https://crate.example.workers.dev", calls):
+            self.assertEqual(cloud.find(self.dir), self.url)
+        self.assertEqual((calls, cloud.load(self.dir)["url"]), ([], self.url))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, cloud.KEPT)))
+
+    def test_drift_is_found(self):
+        self.start()
+        self.lib["usbanlz@LEXAR"].have[REL]["cues"]["hot:A"] = cues.project("usbanlz", "hot:A", D, REL)
+        got = cues.drift(REL, list(self.lib.values()), self.state["truth"])
+        self.assertEqual([(name, key) for name, key, _, _ in got], [("usbanlz@LEXAR", "hot:A")])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -195,18 +195,24 @@ def mac_times(dir, rel):
         except (TypeError, ValueError, OverflowError):
             continue
         for ch in run.get("changes") or []:
-            if ch.get("rel") == rel and ch.get("key"):
+            if ch.get("rel") == rel and ch.get("key") and not ch.get("lost"):
                 seen[ch["key"]] = max(seen.get(ch["key"], 0), t)
-    ours = {}  # what the phone itself last put in each slot: the waiting edit's time is then the phone's, not the Mac's
-    for x in _load(dir, SYNCS, []):
+    ours = {}  # what a phone last put in each slot: the waiting edit's time is then that phone edit's, not the Mac's
+    for x in _load(dir, SYNCS, []):  # (another phone, or this one, on the same account: its edit's own time counts)
         if x.get("f") == rel and isinstance(x.get("after"), dict) and isinstance(x.get("before"), dict):
-            ours.update({k: v for k, v in x["after"].items() if cues.clean(v) != cues.clean(x["before"].get(k))})
+            for k, v in x["after"].items():
+                if cues.clean(v) != cues.clean(x["before"].get(k)):
+                    ours[k] = v
+                    try:
+                        seen[k] = max(seen.get(k, 0), float(x.get("edit_t") or 0))
+                    except (TypeError, ValueError):
+                        pass
     e = cueedit.pending(dir).get(rel)
     if e:
         for k in cueedit.changed(e):
             if k in ours and cues.clean((e.get("cues") or {}).get(k)) == cues.clean(ours[k]):
                 continue
-            seen[k] = max(seen.get(k, 0), float(e.get("t") or 0))
+            seen[k] = max(seen.get(k, 0), float((e.get("times") or {}).get(k) or e.get("t") or 0))
     return lambda k: seen.get(k, 0)
 
 
@@ -236,12 +242,12 @@ def where(dir, rel):
     return rel
 
 
-def _put(dir, rel, cur, want):
+def _put(dir, rel, cur, want, when=None):
     """Hands the full set of slots to the Mac's waiting edits (cueedit.queue), the way the Cue Editor does."""
     now = {k: cues.clean(v) for k, v in cur.items()}
     full = {**{k: None for k in now}, **{k: cues.clean(v) for k, v in want.items()}}
     if full != {**{k: None for k in full}, **now}:
-        cueedit.queue(dir, rel, now, full)
+        cueedit.queue(dir, rel, now, full, when)
         return True
     return False
 
@@ -260,7 +266,8 @@ def _sync(dir, edits, current, keyed, now):
     now = now or time.time()
     done, bad, conf, files, undo_ids, songs = [], [], [], [], [], []
     seen = {x.get("id") for x in _load(dir, SYNCS, [])}
-    times = {}  # the Mac's own times per song, taken before this sync's first change to it
+    times, fresh = {}, {}  # the Mac's own times per song, taken before this sync's first change to it; fresh: this
+    # sync's own changes per slot, dated by their edits (two phones' edits in one batch: the later one still wins)
     for e in edits if isinstance(edits, list) else []:
         if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not 0 < len(e["id"]) <= 64:
             continue
@@ -283,8 +290,12 @@ def _sync(dir, edits, current, keyed, now):
             t = now
         if rel not in times:
             times[rel] = mac_times(dir, rel)
-        want, c = merge(base, mine, cur, t, times[rel])
-        changed = _put(dir, rel, cur, want)
+        got = fresh.setdefault(rel, {})
+        want, c = merge(base, mine, cur, t, lambda k: max(times[rel](k), got.get(k, 0)))
+        for k in set(want) | set(cur):
+            if cues.clean(want.get(k)) != cues.clean(cur.get(k)):
+                got[k] = t
+        changed = _put(dir, rel, cur, want, t)
         for x in c:
             x["f"], x["id"] = rel, e["id"]
         conf += c

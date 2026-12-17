@@ -236,6 +236,7 @@ cloud.json.tmp
 cloud-token
 cloud-token.tmp
 cloud-url.txt
+cloud-url.txt.tmp
 dj-sc-rows.json
 dj-sc-rows.json.tmp
 .usb-held

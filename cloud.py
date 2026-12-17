@@ -9,6 +9,7 @@ import hashlib
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -40,11 +41,59 @@ def _default_url():
 
 
 URL = _default_url()
+# A git install has no cloud-url.txt (it is never in git: the address would be public there). It looks the address up
+# once where Michael publishes it after a deploy, beside the app's releases:
+#   gh release create cloud ../cloud-url.txt --repo MichaelTranB/soundcloud-sync --title "The Crate cloud" --notes ""
+# and keeps it in its own folder. (The Mac app has it inside: mac/build-app.sh copies it in.)
+RELEASE = "https://github.com/MichaelTranB/soundcloud-sync/releases/download/cloud/cloud-url.txt"
+KEPT = "cloud-url.txt"
+
+
+def _kept(dir):
+    try:
+        with open(os.path.join(dir, KEPT)) as f:
+            got = f.read(300).strip().rstrip("/")
+        return got if _published(got) else None
+    except OSError:
+        return None
+
+
+def _published(url):
+    return bool(re.fullmatch(r"https://[a-z0-9-]+(\.[a-z0-9-]+)+", url or ""))
+
+
+def find(dir, timeout=10):
+    """The cloud's address with nothing to paste: the one that came with the app, else the one looked up before, else
+    the published one (kept). None when there is none yet or no connection."""
+    if URL.startswith("https://"):
+        return URL
+    if token(dir):  # connected: its address stays the one its token came from (never one looked up since)
+        return _base(dir)
+    got = _kept(dir)
+    if got:
+        return got
+    try:
+        with urllib.request.urlopen(RELEASE, timeout=timeout) as r:  # (no token, no account: a public file)
+            got = r.read(300).decode("utf-8", "replace").strip().rstrip("/")
+    except Exception:
+        return None
+    if not _published(got):
+        return None
+    tmp = os.path.join(dir, KEPT + ".tmp")
+    with open(tmp, "w") as f:
+        f.write(got + "\n")
+    os.replace(tmp, os.path.join(dir, KEPT))
+    return got
+
+
+def _base(dir):
+    return load(dir).get("url") or _kept(dir) or URL
 BATCH = 20
 _lock = threading.Lock()   # one run at a time
 VERSION = ""                # the app's version (app.py sets it), carried by a shared cue style
 _conf = threading.RLock()  # cloud.json: every read-change-write under this (the run, the page and a connect)
 SKIP_DAYS = 1              # a song the cloud refused (too large, the plan's song limit) is tried again after this
+GONE_MAX, GONE_SHARE = 50, 0.2  # songs taken out of the cloud in one run: at most this many, and this share of them
 
 
 class CloudError(Exception):
@@ -126,7 +175,7 @@ _open = urllib.request.build_opener(_NoRedirect).open
 
 def api(dir, method, path, body=None, raw=None, url=None, auth=True, timeout=60):
     """One call to the cloud; its JSON answer, or CloudError with what the cloud said."""
-    base = (url or load(dir).get("url") or URL).rstrip("/")
+    base = (url or _base(dir)).rstrip("/")
     if not _address_ok(base):
         raise CloudError(400, "That isn't a cloud address.")
     req = urllib.request.Request(base + path, method=method)
@@ -158,7 +207,7 @@ def api(dir, method, path, body=None, raw=None, url=None, auth=True, timeout=60)
 
 def connect_start(dir, url=None, label=None):
     """A code to type on the cloud's page: {code, link}. The Mac then collects its token (connect_wait)."""
-    url = (url or load(dir).get("url") or URL).strip()
+    url = (url or load(dir).get("url") or find(dir) or URL).strip()
     u = urllib.parse.urlparse(url)
     url = f"{u.scheme}://{u.netloc}" if u.scheme and u.netloc else url.rstrip("/")  # (an invite link pasted whole: its site)
     if not _address_ok(url):
@@ -191,10 +240,10 @@ def connect_wait(dir, every=5):
                 return False
             got = {"error": str(e)}
         if got.get("token"):
-            if p.get("url") and p["url"] != (load(dir).get("url") or URL):  # another address: the old token never goes there
+            if p.get("url") and p["url"] != _base(dir):  # another address: the old token never goes there
                 _drop_token(dir)
-                with change(dir) as c:
-                    c["url"] = p["url"]
+            with change(dir) as c:  # (the token is kept with the address it came from: nothing found later moves it)
+                c["url"] = p.get("url") or _base(dir)
             _keep_token(dir, got["token"])
             try:
                 who = api(dir, "GET", "/api/mac/state").get("email", "")
@@ -205,7 +254,9 @@ def connect_wait(dir, every=5):
                 c.update(on=True, error="")
                 # the same account again keeps where it was in the phone's edits (none taken twice); another starts over
                 if who is None or who != c.get("account"):
-                    c.update(sent={}, media={}, seq=0, skip={})
+                    if c.get("held"):  # (another account's, or one that can't be told: never put in this one)
+                        _log(dir, f"cloud: {len(c['held'])} phone edits kept for the account before let go")
+                    c.update(sent={}, media={}, seq=0, skip={}, held=[])
                 if who:
                     c["account"] = who
             return True
@@ -234,7 +285,7 @@ def disconnect(dir):
 def status(dir):
     c = load(dir)
     p = c.get("pending") or {}
-    return {"connected": bool(token(dir)), "on": bool(c.get("on")) and bool(token(dir)), "url": c.get("url") or URL,
+    return {"connected": bool(token(dir)), "on": bool(c.get("on")) and bool(token(dir)), "url": c.get("url") or _kept(dir) or URL,
             "email": c.get("email", ""), "bytes": c.get("bytes", 0),
             "quota": c.get("quota", 0), "songs": len(c.get("sent") or {}), "error": c.get("error", ""),
             "note": "" if c.get("audio", True) else OFF,
@@ -562,6 +613,20 @@ def run(dir, songs, current, keyed, extra, lists=None):
         _lock.release()
 
 
+def _gone(dir, server, here):
+    """The cloud's songs no longer in this Mac's list, to take out of the cloud; none when that's too many at once.
+    A list that comes back empty or mostly gone (the music drive unmounted, a library half read) would otherwise take
+    every song out of the cloud, and every phone would then let its offline copies go. So none go, and it's logged,
+    when the list is empty, or more than GONE_MAX songs or GONE_SHARE of the cloud's (beyond two) would go in one run;
+    they go once the list has them back, or by hand."""
+    gone = [rel for rel in server if rel not in here]
+    if gone and (not here or len(gone) > GONE_MAX or (len(gone) > 2 and len(gone) > GONE_SHARE * len(server))):
+        _log(dir, f"CLOUD PROBLEM: {len(gone)} of the cloud's {len(server)} songs are missing from this Mac's list "
+                  f"({len(here)} songs); none taken out of the cloud (is the music drive there?)")
+        return []
+    return gone
+
+
 def _log(dir, line):
     try:
         with open(os.path.join(dir, "cloud.log"), "a") as f:
@@ -594,28 +659,42 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             raise
         _log(dir, f"CLOUD PROBLEM: the cue style was not synced ({e})")
 
-    # 1. the phone's edits made in the cloud, merged here as phone.sync does for the phone itself
+    # 1. the phone's edits made in the cloud, merged here as phone.sync does for the phone itself. One for a song not
+    # on this Mac now (deleted, or not back yet) is kept (held) and tried again each run: never dropped.
     seq, changed = int(load(dir).get("seq") or 0), False
+    held = [e for e in load(dir).get("held") or [] if isinstance(e, dict)]
     while True:
         got = api(dir, "GET", f"/api/mac/edits?since={seq}")
         edits = got.get("edits") or []
-        if edits:
-            batch = [{k: e.get(k) for k in ("id", "f", "t", "base", "pads", "mem")} for e in edits]
+        if edits or held:
+            batch = held + [{k: e.get(k) for k in ("id", "f", "t", "base", "pads", "mem")} for e in edits]
+            bad = set()
             try:
                 res = phone.sync(dir, batch, current, keyed)
+                bad = set(res.get("bad") or [])
             except Exception:  # one odd edit never holds up the rest: each on its own, a bad one logged and passed
                 res = {"files": []}
                 for e in batch:
                     try:
-                        res["files"] += phone.sync(dir, [e], current, keyed).get("files") or []
+                        one = phone.sync(dir, [e], current, keyed)
+                        res["files"] += one.get("files") or []
+                        bad |= set(one.get("bad") or [])
                     except Exception as err:
                         _log(dir, f"CLOUD PROBLEM: a phone edit to {e.get('f')!r} could not be read ({err!r}); passed over")
             changed = changed or bool(res.get("files"))
-            seq = max(e["seq"] for e in edits)
+            was = {e["id"] for e in held}
+            held = [e for e in batch if e.get("id") in bad]
+            for e in held:
+                if e["id"] not in was:
+                    _log(dir, f"cloud: a phone edit to {e.get('f')!r} is kept until that song is on this Mac again")
+            if edits:
+                seq = max(e["seq"] for e in edits)
             with change(dir) as c:
                 if not token(dir):
                     return changed
-                c["seq"] = seq
+                if len(held) > 2000:
+                    _log(dir, f"CLOUD PROBLEM: {len(held) - 2000} held phone edits over 2000 let go (oldest first)")
+                c["seq"], c["held"] = seq, held[-2000:]
         # reviews: the newer of the two wins (a taken-back review comes as minus its time)
         seen = phone.reviewed(dir)
         for rel, t in (got.get("reviews") or {}).items():
@@ -634,8 +713,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     # empty out and open again by itself.
     if st.get("hold"):
         try:
-            here = {r["f"] for r in (songs().get("songs") or [])}
-            gone = [rel for rel in (st.get("songs") or {}) if rel not in here]
+            gone = _gone(dir, st.get("songs") or {}, {r["f"] for r in (songs().get("songs") or [])})
             if gone:
                 api(dir, "POST", "/api/mac/remove", {"files": gone})
                 with change(dir) as c:
@@ -661,7 +739,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     # tries, to find out if there's room now
     wait, was_full, probe = dict(c.get("wait") or {}), bool(c.get("full")), False
     here = {r["f"] for r in rows}
-    gone = [rel for rel in server if rel not in here]
+    gone = _gone(dir, server, here)
     if gone:  # (first: their places count toward the account's songs)
         api(dir, "POST", "/api/mac/remove", {"files": gone})
         for rel in gone:
@@ -742,7 +820,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                                 tmp, out = got
                                 try:
                                     with open(out, "rb") as f:
-                                        m["aac"] = _upload(dir, have, f.read(), "aac")
+                                        data = f.read()
+                                    m["aac"], m["z"] = _upload(dir, have, data, "aac"), len(data)
                                 finally:
                                     shutil.rmtree(tmp, ignore_errors=True)
                     except CloudError as e:
@@ -759,9 +838,11 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                     if wave_due and "wave" not in m:
                         m["wave_due"] = True  # (refused for now: tried again next run, even with no sound to send)
                     if audio and "aac" not in m and prev.get("aac") in have and not m.get("big"):
-                        m.update(aac=prev["aac"], stale=True)  # (the sound already up stays until there's room for the new)
+                        m.update(aac=prev["aac"], z=prev.get("z"), stale=True)  # (the sound already up stays until there's room for the new)
                     media[rel] = m
                 item = {**body, "hash": h, "aac": m.get("aac"), "wave": m.get("wave"), "cover": m.get("cover")}
+                if m.get("aac") and m.get("z"):  # (the sound copy's size: the phone plans its saving by it)
+                    item["meta"] = {**body["meta"], "z": m["z"]}
                 try:
                     when = phone.mac_times(dir, rel)  # (when the Mac really changed each slot: the cloud dates them so)
                     item["times"] = {k: when(k) for k in body["cues"] if when(k)}
