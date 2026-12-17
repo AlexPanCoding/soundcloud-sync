@@ -880,10 +880,13 @@ def _custom():
     return got
 
 
-def custom_group(c, st, why, before):
+def custom_group(c, st, why, before, free=""):
     """(state, why) of a song's row after "Search with a different name" (c: its searchname.status): it stays on the
-    tab it was pressed on while its search runs, its pill saying how it goes. One never looked for before stays on
-    Waiting (never on Getting now); one looked for before, or whose search is over, is on Not found."""
+    tab it was pressed on while its search runs, its pill saying how it goes. One with a free download link stays on
+    Free links (its Free Download button with it); one never looked for before stays on Waiting (never on Getting
+    now); one looked for before, or whose search is over, is on Not found."""
+    if re.match(r"https?://", free or ""):
+        return "missing", why
     if c.get("state") in ("queued", "waiting", "searching") and not before and not why:
         return "queued", ""
     return "missing", why or "Not found yet."
@@ -1411,7 +1414,7 @@ def state():
         if name and link not in got:
             st, why = prog.get(link, ("missing", ""))
             if link in custom:
-                st, why = custom_group(custom[link], st, why, link in before)
+                st, why = custom_group(custom[link], st, why, link in before, free)
             artist, title = names.get(link) or searchname.guess(name)
             buy.append({"name": name, "link": link, "free": free, "state": st, "why": why, "artist": artist, "title": title,
                         **({"needs": links.status(ls, link, free)} if re.match(r"https?://", free) else {})})
