@@ -2200,9 +2200,24 @@ function drawOpts() {
     if (C.on) cb(C.busy ? 'Sending…' : 'Send now', { op: 'now' }, 'Sending what changed.').disabled = !!C.busy;
     cb('Leave', { op: 'leave' }, 'This Mac left the cloud. Your songs there stay until you delete the account.');
   }
-  line('Cloud', C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
-    (C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '. Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
+  // (this month's cost against the account's limit: said at 80%; at the limit its words. Its one button: Ask for
+  // more, the request kept in the cloud for its administrator)
+  const K = C.connected && C.cost, usd = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
+  if (K && (K.limited || K.warn)) {
+    const a = el('button', { className: 'ghost mini', textContent: K.asked ? 'Sent' : 'Ask for more', disabled: !!K.asked });
+    a.onclick = () => setOpt({ op: 'ask' }, 'Sent. Michael will get back to you.', '/api/dj/cloud');
+    cl.prepend(a);
+  }
+  const month = !K ? '' : K.limited ? K.text : K.warn ? 'You\'ve used ' + usd(K.usd) + ' of your ' + usd(K.cap) + ' this month.' : ' ' + usd(K.usd) + ' of ' + usd(K.cap) + ' this month.';
+  line('Cloud', K && (K.limited || K.warn) ? month : C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
+    (C.on && C.note ? C.note : C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '.' + month + ' Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your cues on the phone with this Mac off. Off until you connect.'), cl);
+  // (the administrator's Mac: each request for more on one line, with its one button)
+  if (C.connected) for (const q of C.asks || []) {
+    const g = el('button', { className: 'ghost mini', textContent: 'Give $5 more' });
+    g.onclick = () => setOpt({ op: 'give', id: q.id }, 'Given: $5 more a month for them.', '/api/dj/cloud');
+    line(q.who + ' asked for more', q.line.slice(q.line.indexOf(' · ') + 3), g);
+  }
   // Claude or Codex: which one does the clicking on The Crate's page (index.html asks once when both are installed)
   const hp = el('span', { className: 'seg' }); hp.setAttribute('role', 'group'); hp.setAttribute('aria-label', 'Helper');
   [['claude', 'Claude'], ['codex', 'Codex']].forEach(([v, t]) => {

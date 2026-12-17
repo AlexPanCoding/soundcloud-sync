@@ -68,7 +68,7 @@
   .wait[hidden] { display: none; }
   .wait button { min-height: 34px; padding: 4px 12px; }
   .nudge { display: flex; gap: 8px; }
-  #notes { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+  #notes, #asks { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
   .note button { min-height: 34px; padding: 4px 10px; }
   #toast { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); display: none; gap: 8px; align-items: center;
@@ -87,6 +87,7 @@
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:46%"></select>
   </div>
+  <div id="asks"></div>
   <div id="rows"></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <footer class="bar">
@@ -219,7 +220,7 @@ async function loadSongs() {
   let d = null;
   try { d = await api('/m/api/songs'); await put('kv', d, 'songs'); online(true); }
   catch (e) { d = await kv('songs', null); online(false); }
-  songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) HOME = 'the cloud';
+  songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) { HOME = 'the cloud'; costNote(); }
   const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
   for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
   taken = await kv('taken', {});
@@ -227,6 +228,29 @@ async function loadSongs() {
   fillFilter(); render();
   loadLists();
 }
+// the cloud: this month's cost against the account's limit, said only at 80% and at the limit, always with its one
+// button: Ask for more (the request kept in the cloud for the administrator, one a day; asked again, the cloud says it's
+// sent and the note closes). The administrator's phone shows the requests, each with Give $5 more.
+const money = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
+async function costNote(me) {
+  me = me || await api('/api/me').catch(() => ({}));
+  const c = me.cost;
+  if (c && c.limited) toast(c.text, 'Ask for more', askMore, true);
+  else if (c && c.warn) toast(`You've used ${money(c.usd)} of your ${money(c.cap)} this month.`, 'Ask for more', askMore);
+  asks(me.asks);
+}
+async function askMore() {
+  try { toast((await api('/api/ask', {})).text); } catch (e) { toast(e.status ? e.message : 'Asking needs the cloud: try again online.'); }
+}
+function asks(list) {
+  $('#asks').innerHTML = (list || []).map(a => `<div class="note"><span class="grow">${esc(a.line)}</span>
+    <button data-give="${esc(a.id)}">Give $5 more</button></div>`).join('');
+}
+$('#asks').onclick = async e => {
+  const b = e.target.closest('[data-give]'); if (!b) return;
+  try { const r = await api('/api/admin/give', {id: b.dataset.give}); asks(r.asks); toast(`Given: ${money(r.cap)} a month now.`); }
+  catch (err) { toast(err.status ? err.message : 'That needs the cloud: try again online.'); }
+};
 async function loadLists() {
   let d = null;
   // (offline, or a Mac without it: the last ones kept, else the songs' own. Like /art, it answers only the page's own
@@ -353,7 +377,14 @@ let url = null;
 async function openSong(i) {
   const s = view[i]; if (!s) return;
   let pack = null;
-  try { pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true); await savePack(pack).catch(() => {}); }
+  try {
+    pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
+    if (pack.cloud && !pack.wave) {  // (the cloud can't read its waveform for now: the one kept here stays, with the new cues)
+      const kept = await get('packs', s.f).catch(() => null);
+      if (kept && kept.wave) pack = {...pack, wave: kept.wave};
+    }
+    await savePack(pack).catch(() => {});
+  }
   catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
   if (!pack) return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i));
   idx = i;
@@ -402,7 +433,13 @@ $('#jb').onclick = () => jump(-4); $('#jf').onclick = () => jump(4);
 $('#play').onclick = () => { if (!A.src) return toast("This song's sound isn't on the phone."); A.paused ? A.play().catch(() => {}) : A.pause(); };
 A.onplay = () => { $('#play').textContent = '❚❚'; loop(); };
 A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
-A.onerror = () => { if (A.src) $('#state').textContent = "Can't play this here"; };
+A.onerror = async () => {  // (refused partway through: at the account's limit, its words and its one button)
+  if (!A.src) return;
+  $('#state').textContent = "Can't play this here";
+  if (HOME !== 'the cloud') return;
+  const me = await api('/api/me').catch(() => null);
+  if (me && me.cost && me.cost.limited) { $('#state').textContent = ''; costNote(me); }
+};
 function loop() { draw(); if (!A.paused) requestAnimationFrame(loop); }
 
 // ---- pads and memory cues -------------------------------------------------------------------------------------------
@@ -561,10 +598,11 @@ $('#notes').onclick = async e => {
 };
 
 let toastTimer = 0;
-function toast(text, btn, fn) {
+function toast(text, btn, fn, keep) {  // (keep: stays until its button; never without one)
   $('#toastText').textContent = text; $('#toastBtn').hidden = !btn; $('#toastBtn').textContent = btn || '';
   $('#toastBtn').onclick = () => { $('#toast').classList.remove('on'); fn && fn(); };
-  $('#toast').classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
+  $('#toast').classList.add('on'); clearTimeout(toastTimer);
+  if (!keep || !btn) toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
 }
 
 // ---- waveforms: rekordbox's 3Band look (waveform.py bands(), as cueeditor.js draws it) -----------------------------
