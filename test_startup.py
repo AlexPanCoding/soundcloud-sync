@@ -30,6 +30,7 @@ class Server:
                         mock.patch.object(app.soulseek, "check_all", lambda *a: None),
                         # (never the real Soulseek sharing: it would sign in with this Mac's saved Soulseek name)
                         mock.patch.object(app.SHARE, "run", lambda: None),
+                        mock.patch.object(app.SHARE, "clear_stale", lambda: None),  # (nor this Mac's own slskd)
                         mock.patch.object(app, "tools", lambda *a: None),
                         mock.patch.object(app, "get_ready", ready),
                         mock.patch.object(app, "_ready", threading.Event())]

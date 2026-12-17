@@ -33,9 +33,11 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives (the copy to the Trash).
   Sign-in: `soulseek-login.sh` once (Keychain `soundcloud-sync-soulseek`). Searches: at most 34 per 220 seconds,
   also between passes and runs (`.soulseek-searched`; Soulseek bars a name that searches faster, ~30 min).
-- **Sharing while The Crate is open (`slskshare.py`, slskd from `soulseek-share.sh`: pinned, checksum checked):**
+- **Sharing while The Crate is open (`slskshare.py`, slskd from `soulseek-share.sh`: pinned, checksum checked, its
+  own folder `~/.local/share/crate-slskd-<ver>`, started only while it matches `.slskd.sha256`):**
   sockseek can't share, and people on Soulseek turn away those who share nothing, so app.py runs slskd sharing only
-  the music folder's songs (never /Volumes, hidden files, other files or folders; 2 uploads at a time, 1 MB/s (976 KiB/s), 5 GB a
+  the music folder's songs the safety check passed (hard links in `Soulseek share/`, redone whenever
+  `safety-ok.tsv` changes; never /Volumes, hidden files, other files or folders; 2 uploads at a time, 1 MB/s (976 KiB/s), 5 GB a
   day in `soulseek-sent.json`), on by default (`dj` option `share`) but never before its one-time banner is seen
   (`shareSeen`: friends who get it in an update too). app.py itself runs all day (launchd), so "open" is
   `slskshare.Open`: the menu-bar app running, or a page's heartbeat (`alive.js` -> `/api/alive`) in the last 10 min;

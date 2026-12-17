@@ -3,8 +3,8 @@ account is watched. Standard library only.
 
 Sharing: slskd (github.com/slskd/slskd, installed by soulseek-share.sh: a pinned release, checksum checked) runs as
 The Crate's child, only while The Crate is open (Open: its menu-bar app runs, or a page of it is open), and never
-before its one-time notice was seen. It shares the music folder only (no USB, no other folder; hidden files and
-anything that isn't an audio file left out), reading files and never changing them, to 2 people at a time, at most
+before its one-time notice was seen. It shares the music folder's songs that passed the safety check only (links(): no USB, no
+other folder, nothing hidden, nothing that isn't an audio file), reading files and never changing them, to 2 people at a time, at most
 SPEED KiB/s and DAILY bytes a day (SENT). It stops when The Crate closes or stops: on a normal quit, and within
 seconds when it is killed (a small watcher ends it).
 Soulseek allows one sign-in per name, so while soulseek.sh searches or a sign-in is checked (sockseek signed in as
@@ -19,9 +19,21 @@ turned your downloads away ("Banned", "File not shared.": what Soulseek programs
 and sign-ins the server didn't answer (a blocked account gets no answer at all, see SLSKPROTOCOL.md). No internet,
 or Soulseek's server out of reach, is "offline" and never counts as blocked: "noanswer" only when the server could be
 reached (reachable()). The page shows one line from it (app.py's soulseekShare)."""
-import hashlib, json, os, re, secrets, signal, socket, subprocess, sys, tempfile, threading, time, urllib.request
+import hashlib, json, os, re, secrets, signal, socket, stat, subprocess, sys, tempfile, threading, time, urllib.request
 
-SLSKD = os.path.expanduser("~/.local/bin/slskd")
+def _pinned():
+    """soulseek-share.sh's pinned slskd version ("" when it can't be read)."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "soulseek-share.sh")) as f:
+            return re.search(r'^SLSKD_VER="?([\w.]+)"?', f.read(), re.M).group(1)
+    except (OSError, AttributeError):
+        return ""
+
+
+# The Crate's own copy, in its own folder: never another slskd on this Mac, never ~/.local/bin/slskd.
+SLSKD = os.path.expanduser(f"~/.local/share/crate-slskd-{_pinned()}/slskd")
+DIGEST = ".slskd.sha256"  # (app folder) that copy's SHA-256, taken by soulseek-share.sh from the checked download
+LINKS = "Soulseek share"  # (app folder) what slskd shares: links to the songs the safety check passed (links())
 SERVICE = "soundcloud-sync-soulseek"  # the Keychain item soulseek-login.sh and the page's sign-in save
 STATE = "soulseek-share.json"  # what sharing is doing (the page reads it through app.py), and its waits
 SENT = "soulseek-sent.json"  # what was uploaded today (the daily cap)
@@ -32,6 +44,14 @@ HOME = ".slskd"  # slskd's own folder (settings, logs, its empty download folder
 SLOTS = 2  # people downloading from you at once
 SPEED = 976  # KiB/s for all of them together (1 MB/s): a DJ's internet stays free for everything else
 DAILY = 5 * 10**9  # bytes uploaded a day at most; then sharing waits for the next day
+# What can still go out at SPEED before the cap is seen and slskd has stopped: 30 s between counts, a minute of
+# counts that fail, 10 s to stop. Sharing stops that much before DAILY (2% of it), so DAILY is never passed.
+MARGIN = SPEED * 1024 * 100
+
+
+def limit(daily):
+    """When sharing stops for the day: the cap, less MARGIN (a tenth of it at most: a test's tiny cap)."""
+    return daily - min(MARGIN, daily // 10)
 SERVER = ("vps.slsknet.org", 2271)  # Soulseek's server (slskd's own default)
 AUDIO = "mp3|flac|wav|aiff?|m4a|ogg|opus|alac|aac"
 # slskd applies these to every folder's and every file's whole path: a hidden one (.sockseek-staging, .index.sldl),
@@ -95,19 +115,25 @@ SIGNED_IN = re.compile(r"SongJob: (?:succeeded|downloading):|download attempt fa
 
 
 
-def managed(binary):
-    """True for the slskd soulseek-share.sh installed (its pinned version, checksum checked): ~/.local/bin/slskd
-    links to ~/.local/share/slskd-<version>/slskd. Any other program at that path is never given the sign-in.
-    (Another binary than SLSKD: a test's stand-in.)"""
+def managed(binary, dir):
+    """True for The Crate's own slskd as soulseek-share.sh installed it: a file (not a link) whose SHA-256 is the
+    one it took from the checked download (DIGEST). Anything else there is never given the sign-in. Checked at every
+    start (under half a second). (Another binary than SLSKD: a test's stand-in.)"""
     if binary != SLSKD:
         return True
     try:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "soulseek-share.sh")) as f:
-            ver = re.search(r'^SLSKD_VER="?([\w.]+)"?', f.read(), re.M).group(1)
-    except (OSError, AttributeError):
+        with open(os.path.join(dir, DIGEST)) as f:
+            want = f.read().split()[0]
+        st = os.lstat(binary)
+        if not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o100:
+            return False
+        h = hashlib.sha256()
+        with open(binary, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+    except (OSError, IndexError):
         return False
-    want = os.path.expanduser(f"~/.local/share/slskd-{ver}/slskd")
-    return os.path.islink(binary) and os.readlink(binary) == want and os.access(want, os.X_OK)
+    return h.hexdigest() == want
 
 def auth_text(text):
     """The log's lines that could be about the sign-in: none about a song, a search, a transfer or a file, whose
@@ -218,6 +244,90 @@ def filters(music):
         folders += [os.path.join(root, d) for d in dirs]
     keep = "|".join(_lit(f) for f in folders)
     return FILTERS + [r"(?i)^(?!(?:" + keep + r")$)(?!.*\.(?:" + AUDIO + r")$)"]
+
+
+def approved(dir, music):
+    """The music folder's songs the safety check passed (safety-ok.tsv), as they are now: each a file (never a link,
+    nor in a linked folder) whose size and time still match its approval, with an audio name, nothing hidden.
+    [(path in the folder, its stat)]."""
+    import safety  # (its CLAM: an approval from before a virus scanner was installed counts only while there's none)
+    real = os.path.realpath(music)
+    out = []
+    try:
+        with open(os.path.join(dir, "safety-ok.tsv")) as f:
+            rows = f.read().splitlines()
+    except OSError:
+        return out
+    for row in rows:
+        rel, *rest = row.split("\t")
+        try:
+            size, mtime = int(rest[0]), int(rest[1])
+        except (IndexError, ValueError):
+            continue
+        if safety.CLAM and rest[2:] != ["1"]:
+            continue
+        parts = rel.split("/")
+        if (not rel or rel.startswith("/") or any(p in ("", ".", "..") or p.startswith(".") for p in parts)
+                or not re.search(r"\.(?:" + AUDIO + r")$", rel, re.I)):
+            continue
+        p = os.path.join(real, rel)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if (stat.S_ISREG(st.st_mode) and (st.st_size, int(st.st_mtime)) == (size, mtime)
+                and os.path.realpath(p) == p):
+            out.append((rel, st))
+    return out
+
+
+def links(dir, music, root):
+    """root (The Crate's own folder, LINKS) made to hold a hard link to each approved() song and nothing else: the
+    same file, so no room is taken and the song is never changed, and what slskd shares. A song that is no longer
+    approved (thrown back, quarantined, changed, gone) loses its link here, so it stops being shared at once. A song
+    on another disk can't be linked and isn't shared. The number of songs shared."""
+    real_root, real_music = os.path.realpath(root), os.path.realpath(music)
+    if (real_root == real_music or real_root.startswith(real_music + os.sep)
+            or real_music.startswith(real_root + os.sep)):
+        raise ValueError("the share folder must be apart from the music folder")
+    want = {rel: st for rel, st in approved(dir, music)}
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    for r, dirs, files in os.walk(root, topdown=False):
+        for fn in files + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
+            p = os.path.join(r, fn)
+            st, have = want.get(os.path.relpath(p, root)), None
+            try:
+                have = os.lstat(p)
+            except OSError:
+                continue
+            if st is None or not stat.S_ISREG(have.st_mode) or (have.st_dev, have.st_ino) != (st.st_dev, st.st_ino):
+                os.unlink(p)  # only a link The Crate made here: the song stays where it is
+        for d in dirs:
+            try:
+                os.rmdir(os.path.join(r, d))  # (only when empty)
+            except OSError:
+                pass
+    n = 0
+    for rel, st in want.items():
+        dst = os.path.join(root, rel)
+        try:
+            have = os.lstat(dst)
+            if (have.st_dev, have.st_ino) == (st.st_dev, st.st_ino):
+                n += 1
+                continue
+        except OSError:
+            pass
+        try:
+            os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
+            os.link(os.path.join(os.path.realpath(music), rel), dst, follow_symlinks=False)
+            got = os.lstat(dst)
+        except OSError:
+            continue
+        if (got.st_dev, got.st_ino) == (st.st_dev, st.st_ino):
+            n += 1
+        else:  # (replaced in the moment between: never shared unchecked)
+            os.unlink(dst)
+    return n
 
 
 def config(music, home):
@@ -473,6 +583,9 @@ class Sharer:
         self.need_install = False
         self.counted = 0.0  # when today's uploads were last counted
         self.unknown = 0.0  # since when they couldn't be (0: they could)
+        self.api_down = 0.0  # since when slskd itself hasn't answered (0: it has)
+        self.share = os.path.join(dir, LINKS, os.path.basename(os.path.normpath(music)) or "Music")
+        self.linked = None  # safety-ok.tsv as links() last saw it
         st = _load(os.path.join(dir, STATE), {})
         last = st.get("shared")  # the counts slskd last shared (counts())
         self.shared = last if isinstance(last, list) and len(last) == 2 else None
@@ -545,7 +658,7 @@ class Sharer:
         with self.lock:
             if self.proc and self.proc.poll() is None:
                 return True
-            if not os.access(self.binary, os.X_OK) or not managed(self.binary):
+            if not os.access(self.binary, os.X_OK) or not managed(self.binary, self.dir):
                 if _now() - self.installed_at > 3600:  # (soulseek-share.sh: pinned, checksum checked)
                     self.installed_at = _now()
                     self.need_install = True  # run() gets it, outside the lock
@@ -569,7 +682,8 @@ class Sharer:
             os.makedirs(self.home, mode=0o700, exist_ok=True)
             os.chmod(self.home, 0o700)
             conf = os.path.join(self.home, "slskd.yml")
-            _dump(conf, config(music, self.home))
+            self._link(music)
+            _dump(conf, config(self.share, self.home))
             self.key, self.port = secrets.token_hex(24), _free_port()
             env = {"PATH": "/usr/bin:/bin", "HOME": os.path.expanduser("~"),
                    "SLSKD_APP_DIR": self.home, "SLSKD_CONFIG": conf, "SLSKD_HEADLESS": "true",
@@ -594,20 +708,36 @@ class Sharer:
                 self._set("missing")
                 return False
             log.close()
-            with open(os.path.join(self.dir, PIDF), "w") as f:
-                f.write(str(self.proc.pid))
+            try:  # until it is watched, a slskd whose process id couldn't be kept or whose watcher couldn't start is ended
+                self._watch()
+            except BaseException:
+                self.stop("error")
+                raise
             if busy(self.dir):  # soulseek.sh began meanwhile (pause(): it waits for this one to end)
                 self.stop("paused")
                 return False
-            # The watcher ends slskd within seconds if The Crate itself is killed (no chance to stop it then).
-            self.watcher = subprocess.Popen(
-                ["/bin/sh", "-c", 'while kill -0 "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null; do sleep 2; done; '
-                 'kill -TERM "$2" 2>/dev/null', "crate-share-watch", str(os.getpid()), str(self.proc.pid)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             self.started = _now()
             self.not_before = self.started + GAP
             self._set("starting")
             return True
+
+    def _watch(self):
+        with open(os.path.join(self.dir, PIDF), "w") as f:
+            f.write(str(self.proc.pid))
+        # The watcher ends slskd within seconds if The Crate itself is killed (no chance to stop it then).
+        self.watcher = subprocess.Popen(
+            ["/bin/sh", "-c", 'while kill -0 "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null; do sleep 2; done; '
+             'kill -TERM "$2" 2>/dev/null', "crate-share-watch", str(os.getpid()), str(self.proc.pid)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def _link(self, music):
+        """links() for the share, noted so check() does it again when the safety check's list changes."""
+        try:
+            st = os.stat(os.path.join(self.dir, "safety-ok.tsv"))
+            self.linked = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self.linked = (0, 0)
+        return links(self.dir, music, self.share)
 
     def stop(self, state="off", **kw):
         with self.lock:
@@ -679,9 +809,21 @@ class Sharer:
             self._backoff(KICKED)
             return self.stop("kicked", until=int(self.not_before))
         try:
-            srv = self.api("server") or {}
+            srv = self.api("server")
         except (OSError, ValueError):
-            srv = {}
+            srv = None
+        if not isinstance(srv, dict):
+            # slskd itself didn't answer (not Soulseek): never counted against the account. A minute or two of
+            # that and it is stopped and started again later, like one that ended by itself.
+            self.api_down, self.out_since = self.api_down or _now(), 0.0
+            if _now() - self.api_down > NO_ANSWER:
+                self.api_down = 0.0
+                self.fails += 1
+                self._backoff(min(60 * 2 ** self.fails, 3600))
+                return self.stop("waiting", until=int(self.not_before))
+            return None
+        self.api_down = 0.0
+        self._relink()
         if srv.get("isLoggedIn"):
             self.out_since = 0.0
             if _now() - self.counted >= 30:
@@ -692,7 +834,7 @@ class Sharer:
                         return None
                 else:
                     self.unknown = 0.0
-                if sent is not None and sent >= self.daily:
+                if sent is not None and sent >= limit(self.daily):
                     return self.stop("capped", until=int(_tomorrow()))
             if self.state.get("state") != "sharing" or _now() - self.state.get("at", 0) > 60:
                 try:
@@ -720,6 +862,16 @@ class Sharer:
             note(self.dir, {"login": "offline" if off else "noanswer"}, "share")
             self._backoff(min(60 * 2 ** self.fails, 3600))
             return self.stop("offline" if off else "waiting", until=int(self.not_before))
+
+    def _relink(self):
+        """The safety check's list changed (a song added, thrown back or quarantined): the share follows at once."""
+        try:
+            st = os.stat(os.path.join(self.dir, "safety-ok.tsv"))
+            now = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            now = (0, 0)
+        if now != self.linked:
+            self._link(os.path.realpath(self.music))
 
     def count_uploads(self):
         """Bytes uploaded today (SENT, kept across restarts), with what slskd says it sent since the last look. Each
@@ -759,7 +911,7 @@ class Sharer:
         """One turn of the loop."""
         with self.lock:
             pause = busy(self.dir) or self.held
-            if self.want() and not pause and sent_today(self.dir) >= self.daily:
+            if self.want() and not pause and sent_today(self.dir) >= limit(self.daily):
                 if self.running():
                     self.stop("capped", until=int(_tomorrow()))
                 elif self.state.get("state") != "capped":
@@ -855,7 +1007,9 @@ if __name__ == "__main__":
         sys.exit(0 if claim(sys.argv[2], int(sys.argv[3]), float(sys.argv[4]) if len(sys.argv) == 5 else 0) else 1)
     elif len(sys.argv) == 4 and sys.argv[1] == "unclaim":
         unclaim(sys.argv[2], int(sys.argv[3]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "signedin":  # soulseek-login.sh: an earlier refusal no longer counts
+        note(sys.argv[2], {"login": "ok"}, "signin")
     elif len(sys.argv) == 4 and sys.argv[1] == "pause":
         pause(sys.argv[2], int(sys.argv[3]))
     else:
-        sys.exit("usage: slskshare.py record <dir> <log>... | counts <dir> | claim <dir> <pid> [wait] | unclaim <dir> <pid> | pause <dir> <pid>")
+        sys.exit("usage: slskshare.py record <dir> <log>... | counts <dir> | claim <dir> <pid> [wait] | unclaim <dir> <pid> | signedin <dir> | pause <dir> <pid>")

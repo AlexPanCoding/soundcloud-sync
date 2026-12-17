@@ -238,6 +238,8 @@ dj-sc-rows.json.tmp
 .usb-held
 mac/release/
 .slskd/
+.slskd.sha256
+Soulseek share/
 .slskd.pid
 .soulseek-busy
 .soulseek-searched

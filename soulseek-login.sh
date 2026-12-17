@@ -43,4 +43,5 @@ elif echo "$OUT" | grep -q -i -E "login failed|failed to (connect|resolve)|resol
 elif echo "$OUT" | grep -q -i -E "error|exception"; then
   echo "Couldn't check it right now:"; echo "$OUT" | grep -i -E "error|exception" | tail -2; exit 1
 fi
+python3 "$DIR/slskshare.py" signedin "$DIR" 2>/dev/null  # (an earlier name's refusal no longer shows on the page)
 echo "Signed in. The Crate will look on Soulseek for anything still to get on the next sync."
