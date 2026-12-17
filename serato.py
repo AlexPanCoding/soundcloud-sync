@@ -119,12 +119,15 @@ def write(usb, songs, lists, app=None):
     handed = lambda: stays[0] if stays else stays.append(twins.handed(app)) or stays[0]
     went = []
 
-    def moves():  # {a file's old name: its new one}, lower case, from The Crate's records of what it renamed
-        if not went:
+    def moves():  # The Crate's records of what it moved or renamed (dj.py): ({old place: new}, {old name: new}, the
+        if not went:  # names lower case, only a name that went to one new name)
             import dj
-            went.append({os.path.basename(a).lower(): os.path.basename(b).lower()
-                         for a, b in (dj.renamed(app, "") if app else {}).items()
-                         if os.path.basename(a).lower() != os.path.basename(b).lower()})
+            full = {unicodedata.normalize("NFC", a): unicodedata.normalize("NFC", b)
+                    for a, b in (dj.renamed(app, "") if app else {}).items()}
+            names = {}
+            for a, b in full.items():
+                names.setdefault(os.path.basename(a).lower(), set()).add(os.path.basename(b).lower())
+            went.append((full, {a: min(b) for a, b in names.items() if len(b) == 1 and a not in b}))
         return went[0]
 
     def key(p):
@@ -146,18 +149,29 @@ def write(usb, songs, lists, app=None):
             if len(one) == 1 and one[0] in there:  # under its name elsewhere (layout, tidy, health) is that song;
                 return one[0]
             return GONE  # any other goes
+        # A file The Crate moved, renamed or made another kind of file (dj.py's records): the song where it is now,
+        # its line not twice; by its place, else by its name if one song has it, else by a name that went to one new
+        # name only. One no song of the library is, its file gone from The Crate's folder, goes: its cues were in the
+        # file (Serato keeps them there), so nothing of his leaves with the line.
+        full, names = moves()
+        r, hops = here, 0
+        while r in full and hops < 20:
+            r, hops = full[r], hops + 1
+            if r in at:
+                return r
         one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])
         if len(one) == 1:
             return one[0]
-        # A file The Crate renamed or made another kind of file (dj.py's records): the song under its new name,
-        # its line not twice. One no song of the library is, its file gone from The Crate's folder, goes: its cues
-        # were in the file (Serato keeps them there), so nothing of his leaves with the line.
+        if len(one) > 1:  # (a name more than one song has: which one isn't known, so the line stays as it is)
+            return "path:" + p
         n, hops = p.rsplit("/", 1)[-1].lower(), 0
-        while n in moves() and hops < 20:
-            n, hops = moves()[n], hops + 1
+        while n in names and hops < 20:
+            n, hops = names[n], hops + 1
             one = by_name.get(n, [])
             if len(one) == 1:
                 return one[0]
+            if len(one) > 1:
+                return "path:" + p
         return GONE
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:

@@ -47,11 +47,15 @@ class FixClears(dead_rows.DeadRows):
         self.assertEqual(self.cues_of(live.ID), [(0, 9000, "Intro")])
 
     def test_a_row_with_his_on_both_is_his_to_settle_never_fixable(self):
-        dead, live, said = self._old_and_new("t", 3, 2)
+        self.put("t.mp3", 11, where=self.src)
+        self.write(["t.mp3"])
+        dead = self.old_row("t.flac")
+        self.bank(dead)  # (a place in a hot cue bank list: that file's own cues, never joined)
         was = os.path.join(self.src, "t.flac")
-        self.assertEqual(self.check()[was], ("yours", "rbopen"))
-        self.write(["a.mp3", "b.mp3", "t.mp3"], {was: os.path.join(self.src, "t.mp3")}, dir=self.dir,
-                   facts=os.path.join(self.dir, self.rb.twins.FACTS))  # (run again: still his, still both)
+        for _ in range(2):  # (run again: still his, still both)
+            self.write(["t.mp3"], {was: os.path.join(self.src, "t.mp3")}, dir=self.dir,
+                       facts=os.path.join(self.dir, self.rb.twins.FACTS))
+            self.assertEqual(self.check()[was], ("yours", "rbopen"))
         self.assertIsNotNone(self.db.get_content(ID=dead.ID))
         self.assertEqual(self.check()[was], ("yours", "rbopen"))
 
@@ -88,6 +92,28 @@ class FixClears(dead_rows.DeadRows):
             with open(os.path.join(folder, f), "rb") as fh:
                 self.assertEqual(serato.tracks(fh.read()), [f"{web}/{rel}", f"{web}/EDM/b.mp3"])
 
+    def _serato(self, rels, line, moved=""):
+        for r in rels:
+            self.put(r, 3 + rels.index(r), where=self.crate)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/{line}"] + [f"{web}/{r}" for r in rels]))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write(moved)
+        serato.write(self.usb, [{"rel": r} for r in rels], [], self.dir)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            return [t[len(web) + 1:] for t in serato.tracks(fh.read())]
+
+    def test_a_serato_line_whose_name_two_songs_have_stays(self):
+        got = self._serato(["EDM/x.mp3", "House/x.mp3"], "Old/x.mp3")
+        self.assertIn("Old/x.mp3", got)  # (which of the two it was isn't known: his to settle)
+
+    def test_a_serato_line_follows_the_crates_own_move_by_its_place(self):
+        got = self._serato(["EDM/x.mp3", "House/x.mp3"], "Old/x.mp3", "Old/x.mp3\tHouse/x.mp3\n")
+        self.assertEqual(got, ["House/x.mp3", "EDM/x.mp3"])
+
     def test_a_serato_line_to_a_file_gone_from_the_crates_folder_goes(self):
         self.put("x.mp3", 3, where=self.crate)
         folder = os.path.join(self.usb, "_Serato_", "Subcrates")
@@ -101,11 +127,13 @@ class FixClears(dead_rows.DeadRows):
         self.assertNotIn(gone, self.check())
 
     def test_his_edits_from_an_old_row_reach_every_deck_library(self):
-        """The beat grid and cues of his carried off an old row reach the USB's rekordbox (both libraries read the
-        same analysis file), Engine and Serato on the next run, as any grid he sets does (gridedit.run)."""
+        """His cues off an old row reach every USB library; its older beat grid, once he presses Use it, reaches the
+        USB's rekordbox (both libraries read the same analysis file), Engine and Serato on the next run, as any grid
+        he sets does (gridedit.run)."""
         import cues, gridedit, test_gridedit as ge
-        dead, live, said = self._old_and_new("p", 3, 1)
-        self.assertIn("1 beat grid of yours carried", said)
+        dead, live, said = self._old_and_new("p")
+        self.assertIn("1 older beat grid kept", said)
+        gridedit.use_older(self.dir, "p.mp3", was=(120.0, 331.0))
         mine = [v for v in cues.mac_read(self.db, self.src, ["p.mp3"])["p.mp3"]["cues"].values()]
         self.assertTrue(any(round(v["ms"]) == 2000 for v in mine), mine)  # (what cues.py puts on every USB library)
         carried = gridedit.load(self.dir)["p.mp3"]

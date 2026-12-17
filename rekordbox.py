@@ -37,6 +37,15 @@ def nfc(s):
     return unicodedata.normalize("NFC", s or "")
 
 
+def sha(file):
+    import hashlib
+    h = hashlib.sha256()
+    with open(file, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
 def backup(db_file, folder):
     os.makedirs(folder, exist_ok=True)
     stamp, n = time.strftime("%Y%m%d-%H%M%S"), 1
@@ -45,12 +54,17 @@ def backup(db_file, folder):
         n += 1
         out = os.path.join(folder, f"rekordbox-master-{stamp}-{n}.db")
     shutil.copy2(db_file, out)
+    if os.path.isfile(db_file + "-wal") and os.path.getsize(db_file + "-wal"):  # (changes not yet folded into the
+        shutil.copy2(db_file + "-wal", out + "-wal")                                # file: part of the library too)
+    if sha(out) != sha(db_file) or (os.path.isfile(out + "-wal") and sha(out + "-wal") != sha(db_file + "-wal")):
+        raise RuntimeError("the copy of rekordbox's library made before a change didn't come out whole, "
+                           "so nothing was changed")
     xml = os.path.join(os.path.dirname(db_file), "masterPlaylists6.xml")
     if os.path.exists(xml):
         shutil.copy2(xml, out[:-3] + ".playlists.xml")
     mine = sorted(f for f in os.listdir(folder) if f.startswith("rekordbox-master-") and f.endswith(".db"))
     for old in mine[:-20]:
-        for f in (old, old[:-3] + ".playlists.xml"):
+        for f in (old, old + "-wal", old[:-3] + ".playlists.xml"):
             try:
                 os.remove(os.path.join(folder, f))
             except OSError:
@@ -260,51 +274,34 @@ def sync(db, job, models, running, db_file):
             pass
         return {k: v for k, v in out.items() if v}
 
-    # An old row is folded into the song's row with all that's his (merge(): its places in hot cue bank lists too).
-    # Its beat grid, where it isn't the song's (twins.apart), is his only when he changed it: on the page
-    # (grid-edits.json), or in rekordbox, which counts each change to a row's analysis (AnalysisUpdated: above
-    # what an untouched analysis has in this library, the count most rows have). A grid rekordbox drew by itself is
-    # nothing of his: the song's own analysis stays. A grid of his goes onto the song first, as if set on the page
-    # (gridedit.put: every library and the smart cues follow; Reset or Undo there brings the song's own back). Both
-    # rows stay, never folded in nor listed for Clear, only where both hold his and they differ: two grids of his,
-    # a grid of his whose tempo changes (no single grid to carry), or censor spots on both rows (rekordbox-facts.json
-    # "apart", shown by health.py as his to settle).
+    # An old row is folded into the song's row with all that's his (merge()). Its beat grid, where it isn't the
+    # song's (twins.near, on the new file's clock: lag()), is never thrown away: its analysis files are kept as they
+    # are and the grid goes to grid-history.json ("older": the song's ⋯ menu, Use it, puts it on the song as if set
+    # on the page; Undo there brings the song's own back). The song keeps its own grid. An old row stays as it is,
+    # beside the song's row (never folded in nor listed for Clear: rekordbox-facts.json "apart", shown by health.py
+    # as his to settle), where folding it would lose something of his: a place in a hot cue bank list (its entries
+    # hold that file's own cue points), censor spots on both rows, or a grid with nowhere to keep it.
     censor = getattr(models, "DjmdActiveCensor", None)
 
     def censored(c):  # (his censor spots: the live row's own would be kept and the old row's lost)
         return censor is not None and db.query(censor).filter_by(ContentID=c.ID).first() is not None
-    edits = gridedit.load(job["dir"]) if job.get("dir") else {}
-
-    def updated(c):  # (rekordbox's count of changes to the row's analysis)
-        a = str(c.AnalysisUpdated or "")
-        return int(a) if a.isdigit() else 0
-    counts = {}
-    for c in have.values():
-        if c.AnalysisDataPath:
-            counts[updated(c)] = counts.get(updated(c), 0) + 1
-    usual = max(sorted(counts), key=counts.get) if counts else 0
-
-    def his(c):
-        return rel_of(c) in edits or updated(c) > usual
-    apart, carry = {}, []
+    apart, older = {}, {}
     for d, l in merges:
         g, k = fact(d).get("grid"), fact(l).get("grid")
-        if censored(d) and censored(l):
+        if fact(d).get("bank"):
+            apart[d] = "a place in a hot cue bank list, which holds that file's own cue points"
+        elif censored(d) and censored(l):
             apart[d] = "censor spots of yours on both rows"
-        elif not g or not his(d):
+        elif not g:
             continue
-        elif g == "vary":
-            apart[d] = "a beat grid of yours whose tempo changes along the song, which can't go onto the new row"
-            continue
-        else:  # (on the new file's clock: an MP3 starts some ms later in rekordbox, beats.lead)
-            import beats
-            g = [g[0], g[1] + 1000 * (beats.lead(l.FolderPath) - beats.lead(d.FolderPath))]
-            if isinstance(k, list) and twins.near(g, k):
+        else:
+            g = g if g == "vary" else [g[0], g[1] + lag(d, l)]
+            if g != "vary" and isinstance(k, list) and twins.near(g, k):
                 continue
-            if his(l) or not job.get("dir"):
-                apart[d] = "a beat grid of yours on both rows, and the two differ"
+            if not job.get("dir"):
+                apart[d] = "a beat grid that isn't the song's"
             else:
-                carry.append((d, l, g, k if isinstance(k, list) else None))
+                older[d] = g
     merges = [(d, l) for d, l in merges if d not in apart]
 
     def note():  # for twins.py's next look (written whole, then swapped in); read only, so also while rekordbox is open
@@ -403,6 +400,7 @@ def sync(db, job, models, running, db_file):
             db.flush()
             keys[name] = k.ID
         return keys[name]
+    keeps = []  # (what an old row held that the song's row has its own of: grid-history.json once all is in)
     try:
         if gone:
             for c in gone:
@@ -410,15 +408,15 @@ def sync(db, job, models, running, db_file):
                     forget(db, models, c)
             db.flush()
             db.session.expire_all()  # playlists re-read without the rows just taken out
-        lag = {}
-        for dead, live, g, k in carry:  # (his grid onto the song, then into every library: dj.py's grid step after
-            gridedit.put(job["dir"], rel_of(live), g[0], g[1], was=k, why="carried")  # this); his cues stay on it
-            lag[dead] = int(round(g[1] - fact(dead)["grid"][1]))
         if merges:
             import cues
             recue = []
             for dead, live in merges:
-                if merge(db, models, dead, live, grids, lag.get(dead)):
+                e = keep_older(db, models, grids, job.get("dir"), dead, live, older.get(dead))
+                if e:
+                    e["rel"] = rel_of(live)
+                    keeps.append(e)
+                if merge(db, models, dead, live, grids):
                     recue.append(live)
             db.flush()
             if recue:  # (rekordbox's own copy of each song's cue list, made afresh from its cue rows)
@@ -526,6 +524,10 @@ def sync(db, job, models, running, db_file):
                         db.move_song_in_playlist(p, sp, j)
                 db.flush()
             lists_now = len(final)
+        if running():  # (opened since the look above: it would write over all of this)
+            db.rollback()
+            note()
+            return "rekordbox is open, so its library was left alone; it catches up when you close it"
         db.commit()
     except Exception:
         db.rollback()
@@ -533,6 +535,8 @@ def sync(db, job, models, running, db_file):
     ok = db.session.execute(__import__("sqlalchemy").text("PRAGMA integrity_check")).scalar()
     if ok != "ok":
         raise RuntimeError(f"the library didn't pass its check after the change; the copy from before is {saved}")
+    if keeps:
+        gridedit.keep_older(job["dir"], keeps)
     ledger.keep(app, key, rec)  # what The Crate put where, once it is in the library (never before)
     if job.get("dead") and gone:
         keep_json(job["dead"], listed(lost))
@@ -546,13 +550,13 @@ def sync(db, job, models, running, db_file):
         said += f"; {len(rename)} name{'s' if len(rename) != 1 else ''} put right"
     if retempo:
         said += f"; {len(retempo)} tempo{'s' if len(retempo) != 1 else ''} put right"
-    if carry:
-        said += f"; {len(carry)} beat grid{'s' if len(carry) != 1 else ''} of yours carried to the new file"
+    if older:
+        said += f"; {len(older)} older beat grid{'s' if len(older) != 1 else ''} kept (the song's ⋯ menu: Use it)"
     if merges:
         said += f"; {len(merges)} old row{'s' if len(merges) != 1 else ''} joined to {'their songs' if len(merges) != 1 else 'its song'}"
     if apart:
         said += (f"; {len(apart)} old row{'s' if len(apart) != 1 else ''} left beside {'their songs' if len(apart) != 1 else 'its song'}"
-                 " (yours on both rows: Health shows them)")
+                 " (something of yours a join would lose: Health shows them)")
     if gone:
         said += f"; {len(gone)} thrown-out song{'s' if len(gone) != 1 else ''} taken out"
     if skipped:
@@ -664,39 +668,66 @@ def left_behind(rows, renamed, songs, path):
     return found, lost
 
 
-def grid_of(share, c):
-    """(bpm, a downbeat in ms) from a row's analysis file, or None."""
-    import gridedit
-    try:
-        with open(share + c.AnalysisDataPath, "rb") as f:
-            return gridedit.pqtz_of(f.read())
-    except (OSError, TypeError, ValueError, AttributeError):
+def lag(dead, live):
+    """ms to add to a time on the old row to land on the same sound in the song's file: rekordbox's clock runs later
+    than the sound by the file's own lead (beats.lead: an MP3 by its encoder). An old file no longer there counts
+    as the new one when both are MP3s (a move or rename: the same file), else as no MP3 (none of its own lead)."""
+    import beats
+    a, b = dead.FolderPath or "", live.FolderPath or ""
+    mp3 = lambda p: p.lower().endswith(".mp3")
+    was = beats.lead(a) if os.path.isfile(a) else beats.lead(b) if mp3(a) and mp3(b) else 0.0
+    return int(round(1000 * (beats.lead(b) - was)))
+
+
+def keep_older(db, models, share, dir, dead, live, grid):
+    """What an old row about to be folded in holds that the song's row has its own of, kept for grid-history.json
+    ("older": gridedit.keep_older): its beat grid (grid: [bpm, ms] on the song's clock, or "vary"), its analysis
+    files copied as they are into dir/grid-kept/<row>/ (each one's sha256), and its gain where the song's row has
+    its own. None when there is nothing to keep."""
+    import hashlib, time
+    if not dir:
         return None
+    e = {"why": "older", "t": time.time(), "from": nfc(dead.FolderPath or "")}
+    if grid and dead.AnalysisDataPath:
+        src, files = share + dead.AnalysisDataPath, {}
+        to = os.path.join(dir, "grid-kept", str(dead.ID))
+        os.makedirs(to, exist_ok=True)
+        for ext in (".DAT", ".EXT", ".2EX"):
+            f = os.path.splitext(src)[0] + ext
+            if os.path.isfile(f):
+                shutil.copy2(f, os.path.join(to, os.path.basename(f)))
+                with open(os.path.join(to, os.path.basename(f)), "rb") as fh:
+                    files[os.path.basename(f)] = hashlib.sha256(fh.read()).hexdigest()
+        with open(src, "rb") as fh:
+            if files.get(os.path.basename(src)) != hashlib.sha256(fh.read()).hexdigest():
+                raise RuntimeError(f"the old analysis of {e['from']} didn't copy whole; nothing was changed")
+        e.update(kept=os.path.join("grid-kept", str(dead.ID)), anlz=dead.AnalysisDataPath, files=files,
+                 lag=lag(dead, live))
+        if grid == "vary":
+            e["vary"] = True
+        else:
+            e["bpm"], e["ms"] = round(float(grid[0]), 2), round(float(grid[1]), 2)
+    m = getattr(models, "DjmdMixerParam", None)
+    if m is not None and db.query(m).filter_by(ContentID=live.ID).first():
+        cols = ("GainHigh", "GainLow", "PeakHigh", "PeakLow")
+        mine = db.query(m).filter_by(ContentID=dead.ID).first()
+        if mine is not None:
+            e["gain"] = {c: getattr(mine, c, None) for c in cols}
+    return e if "kept" in e or "gain" in e else None
 
 
-def shift_of(share, dead, live):
-    """How far the live row's sound is from the old row's, in ms: the two grids' downbeats, within half a beat (an
-    MP3 starts some ms later than the WAV it was made from). 0 when either grid is missing or the tempos differ."""
-    a, b = grid_of(share, dead), grid_of(share, live)
-    if not a or not b or abs(a[0] - b[0]) > 0.01:
-        return 0
-    beat = 60000.0 / b[0]
-    d = (b[1] - a[1]) % beat
-    return int(round(d - beat if d > beat / 2 else d))
-
-
-def merge(db, models, dead, live, share, shift=None):
+def merge(db, models, dead, live, share):
     """An old row whose song has a live row of its own is folded into it: hand_over() moves its places in lists, My
     Tags and history (not where the live row already is) and its rating, colour and comment where the live row has
     none; here its hot cue banks, related tracks, sampler slots and the rest of its history come too, its plays are
     added (both were plays of this song), its censor spots, gain and tag list where the live row has none, and every
-    cue it holds that the live row has none at (moved by the grids' difference; a hot cue whose pad is taken goes to a
+    cue it holds that the live row has none at (moved by the two files' leads, lag(); a hot cue whose pad is taken goes to a
     free pad, else becomes a memory cue). Then the old row goes (forget()). Returns whether a cue moved (the live
     row's cue list is then written afresh: cues.mac_write)."""
     import cues, smartedit
     plays = [str(x.DJPlayCount or "0") for x in (live, dead)]
-    shift = shift_of(share, dead, live) if shift is None else shift  # (given: his grid came along, so only the sound's
-    hand_over(db, models, dead, live)                                 # own lag between the two files)
+    shift = lag(dead, live)  # (the same sound: the two files' leads, never their grids)
+    hand_over(db, models, dead, live)
     for name, parent in PARENT.items():
         m = getattr(models, name, None)
         if m is None or (name in LINKS and name != "DjmdSongHistory"):
@@ -706,10 +737,6 @@ def merge(db, models, dead, live, share, shift=None):
             if name == "DjmdSongHistory" or getattr(r, parent) not in there:  # (each history row is a play of its own)
                 r.ContentID = live.ID
                 there.add(getattr(r, parent))
-                if name == "DjmdSongHotCueBanklist" and shift:  # (its cue point, on the live row's sound)
-                    for t in ("InMsec", "OutMsec"):
-                        if (getattr(r, t, None) or 0) > 0:
-                            setattr(r, t, max(0, getattr(r, t) + shift))
     for name in ("DjmdActiveCensor", "DjmdMixerParam", "DjmdSongTagList"):  # (his censor spots, gain, tag list:
         m = getattr(models, name, None)                                    # where the live row has none)
         if m is not None and not db.query(m).filter_by(ContentID=live.ID).first():

@@ -184,47 +184,207 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual(self.cues_of(live.ID), [(0, 50000, "Drop 1"), (1, 1000, "1.1 Bars"), (2, 2000, "Drop 1"),
                                                  (3, 40000, "Vocal")])
 
-    def _old_and_new(self, name, changed_old, changed_new):
-        """k.flac (gone, its row left) and k.mp3 (the song's row), each with its own grid 200 ms apart; a.mp3 and
-        b.mp3 untouched analyses (rekordbox's count 1: the library's usual)."""
+    def _old_and_new(self, name, **more):
+        """k.flac (gone, its row left) and k.mp3 (the song's row), each with its own grid 200 ms apart, a cue of his
+        on the old row; a.mp3 and b.mp3 analysed too."""
         self.put(name + ".mp3", 11, where=self.src)
         self.write(["a.mp3", "b.mp3", name + ".mp3"])
         for r in ("a.mp3", "b.mp3"):
             self.grid(self.db.get_content(ID=self.cid(r)), 0.5)
         live = self.db.get_content(ID=self.cid(name + ".mp3"))
-        self.grid(live, 0.3, changed_new)
+        self.grid(live, 0.3)
         dead = self.old_row(name + ".flac")
-        self.grid(dead, 0.1, changed_old)
+        self.grid(dead, 0.1)
         self.cue(dead, 1, 2000, "Mine")
         said = self.write(["a.mp3", "b.mp3", name + ".mp3"], {os.path.join(self.src, name + ".flac"):
                                                               os.path.join(self.src, name + ".mp3")},
-                          dir=self.dir, facts=os.path.join(self.dir, self.rb.twins.FACTS))
+                          **({"dir": self.dir, "facts": os.path.join(self.dir, self.rb.twins.FACTS)} | more))
         return dead, live, said
 
-    def test_an_old_row_with_an_untouched_grid_joins_the_song(self):
-        dead, live, said = self._old_and_new("k", 1, 1)  # (two analyses rekordbox drew itself: the song's stays)
+    def test_an_old_rows_other_grid_is_kept_whole_and_the_song_keeps_its_own(self):
+        import gridedit, hashlib
+        share = os.path.join(self.tmp, "share")
+        dead, live, said = self._old_and_new("k")
+        dat = self.bytes(share, str(dead.ID), "ANLZ0000.DAT")  # (what the old row had)
         self.assertIsNone(self.db.get_content(ID=dead.ID))
-        self.assertEqual(self.cues_of(live.ID), [(1, 2200, "Mine")])  # (moved as the song's grid is)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "grid-edits.json")))
+        self.assertEqual(self.cues_of(live.ID), [(1, 2000, "Mine")])  # (the same sound: both files lead alike)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, gridedit.EDITS)))  # the song's own grid plays
         self.assertIn("1 old row joined", said)
+        self.assertIn("1 older beat grid kept", said)
+        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertEqual((e["rel"], e["from"], e["bpm"], round(e["ms"])), ("k.mp3", os.path.join(self.src, "k.flac"),
+                                                                           120.0, 131))
+        self.assertEqual(self.bytes(self.dir, e["kept"], "ANLZ0000.DAT"), dat)  # byte for byte
+        self.assertEqual(e["files"]["ANLZ0000.DAT"], hashlib.sha256(dat).hexdigest())
+        # its ⋯ menu: Use it puts it on the song (as if set on the page); Undo and Reset bring the song's own back
+        self.assertTrue(gridedit.older(self.dir, "k.mp3"))
+        gridedit.use_older(self.dir, "k.mp3", was=(120.0, 331.0))
+        self.assertEqual(round(gridedit.load(self.dir)["k.mp3"]["ms"]), 131)
+        self.assertIsNone(gridedit.older(self.dir, "k.mp3"))  # (on it now: no line)
+        gridedit.undo(self.dir, "k.mp3")
+        self.assertEqual(round(gridedit.load(self.dir)["k.mp3"]["ms"]), 331)
+        gridedit.use_older(self.dir, "k.mp3", was=(120.0, 331.0))
+        gridedit.reset(self.dir, "k.mp3")
+        self.assertEqual(round(gridedit.load(self.dir)["k.mp3"]["ms"]), 331)
+        gridedit._keep(self.dir, gridedit.history(self.dir) + [{"rel": "x", "why": "you"}] * (gridedit.KEEP + 5))
+        self.assertTrue(gridedit.older(self.dir, "k.mp3"))  # never trimmed
 
-    def test_his_grid_on_the_old_row_goes_onto_the_song(self):
+    def test_use_it_and_reset_on_a_song_that_had_no_grid(self):
         import gridedit
-        dead, live, said = self._old_and_new("p", 3, 1)  # (changed in rekordbox: his)
-        self.assertIsNone(self.db.get_content(ID=dead.ID))
-        e = gridedit.load(self.dir)["p.mp3"]
-        self.assertEqual((round(e["bpm"]), round(e["ms"])), (120, 131))  # his, for every library (gridedit.run)
-        self.assertEqual([round(x) for x in e["base"]], [120, 331])  # Reset brings the song's own back
-        self.assertEqual(self.cues_of(live.ID), [(1, 2000, "Mine")])  # (on his grid, where it was)
-        self.assertIn("1 beat grid of yours carried", said)
+        gridedit.keep_older(self.dir, [{"rel": "n.mp3", "why": "older", "bpm": 124.0, "ms": 90.0, "from": "x"}])
+        gridedit.use_older(self.dir, "n.mp3", was=None)
+        self.assertEqual(gridedit.load(self.dir)["n.mp3"]["bpm"], 124.0)
+        self.assertEqual(gridedit.reset(self.dir, "n.mp3"), {})
+        self.assertNotIn("n.mp3", gridedit.load(self.dir))
 
-    def test_an_old_row_with_his_own_grid_stays_beside_the_song(self):
-        dead, live, said = self._old_and_new("q", 3, 2)  # (his on both rows, and they differ)
+    def test_every_old_grid_dropped_is_kept_byte_for_byte(self):
+        import gridedit, hashlib
+        for i in range(3):
+            self.put(f"s{i}.mp3", 11, where=self.src)
+        self.write([f"s{i}.mp3" for i in range(3)])
+        before, pairs = {}, {}
+        share = os.path.join(self.tmp, "share")
+        for i in range(3):
+            self.grid(self.db.get_content(ID=self.cid(f"s{i}.mp3")), 0.3)
+            d = self.old_row(f"s{i}.wav")
+            self.grid(d, 0.1 + i / 10, bpm=120.0 + i)
+            before[str(d.ID)] = self.bytes(share, str(d.ID), "ANLZ0000.DAT")
+            pairs[os.path.join(self.src, f"s{i}.wav")] = os.path.join(self.src, f"s{i}.mp3")
+        self.write([f"s{i}.mp3" for i in range(3)], pairs, dir=self.dir)
+        kept = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertEqual(len(kept), 3)
+        for r in kept:
+            got = self.bytes(self.dir, r["kept"], "ANLZ0000.DAT")
+            self.assertEqual(got, before.pop(os.path.basename(r["kept"])))
+            self.assertEqual(r["files"]["ANLZ0000.DAT"], hashlib.sha256(got).hexdigest())
+
+    def test_with_nowhere_to_keep_its_grid_an_old_row_stays_beside_the_song(self):
+        dead, live, said = self._old_and_new("q", dir=None, facts=os.path.join(self.dir, self.rb.twins.FACTS))
         self.assertEqual(self.db.get_content(ID=dead.ID).FolderPath, os.path.join(self.src, "q.flac"))
         self.assertEqual(self.cues_of(dead.ID), [(1, 2000, "Mine")])
         self.assertEqual(dj.dead_rows(self.dir), [])  # not listed for Clear either
         self.assertIn(os.path.join(self.src, "q.flac"), self.facts()["apart"])  # health.py: his to settle
         self.assertIn("1 old row left beside", said)
+
+    def test_an_old_row_in_a_hot_cue_bank_list_stays_beside_the_song(self):
+        self.put("u.mp3", 11, where=self.src)
+        self.write(["u.mp3"])
+        dead = self.old_row("u.flac")
+        self.bank(dead)
+        said = self.write(["u.mp3"], {os.path.join(self.src, "u.flac"): os.path.join(self.src, "u.mp3")},
+                          dir=self.dir, facts=os.path.join(self.dir, self.rb.twins.FACTS))
+        self.assertIsNotNone(self.db.get_content(ID=dead.ID))
+        self.assertIn("bank list", self.facts()["apart"][os.path.join(self.src, "u.flac")])
+        self.assertEqual(dj.dead_rows(self.dir), [])
+
+    @staticmethod
+    def bytes(*p):
+        with open(os.path.join(*p), "rb") as f:
+            return f.read()
+
+    def bank(self, c):
+        m = self.models
+        b = m.DjmdHotCueBanklist(ID=str(self.db.generate_unused_id(m.DjmdHotCueBanklist)), Name="Bank", Seq=1,
+                                 ParentID="root", Attribute=0, rb_local_deleted=0)
+        self.db.session.add(b)
+        self.db.session.add(m.DjmdSongHotCueBanklist(
+            ID=str(self.db.generate_unused_id(m.DjmdSongHotCueBanklist)), HotCueBanklistID=b.ID, ContentID=c.ID,
+            TrackNo=1, InMsec=1000, OutMsec=-1, rb_local_deleted=0))
+        self.db.commit()
+
+    def lame(self, rel):
+        """An MP3 as LAME makes one (its tag in the Info header): rekordbox plays it 48 ms late (beats.lead)."""
+        p = os.path.join(self.src, rel)
+        with open(p, "wb") as f:
+            f.write(b"\xff\xfb\x90\x00" + b"\x00" * 32 + b"Info" + b"\x00" * 116 + b"LAME3.100" + b"\x00" * 9000)
+        return p
+
+    def test_a_cue_of_his_lands_on_the_same_sound_in_the_new_file(self):
+        import beats
+        self.put("w.mp3", 11, where=self.src)
+        p = self.lame("w.mp3")
+        self.write(["w.mp3"])
+        live = self.cid("w.mp3")
+        dead = self.old_row("w.aiff")  # (no lead of its own)
+        self.cue(dead, 2, 30000, "Vocal")
+        self.write(["w.mp3"], {os.path.join(self.src, "w.aiff"): p})
+        [(kind, ms, name)] = self.cues_of(live)
+        self.assertLessEqual(abs((ms - 1000 * beats.lead(p)) - 30000), 5)  # the same spot in the sound
+        self.assertEqual(ms, 30048)
+
+    def test_a_renamed_mp3s_cue_stays_where_it_was(self):
+        self.put("v2.mp3", 11, where=self.src)
+        p = self.lame("v2.mp3")
+        self.write(["v2.mp3"])
+        live = self.cid("v2.mp3")
+        dead = self.old_row("v1.mp3")  # (gone: the same file under its new name)
+        self.cue(dead, 2, 30000, "Vocal")
+        self.write(["v2.mp3"], {os.path.join(self.src, "v1.mp3"): p})
+        self.assertEqual(self.cues_of(live), [(2, 30000, "Vocal")])
+
+    def gain(self, c, high):
+        m = self.models.DjmdMixerParam
+        self.db.session.add(m(ID=str(self.db.generate_unused_id(m)), ContentID=c.ID, GainHigh=high, GainLow=0,
+                              PeakHigh=1, PeakLow=2, rb_local_deleted=0))
+        self.db.commit()
+
+    def test_an_old_rows_gain_is_kept_when_the_song_has_its_own(self):
+        import gridedit
+        self.put("g.mp3", 11, where=self.src)
+        self.write(["g.mp3"])
+        live = self.db.get_content(ID=self.cid("g.mp3"))
+        self.gain(live, 7)
+        dead = self.old_row("g.flac")
+        self.gain(dead, 9)
+        self.write(["g.mp3"], {os.path.join(self.src, "g.flac"): os.path.join(self.src, "g.mp3")}, dir=self.dir)
+        self.assertIsNone(self.db.get_content(ID=dead.ID))
+        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertEqual((e["rel"], e["gain"]["GainHigh"]), ("g.mp3", 9))
+        self.assertEqual([r.GainHigh for r in self.db.query(self.models.DjmdMixerParam).filter_by(ContentID=live.ID)],
+                         [7])
+
+    def test_rekordbox_opened_meanwhile_leaves_the_library_as_it_was(self):
+        import gridedit
+        dead, live, said = None, None, None
+        self.put("o.mp3", 11, where=self.src)
+        self.write(["o.mp3"])
+        live = self.db.get_content(ID=self.cid("o.mp3"))
+        self.grid(live, 0.3)
+        dead = self.old_row("o.flac")
+        self.grid(dead, 0.1)
+        self.cue(dead, 1, 2000, "Mine")
+        seen = iter([0])  # (closed at the first look, open by the write)
+        said = self.write(["o.mp3"], {os.path.join(self.src, "o.flac"): os.path.join(self.src, "o.mp3")},
+                          running=lambda: next(seen, 1234), dir=self.dir)
+        self.assertIn("rekordbox is open", said)
+        self.assertEqual(self.cues_of(dead.ID), [(1, 2000, "Mine")])
+        self.assertEqual(self.cues_of(live.ID), [])
+        self.assertFalse([r for r in gridedit.history(self.dir) if r.get("why") == "older"])
+
+    def test_a_backup_that_doesnt_copy_whole_stops_the_change(self):
+        from unittest import mock
+        real = self.rb.shutil.copy2
+        bad = lambda a, b, **k: (real(a, b), open(b, "ab").write(b"x"))
+        with mock.patch.object(self.rb.shutil, "copy2", bad), self.assertRaises(RuntimeError):
+            self.rb.backup(self.file, os.path.join(self.tmp, "bk"))
+
+    def test_the_change_numbers_never_collide(self):
+        """cues.mac_write's change numbers and those pyrekordbox gives its own changes at commit are never the same."""
+        import cues
+        from sqlalchemy import text
+        self.put("z.mp3", 11, where=self.src)
+        self.write(["z.mp3"])
+        c = self.db.get_content(ID=self.cid("z.mp3"))
+        held = self.db.get_agent_registry(registry_id="localUpdateCount")  # (pyrekordbox's copy, read before)
+        self.assertTrue(held.int_1)
+        cues.mac_write(self.db, {"z": {"id": c.ID, "uuid": c.UUID, "rows": {}}},
+                       {"z": {"hot:A": {"ms": 1000, "name": "Mine"}}})
+        theirs = int(self.db.session.execute(text("SELECT rb_local_usn FROM djmdContent WHERE ID = :i"),
+                                             {"i": c.ID}).scalar())
+        c.Rating = 4  # (a change of pyrekordbox's own, numbered at commit)
+        self.db.commit()
+        self.db.session.expire_all()
+        self.assertGreater(int(self.db.get_content(ID=c.ID).rb_local_usn), theirs)
 
     def test_an_old_row_with_censor_spots_stays_when_the_song_has_its_own(self):
         self.put("m.mp3", 11, where=self.src)

@@ -413,6 +413,7 @@ def mac_write(db, have, writes):
     """Puts the cues in ({rel: {key: cue}}): djmdCue rows, their copy in contentCue, the song's cue counter."""
     from sqlalchemy import text
     run = lambda sql, **p: db.session.execute(text(sql), p)
+    db.session.flush()  # (the change counter as pyrekordbox last left it: its numbers and these never the same)
     usn = run("SELECT int_1 FROM agentRegistry WHERE registry_id = 'localUpdateCount'").scalar() or 0
     used = {r[0] for r in run("SELECT ID FROM djmdCue")}
     now = stamp()
@@ -472,6 +473,9 @@ def mac_write(db, have, writes):
         run("UPDATE djmdContent SET CueUpdated = CAST(COALESCE(CAST(CueUpdated AS INTEGER), 0) + 1 AS TEXT), "
             "rb_local_usn = :u, updated_at = :t WHERE ID = :c", u=next_usn(), t=now, c=h["id"])
     run("UPDATE agentRegistry SET int_1 = :u, updated_at = :t WHERE registry_id = 'localUpdateCount'", u=usn, t=now)
+    for o in list(db.session.identity_map.values()):  # (pyrekordbox's copy of the counter read afresh: its commit
+        if type(o).__name__ == "AgentRegistry":        # numbers its own changes after these)
+            db.session.expire(o)
 
 
 # ---- the USB's rekordbox library: its cue table ------------------------------------------------------------------

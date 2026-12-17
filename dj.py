@@ -782,10 +782,7 @@ def once(dir, src, volumes):
                 log(dir, f'Serato on "{usb}": {said}')
         except Exception as e:
             log(dir, f'SERATO PROBLEM on "{usb}": {e}')
-    edits = read(dir, "grid-edits.json")
     wrote = rekordbox(dir, src, rownames.ahead(songs, todo.get("rekordbox")), lists, left) or wrote
-    if read(dir, "grid-edits.json") != edits:  # a grid of yours from an old row, carried to its song: everywhere now
-        grids(dir, src, songs, stick, usb)
     if stick:  # after the Mac's library: a track rekordbox knows takes its beat grid and waveform along
         rekordbox_usb(dir, src, rownames.ahead(deck, lib("rekordbox-usb")), deck_lists, stick, usb)
     o = options(dir)  # (each yours to switch off on the page)

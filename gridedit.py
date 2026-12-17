@@ -64,10 +64,39 @@ def history(dir):
 
 
 def _keep(dir, rows):
+    """The history written whole; the last KEEP rows, and every older grid (keep_older) however old."""
+    late = {id(r) for r in rows[-KEEP:]}
     tmp = os.path.join(dir, HISTORY + ".tmp")
     with open(tmp, "w") as f:
-        json.dump(rows[-KEEP:], f, ensure_ascii=False, indent=0)
+        json.dump([r for r in rows if id(r) in late or r.get("why") == "older"], f, ensure_ascii=False, indent=0)
     os.replace(tmp, os.path.join(dir, HISTORY))
+
+
+def keep_older(dir, rows):
+    """Old rekordbox rows' grids, folded into their song's row (rekordbox.keep_older: why "older", rel, from, bpm and
+    ms on the song's clock or vary, the analysis files kept as they were in dir/<kept>, gain): never trimmed."""
+    with _lock(dir):
+        _keep(dir, history(dir) + list(rows))
+
+
+def older(dir, rel, rows=None):
+    """The song's last older grid (keep_older) not the one it plays now, or None."""
+    now = load(dir).get(rel)
+    for r in reversed(history(dir) if rows is None else rows):
+        if r.get("rel") == rel and r.get("why") == "older" and (r.get("bpm") or r.get("vary")):
+            if isinstance(now, dict) and r.get("bpm") and same((now["bpm"], now["ms"]), (r["bpm"], r["ms"])):
+                return None
+            return r
+    return None
+
+
+def use_older(dir, rel, was=None):
+    """The song's older grid onto it, as if set on the page (Undo brings back the one it had, Reset its own);
+    was: the grid it plays now (bpm, ms). None when there is none to use."""
+    r = older(dir, rel)
+    if not r or not r.get("bpm"):
+        return None
+    return put(dir, rel, r["bpm"], r["ms"], was=was)
 
 
 def norm(bpm, ms):
