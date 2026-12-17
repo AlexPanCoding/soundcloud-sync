@@ -272,7 +272,12 @@ class Page(unittest.TestCase):
         self.assertEqual(code, 200, out)
         with open(os.path.join(tmp, "calls.txt")) as f:
             calls = f.read()
-        self.assertIn("--user friend42 --pass pw-of-friend", calls)
+        # (sockseek gets them in a file only this Mac's user can read, removed after: never on its command line)
+        check = next(l for l in calls.splitlines() if l.startswith("sockseek "))
+        self.assertIn("--config ", check)
+        self.assertNotIn("pw-of-friend", check)
+        self.assertNotIn("--pass", check)
+        self.assertFalse([f for f in os.listdir(os.path.join(tmp, "crate")) if f.startswith(".slsk-check-")])
         self.assertRegex(calls, r'security -i add-generic-password -U -s \S+ -a "friend42" .*-w "pw-of-friend"')
         self.assertNotRegex(calls, mine)
 

@@ -56,6 +56,15 @@ class Server:
         c.close()
         return r.status, r.getheader("Content-Type"), r.getheader("X-Crate-Boot"), body
 
+    def post(self, path, body, origin=None, kind="application/json"):
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        c.request("POST", path, body=json.dumps(body), headers={
+            "Host": f"localhost:{app.PORT}", "Origin": origin or f"http://localhost:{app.PORT}", "Content-Type": kind})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status
+
 
 class StartUp(unittest.TestCase):
     def test_port_answers_with_the_loading_screen_until_ready(self):
@@ -80,6 +89,19 @@ class StartUp(unittest.TestCase):
                 self.assertIn(b'window.crateBoot = "%s";' % app.BOOT.encode(), got)  # the page knows its run
                 self.assertEqual(got.replace(b'<script>window.crateBoot = "%s";</script>' % app.BOOT.encode(), b""), raw)
             self.assertIn(b"crateWait()", s.get("/loading")[3])  # kept by the service worker, always served
+
+    def test_an_open_page_says_so_and_only_from_the_crate(self):
+        """alive.js says a page is open (sharing on Soulseek runs only then); its last word uses sendBeacon."""
+        o = app.slskshare.Open(None)
+        with mock.patch.object(app, "OPEN", o), Server() as s:
+            self.assertFalse(o())
+            self.assertEqual(s.post("/api/open", {"page": "p1"}, origin="https://evil.example"), 403)
+            self.assertFalse(o())
+            self.assertEqual(s.post("/api/open", {"page": ""}), 400)
+            self.assertEqual(s.post("/api/open", {"page": "p1"}), 200)
+            self.assertTrue(o())
+            self.assertEqual(s.post("/api/open", {"page": "p1", "gone": True}, kind="text/plain"), 200)
+            self.assertFalse(o())
 
     def test_a_page_asked_with_a_query_is_still_that_page(self):
         """The main page's "Open in Cue Editor" goes to /dj?cue=<file>#cues: never a 404, starting or ready."""
@@ -375,6 +397,41 @@ const nav = async (path, mode = 'navigate') => {
 """
 
 
+# A page says it's open: once on opening, every minute, again when back from the page cache, and as it closes.
+NODE_OPEN = r"""
+const assert = require('assert');
+const fs = require('fs');
+const posts = [], beacons = [], on = {}, every = [];
+globalThis.document = { getElementById: () => null };
+globalThis.location = { href: 'http://localhost:4780/', origin: 'http://localhost:4780', reload() {} };
+globalThis.fetch = async (url, init) => { posts.push([String(url), init]); return { ok: true, headers: { get: () => null } }; };
+globalThis.setInterval = (f, ms) => { every.push([f, ms]); };
+globalThis.addEventListener = (k, f) => { on[k] = f; };
+Object.defineProperty(globalThis, 'navigator', { value: { sendBeacon: (u, b) => { beacons.push([u, b]); return true; } } });
+globalThis.window = globalThis;
+eval(fs.readFileSync(process.argv[process.argv.length - 1], 'utf8'));
+(async () => {
+  assert.strictEqual(posts.length, 1);
+  const [url, init] = posts[0];
+  assert.strictEqual(url, '/api/open');
+  assert.strictEqual(init.method, 'POST');
+  const page = JSON.parse(init.body).page;
+  assert.ok(page.length > 8);
+  assert.deepStrictEqual(every.map(e => e[1]), [60000]);
+  every[0][0]();
+  on.pageshow({ persisted: false });
+  on.pageshow({ persisted: true });
+  assert.strictEqual(posts.length, 3);
+  assert.ok(posts.every(p => JSON.parse(p[1].body).page === page));
+  on.pagehide();
+  assert.strictEqual(beacons.length, 1);
+  assert.strictEqual(beacons[0][0], '/api/open');
+  assert.deepStrictEqual(JSON.parse(await beacons[0][1].text()), { page, gone: true });
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
 @unittest.skipUnless(shutil.which("node"), "node not on this Mac")
 class Reconnect(unittest.TestCase):
     def run_node(self, script, path="alive.js"):
@@ -394,6 +451,9 @@ class Reconnect(unittest.TestCase):
 
     def test_never_a_quick_reload_loop(self):
         self.run_node(NODE_LOOP)
+
+    def test_an_open_page_says_so_every_minute_and_as_it_closes(self):
+        self.run_node(NODE_OPEN)
 
     def test_worker_shows_the_screen_only_when_the_crate_is_away(self):
         self.run_node(NODE_SW, "crate-sw.js")

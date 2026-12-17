@@ -79,6 +79,20 @@
       e => { if (ours(input) && !(e && e.name === 'AbortError')) lost(); throw e; });
   };
 
+  // This page is open: said on opening, every minute and as it closes (app.py's /api/open). Your music is shared on
+  // Soulseek only while The Crate is open, and The Crate's server runs all the time, so the page says so itself.
+  const page = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const open = () => real('/api/open', { method: 'POST', cache: 'no-store', body: JSON.stringify({ page }),
+    headers: { 'Content-Type': 'application/json' } }).catch(() => {});
+  if (typeof W.addEventListener === 'function') {  // (a browser's page)
+    open(); setInterval(open, 60000);
+    W.addEventListener('pagehide', () => {
+      try { navigator.sendBeacon('/api/open', new Blob([JSON.stringify({ page, gone: true })], { type: 'text/plain' })); }
+      catch (e) {}
+    });
+    W.addEventListener('pageshow', e => { if (e.persisted) open(); });  // back from the browser's page cache
+  }
+
   // When The Crate isn't running at all, the loading screen still shows instead of the browser's "can't connect".
   if ('serviceWorker' in navigator && /^(localhost|127\.0\.0\.1)$/.test(location.hostname))
     navigator.serviceWorker.register('/crate-sw.js', { scope: '/' }).catch(() => {});

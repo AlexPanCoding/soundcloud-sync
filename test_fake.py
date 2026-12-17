@@ -162,7 +162,7 @@ STUB_SECURITY = '#!/bin/sh\ncase "$*" in *-w*) echo pass ;; *) echo \'    "acct"
 
 class Passes(unittest.TestCase):
     """soulseek.sh run in a temp folder with stand-ins for sockseek, the Keychain and the Python steps."""
-    def run_sh(self, fast_setting=None, searches=False, env_more=None):
+    def run_sh(self, fast_setting=None, searches=False, env_more=None, sock=None):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         shutil.copy(os.path.join(HERE, "soulseek.sh"), d)
@@ -172,7 +172,7 @@ class Passes(unittest.TestCase):
         os.makedirs(bin_)
         sock = STUB_SOCKSEEK.replace('echo "Job List: "', 'date +%s >>"$(dirname "$0")/sockseek-times"\n'
                                      'echo "[info] [jobs] [1] SongJob: searching: A - B"\necho "Job List: "'
-                                     ) if searches else STUB_SOCKSEEK
+                                     ) if searches else (sock or STUB_SOCKSEEK)
         for name, text in (("sockseek", sock), ("security", STUB_SECURITY)):
             p = os.path.join(bin_, name)
             with open(p, "w") as f:
@@ -214,6 +214,18 @@ class Passes(unittest.TestCase):
         t = [int(x) for x in open(os.path.join(self.dir, "bin", "sockseek-times")).read().split()]
         self.assertGreaterEqual(t[1] - t[0], 2)
         self.assertFalse(os.path.exists(os.path.join(self.dir, ".soulseek-busy")))  # sharing may start again
+
+    def test_searches_are_noted_while_the_pass_runs(self):
+        """A pass stopped midway (the Mac shut, The Crate killed) still made its searches: the wait counts them."""
+        sock = ('#!/bin/sh\nB="$(dirname "$0")"\necho "$@" >>"$B/sockseek-args"\n'
+                'echo "[info] [jobs] [1] SongJob: searching: A - B"\n'
+                'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do\n'
+                '  [ -f "$B/../.soulseek-searched" ] && { echo yes >>"$B/seen-live"; break; }\n  sleep 0.5\ndone\n'
+                'echo "Job List: "\n')
+        calls, _ = self.run_sh(sock=sock, env_more={"SLSK_WINDOW": "1"})
+        self.assertEqual(len(calls), 2)
+        with open(os.path.join(self.dir, "bin", "seen-live")) as f:
+            self.assertEqual(f.read().split(), ["yes", "yes"])
 
 
 if __name__ == "__main__":

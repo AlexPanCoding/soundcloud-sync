@@ -33,12 +33,8 @@ echo $$ >"$DIR/.soulseek-busy"
 trap 'rm -f "$DIR/.soulseek-busy"' EXIT
 SHARED=(${=$(python3 "$DIR/slskshare.py" counts "$DIR" 2>/dev/null)})
 SHARE_ARGS=(); [ ${#SHARED} -eq 2 ] && SHARE_ARGS=(--shared-files "${SHARED[1]}" --shared-folders "${SHARED[2]}")
-for i in {1..30}; do
-  P="$(cat "$DIR/.slskd.pid" 2>/dev/null)"
-  [ -n "$P" ] && kill -0 "$P" 2>/dev/null || break
-  (( i == 30 )) && ps -p "$P" -o command= | grep -q slskd && kill -TERM "$P"  # The Crate didn't stop it in time
-  sleep 1
-done
+# Waits until slskd has ended (up to 30 s, then ends it): see slskshare.pause.
+python3 "$DIR/slskshare.py" pause "$DIR" $$ 2>/dev/null
 # The safety check first: a file a stopped run left behind is checked before soulseek.py counts it as got.
 prep() { python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"; python3 "$DIR/soulseek.py" prepare "$DIR" "$SLSK" >>"$LOG" 2>&1 || { say "Soulseek FAILED: could not read the to-get list"; exit 1; }; }
 # Each track is also searched in looser ways (--desperate: the artist or the title alone, then filtered;
@@ -83,9 +79,13 @@ get() {
     --searches-per-time 34 --searches-renew-time "$WINDOW" --concurrent-searches 2 "${SHARE_ARGS[@]}" \
     "$@" >"$DIR/soulseek-pass.log" 2>&1 &
   local pid=$!
-  ( while kill -0 $pid 2>/dev/null; do
+  # Searches are noted as they happen (a run stopped or killed midway still made them), not only when it ends.
+  ( n=0
+    while kill -0 $pid 2>/dev/null; do
       (( $(date +%s) >= UNTIL )) && { touch "$TIMEUP"; kill -TERM $pid; break; }
-      sleep 15
+      m=$(grep -c 'SongJob: searching:' "$DIR/soulseek-pass.log" 2>/dev/null)
+      (( ${m:-0} > n )) && { n=$m; date +%s >"$SEARCHED"; }
+      sleep 5
     done ) >/dev/null 2>&1 &
   local watch=$!
   wait $pid

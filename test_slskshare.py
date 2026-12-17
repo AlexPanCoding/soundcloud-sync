@@ -24,6 +24,9 @@ RUN_LOG = r"""[soulseek] Logging in as someone..
     TransferRejectedException: File read error.
 [info] [jobs] [1] SongJob: succeeded: Artist - Song
 """
+# slskd 0.26.2 with no internet (what it says, word for word, when the server's name can't be looked up).
+NO_INTERNET = ("[01:06:23 ERR] Failed to reconnect: Failed to resolve address 'vps.slsknet.org': nodename nor "
+               "servname provided, or not known\n[01:06:23 INF] Waiting about a second before attempting to reconnect\n")
 TIMED_OUT = ("[error] [soulseek] Initial Soulseek login failed. Reconnection will be attempted automatically in the "
              "background: Soulseek.ConnectionException: Soulseek login failed: The wait timed out after 5000 "
              "milliseconds\n")
@@ -46,7 +49,9 @@ class Account(unittest.TestCase):
                          ["login"], "refused")
         self.assertEqual(slskshare.read_run("Logging in as x..\n" + TIMED_OUT)["login"], "noanswer")
         self.assertEqual(slskshare.read_run("Logging in as x..\nFailed to connect to 1.2.3.4:2271: Connection "
-                                            "refused")["login"], "down")
+                                            "refused")["login"], "offline")
+        self.assertEqual(slskshare.read_run(NO_INTERNET)["login"], "offline")
+        self.assertEqual(slskshare.read_run(NO_INTERNET + TIMED_OUT)["login"], "offline")
         self.assertEqual(slskshare.read_run("Kicked from server.")["login"], "kicked")
         # A first sign-in that timed out, then got in on sockseek's own retry, is fine.
         self.assertEqual(slskshare.read_run(TIMED_OUT + RUN_LOG)["login"], "ok")
@@ -60,6 +65,36 @@ class Account(unittest.TestCase):
         self.assertEqual(slskshare.account(self.dir)["signin"], "")
         slskshare.note(self.dir, {"login": "refused"}, "share")
         self.assertEqual(slskshare.account(self.dir)["signin"], "refused")
+
+    def test_no_internet_is_never_blocked(self):
+        for _ in range(3):
+            slskshare.note(self.dir, {"login": "offline"}, "share")
+            slskshare.note(self.dir, {"login": slskshare.read_run(NO_INTERNET)["login"]})
+        self.assertEqual(slskshare.account(self.dir)["signin"], "")
+        # A sign-in that timed out is "no answer" only while Soulseek's server can be reached.
+        with open(os.path.join(self.dir, "run.log"), "w") as f:
+            f.write("Logging in as x..\n" + TIMED_OUT)
+        with mock.patch.object(slskshare, "reachable", lambda *a, **k: False):
+            for _ in range(2):
+                slskshare.record(self.dir, ["run.log"])
+        self.assertEqual(slskshare.account(self.dir)["signin"], "")
+        with mock.patch.object(slskshare, "reachable", lambda *a, **k: True):
+            for _ in range(2):
+                slskshare.record(self.dir, ["run.log"])
+        self.assertEqual(slskshare.account(self.dir)["signin"], "blocked")
+
+    def test_reachable_is_the_server_taking_a_connection(self):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        self.assertTrue(slskshare.reachable(("127.0.0.1", port), timeout=2))
+        srv.close()
+        self.assertFalse(slskshare.reachable(("127.0.0.1", port), timeout=2))
+        def no_dns(*a, **k):
+            raise socket.gaierror(8, "nodename nor servname provided, or not known")
+        with mock.patch.object(slskshare.socket, "create_connection", no_dns):  # no internet: the name won't look up
+            self.assertFalse(slskshare.reachable())
 
     def test_turned_away_shows_from_three_people_in_the_last_search(self):
         slskshare.note(self.dir, {"turnedAway": 2, "login": "ok"})
@@ -89,18 +124,26 @@ class Account(unittest.TestCase):
 
 class Settings(unittest.TestCase):
     def test_only_the_music_folder_and_only_songs(self):
-        c = slskshare.config("/Users/x/Music/Crate", "/Users/x/crate/.slskd")
-        self.assertEqual(c["shares"]["directories"], ["/Users/x/Music/Crate"])
+        m = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, m)
+        for d in ("Mr.Oizo", "Sub/Deeper", "Flat (Beat) [x]", ".sockseek-staging"):
+            os.makedirs(os.path.join(m, d))
+        c = slskshare.config(m, "/Users/x/crate/.slskd")
+        self.assertEqual(c["shares"]["directories"], [m])
         self.assertEqual(c["transfers"]["upload"]["slots"], 2)
         self.assertTrue(c["transfers"]["upload"]["speed_limit"] > 0)
         self.assertFalse(c["remote_configuration"])
         self.assertFalse(c["remote_file_management"])
-        left_out = lambda p: any(re.search(f, p) for f in c["shares"]["filters"])
-        for p in ("/m/a.mp3", "/m/Sub/b.FLAC", "/m/c.wav", "/m/d.aiff", "/m/e.m4a", "/m/Sub/Deeper/f.aif"):
-            self.assertFalse(left_out(p), p)
-        for p in ("/m/.sockseek-staging/x.mp3", "/m/.index.sldl", "/m/To Buy.txt", "/m/cover.jpg",
-                  "/m/d.mp3.incomplete", "/m/Icon\r", "/m/Sub/.hidden"):
-            self.assertTrue(left_out(p), p)
+        # slskd tries each filter on every folder's and every file's whole path, ignoring case.
+        left_out = lambda p: any(re.search(f, p, re.I) for f in c["shares"]["filters"])
+        for p in ("", "/Mr.Oizo", "/Sub", "/Sub/Deeper", "/Flat (Beat) [x]",  # folders, a dot in the name or not
+                  "/a.mp3", "/Sub/b.FLAC", "/c.wav", "/d.aiff", "/e.m4a", "/Sub/Deeper/f.aif", "/Mr.Oizo/g.mp3",
+                  "/Flat (Beat) [x]/h.flac"):
+            self.assertFalse(left_out(m + p), p)
+        for p in ("/.sockseek-staging", "/.sockseek-staging/x.mp3", "/.index.sldl", "/To Buy.txt", "/cover.jpg",
+                  "/d.mp3.incomplete", "/Icon\r", "/Sub/.hidden", "/README", "/Mr.Oizo/notes",  # no extension
+                  "/New.Folder"):  # (a folder made after slskd started: shared from its next start)
+            self.assertTrue(left_out(m + p), p)
 
     def test_sharing_is_on_unless_turned_off(self):
         self.assertIs(dj.DEFAULTS["share"], True)
@@ -114,7 +157,18 @@ class Settings(unittest.TestCase):
         self.assertIn("WINDOW=${SLSK_WINDOW:-220}", sh)
         self.assertIn("--concurrent-searches 2", sh)
         self.assertIn('echo $$ >"$DIR/.soulseek-busy"', sh)
+        self.assertIn('slskshare.py" pause "$DIR" $$', sh)
         self.assertIn("slskshare.py\" record", sh)
+
+    def test_soulseek_login_sh_pauses_sharing_and_keeps_the_password_off_the_command_line(self):
+        with open(os.path.join(HERE, "soulseek-login.sh")) as f:
+            sh = f.read()
+        self.assertNotIn("--pass", sh)
+        self.assertNotIn("--user", sh)
+        self.assertIn('--config "$CONF"', sh)
+        self.assertIn('echo $$ >"$DIR/.soulseek-busy"', sh)
+        self.assertIn('slskshare.py" pause "$DIR" $$', sh)
+        self.assertLess(sh.index("slskshare.py\" pause"), sh.index('OUT="$("$SOCKSEEK"'))
 
 
 class Sharing(unittest.TestCase):
@@ -128,13 +182,19 @@ class Sharing(unittest.TestCase):
         self.bin = os.path.join(self.dir, "bin", "slskd")
         self.stub()
         self.creds = ("someone", "pw-for-test")
+        self.reach = True  # Soulseek's server can be reached (never asked for real here)
         for p in (mock.patch.object(slskshare, "keychain", lambda: self.creds),
+                  mock.patch.object(slskshare, "reachable", lambda *a, **k: self.reach),
                   mock.patch.object(slskshare.Sharer, "api", lambda s, path: self.answer(path))):
             p.start()
             self.addCleanup(p.stop)
-        self.logged_in, self.want = False, True
-        self.sh = slskshare.Sharer(self.dir, self.music, lambda: self.want, binary=self.bin, tick=0.1)
-        self.addCleanup(self.sh.stop)
+        self.logged_in, self.want, self.uploads = False, True, []
+        self.sh = self.sharer()
+
+    def sharer(self, **kw):
+        sh = slskshare.Sharer(self.dir, self.music, lambda: self.want, binary=self.bin, tick=0.1, **kw)
+        self.addCleanup(sh.stop)
+        return sh
 
     def stub(self, say="", exits=False):
         os.makedirs(os.path.dirname(self.bin), exist_ok=True)
@@ -147,6 +207,10 @@ class Sharing(unittest.TestCase):
             return {"isLoggedIn": self.logged_in}
         if path == "shares":
             return {"local": [{"id": "x", "directories": 4, "files": 120}]}
+        if path == "transfers/uploads":  # (slskd's shape: by person, then folder)
+            return [{"username": "peer", "directories": [{"directory": "Music", "fileCount": len(self.uploads),
+                     "files": [{"id": i, "bytesTransferred": n, "size": 10**9, "state": "InProgress"}
+                               for i, n in self.uploads]}]}]
         return None
 
     def settle(self):
@@ -263,6 +327,31 @@ class Sharing(unittest.TestCase):
         self.sh.step()
         self.assertFalse(self.sh.running())
 
+    def test_no_internet_backs_off_and_never_says_blocked(self):
+        self.stub(NO_INTERNET.splitlines()[0])  # slskd's own words with no internet
+        with mock.patch.object(slskshare, "NO_ANSWER", 0):
+            for _ in range(3):
+                self.go()
+                self.sh.step()
+                self.settle()
+                time.sleep(0.05)
+                self.sh.step()
+                self.assertEqual(self.sh.state["state"], "offline")
+                self.assertGreater(self.sh.not_before - time.time(), 60)
+        self.assertEqual(slskshare.account(self.dir)["signin"], "")
+        self.stub()
+        self.reach = False  # no word from slskd, and the server can't be reached: offline too
+        with mock.patch.object(slskshare, "NO_ANSWER", 0):
+            for _ in range(2):
+                self.go()
+                self.sh.step()
+                time.sleep(0.05)
+                self.sh.step()
+                time.sleep(0.05)
+                self.sh.step()
+                self.assertEqual(self.sh.state["state"], "offline")
+        self.assertEqual(slskshare.account(self.dir)["signin"], "")
+
     def test_no_answer_to_the_sign_in_backs_off_and_twice_says_blocked(self):
         with mock.patch.object(slskshare, "NO_ANSWER", 0):
             for _ in range(2):
@@ -287,15 +376,125 @@ class Sharing(unittest.TestCase):
         self.assertFalse(self.sh.running())
         self.assertEqual(self.sh.state["state"], "off")
 
-    def test_missing_slskd_is_installed_once_an_hour(self):
+    def test_missing_slskd_is_installed_once_an_hour_and_never_under_the_lock(self):
         os.remove(self.bin)
-        calls = []
-        self.sh.install = lambda: calls.append(1)
-        for _ in range(3):
-            self.go()
+        calls, free = [], []
+        def install():  # the page's sign-in check (hold()) must not wait minutes for a download
+            t = threading.Thread(target=lambda: free.append(self.sh.lock.acquire(timeout=1) and
+                                                            (self.sh.lock.release() or True)))
+            t.start()
+            t.join()
+            calls.append(1)
+        self.sh.install = install
+        self.sh.tick = 0.02
+        t = threading.Thread(target=self.sh.run)
+        t.start()
+        time.sleep(0.5)  # many turns of the loop
+        self.sh.done.set()
+        t.join(5)
+        self.assertEqual(calls, [1])
+        self.assertEqual(free, [True])
+
+    def test_a_search_starting_as_slskd_starts_stops_it(self):
+        """soulseek.sh writes its note (BUSY) and then looks for slskd (PIDF); a start writes PIDF and then looks
+        at BUSY. A search that began between the turn's first look and PIDF is still seen."""
+        looks = iter([0, os.getpid()])  # the turn's look: nobody; the look after PIDF: soulseek.sh
+        with mock.patch.object(slskshare, "busy", lambda d: next(looks, os.getpid())):
             self.sh.step()
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(self.sh.state["state"], "missing")
+        self.assertFalse(self.sh.running())
+        self.assertEqual(self.sh.state["state"], "paused")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, slskshare.PIDF)))
+
+    def test_pause_waits_until_slskd_has_ended(self):
+        self.sh.tick = 0.05
+        t = threading.Thread(target=self.sh.run)
+        t.start()
+        self.addCleanup(t.join, 5)
+        self.addCleanup(self.sh.done.set)
+        for _ in range(100):
+            if self.sh.running():
+                break
+            time.sleep(0.02)
+        pid = self.sh.proc.pid
+        started = time.time()
+        slskshare.pause(self.dir, os.getpid(), wait=10)
+        self.assertFalse(slskshare._alive(pid))
+        self.assertLess(time.time() - started, 5)
+        self.assertEqual(slskshare.busy(self.dir), os.getpid())
+        # From soulseek.sh (no slskd running): it writes its note and returns at once.
+        self.sh.done.set()
+        t.join(5)
+        os.remove(os.path.join(self.dir, slskshare.BUSY))
+        r = subprocess.run([sys.executable, os.path.join(HERE, "slskshare.py"), "pause", self.dir, str(os.getpid())],
+                           capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(slskshare.busy(self.dir), os.getpid())
+
+    def test_waits_and_a_turned_down_sign_in_are_kept_across_restarts(self):
+        """launchd starts The Crate again at once when it ends: no new sign-in before the wait is up."""
+        self.stub("Failed to reconnect: The server rejected login attempt: INVALIDPASS")
+        self.sh.step()
+        self.settle()
+        self.assertEqual(self.sh.state["state"], "refused")
+        again = self.sharer()
+        self.stub()
+        again.not_before = 0
+        again.step()
+        self.assertFalse(again.running())  # the same sign-in isn't tried again
+        with open(os.path.join(self.dir, slskshare.STATE)) as f:
+            kept = f.read()
+        self.assertNotIn("pw-for-test", kept)
+        self.assertNotIn(hashlib.sha256(b"someone\0pw-for-test").hexdigest(), kept)  # (salted, slow)
+        self.creds = ("someone", "a-new-one")
+        again.not_before = 0
+        again.step()
+        self.assertTrue(again.running())
+        # A start just now: the next run waits out GAP from it.
+        third = self.sharer()
+        self.assertGreaterEqual(third.not_before, again.started + slskshare.GAP)
+        third.step()
+        self.assertIsNone(third.proc)
+        again.stop("waiting")
+        # A long backoff is kept as it was.
+        again.not_before, again.fails = time.time() + 1800, 4
+        again._save()
+        fourth = self.sharer()
+        self.assertGreater(fourth.not_before - time.time(), 1700)
+        self.assertEqual(fourth.fails, 4)
+
+    def test_stops_for_the_day_after_the_daily_cap(self):
+        sh = self.sh = self.sharer(daily=1000)
+        self.logged_in = True
+        sh.step()
+        self.assertTrue(sh.running())
+        for ups in ([("a", 600)], [("a", 900)], [("a", 900)], [("a", 900), ("b", 50)]):  # listed again: once
+            self.uploads = ups
+            sh.counted = 0
+            sh.step()
+            self.assertTrue(sh.running())
+        self.assertEqual(slskshare.sent_today(self.dir), 950)
+        self.uploads = [("a", 900), ("b", 200)]
+        sh.counted = 0
+        sh.step()
+        self.assertFalse(sh.running())
+        self.assertEqual(sh.state["state"], "capped")
+        tomorrow = time.localtime(time.time() + 86400)
+        self.assertEqual(time.localtime(sh.state["until"])[:3], tomorrow[:3])
+        # The Crate started again: still done for today.
+        again = self.sharer(daily=1000)
+        again.not_before = 0
+        again.step()
+        self.assertFalse(again.running())
+        self.assertEqual(again.state["state"], "capped")
+        self.assertEqual(slskshare.status(self.dir, True)["state"], "capped")
+        # The next day it shares again, and the same uploads listed again count nothing.
+        later = time.time() + 86400
+        with mock.patch.object(slskshare, "_now", lambda: later):
+            again.step()
+            self.assertTrue(again.running())
+            again.counted = 0
+            again.step()
+            self.assertEqual(slskshare.sent_today(self.dir), 0)
 
     def test_slskd_ends_when_the_crate_is_killed(self):
         code = (f"import sys, os; sys.path.insert(0, {HERE!r}); import slskshare\n"
@@ -315,6 +514,155 @@ class Sharing(unittest.TestCase):
             except OSError:
                 pass
         self.assertFalse(alive)
+
+
+class Open(unittest.TestCase):
+    """The Crate is open: its menu-bar app runs, or one of its pages said so lately (alive.js)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.app = os.path.join(self.dir, "The Crate.app")
+        os.makedirs(os.path.join(self.app, "Contents", "MacOS"))
+        import plistlib
+        with open(os.path.join(self.app, "Contents", "Info.plist"), "wb") as f:
+            plistlib.dump({"CFBundleExecutable": "TheCrate"}, f)
+        self.exe = os.path.join(self.app, "Contents", "MacOS", "TheCrate")
+        self.ps, self.now = [], 1000.0
+        for p in (mock.patch.object(slskshare, "_ps", lambda: self.ps),
+                  mock.patch.object(slskshare, "_now", lambda: self.now)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def later(self, s):
+        self.now += s
+
+    def test_the_server_alone_is_not_open(self):
+        o = slskshare.Open(self.app)
+        self.ps = [f"{self.exe} job {self.dir}/", "/usr/bin/python3 app.py"]  # app.py, run by launchd all the time
+        self.assertFalse(o())
+        self.assertFalse(slskshare.Open(None)())
+
+    def test_the_menu_bar_app_running_is_open_and_quitting_it_closes(self):
+        o = slskshare.Open(self.app)
+        o.beat("page1")
+        self.later(10)
+        self.ps = [self.exe]
+        self.assertTrue(o())
+        self.later(60)
+        o.beat("page1")  # a page left open
+        self.ps = []  # Quit
+        self.later(6)
+        self.assertFalse(o())  # pages opened before Quit don't keep it open
+        self.later(1)
+        o.beat("page1")
+        self.assertFalse(o())
+        self.later(1)
+        o.beat("page2")  # opened (or reloaded) after
+        self.assertTrue(o())
+        self.ps = [self.exe + " -NSDocumentRevisionsDebugMode YES"]  # (opened with options)
+        self.later(6)
+        self.assertTrue(o())
+
+    def test_a_page_is_open_until_it_closes_or_goes_quiet(self):
+        o = slskshare.Open(None)  # (a copy installed without the app: the pages alone)
+        self.assertFalse(o())
+        o.beat("p")
+        self.assertTrue(o())
+        o.beat("p", gone=True)  # the tab closed
+        self.assertFalse(o())
+        o.beat("q")
+        self.later(9 * 60)
+        self.assertTrue(o())
+        self.later(2 * 60)  # no word for over 10 minutes (the Mac asleep, the browser killed)
+        self.assertFalse(o())
+        o.beat("")  # (nonsense ignored)
+        self.assertFalse(o())
+
+
+class AppSide(unittest.TestCase):
+    """app.py's side: when to share, and the page's sign-in check."""
+
+    def setUp(self):
+        import app
+        self.app = app
+
+    def test_shares_only_when_on_seen_and_open(self):
+        app = self.app
+        opts = {"share": True, "shareSeen": False}
+        is_open = [True]
+        with mock.patch.object(app, "share_on", lambda: opts["share"]), \
+                mock.patch.object(app.dj, "options", lambda d: opts), \
+                mock.patch.object(app, "OPEN", lambda: is_open[0]):
+            self.assertFalse(app.share_now())  # an update brought sharing: nothing until its notice is seen
+            opts["shareSeen"] = True
+            self.assertTrue(app.share_now())
+            is_open[0] = False
+            self.assertFalse(app.share_now())
+            is_open[0], opts["share"] = True, False
+            self.assertFalse(app.share_now())
+        self.assertIs(app.SHARE.want, app.share_now)
+
+    def check(self, out, timeout=False):
+        """soulseek_login with a stand-in sockseek and Keychain; what sockseek was given, and what came back."""
+        app, seen = self.app, {}
+        def run(args, **kw):
+            if args[0] == app.SOCKSEEK:
+                seen["args"] = list(args)
+                conf = args[args.index("--config") + 1]
+                seen["mode"] = os.stat(conf).st_mode & 0o777
+                with open(conf) as f:
+                    seen["conf"] = f.read()
+                seen["conf_path"] = conf
+                seen["held"] = app.SHARE.held
+                if timeout:
+                    raise subprocess.TimeoutExpired(args, 90)
+                return subprocess.CompletedProcess(args, 0, out, "")
+            if args[0] == "security":
+                return subprocess.CompletedProcess(args, 1 if "delete" in args[1] else 0, "", "")
+            raise AssertionError(args)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with mock.patch.object(app.subprocess, "run", run), mock.patch.object(app, "DIR", d), \
+                mock.patch.object(app.os, "access", lambda p, m: True), \
+                mock.patch.object(app.slskshare, "reachable", lambda *a, **k: True), \
+                mock.patch.object(app.slskshare, "note", lambda *a, **k: None), \
+                mock.patch.dict(app._slsk_try, at=0.0), mock.patch.object(app.SHARE, "held", 0), \
+                mock.patch.object(app.SHARE, "_save", lambda: None):
+            said = app.soulseek_login("crate-test", "pw-for-test")
+            seen["after"] = app.SHARE.held
+        return said, seen
+
+    def test_sign_in_check_keeps_the_password_off_the_command_line(self):
+        sc = dict(self.app._login)
+        said, seen = self.check("Results: 3\n")
+        self.assertEqual(said, "")
+        self.assertNotIn("pw-for-test", " ".join(seen["args"]))
+        self.assertNotIn("--pass", seen["args"])
+        self.assertEqual(seen["mode"], 0o600)
+        self.assertIn("password = pw-for-test", seen["conf"])
+        self.assertFalse(os.path.exists(seen["conf_path"]))  # removed after
+        self.assertEqual((seen["held"], seen["after"]), (1, 0))  # sharing paused for it, then free again
+        self.assertEqual(self.app._login, sc)  # SoundCloud's sign-in record untouched (its own `_login`)
+
+    def test_sign_in_check_always_lets_sharing_go_on(self):
+        for out, timeout in (("", True), ("Login failed: INVALIDPASS", False), ("Exception: boom", False)):
+            said, seen = self.check(out, timeout)
+            self.assertTrue(said)
+            self.assertEqual(seen["after"], 0, out)
+        app = self.app
+        with mock.patch.object(app, "_slsk_check", side_effect=RuntimeError("boom")), \
+                mock.patch.object(app.SHARE, "held", 0), mock.patch.dict(app._slsk_try, at=0.0), \
+                mock.patch.object(app.SHARE, "_save", lambda: None), \
+                mock.patch.object(app.os, "access", lambda p, m: True):
+            with self.assertRaises(RuntimeError):
+                app.soulseek_login("crate-test", "pw-for-test")
+            self.assertEqual(app.SHARE.held, 0)
+
+    def test_no_internet_at_the_sign_in_check_says_so(self):
+        said, _ = self.check(NO_INTERNET.splitlines()[0])
+        self.assertIn("Check the internet", said)
+        self.assertNotIn("another name", said)
 
 
 # ---------------------------------------------------------------------------------------------------------------

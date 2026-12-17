@@ -245,3 +245,6 @@ soulseek-share.json
 soulseek-share.json.tmp
 soulseek-account.json
 soulseek-account.json.tmp
+soulseek-sent.json
+soulseek-sent.json.tmp
+.slsk-check-*
