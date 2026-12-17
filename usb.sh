@@ -15,7 +15,20 @@ SRC="${SRC:-$HOME/Music/SoundCloud Sync}"   # both overridable for tests
 NAME="$(cat "$DIR/usb.txt" 2>/dev/null)"
 [ -z "$NAME" ] && exit 0
 DEST="${VOLUMES:-/Volumes}/$NAME"
-[ -d "$DEST" ] || { echo "$(date '+%F %R')  USB \"$NAME\" not plugged in; will copy when it is" >> "$DIR/usb.log"; exit 0; }
+[ -d "$DEST" ] || { rm -f "$DIR/.usb-in"; echo "$(date '+%F %R')  USB \"$NAME\" not plugged in; will copy when it is" >> "$DIR/usb.log"; exit 0; }
+# While a rebuild erases this USB and puts everything back (rebuild.py), nothing else touches it: it runs this copy
+# and the check itself once it is done.
+kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
+# A rebuild of it cut short once its erase was due (usb_ask.rebuilding): nothing is written to it until the page's
+# rebuild puts everything back (or finds it was never erased). Only a clear "free" (exit 0) lets the copy go on.
+if ! python3 "$DIR/usb_ask.py" free "$DIR" "$DEST"; then
+  tail -1 "$DIR/usb.log" 2>/dev/null | grep -q "its rebuild was cut short" || \
+    echo "$(date '+%F %R')  USB \"$NAME\": its rebuild was cut short, so nothing is copied to it: finish it on the page" >> "$DIR/usb.log"
+  exit 0
+fi
+# This plug-in's mark: the check counts newly damaged songs per plug-in (selfcheck.py); the app clears it once the
+# USB is gone. It is this mount of it (.usb-in: selfcheck.mount_id), so out and in again between two runs is a new one.
+python3 "$DIR/selfcheck.py" plug "$DIR" "$DEST" 2>>"$DIR/usb.log" || true
 # First, before anything on it is changed: what your decks saved on it since last time (hot cues, playlists, history)
 # is copied to this Mac (backup.py: it only reads the USB), so a USB that goes wrong can be put back as it was.
 # (75: another run held the decks' libraries, or another backup, past its whole wait, said in dj.log. Nothing on the
@@ -61,6 +74,9 @@ STATE="$DIR/.usb-copy"
 kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null && exit 0
 echo "$$ checking 0" >"$STATE"; : >"$DIR/.usb-progress"
 trap 'rm -f "$STATE" "$DIR/.usb-err"' EXIT
+# (a rebuild that started between the look above and this copy's mark: it goes first; rebuild.py waits for a copy
+# already marked here)
+kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
 # A copy while a sync is still getting tracks (not the sync's own last one) never ejects: more tracks are coming, and
 # the page copies them over as they arrive. The sync's last copy ejects once, at the end.
 MID=""; [ -z "$CRATE_FINAL" ] && kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && MID=1
@@ -120,12 +136,28 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   # (75: another run held the libraries past its whole wait, said in dj.log: no eject under that run, and the deck
   # run starts by itself as that run lets go: decklock.hand_off. Any other stop is said here and the eject goes on.)
   HELD="" DJ=0
-  [ -z "$MID" ] && { VOLUMES="${VOLUMES:-/Volumes}" python3 "$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log"; DJ=$?; }
+  [ -z "$MID" ] && { VOLUMES="${VOLUMES:-/Volumes}" CRATE_NO_HEALTH=1 python3 "$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log"; DJ=$?; }
   if [ "$DJ" = 75 ]; then
     HELD=1
     echo "$(date '+%F %R')  USB \"$NAME\": its decks' libraries update once another run lets go of them; not ejected" >> "$DIR/usb.log"
   elif [ "$DJ" != 0 ]; then
     echo "$(date '+%F %R')  USB \"$NAME\": its decks' libraries update stopped with a problem (exit $DJ, said in dj.log)" >> "$DIR/usb.log"
+  fi
+  # Then the full check, on every plug-in, with no one asking (health.py): every song plays through and matches
+  # the Mac's copy, has its waveform, grid and cues, and the lists are right in rekordbox, Engine DJ and Serato. A
+  # damaged USB copy of the very recording the Mac has is swapped for it by itself (selfcheck.py); the rest is
+  # listed on the page, each with its one button. It waits for a check already going, within the hour (UNTIL).
+  # --full: every file on the USB read afresh, never a kept result (flash goes bad under the same size and time).
+  if [ -z "$MID" ] && [ -z "$HELD" ] && [ -x "$PY" ]; then
+    echo "$$ checking-usb $TOTAL" >"$STATE"
+    HW=$((UNTIL - $(date +%s))); [ "$HW" -lt 60 ] && HW=60
+    VOLUMES="${VOLUMES:-/Volumes}" "$PY" "$DIR/health.py" "$DIR" "$SRC" --wait "$HW" --full >/dev/null 2>>"$DIR/dj.log"; HC=$?
+    if [ "$HC" = 75 ]; then  # (another check held it past the whole wait: no eject under it)
+      HELD=1
+      echo "$(date '+%F %R')  USB \"$NAME\": its check waits for another one still going; not ejected" >> "$DIR/usb.log"
+    elif [ "$HC" != 0 ]; then
+      echo "$(date '+%F %R')  USB \"$NAME\": its check stopped with a problem (said in dj.log)" >> "$DIR/usb.log"
+    fi
   fi
   # The USB's own lossless songs (outside The Crate's folder) become 320 MP3s too, in the background, with their
   # playlists, cues and analysis kept (usb_mp3.py: each original kept in iCloud Drive before it leaves the USB). Only

@@ -4,7 +4,7 @@
 Listens on 127.0.0.1 only. Every write checks the Host and Origin headers, so another website open
 in the browser cannot press the buttons.
 """
-import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
+import contextlib, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
 import aiff, club, covers, decklock, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1649,8 +1649,12 @@ def health_state():
     left = [i for i in h.get("items") or [] if i.get("fix") != "fixed"]
     n = h.get("left", len(left) + (h.get("more") or 0))
     import health
-    return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts", "gig")} | \
-        {"items": left[:30], "more": max(0, n - min(len(left), 30)), "labels": labels_now(health.ACTS)}
+    import rebuild
+    return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts", "gig", "songs", "fixedSongs", "damaged",
+                                  "prompt")} | \
+        {"items": left[:30], "more": max(0, n - min(len(left), 30)), "labels": labels_now(health.ACTS),
+         "rebuild": rebuild.state(DIR) or None, "rebuilding": rebuilding(),
+         "cut": os.path.exists(os.path.join(DIR, usb_ask.REBUILD_HOLD, usb_ask.REBUILD_GOING))}  # (a rebuild cut short)
 
 
 def labels_now(acts):
@@ -1677,7 +1681,8 @@ def health_fix(body):
         return "Nothing to put right."
     where = body.get("where")
     items = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act") not in (None, "", "wait")
-             and i.get("act") != "goahead" and (not where or i.get("where") == where)]
+             and i.get("act") != "goahead" and (not where or i.get("where") == where)
+             and (where or i.get("act") not in ("rebuild", "newusb"))]  # (only ever by their own button)
     # (the USB's Go ahead has its own card; "shop", a song with no good copy anywhere, is the page's Bandcamp search,
     # opened by the page itself as the button is pressed: here it is only marked done, so the banner goes)
     if not items:
@@ -1735,16 +1740,30 @@ def health_fix(body):
                              stderr=subprocess.DEVNULL, start_new_session=True)
         elif a == "quit":
             quit = True
+        elif a == "rebuild":  # (its check only: the erase waits for the confirm button)
+            err = rebuild_start()
+            if err:
+                said.append(err)
+                continue
+            i["fix"], i["act"], i["do"] = "fixable", "wait", "Checking the USB first: nothing on it is changed yet."
+            i["own"] = True  # (its own run, rebuild.py: no deck run for it)
+            continue
+        elif a == "newusb":  # (the page opens Repair this USB itself: everything onto a new stick)
+            said.append("Pick the new USB under Repair this USB.")
+            continue
         i["fix"], i["act"] = "fixable", "wait"
         i["do"] = "On its way: rekordbox is asked to quit, then The Crate puts it right." if a in (
             "quit", "clear", "mac") and rb_running() else i.get("do") or "On its way." if a in (
             "rbrestore", "rbopen") else "On its way."
     done = [i for i in items if i.get("act") == "wait"]
+    alone = [i.pop("own", False) for i in done]
     if not done:
         return next((x for x in said if x), "That can't be put right from here.")
     h["acts"] = health.acts([i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
                              and i["act"] != "wait"])
     health.write(os.path.join(DIR, "health.json"), h)
+    if all(alone):
+        return None
     if quit and rb_running():  # (rekordbox_closes runs the decks and the check once it has closed)
         dj_post("/api/dj/rekordbox-quit", {})  # (as the Quit rekordbox banner: rekordbox_closes runs the rest)
     else:
@@ -1872,7 +1891,7 @@ def dj_state():
             "lastSerato": last("Serato on", "SERATO PROBLEM"),
             # another USB with songs on it: the page asks what's on each (/api/dj/usbs) only when this list changes
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
-            "health": health_state(), "rbDead": rb_dead(),
+            "health": health_state(), "rbDead": rb_dead(), "usbCopy": usb_copy(),
             "others": friend.volumes(), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "problem": dj_problem(log[-6:])}
     out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
@@ -1966,14 +1985,15 @@ HEALTH_SAYS = {"Songs on this Mac": ("song on this Mac doesn't play through", "s
 def health_plain():
     """The health check's banner (health.json): what is wrong in plain words, the song by name when there is one,
     and its one button (health_fix). None when nothing is left to press (a fix under way, a note only, or only the
-    USB's Go ahead, which has its own card at the top)."""
+    USB's Go ahead, which has its own card at the top, or Rebuild this USB and Use a new USB, each with its own
+    button)."""
     try:
         with open(os.path.join(DIR, "health.json")) as f:
             h = json.load(f)
     except (OSError, ValueError):
         return None
     press = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
-             and i["act"] not in ("wait", "goahead")]
+             and i["act"] not in ("wait", "goahead", "rebuild", "newusb")]  # (those: only by their own button)
     if not press:
         return None
     by = {}
@@ -3103,6 +3123,8 @@ def dj_post(path, body):
         return None
     if path == "/api/dj/health-fix":  # the health banner's one button, and each problem's own on the Health card
         return health_fix(body)
+    if path == "/api/dj/rebuild":  # Rebuild this USB: its check, then (go) the confirm button's erase and put back
+        return rebuild_start(bool(body.get("go")), str(body.get("usb") or ""), body.get("songs"))
     if path == "/api/dj/problem-fix":  # the banner's one button, for any PROBLEM line (plain() says what it does)
         return problem_fix(body)
     if path == "/api/dj/health-get":  # "Get a good copy" on a song of his the health check found doesn't play through
@@ -3241,9 +3263,11 @@ def dj_post(path, body):
                 layout.save(DIR, other=rest)
     elif path != "/api/dj/run":
         return "not found"
-    if path != "/api/dj/run":
-        genres.save(DIR, g)
-    dj_run(0 if path == "/api/dj/run" else 15)
+    if path == "/api/dj/run":  # Sync & fix USB
+        sync_fix_usb()
+        return None
+    genres.save(DIR, g)
+    dj_run(15)
     return None
 
 
@@ -4001,6 +4025,92 @@ def usb_follow():
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+WEEK = 7 * 86400
+
+
+def usb_plugged():
+    """The chosen USB's folder when it is plugged in, else ""."""
+    usb = read("usb.txt").strip()
+    at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb) if usb else ""
+    return at if at and os.path.isdir(at) else ""
+
+
+def rebuilding():
+    """The rebuild of a USB going on now (rebuild.py go: its pid in .rebuilding)."""
+    try:
+        os.kill(int(read(".rebuilding").strip()), 0)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def usb_weekly(now=None):
+    """The USB check without a plug-in: once its last full check (health.json) is a week old while it stays plugged
+    in, the plug-in copy and check (usb.sh) runs by itself; tried at most once a day. Once the USB is out, its
+    plug-in mark goes (.usb-in: the next one counts as a new plug-in, selfcheck.wear). True when usb.sh started."""
+    now = now or time.time()
+    import selfcheck
+    if not usb_plugged():
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(DIR, selfcheck.PLUG))
+        return False
+    if usb_copy() or rebuilding():
+        return False
+    try:  # (this USB's own last full check: a check of the Mac, another stick or after an edit doesn't count)
+        with open(os.path.join(DIR, "health.json")) as f:
+            last = int((json.load(f).get("full") or {}).get(os.path.basename(usb_plugged())) or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        last = 0
+    tried = os.path.getmtime(os.path.join(DIR, ".usb-weekly")) if os.path.exists(os.path.join(DIR, ".usb-weekly")) \
+        else 0
+    if now - last < WEEK or now - tried < 86400:
+        return False
+    with open(os.path.join(DIR, ".usb-weekly"), "w") as f:
+        f.write(str(int(now)))
+    subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+
+
+def sync_fix_usb():
+    """Sync & fix USB: with the USB plugged in, the plug-in run now (usb.sh: the copy, the decks' libraries in step,
+    then the full check and its repairs); without it, the decks' libraries on this Mac (dj.py, and its check)."""
+    if usb_plugged() and not rebuilding():
+        if not usb_copy():
+            subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    dj_run(0)
+
+
+def rebuild_start(go=False, name="", songs=None):
+    """Rebuild this USB (rebuild.py): first only its check, which makes everything safe and changes nothing on the
+    USB; then, on the one confirm button naming that very USB and its songs, the erase and the putting back. Never
+    by itself. Returns an error line, or None."""
+    import rebuild
+    at = usb_plugged()
+    if not at:
+        return "Plug the USB in first."
+    if rebuilding():
+        return None
+    st = rebuild.state(DIR)
+    if st.get("stage") == "starting":  # (a second press of the confirm: the first one is already on its way)
+        return None
+    if usb_copy():
+        return "A copy to the USB is still going: try again once it's done."
+    if go and (st.get("stage") != "ready" or st.get("usb") != os.path.basename(at) or name != st.get("usb")
+               or songs != st.get("songs")):
+        return "Check the USB again first: it isn't the one that was made safe."
+    if not go and st.get("stage") == "securing" and time.time() - (st.get("at") or 0) < 3600:
+        return None
+    if go:  # (the ready state is used up before the start: a double press never starts two)
+        rebuild.say(DIR, **{k: v for k, v in st.items() if k != "at"} | {"stage": "starting"})
+    subprocess.Popen([sys.executable, os.path.join(DIR, "rebuild.py"), "go" if go else "check", DIR, at, OUT],
+                     start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+    return None
+
+
 def watch_downloads():
     """Still-to-get tracks bought or unlocked by hand land in Downloads; take them (freedl.inbox), then copy
     anything new to the USB when it's plugged in. Every minute, or every 3 s for 45 min after a Free Download
@@ -4015,6 +4125,20 @@ def watch_downloads():
             with open(os.path.join(DIR, "usb.log"), "a") as f:
                 f.write(f"{time.strftime('%F %R')}  USB rename check FAILED: {e!r}\n")
         usb_follow()
+        try:  # (what a USB rebuild he never confirmed held on this Mac: to the Trash once stale)
+            import rebuild
+            for p in rebuild.tidy(DIR):
+                with open(os.path.join(DIR, "usb.log"), "a") as f:
+                    f.write(f"{time.strftime('%F %R')}  USB rebuild: what a check held, never used, is in the Trash"
+                            f" ({os.path.basename(p)})\n")
+        except Exception as e:  # never stop this watch; the error goes to usb.log
+            with open(os.path.join(DIR, "usb.log"), "a") as f:
+                f.write(f"{time.strftime('%F %R')}  USB rebuild tidy FAILED: {e!r}\n")
+        try:
+            usb_weekly()
+        except Exception as e:  # never stop this watch; the error goes to usb.log
+            with open(os.path.join(DIR, "usb.log"), "a") as f:
+                f.write(f"{time.strftime('%F %R')}  USB weekly check FAILED: {e!r}\n")
         if sync_phase() == "soundcloud":
             continue
         try:

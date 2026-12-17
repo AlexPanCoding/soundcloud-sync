@@ -353,7 +353,8 @@ class PaidEdition(unittest.TestCase):
         for l in src.splitlines():  # a step that speaks of syncing has its own words there
             if "text: '" in l and "dl: 1" not in l and "sync" in l.split("text: '")[1].lower():
                 self.assertIn("app: '", l, l.strip()[:60])
-                self.assertNotIn("sync", l.split("app: '")[1].split("', text:")[0].lower())
+                said = l.split("app: '")[1].split("', text:")[0].lower()
+                self.assertNotIn("sync", said.replace("sync & fix usb", ""))  # (the USB button's own name: in both)
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_the_faq_answers_only_what_works(self):
