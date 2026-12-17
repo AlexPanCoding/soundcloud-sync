@@ -368,6 +368,10 @@ class PlugInBackup(Base):
         self.assertIn("keep it plugged in", held)
         self.assertNotIn("Glass", held)
         self.assertIn('[ "$DJ" = 75 ]', sh)
+        # (the whole wait is an hour at most: each backup's own wait cut to what is left of it, the deadline passed on)
+        self.assertIn('CRATE_LOCK_WAIT=$LOCKWAIT python3 "$DIR/backup.py" run', sh)
+        self.assertIn('[ "$(date +%s)" -ge "$UNTIL" ]', branch)
+        self.assertIn("CRATE_USB_UNTIL=$UNTIL", branch)
 
 
 if __name__ == "__main__":

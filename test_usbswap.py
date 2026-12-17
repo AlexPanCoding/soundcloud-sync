@@ -22,6 +22,7 @@ except ImportError:
     SERATO = False
 
 T0 = 1_700_000_000
+AGE_KEPT = 3600
 MONTH = 30 * 86400
 
 
@@ -168,7 +169,7 @@ class SameSizeSwap(Base):
         self.retired(self.read(self.usbfile))
         with mock.patch.object(usb_tidy, "carry", lambda old, new: False):
             off, moved, stuck, swapped, twice = usb_tidy.tidy(self.dir, self.src, self.crate)
-        self.assertEqual((swapped, stuck), (0, 1))  # (tried again next run; his Serato cues never dropped)
+        self.assertEqual((swapped, stuck), (0, 0))  # (kept, not a USB problem; his Serato cues never dropped)
         self.assertIn(b"Serato Markers2", self.read(self.usbfile))
         self.assertEqual([f for f in os.listdir(self.crate) if f.startswith(".crate-")], [])
 
@@ -205,10 +206,10 @@ class SafeSwap(Base):
                 seen.append(("rename", os.path.basename(a), self.trashed()))
             return real_replace(a, b)
         with mock.patch.object(usb_tidy, "keep_old", keep), mock.patch("os.replace", replace), \
-                mock.patch("os.fsync", wraps=os.fsync) as fsync:
+                mock.patch("fcntl.fcntl", wraps=__import__("fcntl").fcntl) as full:
             self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
         self.assertEqual(seen, [("keep", b"O", [".crate-a.mp3"]), ("rename", ".crate-a.mp3", ["a.mp3"])])
-        self.assertGreaterEqual(fsync.call_count, 2)  # (the new copy and the Trash's copy written through)
+        self.assertGreaterEqual([c.args[1] for c in full.call_args_list].count(51), 2)  # (F_FULLFSYNC: both copies)
         self.assertEqual(self.read(self.usbfile), self.read(self.mac))
         self.assertEqual(self.left(), [])
 
@@ -236,6 +237,57 @@ class SafeSwap(Base):
                 usb_tidy.tidy(self.dir, self.src, self.crate)
         self.assert_old_in_place()
 
+    def cut_rename(self, unplugged=False):
+        """The swap's rename as FAT and exFAT do it, cut half way: the old name taken away, then the drive gone."""
+        real = os.replace
+
+        def replace(a, b):
+            if os.path.dirname(b) != self.crate:
+                return real(a, b)
+            os.remove(b)  # (really: the song's old file is gone)
+            raise OSError(5, "unplugged")
+        return mock.patch("os.replace", replace), mock.patch("os.rename", side_effect=OSError(5, "unplugged")) if \
+            unplugged else mock.patch.object(usb_tidy, "AGE", AGE_KEPT)
+
+    def test_a_rename_cut_half_way_is_put_right_at_once(self):
+        a, b = self.cut_rename()
+        with a, b:
+            self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[2:4], (0, 1))
+        self.assertEqual(self.read(self.usbfile), self.read(self.mac))
+        self.assertEqual(self.left(), [])
+        self.assertEqual(self.trashed(), ["a.mp3"])
+        self.assertTrue(usbcopy.mine(self.dir, self.crate, self.usbfile))
+
+    def test_a_rename_cut_by_an_unplug_is_put_back_next_run(self):
+        a, b = self.cut_rename(unplugged=True)
+        with a, b:
+            usb_tidy.tidy(self.dir, self.src, self.crate)
+        self.assertFalse(os.path.exists(self.usbfile))  # (the state an unplug leaves on FAT: only the new copy)
+        self.assertEqual(self.left(), [".crate-a.mp3"])
+        self.assertEqual(self.trashed(), ["a.mp3"])  # (and the old one in the USB's Trash)
+        with mock.patch.object(usb_tidy, "AGE", -1):  # (even an hour on: never cleared while the song is gone)
+            usb_tidy.tidy(self.dir, self.src, self.crate)
+        self.assertEqual(self.read(self.usbfile), self.read(self.mac))
+        self.assertEqual(self.left(), [])
+        self.assertTrue(usbcopy.mine(self.dir, self.crate, self.usbfile))
+
+    def test_usb_sh_puts_it_back_not_taken_off_by_hand(self):
+        a, b = self.cut_rename(unplugged=True)
+        with a, b:
+            usb_tidy.tidy(self.dir, self.src, self.crate)
+        out, off, followed = usbcopy.keep(self.dir, self.src, self.crate, ["a.mp3"])  # (usb.sh's look, before rsync)
+        self.assertEqual((out, off), ([], []))
+        self.assertEqual(self.read(self.usbfile), self.read(self.mac))
+        self.assertNotIn("a.mp3", usbcopy.entry(usbcopy.load(self.dir), self.crate)["off"])
+
+    def test_a_half_copy_that_isnt_proven_is_never_deleted(self):
+        os.remove(self.usbfile)
+        half = self.write(os.path.join(self.crate, ".crate-a.mp3"), b"\xff\xfb" + b"?" * 10, T0)
+        with mock.patch.object(usb_tidy, "AGE", -1):
+            usb_tidy.tidy(self.dir, self.src, self.crate)
+        self.assertTrue(os.path.exists(half))
+        self.assertFalse(os.path.exists(self.usbfile))
+
     def test_a_mac_file_that_doesnt_play_through_isnt_put_in(self):
         self.plays = False
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[2:4], (0, 0))
@@ -249,6 +301,7 @@ class SafeSwap(Base):
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)  # (the next run, all closed)
 
     def test_a_copy_being_written_now_is_never_cleared(self):
+        self.write(os.path.join(self.crate, "b.mp3"), b"song", T0)
         young = self.write(os.path.join(self.crate, ".crate-b.mp3"), b"half", T0)  # (a song's old time: copy2 keeps it)
         usb_tidy.tidy(self.dir, self.src, self.crate)
         self.assertTrue(os.path.exists(young))
@@ -277,6 +330,15 @@ class SoundCheck(unittest.TestCase):
         except ImportError as e:
             self.skipTest(f"health.py needs the analyser's Python ({e})")
         self.health = health
+
+    def test_the_notes_are_read_once(self):
+        with open(os.path.join(self.tmp, "health-cache.json"), "w") as fh:
+            json.dump({}, fh)
+        with mock.patch.object(self.health, "Cache", wraps=self.health.Cache) as made, \
+                mock.patch.object(self.health, "decode", lambda p: ""):
+            for _ in range(3):
+                usb_tidy.sound(self.tmp, self.f)
+        self.assertEqual(made.call_count, 1)
 
     def test_the_health_checks_note_stands_while_the_file_is_as_it_was(self):
         st = os.stat(self.f)
@@ -361,6 +423,29 @@ class SeratoCarried(Base):
         self.assertEqual(serato.grid(self.usbfile)[0], 128.0)
         self.assertTrue(self.read(self.usbfile).endswith(b"\x11" * 6000))  # (the Mac's sound)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 0)  # (no swap again: the record knows)
+
+    def test_cues_he_set_on_the_mac_reach_the_usb(self):
+        import serato
+        self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x44" * 6000, T0 + MONTH)
+        serato.add_cues(self.mac, {0: {"ms": 5000, "name": "Mac", "color": "#00cc00"}})  # (set on the Mac, newer)
+        os.utime(self.mac, (T0 + MONTH, T0 + MONTH))
+        os.utime(self.usbfile, (T0, T0))  # (the USB's set from before)
+        usbcopy.put(self.dir, self.crate, self.usbfile, "a.mp3", mac=os.path.join(self.tmp, "nowhere"))
+        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
+        self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 5000)  # (the Mac's, never the USB's older ones)
+
+    def test_a_newer_set_on_the_usb_is_never_dropped(self):
+        import serato
+        self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x55" * 6000, T0 + MONTH)
+        serato.add_cues(self.mac, {0: {"ms": 5000, "name": "Mac", "color": "#00cc00"}})
+        os.utime(self.mac, (T0 + MONTH, T0 + MONTH))
+        os.utime(self.usbfile, (T0 + 2 * MONTH, T0 + 2 * MONTH))  # (set in Serato on the USB since)
+        usbcopy.put(self.dir, self.crate, self.usbfile, "a.mp3", mac=os.path.join(self.tmp, "nowhere"))
+        off, moved, stuck, swapped, twice = usb_tidy.tidy(self.dir, self.src, self.crate)
+        self.assertEqual((swapped, stuck), (0, 0))  # (kept as it is: not a USB problem)
+        self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 9100)
+        self.assertIs(usb_tidy.carry(self.usbfile, self.mac), False)
+        self.assertIsNone(usb_tidy.carry(self.usbfile, self.usbfile))  # (the very same set: nothing to do)
 
     def test_without_mutagen_here_the_analysers_python_carries_them(self):
         import serato
@@ -461,6 +546,8 @@ class HealthSwapsTheUsbCopy(Base):
         out = self.go()
         self.assertEqual(out["counts"]["fixed"], 0)
         self.assertIn(b"BAD!", self.read(self.usbfile))
+        self.assertEqual(out["items"][0]["act"], "wait")  # (said as it is: not "his own copy")
+        self.assertIn("once Serato DJ Pro is closed", out["items"][0]["what"])
 
     def test_the_macs_swap_notes_the_old_files_bytes(self):
         bad = self.write(os.path.join(self.src, "Gone.mp3"), b"\xff\xfb" + b"BAD!" * 300, T0)

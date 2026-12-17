@@ -32,7 +32,8 @@ import unicodedata
 
 FILE = "usb-copied.json"
 LOCK = ".usb-copied.lock"
-RETIRED = "crate-retired.tsv"  # sha256, size, the song (its place in the music folder), day: retire()
+RETIRED = "crate-retired.tsv"
+HALF = ".crate-"  # a swap's new copy, written beside the song on the USB before it is renamed over it (usb_tidy)  # sha256, size, the song (its place in the music folder), day: retire()
 SLACK = 2  # seconds: FAT32 keeps a file's time to 2 s
 
 
@@ -207,6 +208,49 @@ def put(d, dest, p, rel, data=None, mac=None):
         s["files"][at]["mac"] = list(stat(mac))
     s["trashed"].pop(at, None)
     s["off"].pop(nfc(rel), None)
+    (s.get("swap") or {}).pop(at, None)
+    return True
+
+
+def swapping(d, dest, p, digest):
+    """A swap's new copy, whole and checked, is about to be renamed over the file at p: its sha256 noted first, so
+    a rename cut half way (on FAT and exFAT the old name goes before the new one comes) is put right (mend())."""
+    if not d or not digest:
+        return
+    with held(d):
+        data = load(d)
+        stick(data, dest).setdefault("swap", {})[inside(dest, p)] = digest
+        save(d, data)
+
+
+def mend(d, src, dest, half, data=None):
+    """A swap's new copy (HALF + the song's name) whose song is gone from beside it: the rename over it was cut half
+    way (an unplug on FAT or exFAT, where the old name is taken away before the new one is made). When its bytes
+    are the copy the swap checked (swapping()) or the Mac's own file, it is renamed into the song's place and noted
+    as The Crate's; else it is left as it is (never deleted: it may be all that is left of the song). True: put back.
+    data: the record, already held and loaded by the caller (it saves it)."""
+    folder, name = os.path.split(half)
+    p = os.path.join(folder, name[len(HALF):])
+    if not d or not name.startswith(HALF) or len(name) == len(HALF) or os.path.lexists(p) or not os.path.isfile(half):
+        return False
+    with held(d):
+        own = data is None
+        data = load(d) if own else data
+        s = stick(data, dest)
+        at = inside(dest, p)
+        rel = (s["files"].get(at) or {}).get("rel") or nfc(name[len(HALF):])
+        mac = os.path.join(src, rel) if src else ""
+        h = sha(half)
+        if not h or not (h == (s.get("swap") or {}).get(at) or
+                         mac and stat(mac)[0] == stat(half)[0] and sha(mac) == h):
+            return False
+        try:
+            os.rename(half, p)
+        except OSError:
+            return False
+        put(d, dest, p, rel, data, mac=mac if mac and os.path.isfile(mac) else None)
+        if own:
+            save(d, data)
     return True
 
 
@@ -383,6 +427,10 @@ def _keep(d, src, dest, rels):
         if not ats:
             out.append(rel)
             continue
+        for a in ats:  # (a swap's rename cut half way: its checked new copy put back in the song's place first)
+            q = os.path.join(dest, a)
+            if not os.path.lexists(q):
+                mend(d, src, dest, os.path.join(os.path.dirname(q), HALF + os.path.basename(q)), data)
         if any(matches(s["files"][a], os.path.join(dest, a)) for a in ats):
             continue  # still there (in a folder where() doesn't look)
         if loose is None:  # every file in The Crate's folder that is not on record: where a moved one could be
