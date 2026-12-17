@@ -237,6 +237,19 @@ dj-sc-rows.json
 dj-sc-rows.json.tmp
 .usb-held
 mac/release/
+.slskd/
+.slskd.sha256
+Soulseek share/
+.slskd.pid
+.soulseek-busy
+.soulseek-searched
+soulseek-share.json
+soulseek-share.json.tmp
+soulseek-account.json
+soulseek-account.json.tmp
+soulseek-sent.json
+soulseek-sent.json.tmp
+.slsk-check-*
 usb-roles.json
 usb-roles.json.tmp
 usb-roles.json.lock

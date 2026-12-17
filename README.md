@@ -41,6 +41,8 @@ The page ticks off each step by itself:
    original WAV/FLAC only to signed-in people.
 4. **Soulseek (recommended):** finds what SoundCloud, Spotify and Apple Music won't give you. Make up a new name
    and a password you use nowhere else; Soulseek creates the account the first time. Kept in your Mac's Keychain.
+   While The Crate is open it shares your music folder's songs on Soulseek (up to 5 GB a day), so people share
+   back; turn it off under Soulseek.
 5. **Virus scanner:** installed already; if not, the button installs it.
 6. **USB (optional):** plug in your DJ USB and pick it.
 7. **Sync Now.** After that it runs by itself every day at the time under **Auto sync** (3:10am to start). Keep the Mac on and plugged in then; if it's asleep, it syncs when it wakes.

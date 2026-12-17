@@ -31,7 +31,22 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   a file another track holds is never taken, and a second file for one track goes to the Trash. Into the music folder with everything else (no folder of its own; `soulseek.py`
   `flatten` moves an older `From Soulseek/` in once (`soulseek-flattened`: never again), noting each move in `soulseek-moved.tsv` so the records, the
   decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives (the copy to the Trash).
-  Download-only. Sign-in: `soulseek-login.sh` once (Keychain `soundcloud-sync-soulseek`).
+  Sign-in: `soulseek-login.sh` once (Keychain `soundcloud-sync-soulseek`). Searches: at most 34 per 220 seconds,
+  also between passes and runs (`.soulseek-searched`; Soulseek bars a name that searches faster, ~30 min).
+- **Sharing while The Crate is open (`slskshare.py`, slskd from `soulseek-share.sh`: pinned, checksum checked, its
+  own folder `~/.local/share/crate-slskd-<ver>`, started only while it matches `.slskd.sha256`):**
+  sockseek can't share, and people on Soulseek turn away those who share nothing, so app.py runs slskd sharing only
+  the music folder's songs the safety check passed (hard links in `Soulseek share/`, redone whenever
+  `safety-ok.tsv` changes; never /Volumes, hidden files, other files or folders; 2 uploads at a time, 1 MB/s (976 KiB/s), 5 GB a
+  day in `soulseek-sent.json`), on by default (`dj` option `share`) but never before its one-time banner is seen
+  (`shareSeen`: friends who get it in an update too). app.py itself runs all day (launchd), so "open" is
+  `slskshare.Open`: the menu-bar app running, or a page's heartbeat (`alive.js` -> `/api/alive`) in the last 10 min;
+  Quit counts as closed. It stops when The Crate does (a watcher kills it if app.py dies) and while `soulseek.sh`,
+  `soulseek-login.sh` or the page's sign-in check runs (`slskshare.py pause`, `.soulseek-busy`; one sign-in per
+  name). How Soulseek treats the account goes in `soulseek-account.json`: people who turned the downloads away, a
+  sign-in refused, two unanswered in a row = "may be blocked" (only while the server is reachable: no internet is
+  "offline", never blocked). Every retry backs off (60 s up to an hour; 30 min after another app took the name),
+  kept in `soulseek-share.json` across restarts, never a tight loop. Passwords never go on a command line.
 - **The right-song check (`soulseek.py` `judge`):** sockseek only sees what the other person's computer says about
   a file, so every file is checked again once it's here: its real length against the playlist's, the song named
   inside it, a remix by someone else, the same size as a file thrown back before. A wrong one is thrown back: into

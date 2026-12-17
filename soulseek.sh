@@ -1,8 +1,9 @@
 #!/bin/zsh
 # Last fallback, run by sync.sh after the artist downloads: every track still to get is searched on Soulseek
 # with sockseek; only lossless or 320 kbps MP3 is taken, and it lands in the music folder with everything else.
-# sockseek only downloads; it shares nothing. When the artist's own file arrives later, the Soulseek copy on
-# the Mac is removed (usb.sh never deletes, so the USB keeps what it already has).
+# sockseek only downloads; your music is shared by The Crate itself while it's open (slskshare.py), which pauses
+# for this run: Soulseek allows one sign-in per name. When the artist's own file arrives later, the Soulseek copy
+# on the Mac is removed (usb.sh never deletes, so the USB keeps what it already has).
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 # A paid edition of the Mac app (later) never downloads from SoundCloud or Soulseek (edition.json, see edition.py).
 [ -e "${0:A:h}/edition.json" ] && ! grep -Eq '"downloads"[[:space:]]*:[[:space:]]*true' "${0:A:h}/edition.json" && exit 0
@@ -20,11 +21,24 @@ say() { echo "$(date '+%F %R')  $1" | tee -a "$LOG"; }
 rm -f "$DIR/.soulseek-again"
 
 [ -x "$SOCKSEEK" ] || { say "Soulseek skipped: sockseek isn't installed (run install.sh)"; exit 0; }
+# One sign-in per name: sharing (slskd, run by The Crate while it's open) stops while this run is signed in, and
+# starts again once it ends. Taken before the sign-in is read, so a sign-in being changed meanwhile is read whole.
+# (.soulseek-busy: taken once a sign-in check signed in as the same name has ended, removed only if this run took it)
+python3 "$DIR/slskshare.py" claim "$DIR" $$ 180 || { say "Soulseek skipped: a Soulseek sign-in check is running; the next sync tries again"; exit 0; }
+trap 'python3 "$DIR/slskshare.py" unclaim "$DIR" $$ 2>/dev/null' EXIT
 SUSER="$(security find-generic-password -s "$SERVICE" 2>/dev/null | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p')"
 SPASS="$(security find-generic-password -s "$SERVICE" -w 2>/dev/null)"
 [ -z "$SUSER" ] || [ -z "$SPASS" ] && { say "Soulseek skipped: not set up yet (run soulseek-login.sh)"; exit 0; }
+case "$SUSER$SPASS" in *'"'*|*'\'*|*$'\n'*|*$'\r'*|*$'\t'*)  # (its settings file holds the sign-in on one line)
+  say "Soulseek skipped: the saved sign-in has a quote or line break (run soulseek-login.sh again)"; exit 0;; esac
 
 mkdir -p "$SLSK"
+# The counts sharing last had are told to the server meanwhile (--shared-files), so people who only serve those who
+# share still serve you.
+SHARED=(${=$(python3 "$DIR/slskshare.py" counts "$DIR" 2>/dev/null)})
+SHARE_ARGS=(); [ ${#SHARED} -eq 2 ] && SHARE_ARGS=(--shared-files "${SHARED[1]}" --shared-folders "${SHARED[2]}")
+# Waits until slskd has ended (up to 30 s, then ends it): see slskshare.pause.
+python3 "$DIR/slskshare.py" pause "$DIR" $$ 2>/dev/null
 # The safety check first: a file a stopped run left behind is checked before soulseek.py counts it as got.
 prep() { python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"; python3 "$DIR/soulseek.py" prepare "$DIR" "$SLSK" >>"$LOG" 2>&1 || { say "Soulseek FAILED: could not read the to-get list"; exit 1; }; }
 # Each track is also searched in looser ways (--desperate: the artist or the title alone, then filtered;
@@ -40,7 +54,7 @@ prep() { python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"; pyt
 # would show in the list of running programs). --no-skip-existing: soulseek.py's list (soulseek.tsv: got once,
 # never again) alone decides what to search.
 CONF="$(mktemp "$DIR/.sockseek-XXXXXX")" || { say "Soulseek FAILED: could not write its settings"; exit 1; }
-trap 'rm -f "$CONF"' EXIT
+trap 'rm -f "$CONF"; python3 "$DIR/slskshare.py" unclaim "$DIR" $$ 2>/dev/null' EXIT
 printf 'username = %s\npassword = %s\n' "$SUSER" "$SPASS" >"$CONF"
 # A sync's Soulseek turn ends after SLSK_HOURS (3 to start): a long list (a Liked Songs batch) otherwise held the
 # rekordbox update, the USB copy and the next sync back for a day. What it didn't reach waits for the next sync;
@@ -51,22 +65,36 @@ printf 'username = %s\npassword = %s\n' "$SUSER" "$SPASS" >"$CONF"
 START=$(date +%s); HOURS=${SLSK_HOURS:-3}
 END=$(( START + HOURS * 3600 ))
 TIMEUP="$DIR/.soulseek-timeup"
+# Never faster than sockseek's own limit, 34 searches every 220 seconds (its guidance: Soulseek's server bars a name
+# that searches faster, for about 30 minutes). Each sockseek counts only its own searches, so the next pass or run
+# waits until the last one's searches are 220 seconds old. (SLSK_WINDOW: tests.)
+WINDOW=${SLSK_WINDOW:-220}
+SEARCHED="$DIR/.soulseek-searched"
 get() {
   rm -f "$TIMEUP"
+  local left=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + WINDOW - $(date +%s) ))
+  (( left > 0 && left <= WINDOW )) && sleep $left
   # Never the same wrong file twice: the people whose file you threw back aren't asked again, and the ones whose
   # file the check threw back come last (soulseek-wrong.tsv, kept by soulseek.py).
   local BAN=(${(f)"$(python3 "$DIR/soulseek.py" banned "$DIR" "$SLSK" 2>>"$LOG")"})
   "$SOCKSEEK" "$DIR/soulseek.csv" --input-type csv --config "$CONF" \
     -o "$SLSK" --index-path "$SLSK/.index.sldl" --name-format '{sartist( - )stitle|slsk-filename}' \
-    --strict-title --length-tol 5 "${LOOSE[@]}" --no-skip-existing --no-progress "${BAN[@]}" "$@" >"$DIR/soulseek-pass.log" 2>&1 &
+    --strict-title --length-tol 5 "${LOOSE[@]}" --no-skip-existing --no-progress "${BAN[@]}" \
+    --searches-per-time 34 --searches-renew-time "$WINDOW" --concurrent-searches 2 "${SHARE_ARGS[@]}" \
+    "$@" >"$DIR/soulseek-pass.log" 2>&1 &
   local pid=$!
-  ( while kill -0 $pid 2>/dev/null; do
+  # Searches are noted as they happen (a run stopped or killed midway still made them), not only when it ends.
+  ( n=0
+    while kill -0 $pid 2>/dev/null; do
       (( $(date +%s) >= UNTIL )) && { touch "$TIMEUP"; kill -TERM $pid; break; }
-      sleep 15
+      m=$(grep -c 'SongJob: searching:' "$DIR/soulseek-pass.log" 2>/dev/null)
+      (( ${m:-0} > n )) && { n=$m; date +%s >"$SEARCHED"; }
+      sleep 5
     done ) >/dev/null 2>&1 &
   local watch=$!
   wait $pid
   kill $watch 2>/dev/null
+  grep -q 'SongJob: searching:' "$DIR/soulseek-pass.log" && date +%s >"$SEARCHED"
   cat "$DIR/soulseek-pass.log" >>"$DIR/soulseek-run.log"
   # Before anything counts as got: a file that isn't real audio (or that the virus scan flags) goes to Quarantine.
   python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"
@@ -126,12 +154,15 @@ if [ "$(rows)" -gt 0 ]; then
   # Tracks no pass found at all are searched again after a wait (soulseek.py: 1, 2, 4, then 7 days). Only tracks
   # every pass searched count (a pass stopped by the time limit didn't reach them all), and none after a crash.
   case "$RESULT" in *FAILED*) ;; *) python3 "$DIR/soulseek.py" missed "$DIR" "$SLSK" "${LOGS[@]}" "soulseek-pass.log" >>"$LOG" 2>&1 ;; esac
+  # How Soulseek treated this account: people who turned the downloads away, a sign-in refused or not answered
+  # (slskshare.py keeps it in soulseek-account.json; the page shows it). A first sign-in that timed out but got in
+  # on its own retry is no problem.
+  python3 "$DIR/slskshare.py" record "$DIR" soulseek-run.log >>"$LOG" 2>/dev/null
   say "Soulseek: ${RESULT}"
-  # Only a sign-in or a crash that the second try didn't get past is a problem; a peer that doesn't answer is
-  # normal (the next one is tried).
-  BAD='login.*(fail|reject|denied)|invalid ?pass|wrong password'
-  case "$RESULT" in *FAILED*) BAD="$BAD|unhandled exception" ;; esac
-  grep -q -i -E "$BAD" "$DIR/soulseek-run.log" && say "Soulseek PROBLEM, see soulseek-run.log: $(grep -i -E "$BAD" "$DIR/soulseek-run.log" | tail -1)"
+  # Only a crash that the second try didn't get past is a problem here; a peer that doesn't answer is normal (the
+  # next one is tried).
+  case "$RESULT" in *FAILED*) grep -q -i 'unhandled exception' "$DIR/soulseek-run.log" &&
+    say "Soulseek PROBLEM, see soulseek-run.log: $(grep -i 'unhandled exception' "$DIR/soulseek-run.log" | tail -1)" ;; esac
 else
   say "Soulseek: nothing new to look for"
 fi
