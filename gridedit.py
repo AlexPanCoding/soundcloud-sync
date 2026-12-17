@@ -136,10 +136,13 @@ def older(dir, rel, rows=None):
 
 def use_older(dir, rel, was=None):
     """The song's older grid onto it, as if set on the page (Undo brings back the one it had, Reset its own);
-    was: the grid it plays now (bpm, ms). None when there is none to use."""
+    was: the grid it plays now (bpm, ms); none known, the song's own grid as it was at the join (rekordbox.keep_older:
+    "live"), so Undo and Reset always have it. None when there is none to use."""
     r = older(dir, rel)
     if not r or not r.get("bpm"):
         return None
+    if not was and isinstance(r.get("live"), list) and len(r["live"]) == 2:
+        was = tuple(r["live"])
     return put(dir, rel, r["bpm"], r["ms"], was=was)
 
 

@@ -345,6 +345,11 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
                    dir=self.dir)
         self.assertTrue(all(self.db.get_content(ID=c.ID) is not None for c in rows))
         self.assertEqual(sorted(r[1] for c in rows for r in self.cues_of(c.ID)), [10000, 30000])
+        # (the next run finds the moved row at the song's place, its cues still on the WAV's clock: still apart)
+        self.write(["v.mp3"], {os.path.join(self.src, "v.wav"): p, os.path.join(self.src, "v.aiff"): p},
+                   dir=self.dir)
+        self.assertTrue(all(self.db.get_content(ID=c.ID) is not None for c in rows))
+        self.assertEqual(sorted(r[1] for c in rows for r in self.cues_of(c.ID)), [10000, 30000])
 
     def test_a_measured_mp3_start_stands_over_its_tag(self):
         """rekordbox cut this LAME MP3's delay itself (mp3-clock.json measured 0 ms): a cue from the AIFF lands
@@ -743,6 +748,54 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
         self.assertEqual(round(e["ms"]), 331 - 48)  # its grid on the AIFF's clock too
         self.assertEqual(e["lag"], -48)
+
+    def test_a_measured_start_counts_for_an_mp3_now_in_the_trash(self):
+        """x.mp3 measured at 0 ms (mp3-clock.json, under its name in the music folder), made lossless again and
+        sent to the Trash: its cue lands with no shift, not the tag's -48 ms."""
+        import json, mp3clock
+        p = self.lame("x.mp3")
+        st = os.stat(p)
+        with open(os.path.join(self.dir, mp3clock.FILE), "w") as fh:
+            json.dump({"x.mp3": {"size": st.st_size, "mtime": int(st.st_mtime), "off": 0.0, "d": 0, "rate": 44100}},
+                      fh)
+        trash = os.path.join(self.tmp, "Trash")
+        os.makedirs(trash)
+        os.replace(p, os.path.join(trash, "x.mp3"))
+        dead, live, said = self._mp3_back_to_lossless(
+            {os.path.join(self.src, "x.mp3"): ["converted", None, os.path.join(trash, "x.mp3")]})
+        self.assertEqual(self.cues_of(live.ID), [(2, 30048, "Vocal")])
+
+    def test_a_start_cue_he_deleted_never_stands_for_one_he_has(self):
+        """The song's row has a 1.1 Bars on pad A he deleted: the old row's own 1.1 Bars comes along, so the song
+        still has a start cue."""
+        self.put("dl.mp3", 11, where=self.src)
+        self.write(["dl.mp3"])
+        live = self.db.get_content(ID=self.cid("dl.mp3"))
+        self.cue(live, 1, 300, "1.1 Bars")
+        r = self.db.query(self.models.DjmdCue).filter_by(ContentID=live.ID).one()
+        r.rb_local_deleted = 1
+        self.db.commit()
+        dead = self.old_row("dl.flac")
+        self.grid(dead, 0.8)  # (its first downbeat: 831 ms)
+        self.cue(dead, 1, 831, "1.1Bars")
+        self.write(["dl.mp3"], {os.path.join(self.src, "dl.flac"): os.path.join(self.src, "dl.mp3")}, dir=self.dir)
+        alive = sorted((c.Kind, c.InMsec, c.Comment) for c in self.db.query(self.models.DjmdCue)
+                       .filter_by(ContentID=live.ID) if not c.rb_local_deleted)
+        self.assertEqual(alive, [(1, 831, "1.1Bars")])
+
+    def test_use_it_can_always_be_undone_to_the_songs_own_grid(self):
+        """No settled grid known for the song (dj-tempo.json): Use it still keeps the song's own grid, as it was at
+        the join, for Undo."""
+        import gridedit
+        trash = os.path.join(self.tmp, "Trash")
+        os.makedirs(trash)
+        os.replace(self.lame("x-was.mp3"), os.path.join(trash, "x.mp3"))
+        dead, live, said = self._mp3_back_to_lossless(
+            {os.path.join(self.src, "x.mp3"): ["converted", None, os.path.join(trash, "x.mp3")]})
+        self.assertIsNotNone(gridedit.use_older(self.dir, "x.aiff"))
+        self.assertTrue(gridedit.can_undo(self.dir, "x.aiff"))
+        e = gridedit.undo(self.dir, "x.aiff")
+        self.assertEqual(round(e["ms"]), 531)  # (the song's own: its first downbeat at 0.5 s + 31 ms)
 
     def test_an_mp3_row_whose_lead_cant_be_known_stays_beside_its_song(self):
         dead, live, said = self._mp3_back_to_lossless({})  # (its MP3 nowhere to read)

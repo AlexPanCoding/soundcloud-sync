@@ -297,18 +297,38 @@ def sync(db, job, models, running, db_file):
 
     def censored(c):  # (his censor spots: the live row's own would be kept and the old row's lost)
         return censor is not None and db.query(censor).filter_by(ContentID=c.ID).first() is not None
+    rows = {str(c.ID) for c in db.get_content().all()} if job.get("dir") else set()
     if job.get("dir"):  # (a join cut short after its grids were written down: kept where its row went, else let go)
-        rows = {str(c.ID) for c in db.get_content().all()}
         gridedit.settle_older(job["dir"], lambda e: e.get("row") not in rows)
     apart, older, shifts = {}, {}, {}
     final = {id(have[p]): p for p in by_song if p in have}  # (an old row moved to its song this run: the song's path)
     import mp3clock
     clock = mp3clock.load(job["dir"]) if job.get("dir") else {}
+    # A row moved onto a file that starts at another time keeps its cues and grid where they were (on the old file's
+    # clock). That stays true after this run, when its place is the song's: written down (clock-off.json, by row) so
+    # no old row is ever joined into it on the new file's clock, this run or any later one.
+    offs = os.path.join(job["dir"], CLOCK_OFF) if job.get("dir") else ""
+    try:
+        with open(offs) as f:
+            off = {k: v for k, v in json.load(f).items() if k in rows}
+    except (OSError, ValueError, AttributeError):
+        off = {}
+    was_off = dict(off)
+    for c in [have[p] for p in by_song if p in have]:
+        p = final.get(id(c))
+        if str(c.ID) in off or not p or nfc(p) == nfc(c.FolderPath or ""):
+            continue
+        o = lag(c, c, renamed, steps, p, clock, src)
+        if o != 0 and (fact(c).get("grid") or timed(db, models, c)):
+            off[str(c.ID)] = o
+    if offs and off != was_off:
+        with open(offs + ".tmp", "w") as f:
+            json.dump(off, f, indent=1, sort_keys=True)
+        os.replace(offs + ".tmp", offs)
     for d, l in merges:
         g, k = fact(d).get("grid"), fact(l).get("grid")
         shifts[d] = shift = lag(d, l, renamed, steps, final.get(id(l)), clock, src)
-        own = 0 if nfc(final.get(id(l)) or l.FolderPath or "") == nfc(l.FolderPath or "") else \
-            lag(l, l, renamed, steps, final.get(id(l)), clock, src)  # (the song's row itself, moved this run)
+        own = 0 if str(l.ID) not in off else (off[str(l.ID)] if off[str(l.ID)] is not None else 1)
         if fact(d).get("bank"):
             apart[d] = "a place in a hot cue bank list, which holds that file's own cue points"
         elif censored(d) and censored(l):
@@ -783,7 +803,8 @@ def lag(dead, live, renamed=None, steps=None, at=None, clock=None, src=""):
         for p in names + [went[p] for p in names if p in went]:
             try:
                 if ext(p) == ".mp3" and os.path.isfile(p) and not os.stat(p).st_flags & DATALESS:
-                    m = measured(p, os.stat(p))
+                    st = os.stat(p)  # (measured under any of its names in src, while it is still that file)
+                    m = next((v for q in [p] + names for v in [measured(q, st)] if v is not None), None)
                     if m is not None:
                         return m
                     with open(p, "rb") as f:  # (beats.lead calls a file it can't read one with no lead: never here)
@@ -807,6 +828,7 @@ def lag(dead, live, renamed=None, steps=None, at=None, clock=None, src=""):
     return int(round(total))
 
 
+CLOCK_OFF = "clock-off.json"  # (rows whose cues and grid are on another file's clock than their own: sync)
 DATALESS = 0x40000000  # (stat.SF_DATALESS: a file whose content is in iCloud only; never read here, it would download)
 
 
@@ -852,6 +874,14 @@ def keep_older(db, models, share, dir, dead, live, grid, shift=0):
             e["vary"] = True
         else:
             e["bpm"], e["ms"] = round(float(grid[0]), 2), round(float(grid[1]), 2)
+        try:  # (the song's own steady grid as it is now: Use it's Undo and Reset bring it back, gridedit.use_older)
+            mine = getattr(live, "AnalysisDataPath", None)
+            with open(share + mine, "rb") as fh:
+                g = gridedit.pqtz_of(fh.read())
+            if g:
+                e["live"] = [round(float(g[0]), 2), round(float(g[1]), 2)]
+        except (OSError, TypeError, ValueError):
+            pass
     m = getattr(models, "DjmdMixerParam", None)
     if m is not None and db.query(m).filter_by(ContentID=live.ID).first():
         cols = ("GainHigh", "GainLow", "PeakHigh", "PeakLow")
@@ -897,6 +927,8 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
     pads, times, names, moved, start = set(), [], set(), False, set()
     bare = smartedit.START.replace(" ", "").lower()
     for r in db.query(models.DjmdCue).filter_by(ContentID=live.ID).all():
+        if getattr(r, "rb_local_deleted", 0):  # (a cue he deleted is no cue there: cues.mac_read)
+            continue
         k, v = cues.rb_cue(r.Kind, r.InMsec, r.OutMsec, r.Comment, r.Color, r.ColorTableIndex)
         if k and k.startswith("hot:"):
             pads.add(k)
