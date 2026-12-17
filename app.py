@@ -8,7 +8,7 @@ import contextlib, glob, json, os, plistlib, re, shlex, shutil, signal, subproce
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
 import aiff, club, covers, decklock, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
+import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1275,6 +1275,7 @@ def state():
         unread = int(read("unread.txt") or 0)
     except ValueError:
         unread = 0
+    roles = usb_roles()  # (your main USB by its id: usb.txt follows the name it's plugged in under)
     usb = read("usb.txt")
     history = read("history.log").splitlines()
     slsklog = read("soulseek.log").splitlines()
@@ -1301,6 +1302,7 @@ def state():
         "missing": info.get("missing", 0), "reading": reading, "usb": usb, "unread": unread, "volumes": volumes(), "rbOpen": rb_open,
         "rbWait": waiting.view(DIR, rb_open),
         "usbPlugged": bool(usb) and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)),
+        "usbLabel": next((x["label"] for x in roles["sticks"] if x["role"] == "main"), usb),  # Lexar · Main
         "usbEject": os.path.exists(os.path.join(DIR, "usb-eject.txt")),  # off unless ticked
         "usbAsk": usb_asking(),
         "usbCopy": usb_copy(), "usbResult": usb_result(usblog),
@@ -1381,12 +1383,22 @@ def open_for_setup(what):
 _dj = {"timer": None}  # the wait after a genre edit before the decks' libraries are written (several edits, one write)
 
 
-def dj_run(wait=0):
-    """Brings the decks' libraries in step (dj.py), now or after a quiet moment. On its own, so a page restart
-    never stops it halfway."""
+def dj_run(wait=0, kind=None):
+    """Brings the decks' libraries in step (dj.py, through autodecks.py, which notes how it went), now or after a
+    quiet moment. On its own, so a page restart never stops it halfway. kind: a change the decks carry (a cue, a
+    grid, smart cues, a genre, a playlist): noted as waiting for your main USB, and run a minute after the last
+    one, so a burst of edits is one run (autodecks.QUIET). Your USB plugged in: it goes on then; else at its next
+    plug-in."""
+    if kind:
+        try:
+            autodecks.mark(DIR, kind)
+        except OSError as e:
+            dj.log(DIR, f"DECKS PROBLEM: a change wasn't noted ({e!r})"[:300])
+        wait = max(wait, autodecks.QUIET)
+
     def go():
         _dj["timer"] = None
-        subprocess.Popen([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT], start_new_session=True,
+        subprocess.Popen([sys.executable, os.path.join(DIR, "autodecks.py"), "run", DIR, OUT], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if _dj["timer"]:
         _dj["timer"].cancel()
@@ -1813,6 +1825,7 @@ def dj_state():
               "kind": os.path.splitext(s["rel"])[1][1:].upper(),
               "liked": "liked" in s, "apart": bool(s.get("apart")), "guess": s.get("guess") or []} for s in lib]
     log = read("dj.log").splitlines()
+    roles = usb_roles()  # (your main USB by its id: usb.txt follows the name it's plugged in under)
     usb = read("usb.txt")
     at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)  # as usb.sh and dj.py: overridable for tests
     plugged = bool(usb) and os.path.isdir(at)
@@ -1855,6 +1868,8 @@ def dj_state():
     out = {"songs": songs, "list": g["list"], "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
             "rekordboxSoon": _rb["file"],
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
+            "sticks": roles["sticks"], "newUsb": [dict(x, line=usbroles.new_line(x, roles["main"])) for x in roles["new"]],
+            "decks": autodecks.status(DIR, plugged, next((x["label"] for x in roles["sticks"] if x["role"] == "main" and x["clash"]), usb)),
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
                     "aiff": progress(".aiff-progress"), "details": progress(".details-progress"),
                     "mp3": mp3.load(DIR)["on"], "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,
@@ -2264,7 +2279,7 @@ def grid_save(body):
     if body.get("undo") or body.get("reset"):
         if (gridedit.undo(DIR, rel) if body.get("undo") else gridedit.reset(DIR, rel)) is None:
             return "There's nothing to undo." if body.get("undo") else "This song's grid is the one it came with."
-        dj_run(8)
+        dj_run(8, "grid")
         return None
     try:
         bpm, t0, b0 = float(body["bpm"]), float(body["t0"]), int(body.get("b0") or 1)
@@ -2281,7 +2296,7 @@ def grid_save(body):
         gridedit.put(DIR, rel, *gridedit.from_page(bpm, t0, b0, shift), was=was)
     except ValueError as e:
         return str(e)
-    dj_run(8)  # (each change waits again: a few nudges in a row go out in one run)
+    dj_run(8, "grid")  # (each change waits again: a few nudges in a row go out in one run)
     return None
 
 
@@ -2352,7 +2367,7 @@ def pad_save(body):
             kept = {c["ms"] for c in sent if isinstance(c.get("ms"), int) and not isinstance(c.get("ms"), bool)}
             want = cueedit.quantize(base, want, g, shift, kept)
     cueedit.queue(DIR, rel, base, want)
-    dj_run(8)  # (each save waits again: a few edits in a row go out in one run)
+    dj_run(8, "cue")  # (each save waits again: a few edits in a row go out in one run)
     return None
 
 
@@ -2390,7 +2405,7 @@ def smart_do(body):
             except (TypeError, ValueError):
                 return "Drag it along the waveform."
         smartedit.queue(DIR, o)
-    dj_run(3)
+    dj_run(3, "smart")
     return None
 
 
@@ -2604,7 +2619,7 @@ def song_do(body):
     if do == "ignore" and not ignore.add(DIR, link, os.path.splitext(os.path.basename(file))[0], file, to):
         said = "Moved to the Trash, but it couldn't go on the never-get list (no link and no name to know it by)."
     better_back(file, gone=True)  # a better copy being looked for: looked for no more
-    dj_run(0)  # the decks' playlists follow, and its copy on the USB goes (now, or when the USB is next in)
+    dj_run(0, "playlist")  # the decks' playlists follow, and its copy on the USB goes (now, or when the USB is next in)
     return said
 
 
@@ -2632,7 +2647,7 @@ def unskip(ident):
     if err:
         return err
     if how == "back":
-        dj_run(0)  # into the decks' playlists again, and onto the USB at its next copy
+        dj_run(0, "playlist")  # into the decks' playlists again, and onto the USB at its next copy
     elif how == "again":
         search_again()
     return None
@@ -2694,7 +2709,7 @@ def remove_songs(body):
         better_back(rel, gone=True)  # a better copy being looked for: looked for no more
     if not rows:
         return "Those songs aren't on your Mac any more.", {}
-    dj_run(0)  # the decks' lists follow, and the USB's copies go (now, or when the USB is next in)
+    dj_run(0, "playlist")  # the decks' lists follow, and the USB's copies go (now, or when the USB is next in)
     return None, {"id": bid, "n": len(rows)}
 
 
@@ -2964,6 +2979,9 @@ def dj_post(path, body):
             if not any(s["name"] == r.get("name") and any(x["id"] == r.get("day") and x["ok"] for x in s["snaps"]) for s in kept):
                 return "That backup is not on this Mac any more."
             job = ["restore", DIR, at, OUT, r["name"], r["day"]]
+            if not usbroles.allowed(DIR, at):  # a new stick a backup goes onto becomes your main USB (your press)
+                usbroles.set_role(DIR, at, "main")
+                usb_roles(fresh=True)
         elif not body.get("now"):
             return "Not something a backup can do."
         with open(os.path.join(DIR, "dj.log"), "a") as log:
@@ -3114,6 +3132,8 @@ def dj_post(path, body):
         return None
     if path == "/api/dj/health-fix":  # the health banner's one button, and each problem's own on the Health card
         return health_fix(body)
+    if path == "/api/dj/usb-role":  # Use as main, Also keep up to date, Ignore; in Options a role changed or Forget
+        return usb_role(body)
     if path == "/api/dj/rebuild":  # Rebuild this USB: its check, then (go) the confirm button's erase and put back
         return rebuild_start(bool(body.get("go")), str(body.get("usb") or ""), body.get("songs"))
     if path == "/api/dj/problem-fix":  # the banner's one button, for any PROBLEM line (plain() says what it does)
@@ -3254,11 +3274,11 @@ def dj_post(path, body):
                 layout.save(DIR, other=rest)
     elif path != "/api/dj/run":
         return "not found"
-    if path == "/api/dj/run":  # Sync & fix USB
+    if path == "/api/dj/run":  # Update now
         sync_fix_usb()
         return None
     genres.save(DIR, g)
-    dj_run(15)
+    dj_run(15, "genre")
     return None
 
 
@@ -3334,6 +3354,11 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # the port is open from here: pages get the loading screen
     threading.Thread(target=watch_downloads, daemon=True).start()
     threading.Thread(target=rekordbox_closes, daemon=True).start()
+    try:  # changes that waited for your main USB, and it's plugged in now: they go on it now (autodecks.py)
+        if autodecks.load(DIR).get("n") and usbroles.main_in(DIR):
+            dj_run(5)
+    except Exception as e:
+        dj.log(DIR, f"DECKS PROBLEM: the waiting changes weren't looked at ({e!r})"[:300])
     threading.Thread(target=cloud_loop, daemon=True).start()  # (does nothing until a Mac is connected)
     if cloud.waiting(DIR):  # (a Connect started before a restart: its code is still good, so its wait goes on)
         threading.Thread(target=lambda: cloud.connect_wait(DIR) and _cloud_now.set(), daemon=True).start()
@@ -3606,7 +3631,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self.send(404, {"error": "not found"})
         if got["files"]:
-            dj_run(8)  # on to every library, as a save in the Cue Editor
+            dj_run(8, "cue")  # on to every library, as a save in the Cue Editor
         return self.send(200, {**got, "packs": {r: pad_cues(r) for r in got["songs"] if song_path(r)}})
 
     def liked(self, text):
@@ -3726,6 +3751,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "That drive isn't plugged in."})
             with open(os.path.join(DIR, "usb.txt"), "w") as f:
                 f.write(name + "\n")
+            try:  # the USB you chose is your main one, known by the stick itself from now on (usbroles.py)
+                usbroles.set_role(DIR, os.path.join(os.environ.get("VOLUMES") or "/Volumes", name), "main") if name \
+                    else usbroles.no_main(DIR)
+            except (OSError, ValueError) as e:
+                dj.log(DIR, f"USB PROBLEM: couldn't note your main USB ({e!r})"[:300])
+            usb_roles(fresh=True)
             if name:
                 subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True)
         elif self.path == "/api/usb/ok":  # your answer to "this USB has things on it: may The Crate add to it?"
@@ -3881,7 +3912,7 @@ class Handler(BaseHTTPRequestHandler):
             if not went or isinstance(went, str):
                 return self.send(400, {"error": went or "That file couldn't be moved to the Trash."})
             better_back(file)  # (a better copy asked for on the Library Manager page keeps its own list)
-            dj_run(0)  # the decks' playlists follow, and its copy on the USB goes too (now, or when the USB is next in)
+            dj_run(0, "playlist")  # the decks' playlists follow, and its copy on the USB goes too (now, or when the USB is next in)
             search_again()  # and Soulseek is asked for another copy now, not at the next sync
         elif self.path == "/api/unskip":  # Undo of "Don't get this song" or "Wrong or bad file" (skipped.py)
             err = unskip(body.get("id"))
@@ -3998,7 +4029,7 @@ def usb_follow():
     """While a sync runs and the USB is plugged in, tracks that passed the safety check since the last copy go on it
     as they arrive (usb.sh doesn't eject mid-sync; the sync's own last copy does, or this once the sync is over)."""
     usb = read("usb.txt")
-    if not usb or not os.path.isdir(f"/Volumes/{usb}") or usb_copy():
+    if not usb or not os.path.isdir(f"/Volumes/{usb}") or usb_copy() or not usb_plugged():  # (your main one, by its id)
         return
     if sync_running():
         if not newer("safety-ok.tsv", ".usb-done"):
@@ -4015,11 +4046,62 @@ def usb_follow():
 WEEK = 7 * 86400
 
 
+_roles = {"at": 0.0, "page": None}
+
+
+def usb_roles(fresh=False):
+    """Your USBs for the page (usbroles.page: Main, the ones you keep up to date, a new one plugged in), asked again
+    at most every 15 s (each stick is asked for its id). usb.txt follows the name Main is plugged in under."""
+    if fresh or _roles["page"] is None or time.time() - _roles["at"] > 15:
+        try:
+            usbroles.main_name(DIR)
+            _roles["page"] = usbroles.page(DIR)
+        except Exception as e:  # never stops the page
+            dj.log(DIR, f"USB PROBLEM: your USBs couldn't be listed ({e!r})"[:300])
+            _roles["page"] = _roles["page"] or {"sticks": [], "new": [], "main": read("usb.txt").strip()}
+        _roles["at"] = time.time()
+    return _roles["page"]
+
+
+def usb_role(body):
+    """Your press on a USB: Use as main, Also keep up to date, Ignore (on the new-USB line), or in Options a role
+    changed or Forget. A USB you keep up to date gets its copy and decks right away. Returns an error line or None."""
+    role = str(body.get("role") or "")
+    page = usb_roles(fresh=True)
+    x = next((s for s in page["sticks"] if s["id"] == body.get("id")), None)
+    if not x:
+        return "That USB isn't known any more."
+    at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", x["name"])
+    if role == "forget":
+        if x["role"] == "main":
+            return "Choose another USB as your main one first."
+        usbroles.set_by_id(DIR, x["id"], None)
+    elif role not in usbroles.ROLES:
+        return "Not something a USB can be."
+    elif x["in"]:
+        if usb_copy() or rebuilding():
+            return "Wait for the copy to finish first."
+        try:
+            usbroles.set_role(DIR, at, role)
+            if role != "off":  # your press is the Go ahead for this stick too (usb_ask.py)
+                usb_ask.answer(DIR, at, True)
+        except (OSError, ValueError) as e:
+            return f"Couldn't use that USB ({e})."
+        if role != "off":
+            subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif not usbroles.set_by_id(DIR, x["id"], role):
+        return "Choose another USB as your main one first." if x["role"] == "main" else "That USB isn't known any more."
+    usb_roles(fresh=True)
+    return None
+
+
 def usb_plugged():
-    """The chosen USB's folder when it is plugged in, else ""."""
-    usb = read("usb.txt").strip()
-    at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb) if usb else ""
-    return at if at and os.path.isdir(at) else ""
+    """Your main USB's folder when it is plugged in (known by the stick itself, not its name), else ""."""
+    try:
+        return usbroles.main_in(DIR)
+    except (OSError, ValueError):
+        return ""
 
 
 def rebuilding():
@@ -4060,7 +4142,7 @@ def usb_weekly(now=None):
 
 
 def sync_fix_usb():
-    """Sync & fix USB: with the USB plugged in, the plug-in run now (usb.sh: the copy, the decks' libraries in step,
+    """Update now: with your main USB plugged in, the plug-in run now (usb.sh: the copy, the decks' libraries in step,
     then the full check and its repairs); without it, the decks' libraries on this Mac (dj.py, and its check)."""
     if usb_plugged() and not rebuilding():
         if not usb_copy():
@@ -4155,7 +4237,7 @@ _cloud_now = threading.Event()
 
 def cloud_once():
     if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists):
-        dj_run(8)  # the phone's edits, on to every library as a save in the Cue Editor
+        dj_run(8, "cue")  # the phone's edits, on to every library as a save in the Cue Editor
 
 
 def cloud_loop():

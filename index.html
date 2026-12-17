@@ -1280,7 +1280,7 @@ function paintSetup(s) {
   b.replaceChildren(...(s.running ? [el('span', { className: 'spin' }), 'Syncing'] : ['Sync Now']));
 
   $('usbWord').replaceChildren(el('i', { className: 'dot ' + (s.usbPlugged ? 'ok' : s.usb ? 'warn' : '') }),
-    !s.usb ? 'No USB chosen' : s.usbPlugged ? s.usb : s.usb + ' (unplugged)');
+    !s.usb ? 'No USB chosen' : s.usbPlugged ? s.usbLabel || s.usb : (s.usbLabel || s.usb) + ' (unplugged)');
 
   const sel = $('usb'), names = [...new Set([s.usb, ...s.volumes].filter(Boolean))];
   if (document.activeElement !== sel) {

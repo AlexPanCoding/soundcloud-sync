@@ -12,16 +12,34 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 [ -n "${CRATE_PY:-}" ] && export PATH="${CRATE_PY:h}:$PATH"  # the Mac app: its own Python first, never Homebrew's
 DIR="${0:A:h}"
 SRC="${SRC:-$HOME/Music/SoundCloud Sync}"   # both overridable for tests
-NAME="$(cat "$DIR/usb.txt" 2>/dev/null)"
-[ -z "$NAME" ] && exit 0
+# Your main USB first, known by the stick itself (usbroles.py: its volume id, never its name; usb.txt follows the
+# name it's plugged in under now), then each USB you keep up to date that is plugged in, one after the other. Any
+# other USB is never written. (CRATE_USB: the one this run is for; CRATE_USB_KEEP: a kept one.)
+if [ -z "${CRATE_USB:-}" ]; then
+  python3 "$DIR/usbroles.py" main "$DIR" >/dev/null 2>>"$DIR/dj.log"
+  CRATE_USB="$(cat "$DIR/usb.txt" 2>/dev/null)"
+  RC=0
+  [ -n "$CRATE_USB" ] && { CRATE_USB="$CRATE_USB" CRATE_USB_MAIN=1 /bin/zsh "$0"; RC=$?; }
+  python3 "$DIR/usbroles.py" kept "$DIR" 2>>"$DIR/dj.log" | while IFS= read -r K; do
+    CRATE_USB="$K" CRATE_USB_KEEP=1 /bin/zsh "$0"
+  done
+  exit $RC
+fi
+NAME="$CRATE_USB"; KEEP="${CRATE_USB_KEEP:-}"
 DEST="${VOLUMES:-/Volumes}/$NAME"
-[ -d "$DEST" ] || { rm -f "$DIR/.usb-in"; echo "$(date '+%F %R')  USB \"$NAME\" not plugged in; will copy when it is" >> "$DIR/usb.log"; exit 0; }
+[ -d "$DEST" ] || { [ -z "$KEEP" ] && rm -f "$DIR/.usb-in"; echo "$(date '+%F %R')  USB \"$NAME\" not plugged in; will copy when it is" >> "$DIR/usb.log"; exit 0; }
 # While a rebuild erases this USB and puts everything back (rebuild.py), nothing else touches it: it runs this copy
 # and the check itself once it is done.
 kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
+# Only your main USB or one you keep up to date, by its id: another stick that happens to have its name is left
+# alone (said in dj.log, and the page asks what it is).
+python3 "$DIR/usbroles.py" ok "$DIR" "$DEST" "The copy" || {
+  echo "$(date '+%F %R')  USB \"$NAME\" plugged in isn't your main USB or one you keep up to date: left alone" >> "$DIR/usb.log"
+  exit 0
+}
 # This plug-in's mark: the check counts newly damaged songs per plug-in (selfcheck.py); the app clears it once the
 # USB is gone.
-[ -s "$DIR/.usb-in" ] || date +%s >"$DIR/.usb-in"
+[ -z "$KEEP" ] && { [ -s "$DIR/.usb-in" ] || date +%s >"$DIR/.usb-in"; }
 # First, before anything on it is changed: what your decks saved on it since last time (hot cues, playlists, history)
 # is copied to this Mac (backup.py: it only reads the USB), so a USB that goes wrong can be put back as it was.
 # (75: another run held the decks' libraries, or another backup, past its whole wait, said in dj.log. Nothing on the
@@ -121,6 +139,9 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   # run starts by itself as that run lets go: decklock.hand_off. Any other stop is said here and the eject goes on.)
   HELD="" DJ=0
   [ -z "$MID" ] && { VOLUMES="${VOLUMES:-/Volumes}" CRATE_NO_HEALTH=1 python3 "$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log"; DJ=$?; }
+  # (the changes waiting for your main USB are on it now: autodecks.py; a kept one notes when it was last used)
+  [ -z "$MID" ] && [ "$DJ" = 0 ] && { [ -z "$KEEP" ] && python3 "$DIR/autodecks.py" done "$DIR" 2>>"$DIR/dj.log"
+    python3 "$DIR/usbroles.py" touch "$DIR" "$DEST" 2>>"$DIR/dj.log"; }
   if [ "$DJ" = 75 ]; then
     HELD=1
     echo "$(date '+%F %R')  USB \"$NAME\": its decks' libraries update once another run lets go of them; not ejected" >> "$DIR/usb.log"
@@ -131,7 +152,7 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   # the Mac's copy, has its waveform, grid and cues, and the lists are right in rekordbox, Engine DJ and Serato. A
   # damaged USB copy of the very recording the Mac has is swapped for it by itself (selfcheck.py); the rest is
   # listed on the page, each with its one button. It waits for a check already going, within the hour (UNTIL).
-  if [ -z "$MID" ] && [ -z "$HELD" ] && [ -x "$PY" ]; then
+  if [ -z "$MID" ] && [ -z "$HELD" ] && [ -z "$KEEP" ] && [ -x "$PY" ]; then
     echo "$$ checking-usb $TOTAL" >"$STATE"
     HW=$((UNTIL - $(date +%s))); [ "$HW" -lt 60 ] && HW=60
     VOLUMES="${VOLUMES:-/Volumes}" "$PY" "$DIR/health.py" "$DIR" "$SRC" --wait "$HW" >/dev/null 2>>"$DIR/dj.log" || \
@@ -140,7 +161,7 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   # The USB's own lossless songs (outside The Crate's folder) become 320 MP3s too, in the background, with their
   # playlists, cues and analysis kept (usb_mp3.py: each original kept in iCloud Drive before it leaves the USB). Only
   # while "Keep MP3 copies" is on and the USB stays in after the copy.
-  [ -z "$MID" ] && [ -z "$VOLUMES" ] && [ ! -e "$DIR/usb-eject.txt" ] && [ -x "$PY" ] && grep -q '"on": true' "$DIR/mp3.json" 2>/dev/null \
+  [ -z "$MID" ] && [ -z "$KEEP" ] && [ -z "$VOLUMES" ] && [ ! -e "$DIR/usb-eject.txt" ] && [ -x "$PY" ] && grep -q '"on": true' "$DIR/mp3.json" 2>/dev/null \
     && "$PY" "$DIR/usb_mp3.py" start "$DIR" "$DEST" 2>>"$DIR/dj.log"
   # The 4 KB "._" file macOS writes beside each file on a USB that isn't Mac-formatted: decks and phone apps show
   # them as broken tracks, so they're taken off The Crate's folder (usbsafe.py; only those files, nothing else).

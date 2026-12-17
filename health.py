@@ -485,8 +485,10 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     import cues, place, usb_ask, usb_tidy
     rep, cache, tool = Report(), Cache(dir), ffmpeg()
     WHERE.clear()
-    usb_name = (read(dir, "usb.txt") or "").strip()
+    import usbroles  # (your main USB, by its id: a different stick with its name is never checked or fixed)
+    usb_name = usbroles.main_name(dir, volumes)
     usb = os.path.join(volumes, usb_name) if usb_name and os.path.isdir(os.path.join(volumes, usb_name)) else ""
+    usb = usb if usb and usbroles.guard(dir, usb, "The USB check", volumes) else ""
     is_open = (lambda: rb_open) if rb_open is not None else cues.running
 
     def why():

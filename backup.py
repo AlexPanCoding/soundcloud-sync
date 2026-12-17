@@ -1395,6 +1395,9 @@ def restore(dir, usb, src, name, day):
     # songs your own cloud's check found damaged on it (check): their good copy goes back, the bad one to its Trash
     bad = set(note(dir, here).get("damaged") or []) if own and name == here else set()
     down = os.path.join(home(dir, name), ".down")
+    import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
+    if os.path.isdir(usb) and not usbroles.guard(dir, usb, "Putting a backup back"):
+        return f'BACKUP PROBLEM: "{shown}" isn\'t your main USB or one you keep up to date. Nothing on it was changed.'
     if not os.path.isdir(usb) or not os.access(usb, os.W_OK):
         return f'BACKUP PROBLEM: "{shown}" can only be read (locked, or damaged so far that it has to be erased first).'
     for _ in range(900):  # a copy to the USB that is running finishes first

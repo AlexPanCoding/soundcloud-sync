@@ -1663,7 +1663,7 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0):
     MP3s not timed yet (Undo: none, only what's kept)."""
     places, closers, waiting = [], [], []
     shut = not is_open()
-    label = os.path.basename((usb or "").rstrip("/"))
+    label = LABEL or os.path.basename((usb or "").rstrip("/"))
     try:
         db = mac_open(mac_db)
         closers.append(db.close)
@@ -1698,6 +1698,12 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0):
     return places, closers, waiting
 
 
+# A USB you keep up to date as well as your main one only follows (dj.cues: follow): what is on it is never taken
+# for an edit, so an older stick can't bring an old cue back. Its own bases are kept under its id (LABEL), apart
+# from any other stick with its name.
+FOLLOW, LABEL = False, ""
+
+
 def merge(rel, places, truth, bases, hist, held=None, hold=None):
     """One song: works out the newest value of every cue slot and what each place must get. Returns
     ({place name: {key: cue}} to write, {place name: number of slots it brought in}). hold ({key: cue},
@@ -1713,7 +1719,7 @@ def merge(rel, places, truth, bases, hist, held=None, hold=None):
         for p in there:
             v, base = p.cues(rel).get(key), bases.setdefault(p.name, {}).get(key)
             should = project(p.kind, key, now, rel) if now else None
-            if v is not None and v != base and v != should:
+            if v is not None and v != base and v != should and not (FOLLOW and p.kind != "mac"):
                 edits.append((p.time(rel, key), RANK[p.kind], p, v, base if base is not None else should))
         if edits:
             new = dict(now or {})
@@ -2162,9 +2168,13 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
 if __name__ == "__main__":
     job = json.load(sys.stdin)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import usbroles  # cues go only on your main USB or one you keep up to date (by its id, never its name)
+    if job.get("usb") and not usbroles.guard(job["dir"], job["usb"], "The cues"):
+        job["usb"] = ""
     if job.get("undo"):
         print(undo(job["dir"], job["src"], job.get("usb") or ""))
     else:
+        FOLLOW, LABEL = bool(job.get("follow")), str(job.get("label") or "")
         got = sync(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"), smart=job.get("smart") or False,
                    keep=job.get("keep", True), bars=job.get("bars", True),
                    look=job.get("look"))

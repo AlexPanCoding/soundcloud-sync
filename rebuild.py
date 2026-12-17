@@ -250,12 +250,15 @@ def go(dir, usb, src, sh=None):
                 say(dir, stage="refused", usb=shown, why=f"{' and '.join(open_)} is open: close it first")
                 return False
             say(dir, stage="erasing", usb=shown, songs=plan["songs"])
+            import usbroles  # (the erase gives it a new volume id: it stays your main USB)
+            was = usbroles.info(usb)["id"]
             try:
                 erase(plan)
             except OSError as e:
                 say(dir, stage="failed", usb=shown, why=f"{e}. Everything on it is kept on this Mac: press Rebuild "
                                                          "this USB again, or use a new USB.")
                 return False
+            usbroles.rekey(dir, was, plan["usb"])
             say(dir, stage="restoring", usb=shown, songs=plan["songs"])
             bad = put_back(dir, plan)
         stamp = str(int(time.time()))

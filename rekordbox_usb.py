@@ -1690,6 +1690,10 @@ def older(job, is_open=running, before=None):
 
 def write(job, master=None, is_open=running):
     """Both of the USB's rekordbox libraries: the newer one first, then the older one brought in step with it."""
+    import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
+    if job.get("usb") and not usbroles.guard(job.get("dir") or os.path.dirname(os.path.abspath(__file__)), job["usb"],
+                                             "The rekordbox export"):
+        return ""
     try:
         got = crate_lists(job)
     except Exception:  # (an unreadable newer library is one()'s to say)

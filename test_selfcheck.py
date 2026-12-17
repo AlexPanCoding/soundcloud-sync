@@ -472,10 +472,10 @@ class PlugIn(unittest.TestCase):
 
     def test_the_tour_and_faq_say_it(self):
         with open(os.path.join(HERE, "tour.js"), encoding="utf-8") as f:
-            self.assertIn("Plug in your USB. The Crate checks and fixes it by itself. Sync & fix USB runs it now.", f.read())
+            self.assertIn("Plug in your USB. The Crate updates it by itself a minute after each change. Update now runs it now.", f.read())
         with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
             page = f.read()
-        self.assertIn("Sync &amp; fix USB</button><small>rekordbox · Engine · Serato</small>", page)
+        self.assertIn('Update now</button><small id="decksSay">rekordbox · Engine · Serato</small>', page)
         self.assertIn("'USB synced and checked: '", page)
         self.assertNotIn("Update decks now", page)
 

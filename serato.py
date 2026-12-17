@@ -90,6 +90,9 @@ def write(usb, songs, lists, app=None):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
     crates, and a crate of The Crate's he deleted all stay as he left them."""
+    import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
+    if not usbroles.guard(app or os.path.dirname(os.path.abspath(__file__)), usb, "Serato"):
+        return ""
     music = place.web(usb)  # The Crate's folder on this USB (place.py)
     path = lambda rel: music + "/" + unicodedata.normalize("NFC", rel).replace(os.sep, "/")
     at = {s["rel"]: s.get("at") or s["rel"] for s in songs}  # the folder each sits in on this USB (layout.py)
