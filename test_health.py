@@ -43,6 +43,10 @@ class Health(unittest.TestCase):
              mock.patch.object(health, "MASTER", os.path.join(self.t, "no-master.db")),
              mock.patch.object(health, "soundcloud_again", lambda d, link, into: "")]  # (never the network)
         p.append(mock.patch("soulseek.trash", lambda d, path, word="": self.trash(d, path, word)))  # (nor the Trash)
+        p.append(mock.patch("usb_tidy.checked", lambda d, src: [  # (the safety check passed every Mac file here)
+            os.path.relpath(os.path.join(r, f), src) for r, _, fs in os.walk(src) for f in fs]))
+        p.append(mock.patch("usb_tidy.approved", lambda d, src: {  # (each as it is now: safety-ok.tsv's size and time)
+            os.path.relpath(os.path.join(r, f), src) for r, _, fs in os.walk(src) for f in fs}))
         for x in p:
             x.start()
             self.addCleanup(x.stop)
@@ -498,6 +502,58 @@ class Health(unittest.TestCase):
         out = self.go()
         self.assertEqual(out["parts"]["Analysis files"], [2, 0])
 
+    def test_the_full_usb_check_reads_every_usb_file_afresh(self):
+        on_usb, on_mac = os.path.join(self.crate, "a.mp3"), os.path.join(self.src, "a.mp3")
+        for p in (on_usb, on_mac):
+            with open(p, "wb") as f:
+                f.write(b"x" * 100)
+        read = []
+        work = lambda p: read.append(p) or ""
+        c = health.Cache(self.dir)
+        c.get(on_usb, "plays", work), c.get(on_mac, "plays", work)
+        c.save()  # (both played through once and kept)
+        read.clear()
+        for full in (False, True):
+            c = health.Cache(self.dir, self.vol if full else None)
+            c.get(on_usb, "plays", work), c.get(on_mac, "plays", work)
+        self.assertEqual(read, [on_usb])  # (only the full check, and only the USB's file: flash goes bad unseen)
+        with mock.patch.object(health, "Cache", wraps=health.Cache) as made:
+            self.go(full=True)
+        self.assertEqual(made.call_args.args[1:], (self.vol,))
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "usb.sh"), encoding="utf-8") as f:
+            self.assertIn('--wait "$HW" --full', f.read())  # (the plug-in check is the full one)
+
+    def test_a_full_check_that_fails_unkeeps_the_good_result(self):
+        p = os.path.join(self.crate, "a.mp3")
+        with open(p, "wb") as f:
+            f.write(b"x" * 100)
+        read, got = [], [""]
+        work = lambda q: read.append(q) or got[0]
+        c = health.Cache(self.dir)
+        c.get(p, "plays", work)
+        c.d[p]["t"] = 0  # (kept long ago)
+        c.save()
+        c = health.Cache(self.dir, self.vol)
+        c.get(p, "plays", work)
+        self.assertGreater(c.d[p]["t"], time.time() - 60)  # (read afresh just now: its time is now)
+        got[0] = "Header missing"
+        self.assertEqual(c.get(p, "plays", work), "Header missing")  # (the full check: bad now)
+        c.save()
+        read.clear()
+        got[0] = ""
+        health.Cache(self.dir).get(p, "plays", work)
+        self.assertEqual(read, [p])  # (the next quick check reads it again: never the old good word)
+
+    def test_each_usbs_last_full_check_is_kept(self):
+        self.go(full=True)
+        with open(os.path.join(self.dir, "health.json")) as f:
+            h = json.load(f)
+        self.assertEqual(h["full"], {os.path.basename(self.usb): h["at"]})
+        self.go()
+        self.go(full=True, read_only=True)
+        with open(os.path.join(self.dir, "health.json")) as f:
+            self.assertEqual(json.load(f)["full"], h["full"])  # (a quick or read-only check doesn't count)
+
     def test_a_failure_an_older_check_kept_is_looked_at_again(self):
         song(os.path.join(self.src, "a.wav"))
         p = os.path.join(self.src, "a.wav")
@@ -647,7 +703,7 @@ class Banner(unittest.TestCase):
                  "SERATO PROBLEM: PermissionError [Errno 13]": ("decks", "again"),
                  "USB CUES PROBLEM: Song (Mix).mp3: rekordbox on the USB is open": ("decks", "again"),
                  "SMART CUES LEARN PROBLEM: CalledProcessError": ("decks", "again"),
-                 "BACKUP PROBLEM: the USB's rekordbox library looks damaged (exportLibrary.db)": ("backup", "repair"),
+                 'BACKUP PROBLEM: "Lexar" looks damaged (exportLibrary.db)': ("backup", "repair"),
                  "BACKUP PROBLEM: your own cloud needs you to sign in again (token expired)": ("backup", "signin"),
                  "BACKUP PROBLEM: no room on this Mac": ("backup", "backup"),
                  "COPY PROBLEM from Friend: OSError": ("other", "copy"), "USB PROBLEM: copy stopped": ("decks", "usb"),
@@ -659,9 +715,10 @@ class Banner(unittest.TestCase):
                                         "GRID", "RECOGNISE"), kind)
             if kind != "HEALTH":
                 self.assertIn(app.SAYS[kind][2], app.DOES, kind)
-        for line, (go, do) in lines.items():
-            p = app.plain("2026-12-15 10:00 " + line)
-            self.assertEqual((p["go"], p["do"]), (go, do), line)
+        with mock.patch.object(app, "backup_name_now", lambda: "Lexar"):  # (that very stick plugged in)
+            for line, (go, do) in lines.items():
+                p = app.plain("2026-12-15 10:00 " + line)
+                self.assertEqual((p["go"], p["do"]), (go, do), line)
             self.assertEqual(p["label"], app.DOES[do], line)
             for raw in ("PROBLEM", "/", "@ 0x", "see Health check", "Errno", "Error"):
                 self.assertNotIn(raw, p["say"], line)
@@ -693,7 +750,8 @@ class Banner(unittest.TestCase):
 
     def test_every_health_button_does_its_fix(self):
         import app, health
-        self.assertEqual(set(ACTABLE) | {"goahead", "shop"}, set(health.ACTS))
+        # (rebuild and newusb are his own tap on one USB, never in Put it right all: test_selfcheck.Rebuild)
+        self.assertEqual(set(ACTABLE) | {"goahead", "shop", "rebuild", "newusb"}, set(health.ACTS))
         src = rd(health.__file__)  # (every act health.py gives an item is one of ACTS, or a note, or under way)
         calls, at = [], src.find("rep.bad(")
         while at >= 0:  # (each rep.bad(...) call whole, by its brackets)
@@ -772,6 +830,38 @@ class Banner(unittest.TestCase):
             self.assertIn("another USB", app.repair_usb("/Volumes/Kingston/PIONEER/x.db", "Lexar"))
             self.assertEqual(sent, [])
             self.assertIsNone(app.repair_usb(lib, "Lexar"))
+        self.assertEqual(sent, [{"restore": {"name": "Lexar", "day": "d1"}}])
+
+    def test_the_damaged_usb_alert_is_only_for_the_stick_plugged_in_and_puts_back_only_its_backup(self):
+        """A "looks damaged" line about another stick (one plugged in earlier, or another USB with the same name,
+        whose backups are kept as "Lexar 2") shows no alert, and its button never puts a backup on the healthy
+        stick plugged in now."""
+        import app
+        sent = []
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Lexar")
+        os.makedirs(os.path.join(self.dir, "Lexar"))
+        st = lambda d, at="": {"mine": "Lexar", "sticks": [{"name": n, "snaps": [{"id": "d1", "ok": True}]}
+                                                          for n in ("Lexar", "Lexar 2")]}
+        other = '2026-12-15 10:00 BACKUP PROBLEM: "Lexar 2" looks damaged (exportLibrary.db). Its last good backup'
+        this = other.replace('"Lexar 2"', '"Lexar"')
+        now = {"v": "Lexar"}
+        with mock.patch.dict(os.environ, {"VOLUMES": self.dir}), mock.patch.object(app.backup, "status", st), \
+                mock.patch.object(app, "backup_name_now", lambda: now["v"]), \
+                mock.patch.object(app, "dj_post", lambda p, b: sent.append(b)):
+            self.assertIsNone(app.plain(other))  # (not the stick plugged in: no alert)
+            self.assertEqual(app.plain(this)["stick"], "Lexar")
+            with mock.patch.object(app, "dj_state", lambda: {"problem": other}):
+                self.assertIsNotNone(app.problem_fix({"line": other}))  # (its button puts nothing back)
+            self.assertIn("another USB", app.repair_usb(name="Lexar 2"))
+            self.assertIn("another USB", app.repair_usb(name=""))  # (a line that names no stick)
+            now["v"] = ""  # (Main not plugged in, only a stick under its name)
+            self.assertIsNone(app.plain(this))
+            self.assertIn("another USB", app.repair_usb(name="Lexar"))
+            self.assertEqual(sent, [])
+            now["v"] = "Lexar"
+            with mock.patch.object(app, "dj_state", lambda: {"problem": this}):
+                self.assertIsNone(app.problem_fix({"line": this}))
         self.assertEqual(sent, [{"restore": {"name": "Lexar", "day": "d1"}}])
 
     def test_one_problem_on_the_health_card_has_its_own_button(self):

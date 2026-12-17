@@ -230,6 +230,26 @@ class Run(unittest.TestCase):
         self.assertEqual([l for l in self.go() if "set in" in l], [])  # once is enough
         self.assertEqual((self.read(self.db), self.read(self.song)), (db, song))
 
+    def test_a_usb_you_keep_up_to_date_only_follows(self):
+        gridedit.put(self.d, self.rel, 120.0, 140.0)
+        self.go()
+        time.sleep(0.01)
+        con = sqlite3.connect(self.db)  # an older grid on a kept stick, newer on its clock
+        moved = dict(G, first=0.145 - beats.LATE + 0.005)
+        con.execute("UPDATE PerformanceData SET beatData = ? WHERE trackId = 1",
+                    (engine.pack(engine.beat_blob(moved, 44100, 20 * 44100)[0]),))
+        con.execute("UPDATE Track SET lastEditTime = ?", (int(time.time()) + 5,))
+        con.commit(), con.close()
+        done = dict(gridedit.load(self.d)[self.rel]["done"])
+        self.job["follow"] = True
+        said = self.go()
+        self.assertFalse(any("follows the grid moved" in l for l in said), said)
+        e = gridedit.load(self.d)[self.rel]
+        self.assertTrue(gridedit.same((e["bpm"], e["ms"]), (120.0, 140.0)), e)
+        self.assertTrue(gridedit.same(self.mac["written"][-1][1:], (120.0, 140.0)))
+        self.assertEqual({k: v for k, v in e["done"].items() if k != "mac"},
+                         {k: v for k, v in done.items() if k != "mac"})  # (Main's marks, under its name, untouched)
+
     def test_a_grid_moved_on_a_deck_later_wins_everywhere(self):
         gridedit.put(self.d, self.rel, 120.0, 140.0)
         self.go()

@@ -23,7 +23,7 @@ Nothing was removed. Every element ID the pages' JavaScript uses is unchanged (c
 
 | Feature | Before | Now |
 |---|---|---|
-| Update decks now | one of six similar ghost buttons | the one filled red button, top right |
+| Sync & fix USB (was Update decks now) | one of six similar ghost buttons | the one filled red button, top right |
 | Back to The Crate | milk-white button | quiet outlined button |
 | How it works / Take the tour / FAQ / Options | four ghost buttons | plain text links under the title |
 | Counts and decks status | four big tiles | one calm line |

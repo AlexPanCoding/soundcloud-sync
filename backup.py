@@ -39,19 +39,20 @@ USB goes wrong.
   with no copy on this Mac at all. The libraries pass through a small folder on this Mac (usb-backups/<USB>/.up), are
   checked there and leave it once they are up; the songs go straight from the USB. Each file's sha256 is in the
   backup's sums.json, so a song on the USB that went bad (same size and time, other bytes) is still found (the songs
-  pass checks the USB against it once per backup, slowly) and Repair puts the good copy back. A full cloud is said
-  on the page, and the songs wait for room. "Off": no backup at plug-in.
+  pass checks the USB against it once per backup, slowly) and Put back the last good backup puts the good copy
+  back. A full cloud is said on the page, and the songs wait for room. "Off": no backup at plug-in.
 
   backup.py run DIR USB SRC                at plug-in, and the page's "Back up now"
   backup.py songs DIR USB SRC              started by run: the USB-only songs go up to iCloud Drive or the own cloud
-  backup.py restore DIR USB SRC NAME DAY   the page's "Repair": the backup DAY of the USB called NAME, onto USB
+  backup.py restore DIR USB SRC NAME DAY   the page's "Put it back" (New USB) and "Put back the last good backup":
+                                          the backup DAY of the USB called NAME, onto USB
 
 Standard library only."""
-import errno, fcntl, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.parse
+import contextlib, errno, fcntl, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.parse
 
 from concurrent.futures import ThreadPoolExecutor
 
-import owncloud, usb_ask, usb_tidy
+import decklock, owncloud, usb_ask, usb_tidy
 
 ROOT, SET, KEEP, BAD = "usb-backups", "usb-backup.json", 10, 2
 NAMES = ".names.json"  # in ROOT (a dot: no USB's folder can be called that, safe()): whose backups a renamed USB, or one that took over from another, carries on (named())
@@ -765,13 +766,25 @@ def say(names):
 
 def run(dir, usb, src, keep="", fail=None):
     """One backup of the USB, when anything on it changed since the last one. Returns that backup's note. fail: a
-    list that gets the reason when what is on the USB now could not be kept (restore() then changes nothing)."""
+    list that gets the reason when what is on the USB now could not be kept (restore() then changes nothing).
+    Raises decklock.Busy when another run held the locks past their whole wait and there is no fail list (the
+    plug-in's backup: usb.sh then changes nothing on the USB, exit 75)."""
     os.makedirs(os.path.join(dir, ROOT), exist_ok=True)
-    with open(os.path.join(dir, ".backup.lock"), "w") as lock, open(os.path.join(dir, ".dj.lock"), "a") as deck:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # one at a time; a second one waits and then finds nothing left to do
-        # No deck library is written while it is read (dj.py's lock, shared: dj.py waits until the backup is done),
-        # so a backup never holds a library from half way through an update.
-        fcntl.flock(deck, fcntl.LOCK_SH)
+    # One at a time; a second one waits and then finds nothing left to do. No deck library is written while it is
+    # read (dj.py's lock, shared: dj.py waits until the backup is done), so a backup never holds a library from half
+    # way through an update. Neither wait is forever (decklock.py): one that runs out is said in dj.log and in fail.
+    hold = contextlib.ExitStack()
+    try:
+        hold.enter_context(decklock.held(os.path.join(dir, ".backup.lock"), exclusive=True, what="A USB backup",
+                                         by="another backup was still going"))
+        hold.enter_context(decklock.held(os.path.join(dir, ".dj.lock"), what="A USB backup"))
+    except BaseException as e:  # (an open that failed lets go of what was had too)
+        hold.close()
+        if not isinstance(e, decklock.Busy) or fail is None:
+            raise
+        fail.append(e.why)
+        return None
+    with hold:
         try:
             here, name, i = os.path.basename(os.path.normpath(usb)), named(dir, usb), usb_ask.mark(usb)
             was = note(dir, name).get("now") or here  # (what it was called at its last backup)
@@ -960,10 +973,10 @@ def _run(dir, usb, src, name, keep, fail):
     if why:
         log(dir, f'BACKUP PROBLEM: "{name}" looks damaged ({about["why"]}). ' + (
             f'Its last good backup is from {time.strftime("%b %-d, %H:%M", time.localtime(good["when"]))}: '
-            "Repair on the Library Manager page puts it back." if good else "There is no good backup of it yet."))
+            "press Put back the last good backup on the Library Manager page." if good else "There is no good backup of it yet."))
         if not os.environ.get("VOLUMES") and good:
-            subprocess.run(["osascript", "-e", f'display notification "{name} looks damaged. Open the Library Manager '
-                            'to repair it from its last backup." with title "The Crate"'], capture_output=True)
+            subprocess.run(["osascript", "-e", f'display notification "{name} looks damaged. In the Library Manager, '
+                            'press Put back the last good backup." with title "The Crate"'], capture_output=True)
     else:
         n = about["songs"]
         log(dir, f'backup: "{name}" backed up to {WHERE[tail]} ({say(libs) or "no DJ library on it"}'
@@ -1294,7 +1307,8 @@ WEEK = 7 * 86400
 def check(dir, usb, name):
     """Your own cloud: at most once a week, each song on the USB that the newest backup holds (same size and time) is
     read and its sha256 compared with the one taken as it went up. One that went bad on the USB is said on the page,
-    and Repair puts the good copy from the cloud in its place (the bad one goes to the USB's Trash). Only reads."""
+    and Put back the last good backup puts the good copy from the cloud in its place (the bad one goes to the USB's
+    Trash). Only reads."""
     got = snaps(dir, name)
     last, was = (got[0] if got else None), note(dir, name).get("sums") or {}
     if not last or last.get("place") != "own" or time.time() - (was.get("at") or 0) < WEEK and was.get("day") == last["id"]:
@@ -1325,7 +1339,7 @@ def check(dir, usb, name):
         if not note(dir, name).get("repair"):
             note(dir, name, repair={"day": last["id"], "why": why, "when": int(time.time())})
         log(dir, f'BACKUP PROBLEM: "{name}": {why} (not the same as when {"it" if len(bad) == 1 else "they"} went up). '
-            "Repair on the Library Manager page puts the good copy back from your own cloud.")
+            "Put back the last good backup, on the Library Manager page, puts the good copy back from your own cloud.")
 
 
 def after(dir, usb, src):
@@ -1364,8 +1378,9 @@ def same(a, b):
         return False
 
 
-def restore(dir, usb, src, name, day):
-    """Puts the backup DAY of the USB called NAME back onto USB (see the top). Returns a line for the log."""
+def restore(dir, usb, src, name, day, uid=""):
+    """Puts the backup DAY of the USB called NAME back onto USB (see the top): only your main USB, and only the very
+    stick you pressed it for (uid: its id then; checked again once every wait is over). Returns a line for the log."""
     # here: the name this USB's own backups are kept under (named()); shown: the name it has now
     here, shown, at = named(dir, usb), os.path.basename(os.path.normpath(usb)), os.path.join(home(dir, name), day)
     # a USB with no history of its own (new, or backed up once, just now at plug-in) that gets another USB's backup
@@ -1383,6 +1398,15 @@ def restore(dir, usb, src, name, day):
     # songs your own cloud's check found damaged on it (check): their good copy goes back, the bad one to its Trash
     bad = set(note(dir, here).get("damaged") or []) if own and name == here else set()
     down = os.path.join(home(dir, name), ".down")
+    import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
+    if os.path.isdir(usb) and not usbroles.guard(dir, usb, "Putting a backup back", role="main"):
+        return f'BACKUP PROBLEM: "{shown}" isn\'t your main USB. Nothing on it was changed.'
+    now_id = usbroles.which(dir, usb)[0] if os.path.isdir(usb) else ""
+    uid = uid or now_id
+    moved = (f'BACKUP PROBLEM: "{shown}" was not repaired: another USB is plugged in under its name now. Nothing on it '
+             "was changed.")
+    if now_id != uid:
+        return moved
     if not os.path.isdir(usb) or not os.access(usb, os.W_OK):
         return f'BACKUP PROBLEM: "{shown}" can only be read (locked, or damaged so far that it has to be erased first).'
     for _ in range(900):  # a copy to the USB that is running finishes first
@@ -1434,9 +1458,21 @@ def restore(dir, usb, src, name, day):
     if own and owncloud.listing(dir, "/".join([up, safe(name)]), fresh=True) is None:
         return gone  # the cloud can't be asked now: nothing is skipped as if it weren't there
     shutil.rmtree(down, ignore_errors=True)
-    with open(os.path.join(dir, ".backup.lock"), "w") as lock, open(os.path.join(dir, ".dj.lock"), "w") as deck:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        fcntl.flock(deck, fcntl.LOCK_EX)  # no deck library is written under it
+    hold = contextlib.ExitStack()  # (no deck library is written under it; neither wait is forever: decklock.py)
+    try:
+        hold.enter_context(decklock.held(os.path.join(dir, ".backup.lock"), exclusive=True, what="Repairing a USB",
+                                         by="a USB backup was still going"))
+        hold.enter_context(decklock.held(os.path.join(dir, ".dj.lock"), exclusive=True, what="Repairing a USB"))
+    except BaseException as e:
+        hold.close()
+        if not isinstance(e, decklock.Busy):
+            raise
+        return f'BACKUP PROBLEM: "{shown}" was not repaired: {e.why}. Nothing on it was changed.'
+    def still():  # still the stick you pressed it for, still your main one (asked again after every long wait)
+        return usbroles.which(dir, usb)[0] == uid and usbroles.allowed(dir, usb, role="main")
+    with hold:
+        if not still():
+            return moved  # (every wait is over)
         try:
             todo, stale, pre = [], [], []
             if place == "icloud":
@@ -1481,6 +1517,8 @@ def restore(dir, usb, src, name, day):
             # Room is checked before anything on it is changed, file by file in the order they go back: each one is
             # written whole beside the one it replaces first, and a file that is set aside stays on the USB, in its
             # Trash. So a repair never stops half way for want of room, with libraries from two different days.
+            if not still():  # (the downloads took minutes: nothing is written unless it is that very stick still)
+                return moved
             todo.sort(key=lambda t: t[1][2] == "song")  # the libraries first: they hold the cues
             room = short = shutil.disk_usage(usb).free
             for rel, row, _, b in todo:
@@ -1502,6 +1540,8 @@ def restore(dir, usb, src, name, day):
                 if back and not fetch(a):
                     done["away"] += 1
                     continue
+                if not still():
+                    return moved
                 try:
                     os.makedirs(os.path.dirname(b), exist_ok=True)
                     if own and row[2] == "song":  # straight from your own cloud onto the USB, checked before it counts
@@ -1512,6 +1552,10 @@ def restore(dir, usb, src, name, day):
                             continue
                     else:
                         copy(a, b + ".crate-tmp", row[1])
+                    if not still():  # (a download onto it can take minutes too)
+                        if os.path.exists(b + ".crate-tmp"):
+                            os.remove(b + ".crate-tmp")
+                        return moved
                     if os.path.lexists(b) and (not held(rel, b) or rel in bad):
                         # what is there could not be read into that backup (or changed since): it is not written
                         # over, it goes to the USB's Trash, where it can still be got at
@@ -1603,12 +1647,15 @@ if __name__ == "__main__":
         if len(a) in (4, 5) and a[0] == "run":
             # Backup "Off" in Options: no backup at plug-in; "Back up now" on the page ("now") still makes one, on this Mac
             if os.path.isdir(a[2]) and (load(a[1])["place"] != "off" or a[4:] == ["now"]):
-                run(a[1], a[2], a[3])
+                try:
+                    run(a[1], a[2], a[3])
+                except decklock.Busy:
+                    sys.exit(75)  # (said in dj.log: usb.sh changes nothing on the USB before a backup, and tries again)
                 after(a[1], a[2], a[3])
         elif len(a) == 4 and a[0] == "songs":
             songs(a[1], a[2], a[3])
-        elif len(a) == 6 and a[0] == "restore":
-            line = restore(a[1], a[2], a[3], a[4], a[5])
+        elif len(a) in (6, 7) and a[0] == "restore":
+            line = restore(*a[1:])
             log(a[1], line)
             if "PROBLEM" not in line:  # the usual copy: your library's songs and its playlists go back on
                 subprocess.call([os.path.join(a[1], "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

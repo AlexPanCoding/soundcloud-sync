@@ -22,7 +22,7 @@
 import fcntl, hashlib, json, os, shutil, sqlite3, struct, subprocess, sys, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
-import aiff, backup, engine, mp3, place
+import aiff, backup, decklock, engine, mp3, place
 import rekordbox_pdb as pdb
 
 REC, PROGRESS, LOCK, TMP, SAVED = "usb-mp3.json", ".usb-mp3-progress", ".usb-mp3.lock", ".usb-mp3-tmp", "usb-mp3-saved"
@@ -173,16 +173,25 @@ def keep(dir, usb, rel):
     return to, h.hexdigest()
 
 
+def same(dir, usb):
+    """Still the very stick this run started on (usb.sh's pin: CRATE_USB_ID), still your main one, by its id: never
+    another stick plugged in under its name while this run waited (usbroles.py)."""
+    import usbroles
+    return usbroles.allowed(dir, usb, role="main")
+
+
 def give_back(dir, usb, rec):
     """Originals iCloud now has leave the USB (and their room on this Mac is given back). How many did."""
     mine = {k: v for k, v in rec["pending"].items() if k.split(":", 1)[0] == os.path.basename(usb)}
-    if not mine:
+    if not mine or not same(dir, usb):
         return 0
     got = backup.look(dir, [v["kept"] for v in mine.values() if os.path.lexists(v["kept"])], free=True)
     n = 0
     for k, v in mine.items():
         if got.get(v["kept"]) not in ("c", "e"):
             continue
+        if not same(dir, usb):  # (iCloud's look can take long)
+            break
         p = usb + k.split(":", 1)[1]
         if os.path.isfile(p):
             if os.path.getsize(p) != v["size"] or not os.path.isfile(usb + v["mp3"]) or sha(p) != v["sha"]:
@@ -278,8 +287,8 @@ def swap(dir, usb, songs):
     m_db = engine.db_path(usb)
     saved = os.path.join(dir, SAVED)
     name = os.path.basename(usb)
-    lock = open(os.path.join(dir, ".dj.lock"), "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    # (the deck runs' lock: re-entrant and never waited on forever, decklock.py; Busy before anything is changed)
+    lock = decklock.acquire(os.path.join(dir, ".dj.lock"), exclusive=True, what="Making the USB's songs MP3s")
     put, made, old_anlz = [], [], []
     keep_lib = keep_pdb = keep_m = None
     job = {"dir": dir}
@@ -380,8 +389,7 @@ def swap(dir, usb, songs):
                 if os.path.isfile(usb + a[:-3] + part):
                     os.remove(usb + a[:-3] + part)
     finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        lock.close()
+        decklock.release(lock)
 
 
 def check(usb, songs):
@@ -446,6 +454,8 @@ def note(dir, done, total):
 
 def stop_why(dir, usb, need):
     import rekordbox_usb as rbu
+    if not same(dir, usb):
+        return "another USB is plugged in under its name now"
     if not os.path.ismount(usb):
         return "the USB came out"
     if rbu.running():
@@ -480,6 +490,9 @@ def run(dir, usb):
 
 
 def go(dir, usb):
+    if not same(dir, usb):
+        log(dir, f"USB MP3 PROBLEM: {os.path.basename(usb)} isn't the main USB this run started on. Nothing changed.")
+        return 1
     if not backup.cloud():
         log(dir, "USB MP3 PROBLEM: iCloud Drive isn't on, so the originals have nowhere safe to go. Nothing changed.")
         return 1
@@ -542,6 +555,9 @@ def go(dir, usb):
                         os.remove(usb + hidden(rel))
                     songs.pop(rel)
                     log(dir, f"USB MP3 PROBLEM: {os.path.basename(rel)}: couldn't keep the original ({e})")
+            if songs and not same(dir, usb):  # (making them took long: nothing is swapped on another stick)
+                why = "another USB is plugged in under its name now"
+                break
             if songs:
                 try:
                     swap(dir, usb, songs)
