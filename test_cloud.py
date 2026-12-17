@@ -8,12 +8,17 @@ import cloud, cueedit, phone
 from test_phone import A, B, keyed, pads
 
 
+LIMIT = ("You've reached this month's limit. The app's administrator is covering your costs for now. "
+         "To extend it, email admin@example.com.")
+
+
 class Fake:
     """Just enough of the cloud's Mac API to see what the Mac sends."""
     def __init__(self):
         self.songs, self.blobs, self.edits, self.reviews = {}, {}, [], {}
         self.calls, self.token, self.approved, self.polls = [], "tok-" + "x" * 40, False, 0
         self.email, self.full, self.big, self.max, self.redirect = "dj@example.test", False, False, 0, False
+        self.audio, self.resting, self.limited = True, False, False
         self.lists, self.lists_hash = None, None
 
     def handler(fake):
@@ -50,10 +55,19 @@ class Fake:
                     return
                 if u.path == "/api/mac/state":
                     return self.reply(200, {"email": fake.email, "maxSongs": fake.max, "lists": fake.lists_hash,
+                                            "audio": fake.audio, "cost": {"usd": 5, "cap": 5, "warn": True, "limited": True,
+                                                "text": LIMIT, "mailto": "admin@example.com"} if fake.limited else
+                                            {"usd": 0.12, "cap": 5, "warn": False, "limited": False},
                                             "bytes": sum(map(len, fake.blobs.values())), "quota": 2e9,
                                             "songs": {f: s["hash"] for f, s in fake.songs.items()},
                                             "blobs": list(fake.blobs)})
                 if u.path == "/api/mac/blob":
+                    if fake.resting:
+                        return self.reply(503, {"error": "The Crate's cloud is resting until January 1."})
+                    if fake.limited:
+                        return self.reply(429, {"error": LIMIT, "limit": True, "mailto": "mailto:admin@example.com"})
+                    if q["kind"][0] != "wave" and not fake.audio:
+                        return self.reply(413, {"error": "Songs stay on your own Mac and iCloud."})
                     if q["kind"][0] == "aac" and (fake.full or fake.big):
                         return self.reply(413, {"error": "too large" if fake.big else "Your cloud space is full."})
                     fake.blobs[q["sha"][0]] = raw
@@ -72,6 +86,8 @@ class Fake:
                         fake.songs.pop(f, None)
                     return self.reply(200, {"ok": True})
                 if u.path == "/api/mac/lists":
+                    if fake.resting:
+                        return self.reply(503, {"error": "The Crate's cloud is resting until January 1."})
                     b = json.loads(raw)
                     fake.lists, fake.lists_hash = b["lists"], b["hash"]
                     return self.reply(200, {"ok": True})
@@ -304,6 +320,48 @@ class Cloud(unittest.TestCase):
         self.run_once()
         self.assertEqual(self.fake.songs["two.aiff"]["aac"], old)
         self.assertIn("full", cloud.status(self.dir)["error"])
+
+    def test_songs_off_sends_no_sound_or_cover_and_never_retries(self):
+        self.connect()
+        self.fake.audio = False
+        made = []
+        with mock.patch.object(phone, "aac", lambda p: made.append(p) or self.fake_aac(p)):
+            self.run_once()
+            calls = len(self.fake.calls)
+            self.run_once()
+        self.assertEqual(made, [])
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
+        self.assertTrue(all(s["wave"] and not s["aac"] and not s["cover"] for s in self.fake.songs.values()))
+        self.assertFalse([c for c in self.fake.calls[calls:] if c == ("POST", "/api/mac/songs")])  # (all sent)
+        st = cloud.status(self.dir)
+        self.assertEqual(st["error"], "")
+        self.assertIn("Songs stay on your own Mac and iCloud", st["note"])
+
+    def test_a_resting_cloud_still_takes_the_details_and_says_so(self):
+        self.connect()
+        self.fake.resting = True
+        changed = cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lists=lambda: [{"name": "A", "files": []}])
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
+        self.assertIn(("POST", "/api/mac/gc"), self.fake.calls)  # (the playlists waited; the run went on)
+        self.assertIn("resting until January 1", cloud.status(self.dir)["error"])
+        self.fake.resting = False
+        self.run_once()
+        self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
+        self.assertEqual(cloud.status(self.dir)["error"], "")
+
+    def test_an_account_at_its_limit_says_so_in_the_administrators_words(self):
+        self.connect()
+        self.fake.limited = True
+        cloud.run(self.dir, self.listing, self.current, keyed, self.extra)
+        st = cloud.status(self.dir)
+        self.assertEqual(st["error"], LIMIT)  # (the songs' details still went up; their sound waits)
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
+        self.assertTrue(st["cost"]["limited"])
+        self.assertEqual(st["cost"]["mailto"], "admin@example.com")
+        self.fake.limited = False  # (./deploy.sh extend)
+        self.run_once()
+        self.assertEqual(cloud.status(self.dir)["error"], "")
+        self.assertEqual(cloud.status(self.dir)["cost"], {"usd": 0.12, "cap": 5, "warn": False, "limited": False})
 
     def test_over_the_plans_songs_nothing_is_encoded(self):
         self.connect()

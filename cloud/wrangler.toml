@@ -12,6 +12,10 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = true
 
+# The spending watch (src/spend.js watch): every 5 minutes it reads the month's counts and stops the cloud at 90%.
+[triggers]
+crons = ["*/5 * * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "crate"
@@ -25,13 +29,26 @@ bucket_name = "crate-media"
 [vars]
 INVITE_ONLY = "1"   # "1": a new account needs an invite link (deploy.sh invite) or an address in INVITES; "0": anyone
 INVITES = ""        # addresses that may make an account with Google, Apple or email (deploy.sh fills it from invites.txt)
-MAX_GB = "25"       # each account's space for small sound copies, waveforms and covers
+MAX_GB = "200"      # each account's space: small sound copies, waveforms, covers and its playlists (a 128 GB USB fits)
 MAX_SONGS = "20000" # each account's songs
-TOTAL_GB = "100"    # every account together: the ceiling on the R2 bill (about $1.35 a month at 100 GB)
+PER_USER_USD = "5"  # each account's estimated R2 cost a month (src/limits.js cost); past it the account is limited
+                    # until the 1st, with the administrator's address (ADMIN_EMAIL); ./deploy.sh extend raises one
+ACCOUNT_USD = "10"  # the whole Cloudflare account's R2 bill a month, at most 10: every account's files together stay
+                    # under what it buys (532 GB for $10), operations inside R2's free amounts; the cron's watch
+                    # pauses uploads for everyone at 90%. Worst month $9.99 (DEPLOY.md). A var lowers, never raises.
+# TOTAL_GB (unset: what ACCOUNT_USD buys): lower to hold less; "0": songs' sound stays on each Mac and iCloud, only
+# waveforms and playlists come up (5 GB in all, 1 GB an account): R2 stays free, $0.
+# ADMIN_EMAIL: the address on the limit message and its button. deploy.sh fills it from admin.txt (gitignored: this
+# repo is public), never written here.
+# The R2 budget (src/limits.js, under R2's free 1M Class A and 10M Class B a month; vars can only lower them):
+# OPS_A_MONTH = "800000", OPS_B_MONTH = "8000000" every account together (songs off: 300000 and 3000000);
+# OPS_A_DAY = "25000", OPS_B_DAY = "250000" each account.
 # Optional, all off until set: GOOGLE_CLIENT_ID, APPLE_CLIENT_ID, APPLE_TEAM_ID, APPLE_KEY_ID, MAIL_MODE ("resend"), MAIL_FROM
 
-# Phone syncs per account, beside the server's own cap on waiting edits (library.js MAX_KEPT). Turn on at deploy:
-# [[ratelimits]]
-# name = "LIMIT"
-# namespace_id = "1001"
-# simple = { limit = 60, period = 60 }
+# Phone syncs per account, beside the server's own cap on waiting edits (library.js MAX_KEPT). Cloudflare's rate
+# limiting binding: no charge and no plan named on its page; counts are per Cloudflare location, so it's a brake, and
+# the R2 budget (src/spend.js) is the hard stop.
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1001"
+simple = { limit = 60, period = 60 }
