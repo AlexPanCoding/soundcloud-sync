@@ -2030,8 +2030,12 @@ function drawOpts() {
     if (C.on) cb(C.busy ? 'Sending…' : 'Send now', { op: 'now' }, 'Sending what changed.').disabled = !!C.busy;
     cb('Leave', { op: 'leave' }, 'This Mac left the cloud. Your songs there stay until you delete the account.');
   }
-  line('Cloud', C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
-    (C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '. Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
+  // (this month's cost against the account's limit: said at 80%; at the limit its words and one button, an email)
+  const K = C.connected && C.cost, usd = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
+  if (K && K.limited && K.mailto) cl.prepend(el('a', { className: 'ghost mini', href: 'mailto:' + K.mailto, textContent: 'Email' }));
+  const month = !K ? '' : K.limited ? K.text : K.warn ? 'You\'ve used ' + usd(K.usd) + ' of your ' + usd(K.cap) + ' this month.' : ' ' + usd(K.usd) + ' of ' + usd(K.cap) + ' this month.';
+  line('Cloud', K && (K.limited || K.warn) ? month : C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
+    (C.on && C.note ? C.note : C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '.' + month + ' Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your cues on the phone with this Mac off. Off until you connect.'), cl);
   if (!NODL) {  // (a paid edition: no Soulseek, no free-download gates)
   const dl = el('select', {}, el('option', { value: '', textContent: 'Best', selected: !o.fast }), el('option', { value: '1', textContent: 'Fast', selected: !!o.fast }));

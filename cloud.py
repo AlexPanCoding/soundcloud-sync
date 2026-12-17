@@ -228,11 +228,16 @@ def status(dir):
     return {"connected": bool(token(dir)), "on": bool(c.get("on")) and bool(token(dir)), "url": c.get("url") or URL,
             "email": c.get("email", ""), "bytes": c.get("bytes", 0),
             "quota": c.get("quota", 0), "songs": len(c.get("sent") or {}), "error": c.get("error", ""),
+            "note": "" if c.get("audio", True) else OFF,
+            "cost": c.get("cost"),  # (this month's estimate against the account's limit: {usd, cap, warn, limited})
             "last": c.get("last", 0), "busy": _lock.locked(),
             "code": p.get("code") if p and time.time() < p.get("until", 0) else ""}
 
 
 # ---- a run -------------------------------------------------------------------------------------------------------
+
+OFF = "Songs stay on your own Mac and iCloud; their cues, waveforms and playlists are in the cloud."
+
 
 def _sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -283,7 +288,7 @@ def run(dir, songs, current, keyed, extra, lists=None):
         try:
             changed = _run(dir, songs, current, keyed, extra, lists)
             with change(dir) as c:
-                c.update(error=c.get("error") if c.get("error", "").startswith("Your cloud space") else "", last=time.time())
+                c["last"] = time.time()  # (the run's own end wrote its error, or none)
             return changed
         except CloudError as e:
             with change(dir) as c:
@@ -364,7 +369,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             media.pop(rel, None)
             server.pop(rel, None)
     room = int(st["maxSongs"]) - len(server) if st.get("maxSongs") else None
-    full, todo, waits = False, [], 0
+    audio = st.get("audio") is not False  # (songs off: the sound and covers stay on the Mac, never sent)
+    full, rest, todo, waits = False, "", [], 0
     for row in rows:
         rel = row["f"]
         try:
@@ -381,7 +387,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             _log(dir, f"CLOUD PROBLEM: {rel!r} could not be read ({e!r}); passed over")
             continue
         if sent.get(rel) == h and server.get(rel) == h and not m.get("stale") \
-                and all(v in have for k, v in m.items() if k in ("aac", "wave", "cover")) and (m.get("aac") or m.get("big") == sig):
+                and all(v in have for k, v in m.items() if k in ("aac", "wave", "cover")) and (m.get("aac") or m.get("big") == sig or not audio):
             continue
         k = skip.get(rel) or []
         if len(k) == 2 and k[0] == h and time.time() < k[1]:
@@ -400,16 +406,16 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         for rel, x, body, sig, h in todo[i:i + BATCH]:
             try:
                 m, prev = dict(media.get(rel) or {}), media.get(rel) or {}
-                if m.get("sig") != sig or m.get("stale") or (m.get("aac") not in have and m.get("big") != sig):
+                if m.get("sig") != sig or m.get("stale") or (audio and m.get("aac") not in have and m.get("big") != sig):
                     m = {"sig": sig}
                     try:
                         w = x["wave"]() if callable(x.get("wave")) else None
                         if w is not None:
                             m["wave"] = _upload(dir, have, json.dumps(w).encode(), "wave")
-                        pic = _cover(x["path"])
+                        pic = _cover(x["path"]) if audio and not full else None
                         if pic and len(pic) < 4 << 20:
                             m["cover"] = _upload(dir, have, pic, "cover")
-                        if not full and not (prev.get("big") == sig):
+                        if audio and not full and not (prev.get("big") == sig):
                             got = phone.aac(x["path"])
                             if got:
                                 tmp, out = got
@@ -419,14 +425,16 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                                 finally:
                                     shutil.rmtree(tmp, ignore_errors=True)
                     except CloudError as e:
-                        if e.status != 413:
+                        if e.status in (429, 503):  # (the cloud resting or full for now: details still go up)
+                            full, rest = True, str(e)
+                        elif e.status != 413:
                             raise
-                        if str(e) == "too large":
+                        elif str(e) == "too large":
                             m["big"] = sig  # (this one file is over the cloud's size: not tried again until it changes)
                             _log(dir, f"cloud: {rel!r} is too large for the cloud; it goes up without its sound")
                         else:
                             full = True  # (the songs' details still go up: only their audio waits for room)
-                    if "aac" not in m and prev.get("aac") in have and not m.get("big"):
+                    if audio and "aac" not in m and prev.get("aac") in have and not m.get("big"):
                         m.update(aac=prev["aac"], stale=True)  # (the sound already up stays until there's room for the new)
                     media[rel] = m
                 item = {**body, "hash": h, "aac": m.get("aac"), "wave": m.get("wave"), "cover": m.get("cover")}
@@ -451,7 +459,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             if s["f"] in bad:
                 skip[s["f"]] = [s["hash"], time.time() + SKIP_DAYS * 86400]
                 _log(dir, f"cloud: {s['f']!r} refused ({bad[s['f']]})")
-            elif not m.get("stale") and (s.get("aac") or not full or m.get("big")):
+            elif not m.get("stale") and (s.get("aac") or not full or m.get("big") or not audio):
                 sent[s["f"]] = s["hash"]
                 skip.pop(s["f"], None)
         with change(dir) as c:
@@ -466,18 +474,25 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             h = _sha(json.dumps(got, sort_keys=True).encode())
             if h != st.get("lists"):
                 api(dir, "POST", "/api/mac/lists", {"lists": got, "hash": h})
-        except CloudError:
-            raise
+        except CloudError as e:
+            if e.status not in (413, 429, 503):
+                raise
+            _log(dir, f"cloud: the playlists wait ({e})")
         except Exception as e:
             _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
 
-    api(dir, "POST", "/api/mac/gc", {})
+    try:
+        api(dir, "POST", "/api/mac/gc", {})
+    except CloudError as e:
+        if e.status not in (429, 503):
+            raise
+        _log(dir, f"cloud: tidying waits ({e})")
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):
             return changed
-        c.update(sent=sent, media=media, bytes=st.get("bytes", 0), quota=st.get("quota", 0),
-                 error="Your cloud space is full: songs without room go up without their sound." if full else "")
+        c.update(sent=sent, media=media, bytes=st.get("bytes", 0), quota=st.get("quota", 0), audio=audio, cost=st.get("cost"),
+                 error=rest or ("Your cloud space is full: songs without room go up without their sound." if full else ""))
     return changed
 
 

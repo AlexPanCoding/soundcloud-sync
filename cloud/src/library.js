@@ -4,6 +4,7 @@ import {now, random, json, fail, body} from './util.js';
 import {tidy, keyed, unkeyed, view, merge, changed, clean} from './cues.js';
 import {limits} from './limits.js';
 import {signedUrl} from './media.js';
+import {limited, meter, r2, Refused, withinLimit} from './spend.js';
 
 const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
 
@@ -41,12 +42,17 @@ export async function songs(env, user) {
 export async function pack(env, user, f, noWave = false) {
   const s = await song(env, user, f);
   if (!s) return fail(404, 'not found');
-  let wave = null;
+  let wave = null, cloud;
   if (s.wave && !noWave) {
-    const o = await env.BUCKET.get(`u/${user.id}/${s.wave}`);
-    wave = o ? parse(await o.text(), null) : null;
+    try {
+      const o = await r2(env, user.id).get(`u/${user.id}/${s.wave}`);
+      wave = o ? parse(await o.text(), null) : null;
+    } catch (err) {  // (over the R2 budget: the cues still come, from D1, without the waveform)
+      if (!(err instanceof Refused)) throw err;
+      cloud = (await err.response.json()).error;
+    }
   }
-  return json({f: s.f, cues: packView(s), wave});
+  return json({f: s.f, cues: packView(s), wave, ...(cloud ? {cloud} : {})});
 }
 
 /** /m/aac, /play, /art: a short-lived signed address of the song's own file. */
@@ -183,21 +189,36 @@ export async function macState(env, user) {
   const last = await env.DB.prepare('SELECT max(seq) n FROM edits WHERE user_id = ?').bind(user.id).first();
   const u = await env.DB.prepare('SELECT lists_hash FROM users WHERE id = ?').bind(user.id).first();
   return json({email: user.email, bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
+    audio: L.audio,  // (false: songs' sound and covers stay on the Mac; only waveforms and playlists come up)
+    cost: await meter(env, user.id),  // (this month's estimate against its limit: {usd, cap, warn, limited})
     songs: Object.fromEntries(s.map(r => [r.f, r.hash])), blobs: b.map(r => r.sha), last: last.n || 0});
 }
 
+/** No room for `n` more bytes: the account's month at its limit (its words, with the button), else its space or the cloud's. */
+async function full(env, user, at, n) {
+  const ok = await env.DB.prepare(`SELECT ${withinLimit(env, at, '?1', 'bytes_used + ?2', 1)} AS ok FROM users WHERE id = ?1`)
+    .bind(user.id, n).first();
+  return ok && !ok.ok ? limited(env, at) : fail(413, 'Your cloud space is full.');
+}
+
 /** A file (small AAC, waveform JSON, cover) from the Mac: streamed to R2, which checks its sha256 (no hashing here:
- * the Workers free plan's CPU time); counted against the account's space and the cloud's whole ceiling. */
+ * the Workers free plan's CPU time); its size counted in D1 against the account's space and the cloud's whole ceiling
+ * (limits.js, under R2's free 10 GB) before the put, and the put against the R2 budget (spend.js). */
 export async function blob(req, env, user) {
   const q = new URL(req.url).searchParams, sha = q.get('sha') || '', kind = q.get('kind') || '';
   if (!SHA.test(sha) || !['aac', 'wave', 'cover'].includes(kind)) return fail(400, 'bad request');
   const max = kind === 'aac' ? 64 << 20 : 4 << 20, n = Number(req.headers.get('Content-Length') || 0);
   if (!n || n > max) return fail(413, 'too large');  // (the Mac tells this from a full space by the words)
-  if (await env.DB.prepare('SELECT 1 FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first()) return json({ok: true, had: true});
   const L = limits(env);
-  const room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used + ? WHERE id = ? AND bytes_used + ? <= ?
-      AND (SELECT coalesce(sum(bytes_used), 0) FROM users) + ? <= ?`).bind(n, user.id, n, L.bytes, n, L.total).run();
-  if (room.meta.changes !== 1) return fail(413, 'Your cloud space is full.');
+  if (!L.audio && kind !== 'wave') return fail(413, 'Songs stay on your own Mac and iCloud.');
+  if (await env.DB.prepare('SELECT 1 FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first()) return json({ok: true, had: true});
+  // (reserved before the put, so uploads at the same moment can't pass the ceilings together; refunded if it fails)
+  // (and the account's month, with this file kept and its put, within its limit)
+  const at = new Date(), room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used + ?1 WHERE id = ?2
+      AND bytes_used + ?1 <= ?3 AND ${withinLimit(env, at, '?2', 'bytes_used + ?1', 1)}
+      AND ((SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans)) + ?1 <= ?4`)
+    .bind(n, user.id, L.bytes, L.total).run();
+  if (room.meta.changes !== 1) return full(env, user, at, n);
   const refund = () => env.DB.prepare('UPDATE users SET bytes_used = max(0, bytes_used - ?) WHERE id = ?').bind(n, user.id).run();
   const ins = await env.DB.prepare('INSERT OR IGNORE INTO blobs (user_id, sha, kind, size, created) VALUES (?, ?, ?, ?, ?)')
     .bind(user.id, sha, kind, n, now()).run();
@@ -206,19 +227,20 @@ export async function blob(req, env, user) {
     await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).run();
     await refund();
   };
-  const key = `u/${user.id}/${sha}`;
+  const key = `u/${user.id}/${sha}`, bucket = r2(env, user.id);
   let obj;
   try {
     if (!req.body) throw new TypeError('no body');
-    obj = await env.BUCKET.put(key, req.body, {sha256: sha, httpMetadata: {contentType:
+    obj = await bucket.put(key, req.body, {sha256: sha, httpMetadata: {contentType:
       kind === 'aac' ? 'audio/mp4' : kind === 'cover' ? 'image/jpeg' : 'application/json'}});
-  } catch (err) {  // (a checksum that doesn't match, or a body cut short: R2 keeps nothing)
+  } catch (err) {  // (a checksum that doesn't match, or a body cut short: R2 keeps nothing; or over the R2 budget)
     await drop();
+    if (err instanceof Refused) return err.response;
     console.error('upload refused', err && err.message);
     return fail(400, 'That file didn\'t arrive whole.');
   }
   if (!obj || obj.size !== n) {
-    await env.BUCKET.delete(key);
+    await bucket.delete(key);
     await drop();
     return fail(400, 'That file didn\'t arrive whole.');
   }
@@ -304,14 +326,25 @@ export async function putLists(req, env, user) {
       return fail(400, 'bad request');
     clean.push({name: l.name, files: l.files.filter(okPath)});
   }
-  await env.BUCKET.put(`u/${user.id}/lists.json`, JSON.stringify({lists: clean}), {httpMetadata: {contentType: 'application/json'}});
-  await env.DB.prepare('UPDATE users SET lists_hash = ? WHERE id = ?').bind(h, user.id).run();
+  const text = JSON.stringify({lists: clean}), n = new TextEncoder().encode(text).byteLength, L = limits(env);
+  // (its size in bytes_used, as the files': a smaller copy always fits, a larger one only within both ceilings; the
+  // larger of the old and new counted until the put is done)
+  const at = new Date(), room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used - lists_bytes + max(lists_bytes, ?1),
+      lists_bytes = max(lists_bytes, ?1) WHERE id = ?2 AND (?1 <= lists_bytes OR (bytes_used - lists_bytes + ?1 <= ?3
+        AND ${withinLimit(env, at, '?2', 'bytes_used - lists_bytes + ?1', 1)}
+        AND ((SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans)) - lists_bytes + ?1 <= ?4))`)
+    .bind(n, user.id, L.bytes, L.total).run();
+  if (room.meta.changes !== 1) return full(env, user, at, n);
+  // (over the R2 budget: the old copy stays; lists_hash unchanged, so the Mac sends it again)
+  await r2(env, user.id).put(`u/${user.id}/lists.json`, text, {httpMetadata: {contentType: 'application/json'}});
+  await env.DB.prepare(`UPDATE users SET bytes_used = max(0, bytes_used - lists_bytes + ?1), lists_bytes = ?1, lists_hash = ?2
+      WHERE id = ?3`).bind(n, h, user.id).run();
   return json({ok: true});
 }
 
 /** /api/dj/playlists for the phone, as the Mac answers it. */
 export async function lists(env, user) {
-  const o = await env.BUCKET.get(`u/${user.id}/lists.json`);
+  const o = await r2(env, user.id).get(`u/${user.id}/lists.json`);
   if (!o) return fail(404, 'not found');
   return new Response(o.body, {headers: {'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
 }
@@ -334,7 +367,7 @@ export async function gc(env, user) {
   for (const r of results) {
     const del = await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, r.sha).run();
     if (del.meta.changes !== 1) continue;
-    await env.BUCKET.delete(`u/${user.id}/${r.sha}`);
+    await r2(env, user.id).delete(`u/${user.id}/${r.sha}`);  // (DeleteObject is free at R2: never refused)
     await env.DB.prepare('UPDATE users SET bytes_used = max(0, bytes_used - ?) WHERE id = ?').bind(r.size, user.id).run();
   }
   return json({ok: true, removed: results.length});
@@ -342,15 +375,32 @@ export async function gc(env, user) {
 
 /** Everything of this user's gone: songs, edits, files, sessions, the account. */
 export async function deleteAccount(env, user) {
-  // the rows first: an upload already on its way is then refused, so nothing lands in R2 after the listing below
-  await env.DB.batch(['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes'].map(tb =>
-    env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)).concat(
+  // the rows first (with the files they name): an upload already on its way is then refused. The files stay counted in
+  // the cloud's total (orphans) until R2 has let them go: here, or by the cron's watch if this is cut short
+  const [files] = await env.DB.batch([
+    env.DB.prepare(`INSERT OR IGNORE INTO orphans (key, size) SELECT 'u/' || ?1 || '/' || sha, size FROM blobs WHERE user_id = ?1
+        UNION ALL SELECT 'u/' || ?1 || '/lists.json', lists_bytes FROM users WHERE id = ?1 RETURNING key`).bind(user.id)].concat(
+    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes'].map(tb =>
+      env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)),
     env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(user.id),  // (a used invite gone: never usable again)
     env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id)));
+  // the files by name (deletes are free at R2), then one listing for anything that landed meanwhile (Class A, counted;
+  // past the budget it is skipped and logged: the files named in D1 are gone already)
+  const keys = files.results.map(r => r.key), bucket = r2(env, user.id);
+  for (let i = 0; i < keys.length; i += 1000) {
+    const some = keys.slice(i, i + 1000);
+    await bucket.delete(some);
+    await env.DB.prepare('DELETE FROM orphans WHERE key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(some)).run();
+  }
   let cursor;
-  do {
-    const l = await env.BUCKET.list({prefix: `u/${user.id}/`, cursor});
-    if (l.objects.length) await env.BUCKET.delete(l.objects.map(o => o.key));
-    cursor = l.truncated ? l.cursor : undefined;
-  } while (cursor);
+  try {
+    do {
+      const l = await bucket.list({prefix: `u/${user.id}/`, cursor});
+      if (l.objects.length) await bucket.delete(l.objects.map(o => o.key));
+      cursor = l.truncated ? l.cursor : undefined;
+    } while (cursor);
+  } catch (err) {
+    if (!(err instanceof Refused)) throw err;
+    console.error('PROBLEM account delete: over the R2 budget, no last listing of', `u/${user.id}/`);
+  }
 }

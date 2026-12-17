@@ -2,6 +2,7 @@
 import * as auth from './auth.js';
 import * as lib from './library.js';
 import {serve} from './media.js';
+import {meter, Refused, watch} from './spend.js';
 import {json, fail, cookie} from './util.js';
 
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
@@ -62,7 +63,7 @@ async function route(req, env, ctx) {
     if (path === '/api/dj/playlists') return lib.lists(env, user);
     if (path === '/m/aac' || path === '/play') return lib.media(req, env, user, f, 'aac');
     if (path === '/art' || path === '/m/art') return lib.media(req, env, user, f, 'cover');
-    if (path === '/api/me') return json({email: user.email, bytes: user.bytes_used});
+    if (path === '/api/me') return json({email: user.email, bytes: user.bytes_used, cost: await meter(env, user.id)});
     if (path === '/api/devices') return auth.devices(env, user);
   } else if (m === 'POST') {
     if (path === '/m/api/sync') return lib.sync(req, env, user);
@@ -99,9 +100,14 @@ export default {
       res = req.method === 'GET' && new URL(req.url).pathname === '/m' ?
         new Response(null, {status: 302, headers: {Location: '/m/'}}) : await route(req, env, ctx);
     } catch (err) {
+      if (err instanceof Refused) return secure(err.response);  // (over the R2 budget: no R2 call was made)
       console.error('PROBLEM', err && err.stack || err);
       res = fail(500, 'Something went wrong. Try again.');
     }
     return secure(res);
+  },
+  // every 5 minutes (wrangler.toml [triggers]): the spending watch, apart from the request paths (spend.js)
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(watch(env).catch(err => { console.error('PROBLEM spending watch', err && err.stack || err); throw err; }));
   },
 };

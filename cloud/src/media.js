@@ -1,5 +1,6 @@
 // The song's own files (small AAC, cover) only through short-lived signed addresses: /media/<sha>.<ext>?u&e&s.
 import {now, sign, verify, fail} from './util.js';
+import {r2, Refused} from './spend.js';
 
 const TTL = 300, TYPES = {m4a: 'audio/mp4', jpg: 'image/jpeg'};
 
@@ -15,9 +16,10 @@ export async function serve(req, env) {
       !(await verify(env.MEDIA_KEY, `media|${u}|${m[1]}|${m[2]}|${e}`, s))) return fail(403, 'This link has run out.');
   const key = `u/${u}/${m[1]}`, range = parseRange(req.headers.get('Range'));
   let obj;
-  try {
-    obj = await env.BUCKET.get(key, range ? {range} : {});
-  } catch {
+  try {  // (counted only after the signature holds: a stranger's request never reaches the budget)
+    obj = await r2(env, u).get(key, range ? {range} : {});
+  } catch (err) {
+    if (err instanceof Refused) throw err;
     return new Response(null, {status: 416});
   }
   if (!obj) return fail(404, 'not found');

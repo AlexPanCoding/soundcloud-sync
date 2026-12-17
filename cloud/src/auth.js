@@ -3,6 +3,7 @@
 // link (deploy.sh invite) or an address in INVITES.
 // Only SHA-256 hashes of tokens are kept; every session names its user and nothing else.
 import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
+import {meter, meterWords} from './spend.js';
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10, INVITE_DAYS = 14;
 const enc = new TextEncoder();
@@ -391,7 +392,10 @@ export async function deviceToken(req, env) {
 // Only a signed-in browser connects a Mac (a Mac's own token never approves another).
 export async function linkPage(req, env, user) {
   if (!user || user.kind !== 'web') return new Response(null, {status: 302, headers: {Location: '/signin?next=/link'}});
+  const m = await meter(env, user.id);  // (this month's cost against its limit; the limit's one button writes to the administrator)
   return page('Your crate', `<p>Signed in${user.email ? ` as <b>${esc(user.email)}</b>` : ''}. <a href="/m/">Open your songs</a></p>
+    <p class="${m.warn ? 'warn' : 'small'}" id="cost">${esc(meterWords(m))}</p>${m.limited && m.mailto
+      ? `<a class="btn" href="mailto:${esc(m.mailto)}?subject=${encodeURIComponent('The Crate: my monthly limit')}">Email</a>` : ''}
     <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code.</p>
     <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
     <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
@@ -461,7 +465,7 @@ background:var(--card);color:var(--fg);font:inherit;text-align:center;text-decor
 button{background:var(--acc);color:#fff;border:0}input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;
 border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;margin-top:4px}
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
-.small{color:var(--mut);font-size:13px}a{color:var(--acc)}h2{font-size:17px;margin:26px 0 4px}
+.small{color:var(--mut);font-size:13px}.warn{color:var(--acc);font-size:14px}a{color:var(--acc)}h2{font-size:17px;margin:26px 0 4px}
 .code{font:600 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;margin:18px 0}</style></head>
 <body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`,
   {status, headers: {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers}});

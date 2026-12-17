@@ -4,6 +4,9 @@
 #   ./deploy.sh invite "Sam"    a one-time invite link for a friend (14 days)
 #   ./deploy.sh users           who has an account
 #   ./deploy.sh block <name>    stop an account signing in, by invite name or email (unblock undoes it)
+#   ./deploy.sh status          the Workers plan, who can reach R2, this month's R2 use and bill, each account's cost
+#   ./deploy.sh extend <email> <usd>   raise one account's month limit (PER_USER_USD); "default" puts it back
+#   ./deploy.sh stop            the whole cloud rests (no R2 call at all) until ./deploy.sh start
 # Its own wrangler sign-in (~/.config/crate-wrangler), never the Mac's other one; refuses any Almari account.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -36,6 +39,105 @@ else
 fi
 echo "Cloudflare: $email ($accounts)"
 
+# 1b. Workers Free only: past its daily limits it refuses requests and never bills; Workers Paid bills past its own.
+# Read with this sign-in's own token (never printed), or CRATE_CF_READ_TOKEN: a read-only token with Billing Read and
+# API Tokens Read, for the R2 token check below, which wrangler's sign-in can't read.
+cf_get() {  # cf_get <path> [token]: Cloudflare's API answer (JSON), or nothing
+  local tok="${2:-}"
+  [ -n "$tok" ] || tok=$(W auth token 2>/dev/null | tail -1 | tr -d '[:space:]' || true)
+  [[ "$tok" =~ ^[A-Za-z0-9._-]{20,}$ ]] || return 0
+  printf 'Authorization: Bearer %s\n' "$tok" | curl -sS --max-time 20 -H @- "https://api.cloudflare.com/client/v4/$1" || true
+}
+plan_check() {
+  local verdict
+  verdict=$(cf_get "accounts/$CLOUDFLARE_ACCOUNT_ID/subscriptions" "${CRATE_CF_READ_TOKEN:-}" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+    let j; try { j = JSON.parse(s); } catch { return console.log("unknown"); }
+    if (!j || !j.success || !Array.isArray(j.result)) return console.log("unknown");
+    const live = j.result.filter(x => !/cancel|expire|fail/i.test(String(x.state || "")));
+    const paid = live.filter(x => { const r = x.rate_plan || {}, t = `${r.id || ""} ${r.public_name || ""}`;
+      return /workers/i.test(t) && !/free|\br2\b/i.test(t); });
+    console.log(paid.length ? "paid:" + paid.map(x => (x.rate_plan || {}).public_name || (x.rate_plan || {}).id).join(",") : "free");
+  })')
+  case "$verdict" in
+    paid:*)
+      [ "${CRATE_ALLOW_PAID:-}" = 1 ] && { echo "WARNING: Workers Paid (${verdict#paid:}): it bills past its allowance."; return 0; }
+      die "Refusing: this account is on Workers Paid (${verdict#paid:}), which bills past its allowance; Workers Free
+never does. Dashboard > Workers & Pages > Plans > Free, then run again (CRATE_ALLOW_PAID=1 overrides)." ;;
+    free) echo "Workers plan: Free (past its daily limits it refuses requests, never bills)" ;;
+    *) cat >&2 <<'WARN'
+
+  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  !! Couldn't read this account's Workers plan.                                                       !!
+  !! It must be Workers FREE: dashboard > Workers & Pages > Plans. Workers Paid bills past its limits. !!
+  !! For a sure answer: CRATE_CF_READ_TOKEN=<read-only token with Billing Read> ./deploy.sh status    !!
+  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+
+WARN
+       ;;
+  esac
+}
+case "${1:-deploy}" in deploy|status) plan_check ;; esac
+
+# 1c. R2 reached only through The Crate's Worker, which counts every call (src/spend.js): no public r2.dev address,
+# no custom domain, no other Worker bound to the bucket, no API token with R2 rights; Standard storage only (the free
+# amounts are Standard's; Infrequent Access has none). Read-only calls; refuses to go on otherwise.
+r2_check() {
+  local bad=() out names
+  W r2 bucket list 2>&1 | grep -Eq "(^|[[:space:]])$BUCKET([[:space:]]|\$)" || { echo "R2: no bucket \"$BUCKET\" yet."; return 0; }
+  out=$(W r2 bucket dev-url get "$BUCKET" 2>&1) || die "Couldn't read $BUCKET's r2.dev setting: $out"
+  grep -q "Public access via the r2.dev URL is disabled" <<<"$out" ||
+    bad+=("its public r2.dev address is on: dashboard > R2 > $BUCKET > Settings > Public Development URL > Disable")
+  out=$(W r2 bucket domain list "$BUCKET" 2>&1) || die "Couldn't read $BUCKET's custom domains: $out"
+  grep -q "There are no custom domains connected to this bucket" <<<"$out" ||
+    bad+=("a custom domain reaches it: dashboard > R2 > $BUCKET > Settings > Custom Domains > remove")
+  out=$(W r2 bucket info "$BUCKET" --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+    try { const j = JSON.parse(s.slice(s.indexOf("{"))); console.log(j.default_storage_class || "?"); } catch { console.log("?"); }})')
+  [ "$out" = Standard ] || bad+=("its storage class is \"$out\", not Standard (Infrequent Access has no free amount)")
+  out=$(W r2 bucket lifecycle list "$BUCKET" 2>&1) || die "Couldn't read $BUCKET's lifecycle rules: $out"
+  ! grep -qi "infrequent" <<<"$out" || bad+=("a lifecycle rule moves files to Infrequent Access: dashboard > R2 > $BUCKET > Settings > Object lifecycle rules")
+  names=$(cf_get "accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+    let j; try { j = JSON.parse(s); } catch { return console.log("?"); }
+    if (!j.success) return console.log("?");
+    console.log(j.result.map(x => x.id).filter(x => x !== "crate-cloud").join(" "))})')
+  if [ "$names" = "?" ]; then bad+=("couldn't list this account's Workers, to see none other is bound to $BUCKET")
+  else
+    for n in $names; do
+      cf_get "accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$n/settings" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+        let j; try { j = JSON.parse(s); } catch { process.exit(1); }
+        if (!j.success) process.exit(1);
+        process.exit((j.result.bindings || []).some(b => b.type === "r2_bucket" && b.bucket_name === process.argv[1]) ? 1 : 0)})' "$BUCKET" ||
+        bad+=("the Worker \"$n\" is bound to $BUCKET (or couldn't be read): Workers & Pages > $n > Settings > Bindings")
+    done
+  fi
+  # API tokens with R2 rights (the S3 way in): readable only with CRATE_CF_READ_TOKEN (API Tokens Read)
+  local tokens=""
+  [ -n "${CRATE_CF_READ_TOKEN:-}" ] && tokens=$( { cf_get "user/tokens" "$CRATE_CF_READ_TOKEN"; echo; cf_get "accounts/$CLOUDFLARE_ACCOUNT_ID/tokens" "$CRATE_CF_READ_TOKEN"; } |
+    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+      let read = 0, r2 = [];
+      for (const line of s.split("\n").filter(Boolean)) { let j; try { j = JSON.parse(line); } catch { continue; }
+        if (!j.success) continue; read++;
+        for (const t of j.result) if (t.status !== "disabled" && (t.policies || []).some(p => (p.permission_groups || []).some(g => /R2/i.test(g.name || ""))))
+          r2.push(t.name || t.id); }
+      console.log(read ? [...new Set(r2)].join(", ") || "none" : "?")})')
+  case "${tokens:-?}" in
+    none) echo "R2 API tokens: none" ;;
+    "?") cat >&2 <<'WARN'
+
+  !! Couldn't list API tokens (that needs CRATE_CF_READ_TOKEN, a read-only token with API Tokens Read).
+  !! Check by hand: dashboard > R2 > Manage API tokens lists none, and My Profile > API Tokens has none with R2 rights.
+
+WARN
+       ;;
+    *) bad+=("API tokens with R2 rights reach it without counting: $tokens (dashboard > R2 > Manage API tokens > delete)") ;;
+  esac
+  if [ ${#bad[@]} -gt 0 ]; then
+    printf '\nRefusing: R2 can be reached around The Crate'"'"'s Worker, which is what keeps it free:\n' >&2
+    printf '  - %s\n' "${bad[@]}" >&2
+    exit 1
+  fi
+  echo "R2: only The Crate's Worker reaches $BUCKET (no r2.dev, no custom domain, Standard storage, no other Worker)"
+}
+
 # 2. the generated config: the real database id, workers.dev on, the invited addresses
 db_id() { W d1 list --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
   const d=JSON.parse(s).find(x=>x.name===process.argv[1]);console.log(d?d.uuid:"")})' "$DB"; }
@@ -43,15 +145,19 @@ write_gen() {
   local id; id=$(db_id)
   [ -n "$id" ] || die "No D1 database \"$DB\" yet: run ./deploy.sh first."
   INV=$( [ -f invites.txt ] && grep -v '^\s*#' invites.txt | tr '\n,' '  ' | tr -s ' ' || true)
+  # the administrator's address on the limit message (admin.txt, gitignored: this repo is public)
+  ADMIN=$( [ -f admin.txt ] && grep -v '^\s*#' admin.txt | tr -d ' \r' | grep -m1 . || true)
+  [ -n "$ADMIN" ] || echo "Note: no admin.txt, so the limit message says \"ask the app's administrator\" with no email button. Fix: echo you@example.com > cloud/admin.txt" >&2
   node -e '
-    const fs = require("fs"), [id, inv] = process.argv.slice(1);
+    const fs = require("fs"), [id, inv, admin] = process.argv.slice(1);
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error("odd database id " + id);
     if (!/^[A-Za-z0-9@._+\- ]*$/.test(inv)) throw new Error("invites.txt: addresses only, one a line");
+    if (admin && !/^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(admin)) throw new Error("admin.txt: one email address");
     let s = fs.readFileSync("wrangler.toml", "utf8")
       .replace(/^database_id = .*$/m, `database_id = "${id}"`)
       .replace(/^workers_dev = false$/m, "workers_dev = true")
-      .replace(/^INVITES = .*$/m, `INVITES = "${inv.trim()}"`);
-    fs.writeFileSync("wrangler.deploy.toml", "# Made by deploy.sh from wrangler.toml: edit that, not this.\n" + s);' "$id" "$INV"
+      .replace(/^INVITES = .*$/m, m => `INVITES = "${inv.trim()}"` + (admin ? `\nADMIN_EMAIL = "${admin}"` : ""));
+    fs.writeFileSync("wrangler.deploy.toml", "# Made by deploy.sh from wrangler.toml: edit that, not this.\n" + s);' "$id" "$INV" "$ADMIN"
 }
 sql() { W d1 execute "$DB" --remote -c "$GEN" --json --command "$1"; }
 
@@ -81,18 +187,84 @@ case "${1:-deploy}" in
     sql "UPDATE users SET blocked = $([ "$1" = block ] && echo 1 || echo 0) WHERE id IN $who_sql" >/dev/null
     [ "$1" = block ] && sql "DELETE FROM sessions WHERE user_id IN $who_sql" >/dev/null
     echo "$1: $e"; exit 0 ;;
+  extend)
+    write_gen
+    e=$(printf '%s' "${2:?which account (its email or invite name)}" | tr -cd 'A-Za-z0-9 ._@+-' | cut -c1-60)
+    lo=$(printf '%s' "$e" | tr 'A-Z' 'a-z') usd="${3:?how many dollars a month (or default)}"
+    who_sql="(SELECT id FROM users WHERE email = '$lo' UNION SELECT user_id FROM invites WHERE label = '$e' AND user_id IS NOT NULL)"
+    n=$(sql "SELECT count(*) AS n FROM $who_sql" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s)[0].results[0].n))')
+    [ "$n" = 1 ] || die "That names $n accounts: use the email or a unique invite name (./deploy.sh users)."
+    if [ "$usd" = default ]; then val=NULL
+    else
+      [[ "$usd" =~ ^[0-9]+(\.[0-9]{1,2})?$ ]] && awk "BEGIN{exit !($usd > 0 && $usd <= 10)}" ||
+        die "A dollar amount over 0 and at most 10 (the whole account's own ceiling, ACCOUNT_USD), like 8 or 7.50."
+      val=$usd
+    fi
+    sql "UPDATE users SET cap_usd = $val WHERE id IN $who_sql" >/dev/null
+    echo "$e: $([ "$val" = NULL ] && echo "back to the usual limit (PER_USER_USD) from now." || echo "\$$usd a month from now (it can upload and play again at once).")"
+    echo "(Every account together still stays under ACCOUNT_USD: the watch pauses uploads for everyone at 90%.)"; exit 0 ;;
+  status)
+    write_gen
+    r2_check
+    m=$(date -u +%Y-%m) d=$(date -u +%Y-%m-%d)
+    month=$(sql "SELECT a, b, peak FROM spend WHERE period = '$m' AND who = '*'")
+    costs=$(sql "SELECT coalesce(u.email, u.id) AS account, u.bytes_used, u.cap_usd, coalesce(s.peak, 0) AS peak,
+                 coalesce(s.a, 0) AS a, coalesce(s.b, 0) AS b FROM users u LEFT JOIN spend s ON s.who = u.id AND s.period = '$m'")
+    today=$(sql "SELECT coalesce(u.email, s.who) AS account, s.a, s.b FROM spend s LEFT JOIN users u ON u.id = s.who
+                 WHERE s.period = '$d' ORDER BY s.a + s.b DESC LIMIT 20")
+    space=$(sql "SELECT (SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans) AS bytes")
+    halt=$(sql "SELECT mode, why FROM halt")
+    real=$(W r2 bucket info "$BUCKET" --json 2>/dev/null | tr -d '\n' || true)
+    node --input-type=module -e '
+      import {readFileSync} from "node:fs";
+      import {limits, budget, bill, cost, WATCH, WARN} from "./src/limits.js";
+      const vars = {}, toml = readFileSync("wrangler.toml", "utf8"), at = toml.indexOf("[vars]");
+      for (const m of toml.slice(at).matchAll(/^([A-Z_]+) = "([^"]*)"/gm)) vars[m[1]] = m[2];
+      const [month, today, space, halt, costs] = process.argv.slice(1, 6).map(s => JSON.parse(s)[0].results);
+      let real = {}; try { real = JSON.parse(process.argv[6].slice(process.argv[6].indexOf("{"))); } catch {}
+      const B = budget(vars), L = limits(vars), m = month[0] || {a: 0, b: 0}, n = x => x.toLocaleString("en-US");
+      const pct = (x, of) => of ? ` (${(100 * x / of).toFixed(1)}%)` : "";
+      const gb = x => (x / 1e9).toFixed(2) + " GB";
+      console.log(`\nSongs in the cloud: ${L.audio ? "on" : "off (sound stays on each Mac and iCloud)"}`);
+      console.log(`The cloud: ${halt[0] ? halt[0].mode + " (" + halt[0].why + ")" : "open"}   (the watch stops it at ${WATCH * 100}%)`);
+      console.log(`\nR2 this month (UTC), against the budget kept under the free amounts:`);
+      console.log(`  writes (Class A)  ${n(m.a)} of ${n(B.a)}${pct(m.a, B.a)}   free: 1,000,000`);
+      console.log(`  reads  (Class B)  ${n(m.b)} of ${n(B.b)}${pct(m.b, B.b)}   free: 10,000,000`);
+      console.log(`  stored            ${gb(space[0].bytes)} of ${gb(L.total)}${pct(space[0].bytes, L.total)}   free: 10 GB-month`);
+      if (real.bucket_size != null) console.log(`  R2 itself says    ${real.bucket_size} in ${real.object_count} files`);
+      const usd = x => "$" + x.toFixed(2), worst = bill({peak: Math.max(m.peak || 0, space[0].bytes), a: m.a, b: m.b});
+      console.log(`\nThe bill this month, at most: ${usd(worst)} of ${usd(L.usd)} (ACCOUNT_USD)${pct(worst, L.usd)}   uploads pause for everyone at ${WATCH * 100}%`);
+      const rows = costs.map(r => { const c = cost({peak: Math.max(r.peak, r.bytes_used), a: r.a, b: r.b}), cap = r.cap_usd ?? L.perUser;
+        return {account: r.account, "this month": usd(c), limit: usd(cap) + (r.cap_usd != null ? " (extended)" : ""),
+          "": c + 4.5e-6 > cap ? "LIMITED" : c >= WARN * cap ? "past 80%" : ""}; }).sort((x, y) => parseFloat(y["this month"].slice(1)) - parseFloat(x["this month"].slice(1)));
+      const warned = rows.filter(r => r[""]);
+      console.log(`\nEach account this month (its limit: PER_USER_USD, or ./deploy.sh extend):`); console.table(rows.slice(0, 30));
+      if (warned.length) console.log(`PROBLEM ${warned.length} account(s) past 80% of their limit: ${warned.map(r => r.account + " " + r[""]).join(", ")}`);
+      if (today.length) { console.log(`\nToday, each account (cap ${n(B.dayA)} writes, ${n(B.dayB)} reads):`); console.table(today); }
+    ' "$month" "$today" "$space" "$halt" "$costs" "$real"
+    exit 0 ;;
+  stop)
+    write_gen
+    sql "INSERT INTO halt (id, mode, why, at) VALUES (1, 'stopped', 'by hand', unixepoch())
+         ON CONFLICT (id) DO UPDATE SET mode = 'stopped', why = 'by hand', at = unixepoch()" >/dev/null
+    echo "Stopped: the cloud makes no R2 call at all until ./deploy.sh start (the phone shows \"resting for now\")."; exit 0 ;;
+  start)
+    write_gen
+    sql "DELETE FROM halt WHERE mode = 'stopped'" >/dev/null
+    echo "Started. (The spending watch still holds it if a budget is past 90%: ./deploy.sh status.)"; exit 0 ;;
   deploy) ;;
-  *) die "Use: ./deploy.sh [invite <name> | users | block <email> | unblock <email>]" ;;
+  *) die "Use: ./deploy.sh [invite <name> | users | block <email> | unblock <email> | extend <email> <usd> | status | stop | start]" ;;
 esac
 
 # 3. the database and the file store (made once; found after)
 have_db=$(db_id)
 [ -n "$have_db" ] || W d1 create "$DB" --location wnam --no-update-config </dev/null
 if ! W r2 bucket list 2>&1 | grep -Eq "(^|[[:space:]])$BUCKET([[:space:]]|\$)"; then
-  W r2 bucket create "$BUCKET" --location wnam --no-update-config </dev/null 2>&1 | tee /dev/stderr | grep -qiE "created|already" ||
+  W r2 bucket create "$BUCKET" --location wnam --storage-class Standard --no-update-config </dev/null 2>&1 | tee /dev/stderr | grep -qiE "created|already" ||
     die "R2 isn't on for this account yet: Cloudflare dashboard > R2 > Purchase R2 / Add R2 subscription (free tier, card on file), then run again."
 fi
 write_gen
+r2_check
 
 # 4. tables, the phone page, the Worker, its two keys
 W d1 migrations apply "$DB" --remote -c "$GEN"

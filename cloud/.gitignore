@@ -4,3 +4,4 @@ public/
 .dev.vars
 wrangler.deploy.toml
 invites.txt
+admin.txt

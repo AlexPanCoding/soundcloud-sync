@@ -219,13 +219,20 @@ async function loadSongs() {
   let d = null;
   try { d = await api('/m/api/songs'); await put('kv', d, 'songs'); online(true); }
   catch (e) { d = await kv('songs', null); online(false); }
-  songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) HOME = 'the cloud';
+  songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) { HOME = 'the cloud'; costNote(); }
   const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
   for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
   taken = await kv('taken', {});
   if (!lists) lists = (await kv('lists', null) || {}).lists || null;  // the kept ones first: no flash between two menus
   fillFilter(); render();
   loadLists();
+}
+// the cloud: this month's cost against the account's limit, said only at 80% and at the limit (one button: email)
+const money = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
+async function costNote() {
+  const c = (await api('/api/me').catch(() => ({}))).cost;
+  if (c && c.limited) toast(c.text, c.mailto ? 'Email' : '', () => { location.href = 'mailto:' + c.mailto; }, true);
+  else if (c && c.warn) toast(`You've used ${money(c.usd)} of your ${money(c.cap)} this month.`);
 }
 async function loadLists() {
   let d = null;
@@ -561,10 +568,11 @@ $('#notes').onclick = async e => {
 };
 
 let toastTimer = 0;
-function toast(text, btn, fn) {
+function toast(text, btn, fn, keep) {  // (keep: stays until its button)
   $('#toastText').textContent = text; $('#toastBtn').hidden = !btn; $('#toastBtn').textContent = btn || '';
   $('#toastBtn').onclick = () => { $('#toast').classList.remove('on'); fn && fn(); };
-  $('#toast').classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
+  $('#toast').classList.add('on'); clearTimeout(toastTimer);
+  if (!keep) toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
 }
 
 // ---- waveforms: rekordbox's 3Band look (waveform.py bands(), as cueeditor.js draws it) -----------------------------
