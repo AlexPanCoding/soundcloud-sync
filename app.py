@@ -4056,10 +4056,16 @@ def cloud_once():
         dj_run(8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 
+CLOUD_FIRST = 30  # seconds after start: the first send (the page and the USB come first)
+
+
 def cloud_loop():
-    """The Crate cloud, when on: the phone's edits in and what changed out, every 10 minutes or on "Send now"."""
+    """The Crate cloud, when on: the phone's edits in and what changed out, half a minute after the app opens (so the
+    library goes up while The Crate is open, nothing to press), then every 10 minutes or on "Send now"."""
+    wait = CLOUD_FIRST
     while True:
-        _cloud_now.wait(600)
+        _cloud_now.wait(wait)
+        wait = 600
         _cloud_now.clear()
         try:
             cloud_once()

@@ -2032,7 +2032,7 @@ function drawOpts() {
   }
   line('Cloud', C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
     (C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '. Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
-    'Your cues on the phone with this Mac off. Off until you connect.'), cl);
+    'Your songs on your phone, online and offline, with this Mac off. Sign in once: they go up by themselves while The Crate is open.'), cl);
   if (!NODL) {  // (a paid edition: no Soulseek, no free-download gates)
   const dl = el('select', {}, el('option', { value: '', textContent: 'Best', selected: !o.fast }), el('option', { value: '1', textContent: 'Fast', selected: !!o.fast }));
   dl.setAttribute('aria-label', 'Downloads from Soulseek');

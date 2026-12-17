@@ -332,3 +332,42 @@ class Cloud(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Automatic(unittest.TestCase):
+    """Nothing for a friend to set up beyond signing in: the address ships with the app, and the library goes up soon
+    after The Crate opens (not 10 minutes later)."""
+    def test_the_address_written_by_deploy_ships_with_the_app(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "cloud-url.txt"), "w") as f:
+            f.write("https://crate.example.workers.dev\n")
+        env = {k: v for k, v in os.environ.items() if k != "CRATE_CLOUD"}
+        with mock.patch.object(cloud, "__file__", os.path.join(d, "cloud.py")), mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(cloud._default_url(), "https://crate.example.workers.dev")
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, ".gitignore")) as f:
+            self.assertNotIn("cloud-url.txt", [ln.strip() for ln in f])  # so the address is committed and cloned
+
+    def test_the_first_send_comes_half_a_minute_after_start(self):
+        import app
+        waits, runs = [], []
+
+        class Stop(Exception):
+            pass
+
+        class Ev:
+            def wait(self, t):
+                waits.append(t)
+                if len(waits) > 2:
+                    raise Stop
+
+            def clear(self):
+                pass
+
+        with mock.patch.object(app, "_cloud_now", Ev()), mock.patch.object(app, "cloud_once", lambda: runs.append(1)), \
+                mock.patch.object(app, "DIR", tempfile.mkdtemp()):
+            with self.assertRaises(Stop):
+                app.cloud_loop()
+        self.assertEqual(waits, [app.CLOUD_FIRST, 600, 600])
+        self.assertLessEqual(app.CLOUD_FIRST, 60)
+        self.assertEqual(len(runs), 2)

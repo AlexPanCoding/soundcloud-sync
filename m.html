@@ -91,8 +91,7 @@
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <footer class="bar">
     <div class="grow dim one" id="store">…</div>
-    <button id="take" class="go">Take these</button>
-    <button id="drop" hidden>Remove</button>
+    <button id="take">Pause</button>
   </footer>
 </section>
 
@@ -275,32 +274,29 @@ function render() {
       <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
       <div class="tags">${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
     : `<p class="dim" style="padding:16px">${f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
-  const left = view.filter(s => !(s.f in taken)).length;
-  $('#take').textContent = left ? `Take ${left}` : 'All here'; $('#take').disabled = !left || !isOn || taking;
   storeLine(); keepCues();
 }
-async function storeLine() {
-  const n = Object.keys(taken).length, cuesKept = Object.keys(await kv('packAt', {})).length;
-  let used = Object.values(taken).reduce((a, b) => a + b, 0);
-  try { const e = await navigator.storage.estimate(); if (e.usage) used = e.usage; } catch (e) {}
-  if (!taking && !keeping) $('#store').textContent = n || cuesKept
-    ? `On this phone: ${n} song${n === 1 ? '' : 's'}, cues for ${cuesKept} · ${(used / 1048576).toFixed(0)} MB` : 'Nothing on this phone yet';
-  $('#drop').hidden = !n || taking;
+async function storeLine() {  // "X of Y songs on this phone", and what the saving is doing
+  const have = new Set(songs.map(s => s.f)), n = Object.keys(taken).filter(f => have.has(f)).length, off = await kv('fillOff', false);
+  const why = off ? 'paused' : filling ? 'saving more' : fillWhy === 'full' ? "this phone's share of space is used" :
+    fillWhy ? fillWhy : !isOn ? '' : !onWifi() ? 'more on Wi-Fi' : '';
+  if (!keeping) $('#store').textContent = songs.length ? `${n} of ${songs.length} songs on this phone` + (why ? ' · ' + why : '') : 'Nothing on this phone yet';
+  $('#take').textContent = off ? 'Resume' : 'Pause'; $('#take').hidden = !songs.length || (!off && n === songs.length);
 }
-// The list's cues and waveforms are kept on the phone as it shows them (no sound: that's "Take these"), so every
+// The list's cues and waveforms are kept on the phone as it shows them (the sound is saved by fill()), so every
 // song in it can be looked at and its cues changed with no connection. One at a time, only online and in view;
 // a song kept a while ago gets its cues again (they may have changed on the Mac), its waveform kept.
 const STALE = 6 * 3600e3;
 let keeping = false;
 async function keepCues() {
-  if (keeping || taking || !isOn || document.hidden) return;
+  if (keeping || filling || !isOn || document.hidden) return;
   const at = await kv('packAt', {}), now = Date.now(), list = view.filter(s => !(now - (at[s.f] || 0) < STALE));
   if (!list.length) return;
   keeping = true; persist();
   let n = 0;
   try {
     for (const s of list) {
-      if (!isOn || document.hidden || taking) break;
+      if (!isOn || document.hidden || filling) break;
       $('#store').textContent = `Keeping cues for offline: ${++n} of ${list.length}`;
       const had = at[s.f] ? await get('packs', s.f) : null;
       try {
@@ -318,34 +314,90 @@ $('#filter').onchange = () => { localStorage.setItem('crate-filter', $('#filter'
 $('#q').oninput = render;
 $('#rows').onclick = e => { const r = e.target.closest('.row'); if (r) openSong(+r.dataset.i); };
 
-// ---- take with me --------------------------------------------------------------------------------------------------
-let taking = false;
+// ---- songs on this phone, saved by themselves ------------------------------------------------------------------------
+// While this page is open and online, the phone saves the library for offline by itself: each song's small sound
+// copy, waveform, grid and cues. Recently played first, then the decks' playlists in their order, then the rest; up to
+// SHARE of the space the browser gives this page (and never its last HEADROOM). When room runs short, the song played
+// least lately makes way for one that ranks higher; a song with edits not yet sent, or open now, never does. On a
+// phone that says it is on cellular or saving data it waits for Wi-Fi (an iPhone doesn't say: open and online counts).
+// Nothing to press: Pause stops it on this phone.
+const SHARE = 0.6, HEADROOM = 512 * 1048576, GUESS = 4 * 1048576, RETRY = 3600e3;
+let filling = false, fillWhy = '';
+const onWifi = () => { const c = navigator.connection; return !c || (!c.saveData && c.type !== 'cellular'); };
+async function space() {  // {used, cap} in bytes: what this page holds, and what it may
+  try { const e = await navigator.storage.estimate();
+    if (e && e.quota) return {used: e.usage || 0, cap: Math.max(0, Math.min(e.quota * SHARE, e.quota - HEADROOM))}; } catch (e) {}
+  return {used: Object.values(taken).reduce((a, b) => a + b, 0), cap: 2 * 1024 ** 3};
+}
+// every song's place in line (0 first): played lately, then the decks' playlists, then the rest
+async function ranks() {
+  const played = await kv('played', {}), at = new Map(), have = new Set(songs.map(s => s.f));
+  const add = f => { if (have.has(f) && !at.has(f)) at.set(f, at.size); };
+  Object.entries(played).sort((a, b) => b[1] - a[1]).forEach(([f]) => add(f));
+  for (const l of lists || []) if (!/^all songs$/i.test(l.name)) (l.files || []).forEach(add);
+  for (const s of songs) if (s.pl || (s.lists || []).length) add(s.f);
+  for (const s of songs) add(s.f);
+  return at;
+}
+const pinned = async () => { const p = new Set((await all('edits')).map(e => e.f)); if (cur) p.add(cur.s.f); return p; };
+// the kept song ranked last (played least lately) goes, if it ranks below `than`; its cues stay (small). True if one went.
+async function dropOne(at, keep, than = Infinity) {
+  const rank = f => at.has(f) ? at.get(f) : Infinity;
+  const out = Object.keys(taken).filter(f => !keep.has(f) && rank(f) > than).sort((a, b) => rank(b) - rank(a))[0];
+  if (out === undefined) return 0;
+  const n = taken[out] || 0;
+  await (await caches.open(AUDIO)).delete(aacUrl(out)); delete taken[out]; await put('kv', taken, 'taken');
+  return n || 1;
+}
+async function makeRoom(n) {  // out of space for a cue edit: the n songs played least lately go
+  const at = await ranks(), keep = await pinned(); let freed = 0;
+  for (let i = 0; i < n; i++) if (!(freed += await dropOne(at, keep))) break;
+  storeLine(); return freed > 0;
+}
+async function fill() {
+  if (filling || !isOn || document.hidden || !songs.length || !onWifi()) return;
+  if (await kv('fillOff', false)) return storeLine();
+  filling = true; fillWhy = ''; persist(); storeLine();
+  try {
+    const at = await ranks(), keep = await pinned(), c = await caches.open(AUDIO), missed = await kv('missed', {}), now = Date.now();
+    for (const f of Object.keys(taken)) if (!at.has(f) && !keep.has(f)) { await c.delete(aacUrl(f)); delete taken[f]; }  // gone from the library
+    await put('kv', taken, 'taken');
+    let {used, cap} = await space(), n = 0;
+    for (const [f, rank] of at) {
+      if (!filling || !isOn || document.hidden || !onWifi()) break;
+      if (f in taken || now - (missed[f] || 0) < RETRY) continue;  // (no sound copy yet a while ago: tried again later)
+      while (used + GUESS > cap) { const freed = await dropOne(at, keep, rank); if (!freed) break; used -= freed; }
+      if (used + GUESS > cap) { fillWhy = 'full'; break; }
+      try {
+        const had = await get('packs', f);
+        if (!had || !had.wave) await savePack(await api('/m/api/pack?f=' + enc(f), null, PACK_WAIT));
+        const r = await fetch(aacUrl(f));
+        if (r.status === 429 || r.status === 503 || r.status === 402) {
+          const e = new Error((await r.json().catch(() => ({}))).error || ''); e.status = r.status; throw e; }
+        if (!r.ok) { missed[f] = Date.now(); await put('kv', missed, 'missed'); continue; }
+        const size = Number(r.headers.get('Content-Length')) || 0;
+        await c.put(aacUrl(f), new Response(r.body, {headers: {'Content-Type': 'audio/mp4', ...(size ? {'Content-Length': String(size)} : {})}}));
+        taken[f] = size || GUESS; used += taken[f]; await put('kv', taken, 'taken');
+        if (++n % 5 === 0) { ({used, cap} = await space()); storeLine(); }
+      } catch (e) {
+        if (full(e)) { await c.delete(aacUrl(f)).catch(() => {}); if (!(await dropOne(at, keep, rank))) { fillWhy = 'full'; break; } continue; }
+        if (e.status === 429 || e.status === 503 || e.status === 402) { fillWhy = e.message || 'later'; break; }  // (the cloud's limit for today)
+        if (!e.status && !e.slow) { online(false); break; }
+        missed[f] = Date.now(); await put('kv', missed, 'missed');  // (that one song: the next)
+      }
+    }
+  } finally { filling = false; storeLine(); }
+}
+async function played(f) {  // a song played: first in line to be kept, and kept now if it isn't yet
+  const p = await kv('played', {}); p[f] = Date.now();
+  const keepN = Object.entries(p).sort((a, b) => b[1] - a[1]).slice(0, 3000);
+  await put('kv', Object.fromEntries(keepN), 'played');
+  if (!(f in taken)) fill();
+}
 $('#take').onclick = async () => {
-  if (taking) { taking = false; return; }
-  const list = view.filter(s => !(s.f in taken));
-  if (!list.length) return;
-  persist();
-  taking = true; $('#take').disabled = false; $('#take').textContent = 'Stop'; $('#drop').hidden = true;
-  const c = await caches.open(AUDIO); let n = 0, bad = 0;
-  for (const s of list) {
-    if (!taking) break;
-    $('#store').textContent = `Taking ${++n} of ${list.length}…`;
-    try {
-      const p = await api('/m/api/pack?f=' + enc(s.f));
-      const r = await fetch(aacUrl(s.f)); if (!r.ok) throw new Error('no copy');
-      const b = await r.blob();
-      await c.put(aacUrl(s.f), new Response(b, {headers: {'Content-Type': 'audio/mp4', 'Content-Length': String(b.size)}}));
-      await savePack(p); taken[s.f] = b.size; await put('kv', taken, 'taken');
-    } catch (e) { bad++; if (!navigator.onLine) break; }
-  }
-  taking = false; render();
-  if (bad) toast(`${bad} song${bad > 1 ? "s" : ""} couldn't be taken.`);
-};
-$('#drop').onclick = async () => {
-  if (!confirm('Remove the songs kept on this phone? Songs with cue edits not yet sent stay until ' + HOME + ' has them.')) return;
-  const keep = new Set((await all('edits')).map(e => e.f)), c = await caches.open(AUDIO);  // a song with edits stays
-  for (const f of Object.keys(taken)) if (!keep.has(f)) { await c.delete(aacUrl(f)); delete taken[f]; }  // (its cues stay: small)
-  await put('kv', taken, 'taken'); render();
+  const off = !(await kv('fillOff', false)); await put('kv', off, 'fillOff');
+  if (off) filling = false; else fill();
+  storeLine();
 };
 
 // ---- one song ------------------------------------------------------------------------------------------------------
@@ -400,7 +452,7 @@ function jump(n) { const g = cur && cur.grid, t = A.currentTime;
   seek(g ? (A.paused ? snap(t + n * per(g), g) : t + n * per(g)) : t + n * 0.5); }
 $('#jb').onclick = () => jump(-4); $('#jf').onclick = () => jump(4);
 $('#play').onclick = () => { if (!A.src) return toast("This song's sound isn't on the phone."); A.paused ? A.play().catch(() => {}) : A.pause(); };
-A.onplay = () => { $('#play').textContent = '❚❚'; loop(); };
+A.onplay = () => { $('#play').textContent = '❚❚'; loop(); if (cur) played(cur.s.f); };
 A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
 A.onerror = () => { if (A.src) $('#state').textContent = "Can't play this here"; };
 function loop() { draw(); if (!A.paused) requestAnimationFrame(loop); }
@@ -491,7 +543,7 @@ async function change(fn) {
   } catch (e) {  // not kept on the phone (out of space): the screen goes back to what is kept
     if (cur === song) { cur.pads = was.pads; cur.mem = was.mem; drawPads(); draw(); }
     const why = full(e) ? "This phone is out of space, so that change wasn't kept." : "That change wasn't kept: " + e.message;
-    return $('#drop').hidden ? toast(why) : toast(why, 'Remove songs', () => $('#drop').click());
+    return Object.keys(taken).length ? toast(why, 'Make room', () => makeRoom(10)) : toast(why);
   }
   persist(); refreshNet(); flush();
 }
@@ -647,17 +699,17 @@ $('#over').addEventListener('pointerup', () => { overDown = false; });
 addEventListener('resize', draw);
 
 // ---- start ---------------------------------------------------------------------------------------------------------
-addEventListener('online', () => { online(true); flush(); });
+addEventListener('online', () => { online(true); flush(); fill(); });
 addEventListener('offline', () => online(false));
-document.addEventListener('visibilitychange', () => { if (!document.hidden) flush(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { flush(); fill(); } });
 // the phone's Wi-Fi can be up while the Mac is away: what waits is tried again every half minute
 setInterval(async () => { if (document.hidden) return;
   if ((await all('edits')).length || Object.keys(await kv('reviews', {})).length) await flush();
   if (!isOn) await ping();
-  keepCues(); }, 30000);
+  keepCues(); fill(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {scope: '/m/'}).catch(() => {});
 (async () => {
-  await loadSongs(); refreshNet(); notes(); flush();
+  await loadSongs(); refreshNet(); notes(); flush(); fill();
   const f = decodeURIComponent(location.hash.slice(1));
   if (f) { let i = view.findIndex(s => s.f === f);
     if (i < 0) { $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }

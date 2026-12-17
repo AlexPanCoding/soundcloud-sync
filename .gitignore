@@ -232,7 +232,8 @@ cloud.json
 cloud.json.tmp
 cloud-token
 cloud-token.tmp
-cloud-url.txt
+# cloud-url.txt is NOT ignored: cloud/deploy.sh writes the cloud's address there and it ships with the app, so a
+# friend only signs in (no address to paste)
 dj-sc-rows.json
 dj-sc-rows.json.tmp
 .usb-held
