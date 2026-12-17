@@ -162,6 +162,15 @@ class CheckRepairs(unittest.TestCase):
         self.assertEqual(out["prompt"], {"n": 1, "rebuild": False, "worn": False})
         self.assertNotIn("prompt", self.go())  # (never a second prompt on the same plug-in)
 
+    def test_a_copy_kept_for_its_serato_cues_is_not_reported_repaired(self):
+        p = self.on_usb(12 / 15)
+        old = read(p)
+        with mock.patch.object(self.health, "fix_copy", lambda *a, **kw: self.health.KEPT):
+            out = self.go()
+        self.assertEqual(read(p), old)
+        self.assertEqual((out["counts"]["fixed"], out["fixedSongs"]), (0, []))
+        self.assertEqual([i["act"] for i in out["items"] if i["where"] == p], ["mac"], json.dumps(out["items"]))
+
     def test_his_song_outside_the_crates_folder_waits_for_his_press(self):
         p = os.path.join(self.usb, "Free", "Frostbite.mp3")
         os.makedirs(os.path.dirname(p))
