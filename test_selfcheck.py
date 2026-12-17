@@ -810,9 +810,16 @@ class CutShortHoldsOff(unittest.TestCase):
         self.assertTrue(usb_ask.rebuilding(dir, usb))
         self.assertFalse(usb_ask.ready(dir, usb))  # (dj.py's deck runs and usb.sh's copy ask this)
         self.assertFalse(usb_ask.rebuilding(dir, new))  # (a new USB under another name goes on)
+        py = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable  # (usb.sh's plain one)
+        ask = [py, os.path.join(HERE, "usb_ask.py"), "free", dir]
+        self.assertEqual(subprocess.run(ask + [usb], capture_output=True).returncode, 4)
+        self.assertEqual(subprocess.run(ask + [new], capture_output=True).returncode, 0)
+        with open(os.path.join(dir, rebuild.HOLD, rebuild.GOING), "w") as f:
+            f.write("{")  # (unreadable: every USB waits)
+        self.assertTrue(usb_ask.rebuilding(dir, new))
         with open(os.path.join(HERE, "usb.sh"), encoding="utf-8") as f:
             sh = f.read()
-        at = sh.index('usb_ask.py" rebuilding')
+        at = sh.index('if ! python3 "$DIR/usb_ask.py" free')
         self.assertLess(at, sh.index('backup.py" run'))
         self.assertLess(at, sh.index("rsync"))
 

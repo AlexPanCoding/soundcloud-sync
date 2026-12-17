@@ -20,8 +20,8 @@ DEST="${VOLUMES:-/Volumes}/$NAME"
 # and the check itself once it is done.
 kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
 # A rebuild of it cut short once its erase was due (usb_ask.rebuilding): nothing is written to it until the page's
-# rebuild puts everything back (or finds it was never erased).
-if python3 "$DIR/usb_ask.py" rebuilding "$DIR" "$DEST"; then
+# rebuild puts everything back (or finds it was never erased). Only a clear "free" (exit 0) lets the copy go on.
+if ! python3 "$DIR/usb_ask.py" free "$DIR" "$DEST"; then
   tail -1 "$DIR/usb.log" 2>/dev/null | grep -q "its rebuild was cut short" || \
     echo "$(date '+%F %R')  USB \"$NAME\": its rebuild was cut short, so nothing is copied to it: finish it on the page" >> "$DIR/usb.log"
   exit 0

@@ -44,8 +44,8 @@ import backup, decklock, selfcheck, usb_ask, usb_tidy, usbsafe
 STATE = "rebuild.json"
 MARK = ".rebuilding"
 LOCK = ".rebuild.lock"
-HOLD = "usb-rebuild"
-GOING = "going.json"
+HOLD = usb_ask.REBUILD_HOLD  # (usb_ask.rebuilding reads it too)
+GOING = usb_ask.REBUILD_GOING
 DISKUTIL = "/usr/sbin/diskutil"
 IOREG = "/usr/sbin/ioreg"  # (only read: the USB serial number)
 TRASH = os.path.expanduser("~/.Trash")
