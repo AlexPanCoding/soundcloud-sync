@@ -259,6 +259,14 @@ soulseek-asked.json
 .soulseek-only
 .soulseek-only.now
 .soulseek-waiting
+soulseek-searched.tsv
+soulseek-searched.tsv.tmp
+soulseek-also.tsv
+soulseek-also.tsv.tmp
+soulseek-asked.json.*
+soulseek-names.tsv.*
+.searchname.lock
+.soulseek-pass
 usb-roles.json
 usb-roles.json.tmp
 usb-roles.json.lock

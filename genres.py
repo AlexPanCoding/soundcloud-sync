@@ -97,7 +97,7 @@ def lookup(names, also=None, words=None):
     yours = table[YOURS] = {}  # (even a word too broad to go by otherwise, like "bass": you said what it means)
     for name in names:
         for w in (words or {}).get(name, []):
-            if norm(w):
+            if wkey(w):  # (a word of dashes alone means nothing: never every song with no label)
                 table[norm(w)] = table[wkey(w)] = yours[norm(w)] = yours[wkey(w)] = name
     return table
 
@@ -125,8 +125,11 @@ def set_words(g, name, text):
     if not isinstance(text, str) or len(text) > MAX_TEXT:
         return "Type words, separated by commas."
     words = list(dict.fromkeys(" ".join(w.split()) for w in text.split(",") if w.strip()))
-    if len(words) > MAX_WORDS or any(len(w) > 40 or not w.isprintable() for w in words):
+    if len(words) > MAX_WORDS or any(len(w) > 40 or not w.isprintable() for w in words) \
+            or len(", ".join(words)) > MAX_TEXT:  # (as it is shown and kept: rename() checks the same)
         return "Up to 20 words, each under 40 letters."
+    if any(not wkey(w) for w in words):
+        return "Each word needs a letter or a number."
     ns, mine = {wkey(w) for w in words}, g.setdefault("words", {})
     mine.pop(was, None)
     for k in list(mine):
@@ -226,6 +229,8 @@ def bulk(g, now, keys, name, how):
 def match(raw, table):
     """The genre on your list a raw label means, or None."""
     n = norm(raw)
+    if not n:  # (no label: never a genre, whatever words you typed)
+        return None
     yours = table.get(YOURS) or {}
     if yours.get(n) or yours.get(n.replace("-", "")):  # the words you typed, in any spelling, before anything built in
         return yours.get(n) or yours.get(n.replace("-", ""))
@@ -240,7 +245,12 @@ def decide(song, g, table=None):
     mine = g["songs"].get(song.get("key", ""))
     if mine is not None:
         return list(dict.fromkeys(mine)), "your pick"
+    yours = table.get(YOURS) or {}
     for raw, where in ((song.get("tag_genre"), "the file"), (song.get("sc_genre"), "SoundCloud")):
+        n = norm(raw or "")
+        whole = n and (yours.get(n) or yours.get(n.replace("-", "")))
+        if whole:  # a label you typed whole ("Hip-Hop/Rap"): yours, before it is taken apart at its / ; , |
+            return [whole], where
         found = [m for m in (match(part, table) for part in re.split(r"[;/,|]", raw or "")) if m]
         if found:
             return list(dict.fromkeys(found))[:3], where
@@ -254,7 +264,7 @@ def decide(song, g, table=None):
     title = " " + re.sub(r"[^a-z0-9&]+", " ", norm(song.get("title", "")).replace("-", " ")) + " "
     for other in sorted(table, key=len, reverse=True):
         if len(other) > 3 and " " + other.replace("-", " ") + " " in title:
-            return [table[other]], "the title"
+            return [match(other, table) or table[other]], "the title"  # (your spelling of it first, as match())
     return [], ""
 
 

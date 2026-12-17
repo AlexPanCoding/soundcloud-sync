@@ -403,6 +403,20 @@ def crate_lists(usb):
     return out
 
 
+def serato_only_left(usb, found, name, left):
+    """Is Serato's crate of this list off from the other libraries only by lines to songs that aren't there which
+    the deck run leaves (`left`, full paths)? Then the run can't make the counts meet: those lines are his."""
+    import serato
+    try:
+        with open(os.path.join(usb, "_Serato_", "Subcrates", f"{FOLDER}%%{serato.safe(name)}.crate"), "rb") as f:
+            lines = serato.tracks(f.read())
+    except OSError:
+        return False
+    stale = sum(nfc(os.path.join(usb, t.lstrip("/"))) in left for t in lines)
+    others = {got.get(name) for lib, got in found.items() if lib != "Serato"}
+    return bool(stale) and len(others) == 1 and None not in others and len(lines) - stale == others.pop()
+
+
 def list_check(found):
     """What doesn't agree among The Crate's lists on the USB: [(what, list name)]. A second copy rekordbox made of a
     list ("Pop (1)", made while it had the USB open: ledger.copy_of) is one; so is a list whose song count isn't the
@@ -815,13 +829,16 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         again = set()
     ours = nfc(os.path.join(src, ""))
 
+    serato_memo = {}  # (the library, read once for every line)
+
     def serato_settles(f):  # (would the deck run's Serato step settle this line? serato.settles)
         try:
             import serato
-            return serato.settles(usb, dir, src, f)
+            return serato.settles(usb, dir, src, f, serato_memo)
         except Exception:
             return False
     mine_row = lambda f: bool(crate and nfc(f).startswith(nfc(os.path.join(crate, ""))))
+    serato_left = set()  # (Serato lines to a song that isn't there which the deck run leaves: his to settle)
     for name, rows in rows_of.items():
         seen, listed = set(), {s for s, _ in rows}
         for song, a in rows:
@@ -849,7 +866,10 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 elif not os.path.exists(f) and kind == "song" and name == "Serato on the USB" and mine_row(f) and \
                         (nfc(f) in serato_his or nfc(f) not in serato_ours or not serato_settles(f)):
                     # (a line the deck run's Serato step leaves: in a crate of his or Serato's own list, which it
-                    # never writes, or one no proof ties to one song)
+                    # never writes, or one no proof ties to one song. The Crate's own crates count it as left only
+                    # when its line there stays too: serato_only_left)
+                    if nfc(f) not in serato_ours or not serato_settles(f):
+                        serato_left.add(nfc(f))
                     rep.bad("Library rows", f"{name} lists a song that isn't there", f, "yours",
                             "Which song it was isn't known for sure, so The Crate leaves it: in Serato, find the "
                             "file again or remove the line." if nfc(f) not in serato_his else
@@ -1023,8 +1043,17 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     # 6. The Crate's playlists hold the same songs in every deck library on the USB, and no second copy of one that
     # rekordbox made is left ("Pop (1)"): the next deck run writes them again and merges that copy (ledger.py)
     if usb and not blind:
-        for what, name in list_check(crate_lists(usb)):
+        found = crate_lists(usb)
+        for what, name in list_check(found):
             rep.tick("Playlists")
+            if serato_left and what.startswith("not the same in every deck library") and \
+                    serato_only_left(usb, found, name, serato_left):
+                # (the deck run writes every list again, but leaves Serato's line to a song that isn't there: it
+                # can't promise the counts meet; the line is his, as Library rows says)
+                rep.bad("Playlists", what, os.path.join(usb, FOLDER, name), "yours",
+                        "Serato's crate also lists a song that isn't there, which The Crate leaves (see Library "
+                        "rows): in Serato, find the file again or remove the line.", "")
+                continue
             rep.bad("Playlists", what, os.path.join(usb, FOLDER, name), "fixable",
                     "The Crate's next deck run takes it off, any song of yours in it moved into the list it copies."
                     if what.startswith("a second copy") else "The Crate's next deck run writes it again in every "

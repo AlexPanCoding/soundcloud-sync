@@ -25,8 +25,9 @@ KEEP = 3600  # a result shows on the song's row for an hour after its run ended
 # searches; sockseek spaces them out under Soulseek's limit (34 every 220 s), so more names only take longer.
 MAX = 10
 # What to_get() and status() read: state() in app.py reads them again only when one of these changed.
+PASS = ".soulseek-pass"  # the pass going now: "lossless" or "mp3" (soulseek.sh writes it, removes it at the end)
 INPUTS = ("to-buy.tsv", soulseek.BETTER, "ignored.json", soulseek.NAMES, ASKED, QUEUE, RUNNING, WAITING, ".running",
-          "soulseek.tsv", "soulseek.csv", soulseek.ALSO, "soulseek-pass.log", "soulseek-lossless.log",
+          "soulseek.tsv", "soulseek.csv", soulseek.ALSO, soulseek.SEARCHED, PASS, "soulseek-pass.log",
           "soulseek-missed.tsv")
 SPLIT = re.compile(r"\s+(?:&|and|x|vs\.?|b2b|with|feat\.?|ft\.?|featuring)\s+|\s*[,&]\s*", re.I)
 
@@ -73,7 +74,10 @@ def ways(artist, title, up="", secs=""):
     out = [(a, t)]
     if a:
         out.append((t, a))
-    if secs and a:
+    # the title alone: only with its length known, and never for an artist with no word to look for (nothing could
+    # say a file found that way is theirs)
+    alone = bool(secs and a and soulseek.named_on(a, a))
+    if alone:
         out.append(("", t))
     out.append((_plain(a), _plain(t)))
     out += [(a, x) for x in spellings(t)] + [(x, t) for x in spellings(a)]
@@ -89,7 +93,7 @@ def ways(artist, title, up="", secs=""):
     seen, keep = set(), []
     for x, y in out:
         k = (x.lower(), y.lower())
-        if y and k not in seen:
+        if y and k not in seen and (x or not a or alone):  # (an artist that is all symbols has no plain spelling)
             seen.add(k)
             keep.append((x, y))
     return keep[:MAX]
@@ -239,7 +243,7 @@ def status(d, now=None):
             if wait > now:
                 out[link] = {"state": "waiting"}
                 continue
-            mine = [(a, t) for k, a, t in soulseek.asked(d) if k == link]
+            mine = [(a, t) for k, a, t in soulseek.run_asked(d) if k == link]
             try:
                 import csv
                 with open(os.path.join(d, "soulseek.csv"), newline="") as f:
@@ -247,9 +251,10 @@ def status(d, now=None):
             except (OSError, KeyError):
                 want = set()
             labels = {soulseek.query(a, t) for a, t in mine if (a, t) in want}
-            pass_log, run_log = os.path.join(d, "soulseek-pass.log"), os.path.join(d, "soulseek-lossless.log")
-            try:
-                mp3 = os.path.getmtime(run_log) >= os.path.getmtime(os.path.join(d, RUNNING))
+            pass_log = os.path.join(d, "soulseek-pass.log")
+            try:  # the pass going now, as soulseek.sh says it (a Fast run has no lossless pass at all)
+                with open(os.path.join(d, PASS)) as f:
+                    mp3 = f.read().strip() == "mp3"
             except OSError:
                 mp3 = False
             n = len(_searched(d, "soulseek-pass.log", labels)) if os.path.exists(pass_log) else 0
