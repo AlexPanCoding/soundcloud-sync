@@ -152,7 +152,8 @@ test("the administrator's view: each request in one line with Give $5 more; only
   assert.ok(await env.db.prepare('SELECT closed FROM asks WHERE user_id = ?').bind(jo.id).first().then(r => r.closed > 0));
   assert.deepEqual((await jo.web('/api/me')).data.cost.cap, 10);
   // never past ACCOUNT_USD ($10), whatever is asked; odd input refused
-  assert.equal((await boss.web('/api/admin/give', {method: 'POST', json: {id: jo.id}})).data.cap, 10);
+  assert.equal((await boss.web('/api/admin/give', {method: 'POST', json: {id: jo.id}})).status, 400);  // (at it: nothing to give, never said)
+  assert.equal((await boss.web('/api/admin/users')).data.users.find(u => u.id === jo.id).cap, 10);
   assert.equal((await boss.web('/api/admin/give', {method: 'POST', json: {id: jo.id, usd: 50}})).status, 400);
   assert.equal((await boss.web('/api/admin/give', {method: 'POST', json: {id: 'x'}})).status, 400);
   assert.equal((await boss.web('/api/admin/give', {method: 'POST', json: {id: 'f'.repeat(32)}})).status, 404);

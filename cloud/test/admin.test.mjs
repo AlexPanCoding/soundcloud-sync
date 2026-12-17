@@ -70,6 +70,18 @@ test('the bell: a request lands in the administrator\'s inbox once a day; openin
   assert.equal(k.messages[0].text, 'Michael gave you $5 more.');
   assert.equal((await kim.web('/api/me')).data.unread, 1);
   assert.equal((await kim.web('/api/inbox/read', {method: 'POST', json: {all: true}})).data.unread, 0);
+  // answered: its Give $5 more is gone from the administrator's bell; at the ceiling, Give is refused, never said
+  const after = (await boss.web('/api/inbox')).data.messages.find(x => x.id === m.id);
+  assert.equal(after.from, undefined);
+  assert.equal((await act(boss, {op: 'give', id: kim.id, ask: true})).status, 409);  // (answered: a second click gives nothing)
+  assert.equal((await act(boss, {op: 'give', id: kim.id})).status, 400);
+  await act(boss, {op: 'limit', id: kim.id, usd: 8});
+  assert.equal((await act(boss, {op: 'give', id: kim.id})).data.cap, 10);
+  assert.equal((await kim.web('/api/inbox')).data.messages[0].text, 'Michael gave you $2 more.');
+  // only a number: "$5", nothing or null never becomes a $0 limit
+  for (const usd of ['$5', null, undefined, '3']) assert.equal((await act(boss, {op: 'limit', id: kim.id, usd})).status, 400);
+  assert.equal((await act(boss, {op: 'give', id: kim.id, usd: null})).status, 400);
+  assert.equal((await boss.web('/api/admin/users')).data.users.find(u => u.id === kim.id).cap, 10);
 });
 
 test("80% and the limit: each account told once a month for each limit, by the cron's watch", async () => {

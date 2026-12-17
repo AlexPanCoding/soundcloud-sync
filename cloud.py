@@ -215,10 +215,10 @@ def connect_wait(dir, every=5):
 def disconnect(dir):
     """This Mac leaves the cloud: its token is ended there and forgotten here. The songs in the cloud stay. Its shared
     cue styles (if it shared them) are taken out first."""
-    if load(dir).get("share_cues"):
+    if load(dir).get("share_cues") or load(dir).get("unshare_due"):
         try:
             share(dir, False)
-        except CloudError as e:  # (sharing stays on, under the same install id: switching it off later takes them out)
+        except CloudError as e:  # (still due, under the same install id: the next connected run takes them out)
             _log(dir, f"CLOUD PROBLEM: the shared cue style was not taken out ({e})")
     try:
         api(dir, "POST", "/api/mac/signout", {})
@@ -291,7 +291,7 @@ def ask(dir):
 def give(dir, id, usd=5):
     """The administrator's Give $5 more: the account's monthly limit raised (as ./deploy.sh extend) and its request
     closed. The new limit back."""
-    r = api(dir, "POST", "/api/mac/admin/give", {"id": id, "usd": usd})
+    r = api(dir, "POST", "/api/mac/admin/give", {"id": id, "usd": usd, "ask": True})
     with change(dir) as c:
         c["asks"] = r.get("asks") or []
     return r.get("cap")
@@ -327,7 +327,7 @@ def admin_user(dir, id):
 
 def admin_act(dir, body):
     """give, limit, pause, resume or delete ({op, id, usd?, confirm?}); the panel back."""
-    r = api(dir, "POST", "/api/mac/admin/act", {k: body[k] for k in ("op", "id", "usd", "confirm") if k in body})
+    r = api(dir, "POST", "/api/mac/admin/act", {k: body[k] for k in ("op", "id", "usd", "confirm", "ask") if k in body})
     with change(dir) as c:
         c["asks"] = r.get("asks") or []
     return r
@@ -359,50 +359,64 @@ def _style_hash(s):
     return _sha(json.dumps(s or {}, sort_keys=True).encode())
 
 
-def _take_style(dir, got):
-    """The account's style, newer than this Mac's: written into smart-learn.json (the rest of it stays)."""
+def _take_style(dir, got, at):
+    """The account's style, newer than this Mac's: written into smart-learn.json with its time (the rest of it
+    stays), marked as taken (learnt elsewhere: never shared from here). The hash of what was written back."""
     data = cuelearn.load(dir)
     step = {k: v for k, v in (got.get("step") or {}).items() if k in cuelearn.CHOICES and v in cuelearn.CHOICES[k]}
-    st = {k: v for k, v in (got.get("style") or {}).items() if isinstance(k, str) and _plain(v)}
+    st = {k: v for k, v in (got.get("style") or {}).items() if isinstance(k, str) and len(k) <= 40 and _plain(v)}
     for k, v in (("step", step), ("style", st)):
         if v:
             data[k] = v
         else:
             data.pop(k, None)
+    data["style_at"], data["style_from"] = int(at), "account"
     cuelearn.save(dir, data)
+    return _style_hash({"step": step, "style": st})
+
+
+def _style_time(dir):
+    """When this Mac's style last changed (Learn, Reset or taken from the account: smart-learn.json's style_at), not
+    when the file was last written (marking a song writes it too). An older file: its last Learn's time."""
+    data = cuelearn.load(dir)
+    for t in (data.get("style_at"), (data.get("last") or {}).get("at")):
+        if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0:
+            return int(t)
+    return 0
 
 
 def sync_style(dir, at=None):
     """This Mac's style and the account's: a new one here goes up (when it was learnt: smart-learn.json's time), a
     newer one there comes down. A Mac that never learnt sends nothing, so a fresh install takes the saved one.
     at: the account's style time from /api/mac/state (fetched only when newer than this Mac's). True when this Mac's
-    style changed."""
+    style changed. Only what was sent or taken is noted as in step: a Learn or Reset meanwhile is never skipped or
+    overwritten (the next run settles it)."""
     c, mine = load(dir), my_style(dir)
     sent, h = c.get("style_sent") or {}, _style_hash(mine)
+    sent_at = int(sent.get("at") or 0)
     learnt = bool(mine["step"] or mine["style"])
     if (sent and h != sent.get("hash")) or (not sent and learnt):
         try:
-            at = int(os.path.getmtime(os.path.join(dir, cuelearn.FILE)))
-        except OSError:
-            at = int(time.time())
-        try:
-            r = api(dir, "POST", "/api/mac/style", {"style": mine, "at": max(at, int(sent.get("at") or 0) + 1)})
+            r = api(dir, "POST", "/api/mac/style", {"style": mine, "at": max(_style_time(dir), sent_at + 1)})
         except CloudError as e:
             if e.status not in (413, 429):
                 raise
             _log(dir, f"cloud: the cue style waits ({e})")
             return False
-    elif at is not None and int(at or 0) <= int(sent.get("at") or 0):
+    elif at is not None and int(at or 0) <= sent_at:
         return False
     else:
         r = api(dir, "GET", "/api/mac/style")
-    theirs, at, changed = r.get("style"), int(r.get("at") or 0), False
-    if theirs and at > int(sent.get("at") or 0) and _style_hash(theirs) != h and not r.get("kept"):
-        _take_style(dir, theirs)
-        changed = True
+    theirs, at, done = r.get("style"), int(r.get("at") or 0), h
+    taking = bool(theirs and at > sent_at and _style_hash(theirs) != h and not r.get("kept"))
+    if taking or r.get("kept"):
+        if _style_hash(my_style(dir)) != h:  # (learnt or reset while this was on its way: the next run sends that)
+            return False
+        if taking:
+            done = _take_style(dir, theirs, at)
     with change(dir) as c:
-        c["style_sent"] = {"hash": _style_hash(my_style(dir)), "at": max(at, int(sent.get("at") or 0))}
-    return changed
+        c["style_sent"] = {"hash": done, "at": max(at, sent_at)}
+    return taking
 
 
 # genre groups the shared records are kept by (cloud/src/style.js GENRES), from The Crate's genres (genres.py)
@@ -434,15 +448,21 @@ def _install(dir):
         return c["install"]
 
 
+_sharing = threading.Lock()  # (switching sharing off waits for a share on its way, so it can't land after it)
+
+
 def share(dir, on, genres=None):
     """Options' "Help improve auto cues: share my cue style (no songs or names)". On: this Mac's style is shared
     (sync_shared does it, now and after each Learn). Off: every record this install shared is taken out."""
     if not on:
-        if load(dir).get("install"):
-            api(dir, "POST", "/api/mac/style/unshare", {"install": _install(dir)})
-        with change(dir) as c:
-            c["share_cues"] = False
-            c.pop("shared", None)
+        with _sharing:
+            with change(dir) as c:  # (off first: a run starting meanwhile shares nothing; due until the cloud says so)
+                c["share_cues"], c["unshare_due"] = False, True
+                c.pop("shared", None)
+            if load(dir).get("install"):
+                api(dir, "POST", "/api/mac/style/unshare", {"install": _install(dir)})
+            with change(dir) as c:
+                c.pop("unshare_due", None)
         return None
     with change(dir) as c:
         c["share_cues"] = True
@@ -451,14 +471,23 @@ def share(dir, on, genres=None):
 
 def sync_shared(dir, genres=None):
     """When sharing is on and the learnt style changed since it was last shared: shared as its own record, under the
-    genre group of the songs it learnt from (genres: their genres), with how many songs and the app's version."""
+    genre group of the songs it learnt from (genres: their genres), with how many songs and the app's version. Only a
+    style learnt on this Mac: one taken from the account (learnt on another Mac) has no songs here to say what it is."""
+    with _sharing:
+        return _sync_shared(dir, genres)
+
+
+def _sync_shared(dir, genres):
     c = load(dir)
     if not c.get("share_cues"):
         return False
     mine = my_style(dir)
     if not (mine["step"] or mine["style"]):
         return False
-    last = cuelearn.load(dir).get("last") or {}
+    data = cuelearn.load(dir)
+    last = data.get("last") or {}
+    if data.get("style_from") == "account" or not last.get("from"):
+        return False
     group = genre_group(genres or [])
     key = _style_hash([mine, group])
     if c.get("shared") == key:
@@ -554,6 +583,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     listing = None
     try:  # the cue style both ways (never holds up the songs)
         sync_style(dir, st.get("styleAt", 0))
+        if load(dir).get("unshare_due") and not load(dir).get("share_cues"):  # (switched off while offline: now)
+            share(dir, False)
         if load(dir).get("share_cues"):
             rels, listing = set((cuelearn.load(dir).get("last") or {}).get("from") or []), songs()
             sync_shared(dir, [g for r in (listing.get("songs") or []) if r.get("f") in rels for g in (r.get("g") or [])[:1]])

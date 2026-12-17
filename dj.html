@@ -2233,6 +2233,8 @@ async function cloudCall(body) {
 const ago = t => { const s = Date.now() / 1000 - t; return !t ? '' : s < 3600 ? Math.max(1, Math.round(s / 60)) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : Math.round(s / 86400) + 'd'; };
 const gb = b => (b / 1e9).toFixed(b < 1e10 ? 1 : 0);
 const money = v => '$' + (Number.isInteger(v) ? v : Number(v).toFixed(2));
+// ("$5", "5" or "2.50": a number, or null; never 0 for something that isn't one)
+const dollars = v => { const t = String(v).trim().replace(/^\$\s*/, ''); return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null; };
 function drawBell() {
   const C = (S && S.cloud) || {}, n = C.connected ? C.unread || 0 : 0;
   $('bell').hidden = !C.connected; $('bellN').hidden = !n; $('bellN').textContent = n > 9 ? '9+' : n;
@@ -2251,7 +2253,7 @@ async function openInbox() {
     li.onclick = open; li.onkeydown = e => { if (e.key === 'Enter') open(); };
     if (m.kind === 'ask' && m.from && S.cloud.admin) {
       const g = el('button', { className: 'ghost mini', textContent: 'Give $5 more' });
-      g.onclick = async e => { e.stopPropagation(); g.disabled = true; try { await cloudCall({ call: 'act', op: 'give', id: m.from }); g.textContent = 'Given'; open(); } catch (x) { g.disabled = false; toast(x.message, true); } };
+      g.onclick = async e => { e.stopPropagation(); g.disabled = true; try { await cloudCall({ call: 'act', op: 'give', id: m.from, ask: true }); g.textContent = 'Given'; open(); } catch (x) { g.disabled = false; toast(x.message, true); } };
       li.append(g);
     }
     box.append(li);
@@ -2281,7 +2283,7 @@ function drawAdmin(P) {
       el('td', { className: 'st-' + u.status, textContent: u.status }),
       el('td', { className: 'acts' },
         btn('Give $5', b => act({ op: 'give' }, b)),
-        btn('Limit', b => { const v = prompt('Monthly limit in $ for ' + u.name, u.cap); if (v !== null && v.trim() !== '') act({ op: 'limit', usd: Number(v) }, b); }),
+        btn('Limit', b => { const v = prompt('Monthly limit in $ for ' + u.name, u.cap); if (v === null || v.trim() === '') return; const usd = dollars(v); if (usd === null) return toast('A limit in dollars, like 5 or 2.50.', true); act({ op: 'limit', usd }, b); }),
         btn(u.status === 'paused' ? 'Resume' : 'Pause', b => act({ op: u.status === 'paused' ? 'resume' : 'pause' }, b)),
         btn('Delete', b => askDelete(u, b)))));
   }

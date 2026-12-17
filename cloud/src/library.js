@@ -406,12 +406,12 @@ export async function gc(env, user) {
 }
 
 /** Everything of this user's gone: songs, edits, files, sessions, the account. */
-export async function deleteAccount(env, user) {
+export async function deleteAccount(env, user, first = []) {  // (first: statements in the same batch, before the rows go)
   // the rows first (with the files they name): an upload already on its way is then refused. The files stay counted in
   // the cloud's total (orphans) until R2 has let them go: here, or by the cron's watch if this is cut short. A file on
   // its way stays counted a day (until), deleted again by every watch: its put, landing late, finds no row and takes
   // it out itself (blob)
-  const t = now(), [files] = await env.DB.batch([
+  const t = now(), [files] = (await env.DB.batch([...first,
     env.DB.prepare(`INSERT OR IGNORE INTO orphans (key, size, until)
         SELECT 'u/' || ?1 || '/' || sha, size, CASE WHEN pending <> 0 THEN ?2 + 86400 END FROM blobs WHERE user_id = ?1
         UNION ALL SELECT 'u/' || ?1 || '/lists.json', lists_bytes, CASE WHEN lists_busy > ?2 THEN ?2 + 86400 END
@@ -419,7 +419,7 @@ export async function deleteAccount(env, user) {
     ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox'].map(tb =>
       env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)),
     env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(user.id),  // (a used invite gone: never usable again)
-    env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id)));
+    env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id)))).slice(first.length);
   // the files by name (deletes are free at R2), then one listing for anything that landed meanwhile (Class A, counted;
   // past the budget it is skipped and logged: the files named in D1 are gone already)
   const keys = files.results.map(r => r.key), bucket = r2(env, user.id);

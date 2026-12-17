@@ -79,14 +79,21 @@ export async function act(req, env, user, fixed) {
       SELECT ?1, ?2, ?3, ?4, json_patch(?5, ${after ? `json_object(${after})` : "'{}'"}) FROM users WHERE id = ?4`)
     .bind(t, user.id, op, u.id, JSON.stringify(detail));
   const closeAsks = env.DB.prepare('UPDATE asks SET closed = ? WHERE user_id = ? AND closed IS NULL').bind(t, u.id);
+  // (a Give from a request (ask: true: the bell or the requests list) only while that request is still open: answered
+  // anywhere else meanwhile, a second click gives nothing)
+  if (op === 'give' && b.ask === true && !await env.DB.prepare('SELECT 1 FROM asks WHERE user_id = ? AND closed IS NULL')
+    .bind(u.id).first()) return json({error: 'Already answered.'}, 409);
   if (op === 'give' || op === 'limit') {
-    const v = Number(op === 'give' ? (b.usd ?? 5) : b.usd);
-    if (!(Number.isFinite(v) && (op === 'give' ? v > 0 : v >= 0) && v <= L.usd)) return json({error: `An amount up to ${money(L.usd)}.`}, 400);
+    // (a number only: "$5" or nothing is refused, never read as 0)
+    const v = op === 'give' && b.usd === undefined ? 5 : b.usd, was = u.cap_usd ?? L.perUser;
+    if (!(typeof v === 'number' && Number.isFinite(v) && (op === 'give' ? v > 0 : v >= 0) && v <= L.usd)) return json({error: `An amount up to ${money(L.usd)}.`}, 400);
+    const to = Math.min(L.usd, Math.round((op === 'give' ? was + v : v) * 100) / 100);
+    if (op === 'give' && to <= was) return json({error: `Already at ${money(L.usd)}, the most there is.`}, 400);
     const set = op === 'give' ? 'min(?3, round(coalesce(cap_usd, ?2) + ?1, 2))' : 'min(?3, round(?1, 2))';
     await env.DB.batch([
       env.DB.prepare(`UPDATE users SET cap_usd = ${set} WHERE id = ?4`).bind(v, L.perUser, L.usd, u.id),
       closeAsks,
-      note(env, u.id, op, op === 'give' ? gave(v) : `Your limit is now ${money(v)} a month.`),
+      note(env, u.id, op, op === 'give' ? gave(Math.round((to - was) * 100) / 100) : `Your limit is now ${money(v)} a month.`),
       log({usd: v, was: u.cap_usd ?? L.perUser}, "'cap', cap_usd"),
     ]);
   } else if (op === 'pause' || op === 'resume') {
@@ -101,9 +108,9 @@ export async function act(req, env, user, fixed) {
     if (String(b.confirm ?? '').trim().toLowerCase() !== want) return json({error: `Type ${u.email || u.id} to delete it.`}, 400);
     const r = await env.DB.prepare(`SELECT (SELECT count(*) FROM songs WHERE user_id = ?1) AS songs,
         (SELECT count(*) FROM blobs WHERE user_id = ?1) AS files`).bind(u.id).first();
-    // (logged first: the delete itself is the account's own, rows then files, and safe against uploads on their way)
-    await env.DB.batch([log({email: u.email || '', songs: r.songs, files: r.files, bytes: u.bytes_used}), closeAsks]);
-    await deleteAccount(env, {id: u.id});
+    // (logged in the same batch as the rows going: the delete itself is the account's own, rows then files, and safe
+    // against uploads on their way; its requests go with its rows)
+    await deleteAccount(env, {id: u.id}, [log({email: u.email || '', songs: r.songs, files: r.files, bytes: u.bytes_used})]);
   }
   const cap = await env.DB.prepare('SELECT cap_usd FROM users WHERE id = ?').bind(u.id).first();
   return json({ok: true, cap: cap ? cap.cap_usd ?? L.perUser : null, asks: await openAsks(env), ...await table(env)});

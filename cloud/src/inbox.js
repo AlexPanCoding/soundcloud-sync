@@ -14,12 +14,18 @@ export async function unread(env, userId) {
   return (await env.DB.prepare('SELECT count(*) AS n FROM inbox WHERE user_id = ? AND read = 0').bind(userId).first()).n;
 }
 
-/** GET: {unread, messages} (the newest 50: id, at, kind, text, read, and for a request for more the account it's from). */
+/**
+ * GET: {unread, messages}: every unread one, then the newest read ones, 50 in all (id, at, kind, text, read, and for a
+ * request for more still open, the account it's from: answered anywhere, its Give $5 more goes).
+ */
 export async function messages(env, user) {
-  const {results} = await env.DB.prepare(`SELECT id, at, kind, text, ref, read FROM inbox WHERE user_id = ?
-      ORDER BY id DESC LIMIT 50`).bind(user.id).all();
+  const {results} = await env.DB.prepare(`SELECT id, at, kind, text, ref, read,
+        kind = 'ask' AND EXISTS (SELECT 1 FROM asks a WHERE a.user_id = substr(ref, 1, instr(ref, ':') - 1)
+          AND a.closed IS NULL) AS open
+      FROM inbox WHERE user_id = ? ORDER BY read, id DESC LIMIT 50`).bind(user.id).all();
+  results.sort((a, b) => b.id - a.id);
   return json({unread: await unread(env, user.id), messages: results.map(m => ({id: m.id, at: m.at, kind: m.kind, text: m.text,
-    read: !!m.read, ...(m.kind === 'ask' && m.ref ? {from: m.ref.split(':')[0]} : {})}))});
+    read: !!m.read, ...(m.open && m.ref ? {from: m.ref.split(':')[0]} : {})}))});
 }
 
 /** POST {id} or {all: true}: opened, so read. {unread} back. */

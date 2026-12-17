@@ -276,7 +276,7 @@ function asks(list) {
 }
 $('#asks').onclick = async e => {
   const b = e.target.closest('[data-give]'); if (!b) return;
-  try { const r = await api('/api/admin/give', {id: b.dataset.give}); asks(r.asks); toast(`Given: ${money(r.cap)} a month now.`); }
+  try { const r = await api('/api/admin/give', {id: b.dataset.give, ask: true}); asks(r.asks); toast(`Given: ${money(r.cap)} a month now.`); }
   catch (err) { toast(err.status ? err.message : 'That needs the cloud: try again online.'); }
 };
 // ---- the bell and the administrator's panel (the cloud only: its messages for this account, kept in D1) ----------
@@ -303,7 +303,7 @@ $('#bell').onclick = openInbox;
 $('#msgs').onclick = async e => {
   const row = e.target.closest('[data-id]'); if (!row) return;
   const g = e.target.closest('[data-give]');
-  if (g) { g.disabled = true; try { await api('/api/admin/act', {op: 'give', id: g.dataset.give}); g.textContent = 'Given'; } catch (x) { g.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); } }
+  if (g) { g.disabled = true; try { await api('/api/admin/act', {op: 'give', id: g.dataset.give, ask: true}); g.textContent = 'Given'; } catch (x) { g.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); } }
   if (!row.classList.contains('new')) return;
   row.classList.remove('new');
   try { bell({unread: (await api('/api/inbox/read', {id: Number(row.dataset.id)})).unread, admin: isAdmin}); } catch (x) {}
@@ -331,7 +331,11 @@ $('#admRows').onclick = async e => {
   const id = b.parentNode.dataset.u, u = panel.users.find(x => x.id === id), op = b.dataset.op;
   if (op === 'delete') return askDelete(u, b);
   const body = {op, id};
-  if (op === 'limit') { const v = prompt(`Monthly limit in $ for ${u.name}`, u.cap); if (v === null || v.trim() === '') return; body.usd = Number(v); }
+  if (op === 'limit') {
+    const v = prompt(`Monthly limit in $ for ${u.name}`, u.cap); if (v === null || v.trim() === '') return;
+    const t = v.trim().replace(/^\$\s*/, ''); if (!/^\d+(\.\d+)?$/.test(t)) return toast('A limit in dollars, like 5 or 2.50.');
+    body.usd = Number(t);
+  }
   b.disabled = true;
   try { drawAdmin(await api('/api/admin/act', body)); } catch (x) { b.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
 };
@@ -783,9 +787,11 @@ $('#over').addEventListener('pointerup', () => { overDown = false; });
 addEventListener('resize', draw);
 
 // ---- start ---------------------------------------------------------------------------------------------------------
-addEventListener('online', () => { online(true); flush(); });
+addEventListener('online', () => { online(true); flush(); rebell(); });
 addEventListener('offline', () => online(false));
-document.addEventListener('visibilitychange', () => { if (!document.hidden) flush(); });
+// (back online or back on screen: the bell reads again; the 80% note stays once a load)
+const rebell = () => api('/api/me').then(bell).catch(() => {});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { flush(); rebell(); } });
 // the phone's Wi-Fi can be up while the Mac is away: what waits is tried again every half minute
 setInterval(async () => { if (document.hidden) return;
   if ((await all('edits')).length || Object.keys(await kv('reviews', {})).length) await flush();

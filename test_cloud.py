@@ -452,13 +452,15 @@ class Cloud(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
         self.assertEqual(len(cloud.status(self.dir)["asks"]), 2)
         self.assertEqual(cloud.give(self.dir, "a" * 32), 10)
-        self.assertEqual(self.fake.given, [{"id": "a" * 32, "usd": 5}])
+        self.assertEqual(self.fake.given, [{"id": "a" * 32, "usd": 5, "ask": True}])  # (only while that request is open)
         self.assertEqual([a["id"] for a in cloud.status(self.dir)["asks"]], ["b" * 32])
 
     # ---- the bell, the cue style kept with the account, and the opt-in shared records ----------------------------
-    def learnt(self, step=None, style=None, songs=("song.aiff", "two.aiff")):
-        data = cuelearn.load(self.dir)
+    def learnt(self, step=None, style=None, songs=("song.aiff", "two.aiff"), at=None):
+        data = cuelearn.load(self.dir)  # (as cuelearn.learn writes it)
+        data.pop("style_from", None)
         data.update({"step": step or {"gap": 8}, "style": style or {"bars": True, "start": False},
+                     "style_at": at or int(time.time()),
                      "last": {"songs": len(songs), "from": list(songs), "line": "Learnt", "at": 1}})
         cuelearn.save(self.dir, data)
 
@@ -521,11 +523,41 @@ class Cloud(unittest.TestCase):
         self.assertTrue(cloud.sync_style(self.dir))  # (another Mac learnt later: it comes here)
         self.assertEqual(cuelearn.step(self.dir), {"gap": 4})
         self.assertEqual(cuelearn.load(self.dir)["last"]["songs"], 2)  # (the rest of smart-learn.json stays)
-        self.learnt(step={"gap": 8}, style={"bars": True})  # (learnt again here, later still)
-        t = self.fake.style_at + 100
-        os.utime(os.path.join(self.dir, cuelearn.FILE), (t, t))
+        self.learnt(step={"gap": 8}, style={"bars": True}, at=self.fake.style_at + 100)  # (learnt again here, later still)
         self.assertFalse(cloud.sync_style(self.dir))
         self.assertEqual(self.fake.style, {"step": {"gap": 8}, "style": {"bars": True}})
+
+    def test_newest_goes_by_when_the_style_changed_not_when_the_file_was_written(self):
+        self.connect()
+        self.learnt(step={"gap": 8}, at=100)
+        self.fake.style, self.fake.style_at = {"step": {"gap": 4}, "style": {"bars": False}}, 5000
+        data = cuelearn.load(self.dir)  # (a song marked for Learn: the file written, the style not changed)
+        data["marked"] = ["two.aiff"]
+        cuelearn.save(self.dir, data)
+        self.assertTrue(cloud.sync_style(self.dir))
+        self.assertEqual(self.fake.style, {"step": {"gap": 4}, "style": {"bars": False}})  # (the newer one kept)
+        self.assertEqual(cuelearn.step(self.dir), {"gap": 4})
+        self.assertEqual(cuelearn.load(self.dir)["marked"], ["two.aiff"])
+        cuelearn.reset(self.dir)  # (a reset is a change too: it goes up)
+        cloud.sync_style(self.dir)
+        self.assertEqual(self.fake.style, {"step": {}, "style": {}})
+
+    def test_a_learn_while_the_style_is_on_its_way_is_sent_next_time(self):
+        self.connect()
+        self.learnt(step={"gap": 8})
+        real = cloud.api
+
+        def learn_meanwhile(dir, m, path, *a, **k):
+            r = real(dir, m, path, *a, **k)
+            if path == "/api/mac/style":
+                self.learnt(step={"gap": 4}, at=int(time.time()) + 5)
+            return r
+        with mock.patch.object(cloud, "api", learn_meanwhile):
+            cloud.sync_style(self.dir)
+        self.assertEqual(self.fake.style["step"], {"gap": 8})
+        self.assertEqual(cuelearn.step(self.dir), {"gap": 4})  # (never overwritten)
+        cloud.sync_style(self.dir)
+        self.assertEqual(self.fake.style["step"], {"gap": 4})  # (never skipped)
 
     def test_sharing_is_off_until_switched_on_and_off_takes_it_out(self):
         self.connect()
@@ -551,6 +583,36 @@ class Cloud(unittest.TestCase):
         self.assertEqual(self.fake.pool, {})
         self.assertFalse(cloud.status(self.dir)["share"])
         self.assertFalse(cloud.sync_shared(self.dir, ["House"]))
+
+    def test_switched_off_offline_the_shared_style_goes_on_the_next_run(self):
+        self.connect()
+        self.learnt()
+        cloud.share(self.dir, True, ["Techno"])
+        real = cloud.api
+
+        def offline(dir, m, path, *a, **k):
+            if path == "/api/mac/style/unshare":
+                raise cloud.CloudError(None, "offline")
+            return real(dir, m, path, *a, **k)
+        with mock.patch.object(cloud, "api", offline), self.assertRaises(cloud.CloudError):
+            cloud.share(self.dir, False)
+        self.assertFalse(cloud.status(self.dir)["share"])
+        self.assertFalse(cloud.sync_shared(self.dir, ["Techno"]))  # (off at once: nothing shared again)
+        self.assertEqual(len(self.fake.pool), 1)
+        self.run_once()
+        self.assertEqual(self.fake.pool, {})
+        self.assertNotIn("unshare_due", cloud.load(self.dir))
+
+    def test_a_style_taken_from_the_account_is_never_shared_from_here(self):
+        self.connect()
+        self.fake.style, self.fake.style_at = {"step": {"gap": 4}, "style": {"bars": False}}, 5000
+        cloud.share(self.dir, True, ["House"])
+        self.run_once()
+        self.assertEqual(cuelearn.step(self.dir), {"gap": 4})
+        self.assertEqual(self.fake.pool, {})  # (learnt on another Mac: no songs here say what it is)
+        self.learnt(step={"gap": 8}, at=9000)  # (learnt here: shared)
+        self.assertTrue(cloud.sync_shared(self.dir, ["House"]))
+        self.assertEqual(len(self.fake.pool), 1)
 
     def test_leaving_the_cloud_takes_the_shared_style_out_first(self):
         self.connect()
