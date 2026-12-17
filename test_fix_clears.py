@@ -1,0 +1,340 @@
+"""What the health check calls "fixable" ("its next deck run puts it right") is put right by that run: the check
+run again after the fix path finds it gone. What the run can't settle by itself is never called fixable: it is
+his to decide ("yours", a button that opens the place), or waits on something under way ("wait"). Scratch
+libraries in temp folders only (rekordbox's master.db, a Serato USB folder), never the real ones."""
+import os, sys, unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dj  # noqa: E402
+import health  # noqa: E402
+import serato  # noqa: E402
+import test_rekordbox_dead as dead_rows  # noqa: E402
+
+
+class FixClears(dead_rows.DeadRows):
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write(os.path.basename(self.usb))
+        for p in (mock.patch.dict(os.environ, {"VOLUMES": os.path.join(self.tmp, "Volumes")}),  # (never /Volumes)
+                  mock.patch("usb_ask.ready", lambda d, u: True),
+                  mock.patch.object(health, "soundcloud_again", lambda d, link, into: ""),  # (never the network)
+                  mock.patch("soulseek.trash", lambda *a, **k: ""), mock.patch("aiff.trash", lambda *a, **k: "")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def check(self):
+        """The health check's rows of the decks' libraries: {where: (fix, act)} (a look only: it writes nothing)."""
+        self.db.session.commit()
+        import pyrekordbox
+        real = pyrekordbox.MasterDatabase  # (the scratch library is a plain one, not locked as rekordbox's is)
+        with mock.patch.object(pyrekordbox, "MasterDatabase", lambda path=None, **k: real(path=path, unlock=False)):
+            out = health.run(self.dir, self.src, os.path.dirname(self.usb), read_only=True, master_db=self.file,
+                             rb_open=False, workers=2)
+        return {i["where"]: (i["fix"], i.get("act")) for i in out["items"] if i["part"] in ("Library rows", "Playlists")}
+
+    def test_a_row_left_where_the_song_was_is_joined_to_it_by_the_run(self):
+        self.put("s.mp3", 11, where=self.src)
+        self.write(["s.mp3"])
+        live = self.db.get_content(ID=self.cid("s.mp3"))
+        dead = self.old_row("s.flac")
+        self.cue(dead, 0, 9000, "Intro")
+        was = os.path.join(self.src, "s.flac")
+        self.assertEqual(self.check()[was][0], "fixable")
+        self.write(["s.mp3"], {was: os.path.join(self.src, "s.mp3")}, dir=self.dir)  # (the deck run's rekordbox step)
+        self.assertNotIn(was, self.check())
+        self.assertEqual(self.cues_of(live.ID), [(0, 9000, "Intro")])
+
+    def test_a_row_with_his_on_both_is_his_to_settle_never_fixable(self):
+        self.put("t.mp3", 11, where=self.src)
+        self.write(["t.mp3"])
+        dead = self.old_row("t.flac")
+        self.bank(dead)  # (a place in a hot cue bank list: that file's own cues, never joined)
+        was = os.path.join(self.src, "t.flac")
+        for _ in range(2):  # (run again: still his, still both)
+            self.write(["t.mp3"], {was: os.path.join(self.src, "t.mp3")}, dir=self.dir,
+                       facts=os.path.join(self.dir, self.rb.twins.FACTS))
+            self.assertEqual(self.check()[was], ("yours", "rbopen"))
+        self.assertIsNotNone(self.db.get_content(ID=dead.ID))
+        self.assertEqual(self.check()[was], ("yours", "rbopen"))
+
+    def test_a_row_of_a_song_to_get_again_waits_for_it(self):
+        self.write(["a.mp3"])
+        self.old_row("n.mp3")
+        p = os.path.join(self.src, "n.mp3")
+        for name, line in (("usb-thrown.tsv", f"{p}\t1234\n"),
+                           ("soulseek-wrong.tsv", "https://sc/n\t1\t1234\tpeer\tf\tyou\tbad\n"),
+                           ("to-buy.tsv", "N\thttps://sc/n\t\t100\n")):
+            with open(os.path.join(self.dir, name), "w") as f:
+                f.write(line)
+        self.assertEqual(self.check()[p], ("yours", "wait"))
+
+    def test_a_serato_line_to_a_file_the_crate_renamed_goes_to_the_song(self):
+        rel, old = "EDM/Dr. Fresch - Frostbite.mp3", "EDM/Dr. Fresch & Capochino - Frostbite.mp3"
+        for where in (self.crate, self.src):
+            self.put(rel, 3, where=where)
+            self.put("EDM/b.mp3", 4, where=where)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        lines = [f"{web}/{old}", f"{web}/{rel}", f"{web}/EDM/b.mp3"]
+        for f in (serato.FOLDER + ".crate", serato.FOLDER + "%%EDM.crate"):
+            with open(os.path.join(folder, f), "wb") as fh:
+                fh.write(serato.crate(lines))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write(f"{old}\t{rel}\n")  # (its very place: the proof)
+        gone = os.path.join(self.usb, web, old)
+        self.assertEqual(self.check()[gone][0], "fixable")
+        songs = [{"rel": rel}, {"rel": "EDM/b.mp3"}]
+        serato.write(self.usb, songs, [["EDM", [rel, "EDM/b.mp3"]]], self.dir)  # (the deck run's Serato step)
+        self.assertNotIn(gone, self.check())
+        for f in (serato.FOLDER + ".crate", serato.FOLDER + "%%EDM.crate"):
+            with open(os.path.join(folder, f), "rb") as fh:
+                self.assertEqual(serato.tracks(fh.read()), [f"{web}/{rel}", f"{web}/EDM/b.mp3"])
+
+    def _serato(self, rels, line, moved=""):
+        for r in rels:
+            self.put(r, 3 + rels.index(r), where=self.crate)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/{line}"] + [f"{web}/{r}" for r in rels]))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write(moved)
+        serato.write(self.usb, [{"rel": r} for r in rels], [], self.dir)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            return [t[len(web) + 1:] for t in serato.tracks(fh.read())]
+
+    def test_a_serato_line_whose_name_two_songs_have_stays(self):
+        got = self._serato(["EDM/x.mp3", "House/x.mp3"], "Old/x.mp3")
+        self.assertIn("Old/x.mp3", got)  # (which of the two it was isn't known: his to settle)
+
+    def test_a_serato_line_follows_the_crates_own_move_by_its_place(self):
+        got = self._serato(["EDM/x.mp3", "House/x.mp3"], "Old/x.mp3", "Old/x.mp3\tHouse/x.mp3\n")
+        self.assertEqual(got, ["House/x.mp3", "EDM/x.mp3"])
+
+    def test_a_serato_line_no_proof_ties_to_a_song_stays_and_is_his(self):
+        """A gone line is re-pointed or let go only with proof (The Crate's own records from that very place, or its
+        own taking-off): a name alone is no proof ("01 Intro.mp3" is on many albums), so the line stays as he left
+        it, and Health calls it his, never "fixable"."""
+        for where in (self.crate, self.src):
+            self.put("EDM/01 Intro.mp3", 3, where=where)
+            self.put("House/Intro.mp3", 4, where=where)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        lines = [f"{web}/Old Album/01 Intro.mp3", f"{web}/Other/01 Intro.mp3", f"{web}/nobody.mp3",
+                 f"{web}/EDM/01 Intro.mp3", f"{web}/House/Intro.mp3"]
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate(lines))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:  # (another album's intro renamed: not this)
+            f.write("Some Album/01 Intro.mp3\tHouse/Intro.mp3\n")
+        gone = [os.path.join(self.usb, web, r) for r in ("Old Album/01 Intro.mp3", "Other/01 Intro.mp3", "nobody.mp3")]
+        for _ in range(2):
+            got = self.check()
+            self.assertEqual([got[g] for g in gone], [("yours", "")] * 3)
+            serato.write(self.usb, [{"rel": "EDM/01 Intro.mp3"}, {"rel": "House/Intro.mp3"}], [], self.dir)
+            with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+                self.assertEqual(serato.tracks(fh.read()), lines)  # never re-pointed nor dropped
+
+    def test_a_serato_line_of_a_song_now_another_kind_of_file_needs_proof_too(self):
+        """x.flac gone, x.mp3 listed beside it: the same name is no proof the line was that song, so the Serato step
+        leaves it, and Health calls it his, never "fixable"."""
+        for where in (self.crate, self.src):
+            self.put("x.mp3", 3, where=where)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        lines = [f"{web}/x.flac", f"{web}/x.mp3"]
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate(lines))
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "x.flac")], ("yours", ""))
+        serato.write(self.usb, [{"rel": "x.mp3"}], [], self.dir, self.src)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            self.assertEqual(serato.tracks(fh.read()), lines)
+
+    def test_a_serato_line_only_in_a_crate_of_his_is_his(self):
+        """The Crate's own record proves where y.mp3 went, but the line is in his own crate, which the Serato step
+        never writes: his to settle, never "fixable"."""
+        for where in (self.crate, self.src):
+            self.put("z.mp3", 3, where=where)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        with open(os.path.join(folder, "Mine.crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/y.mp3"]))
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/z.mp3"]))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write("y.mp3\tz.mp3\n")
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "y.mp3")], ("yours", ""))
+
+    def test_a_serato_line_at_a_songs_mac_name_with_no_record_stays(self):
+        """A gone line at Intro.mp3, a name the Mac's Intro.mp3 has (filed at EDM/ on the USB): no record of a step
+        from that place, so it isn't proof of that song; the line stays as he left it, and Health calls it his."""
+        for where in (self.crate, self.src):
+            self.put("Mix/Intro.mp3", 4, where=where)
+        self.put("Intro.mp3", 3, where=self.src)
+        self.put("EDM/Intro.mp3", 3, where=self.crate)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        lines = [f"{web}/Intro.mp3", f"{web}/EDM/Intro.mp3", f"{web}/Mix/Intro.mp3"]
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate(lines))
+        gone = os.path.join(self.usb, web, "Intro.mp3")
+        self.assertEqual(self.check()[gone][0], "yours")
+        serato.write(self.usb, [{"rel": "Intro.mp3", "at": "EDM/Intro.mp3"}, {"rel": "Mix/Intro.mp3"}], [], self.dir,
+                     self.src)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            self.assertIn(f"{web}/Intro.mp3", serato.tracks(fh.read()))
+
+    def test_a_serato_line_of_a_song_off_the_usb_is_not_fixable(self):
+        """The record proves where y.mp3 went, but he took that song's copy off the USB: the Serato step holds its
+        line (it can't point at a file that isn't there), so Health never calls it fixable."""
+        self.put("z.mp3", 3, where=self.src)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/y.mp3"]))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write("y.mp3\tz.mp3\n")
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "y.mp3")][0], "yours")
+        self.put("z.mp3", 3, where=self.crate)  # (its copy back on the USB: now the step settles it)
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "y.mp3")][0], "fixable")
+
+    def test_a_serato_line_of_a_moved_song_off_the_usb_is_never_pointed_at_a_missing_file(self):
+        """The record proves y.mp3 became z.mp3, but z.mp3 isn't on the USB: the line waits as it is (never written
+        as z.mp3, a file not there), and once z.mp3's copy is there it follows."""
+        self.put("z.mp3", 3, where=self.src)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/y.mp3"]))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write("y.mp3\tz.mp3\n")
+        serato.write(self.usb, [{"rel": "z.mp3"}], [], self.dir, self.src)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            self.assertEqual(serato.tracks(fh.read()), [f"{web}/y.mp3"])
+        self.put("z.mp3", 3, where=self.crate)
+        serato.write(self.usb, [{"rel": "z.mp3"}], [], self.dir, self.src)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            self.assertEqual(serato.tracks(fh.read()), [f"{web}/z.mp3"])
+
+    def test_a_serato_line_of_a_spare_whose_song_is_off_the_usb_waits(self):
+        """The Crate took Spare/x.mp3 off as a spare of x.mp3, and x.mp3 isn't on the USB either: the step keeps
+        the line until x.mp3 is there, so Health never calls it fixable meanwhile."""
+        import usbcopy
+        self.put("x.mp3", 3, where=self.src)
+        self.put("Spare/x.mp3", 2, where=self.crate)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/Spare/x.mp3"]))
+        usbcopy.trashed(self.dir, self.crate, os.path.join(self.crate, "Spare/x.mp3"), "x.mp3")
+        os.rename(os.path.join(self.crate, "Spare/x.mp3"), os.path.join(self.tmp, "Spare-x.mp3"))
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "Spare/x.mp3")][0], "yours")
+        serato.write(self.usb, [{"rel": "x.mp3"}], [], self.dir, self.src)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            self.assertEqual(serato.tracks(fh.read()), [f"{web}/Spare/x.mp3"])
+
+    def test_a_serato_line_also_in_a_crate_of_his_stays_his(self):
+        """y.mp3 is in The Crate's crate and in his own: the step re-points The Crate's, never his, so the line
+        stays his to settle."""
+        for where in (self.crate, self.src):
+            self.put("z.mp3", 3, where=where)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        for f in (serato.FOLDER + ".crate", "Mine.crate"):
+            with open(os.path.join(folder, f), "wb") as fh:
+                fh.write(serato.crate([f"{web}/y.mp3", f"{web}/z.mp3"]))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write("y.mp3\tz.mp3\n")
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "y.mp3")][0], "yours")
+
+    def test_a_serato_line_follows_a_song_whose_name_is_spelled_decomposed(self):
+        """safety-ok.tsv keeps Café.mp3 as the Mac spells it (decomposed): its line still follows the song's move."""
+        import unicodedata
+        nfd = unicodedata.normalize("NFD", "Café.mp3")
+        got = self._serato([nfd], "Old/Café.mp3", "Old/Café.mp3\t" + nfd + "\n")
+        self.assertEqual([unicodedata.normalize("NFC", g) for g in got], ["Café.mp3"])
+
+    def test_a_serato_line_to_a_copy_the_crate_took_off_goes_only_with_proof(self):
+        import usbcopy
+        for where in (self.crate, self.src):
+            self.put("x.mp3", 3, where=where)
+        for f in ("Old/x.mp3", "Spare/x.mp3", "gone.mp3"):
+            self.put(f, 2, where=self.crate)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/{r}" for r in ("Old/x.mp3", "Spare/x.mp3", "gone.mp3", "x.mp3")]))
+        usbcopy.trashed(self.dir, self.crate, os.path.join(self.crate, "Old/x.mp3"))  # (why: not written)
+        usbcopy.trashed(self.dir, self.crate, os.path.join(self.crate, "Spare/x.mp3"), "x.mp3")  # a spare of x.mp3
+        usbcopy.trashed(self.dir, self.crate, os.path.join(self.crate, "gone.mp3"))  # a song he threw back
+        for f in ("Old/x.mp3", "Spare/x.mp3", "gone.mp3"):
+            os.rename(os.path.join(self.crate, f), os.path.join(self.tmp, f.replace("/", "-")))
+        got = self.check()
+        self.assertEqual(got[os.path.join(self.usb, web, "Old/x.mp3")], ("yours", ""))
+        self.assertEqual(got[os.path.join(self.usb, web, "Spare/x.mp3")][0], "fixable")
+        self.assertEqual(got[os.path.join(self.usb, web, "gone.mp3")][0], "fixable")
+        serato.write(self.usb, [{"rel": "x.mp3"}], [], self.dir)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            self.assertEqual(serato.tracks(fh.read()), [f"{web}/Old/x.mp3", f"{web}/x.mp3"])
+        got = self.check()
+        self.assertNotIn(os.path.join(self.usb, web, "Spare/x.mp3"), got)
+        self.assertNotIn(os.path.join(self.usb, web, "gone.mp3"), got)
+
+    def test_his_edits_from_an_old_row_reach_every_deck_library(self):
+        """His cues off an old row reach every USB library; its older beat grid, once he presses Use it, reaches the
+        USB's rekordbox (both libraries read the same analysis file), Engine and Serato on the next run, as any grid
+        he sets does (gridedit.run)."""
+        import cues, gridedit, test_gridedit as ge
+        dead, live, said = self._old_and_new("p")
+        self.assertIn("1 older beat grid kept", said)
+        gridedit.use_older(self.dir, "p.mp3", was=(120.0, 331.0))
+        mine = [v for v in cues.mac_read(self.db, self.src, ["p.mp3"])["p.mp3"]["cues"].values()]
+        self.assertTrue(any(round(v["ms"]) == 2000 for v in mine), mine)  # (what cues.py puts on every USB library)
+        carried = gridedit.load(self.dir)["p.mp3"]
+        want = gridedit.norm(carried["bpm"], carried["ms"])
+        theirs = dict(ge.G, first=0.3)  # every library on the USB holds the song's own analysis, not his grid
+        for kind in (ge.Run, ge.UsbRekordbox):
+            t = kind("setUp")
+            with mock.patch.object(ge, "G", theirs):
+                t.setUp()
+            try:
+                edits = {t.rel: carried}
+                with open(os.path.join(t.d, gridedit.EDITS), "w") as f:
+                    import json
+                    json.dump(edits, f)
+                if kind is ge.Run:
+                    t.mac["have"][t.rel] = (120.0, ge.ms_of(theirs), 0)
+                    said = t.go()
+                    self.assertFalse([l for l in said if "PROBLEM" in l], said)
+                    self.assertTrue(gridedit.same(ge.engine_grid(t.db)[0], want))
+                    sbpm, spos = serato.grid(t.song)
+                    self.assertTrue(gridedit.same(gridedit.norm(sbpm, spos * 1000), want))
+                    self.assertEqual(set(gridedit.load(t.d)[t.rel]["done"]), {"mac", "engine@USB", "serato@USB"})
+                else:
+                    with mock.patch.object(gridedit, "mac_place", lambda *a: (None, None)):
+                        said = gridedit.run(dict(t.job))
+                    self.assertIn("grid: 1 song set in usb@LEXAR", said)
+                    self.assertTrue(gridedit.same(t.usb_grid()[0], want))
+            finally:
+                t.doCleanups()
+
+
+def load_tests(loader, tests, pattern):  # (only the tests above: not DeadRows' own again)
+    return unittest.TestSuite(FixClears(n) for n in sorted(vars(FixClears)) if n.startswith("test_"))
+
+
+if __name__ == "__main__":
+    unittest.main()
