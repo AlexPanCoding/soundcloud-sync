@@ -88,7 +88,9 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   [ -n "$MID" ] && [ "$NEW" -gt 0 ] && touch "$DIR/.usb-mid"  # tracks went on mid-sync: the last copy ejects
   # The decks' libraries (dj.py): the tracks now on the USB join its Engine DJ library, and rekordbox on this Mac
   # catches up. Before any eject, and not back until it's written. A sync does the listening itself, at its end.
-  [ -z "$MID" ] && VOLUMES="${VOLUMES:-/Volumes}" python3 "$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log"
+  # (75: another run held the libraries past its whole wait, said in dj.log: no eject under that run)
+  HELD=""
+  [ -z "$MID" ] && { VOLUMES="${VOLUMES:-/Volumes}" python3 "$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log" || HELD=1; }
   # The USB's own lossless songs (outside The Crate's folder) become 320 MP3s too, in the background, with their
   # playlists, cues and analysis kept (usb_mp3.py: each original kept in iCloud Drive before it leaves the USB). Only
   # while "Keep MP3 copies" is on and the USB stays in after the copy.
@@ -110,7 +112,7 @@ if [ -n "$MID" ]; then
 elif { [ "$NEW" -gt 0 ] || [ -e "$DIR/.usb-mid" ]; } && [ -z "$VOLUMES" ]; then
   rm -f "$DIR/.usb-mid"
   [ "$NEW" = 0 ] && MSG="All $TOTAL tracks on $NAME." || { [ "$NEW" = 1 ] && MSG="1 new track on $NAME." || MSG="$NEW new tracks on $NAME."; }
-  if [ -e "$DIR/usb-eject.txt" ]; then
+  if [ -e "$DIR/usb-eject.txt" ] && [ -z "$HELD" ]; then
     sync; diskutil eject "$DEST" >/dev/null 2>&1 && { MSG="$MSG Safe to unplug."; echo "$(date '+%F %R')  ejected \"$NAME\"" >> "$DIR/usb.log"; }
   fi
   osascript -e "display notification \"$MSG\" with title \"The Crate\" sound name \"Glass\"" 2>/dev/null

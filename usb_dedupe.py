@@ -12,8 +12,9 @@ USB's Trash. Any USB, any user: only what is on the stick is read.
            list), under the decks' lock.
 
 Run from health.py (section 5) in the analyser's Python."""
-import fcntl, json, os, shutil, sqlite3, struct, subprocess, time, unicodedata
+import json, os, shutil, sqlite3, struct, subprocess, time, unicodedata
 
+import decklock
 import rekordbox_pdb as pdb
 
 SAVED = "usb-dedupe-saved"
@@ -202,8 +203,12 @@ def merge(dir, usb, groups):
     import engine as eng
     lib, pdbf, mdb, ser = files(usb)
     out = {"done": [], "unsure": [], "why": ""}
-    lock = open(os.path.join(dir, ".dj.lock"), "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:  # (re-entrant: under health.py's own hold of it this never waits on itself; decklock.py)
+        lock = decklock.acquire(os.path.join(dir, ".dj.lock"), exclusive=True,
+                                what="Making a song twice on the USB one")
+    except decklock.Busy as e:
+        out["why"] = e.why
+        return out
     saved, put = os.path.join(dir, SAVED), []
     try:
         out["why"] = open_now()
@@ -335,5 +340,4 @@ def merge(dir, usb, groups):
             if con:
                 con.close()
     finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        lock.close()
+        decklock.release(lock)

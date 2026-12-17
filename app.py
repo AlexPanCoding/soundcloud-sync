@@ -4,9 +4,9 @@
 Listens on 127.0.0.1 only. Every write checks the Host and Origin headers, so another website open
 in the browser cannot press the buttons.
 """
-import fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
+import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
-import aiff, club, covers, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
+import aiff, club, covers, decklock, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
 
@@ -1451,11 +1451,11 @@ def usb_mend(seen):
     stamp = max([os.path.getmtime(f) for f in (lib, lib + "-wal") if os.path.isfile(f)] or [0])
     if not stamp or seen.get(stick) == stamp or time.time() - stamp < 60:
         return
-    with open(os.path.join(DIR, ".dj.lock"), "a") as lock:
-        try:  # shared, as a backup holds it: a dj.py run starting now waits for this (dj.reading); one going: skip
-            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except OSError:
-            return
+    try:  # shared, as a backup holds it: a dj.py run starting now waits for this (dj.reading); one going: skip
+        lock = decklock.acquire(os.path.join(DIR, ".dj.lock"), wait=0)  # (re-entrant, never waited on: decklock.py)
+    except decklock.Busy:
+        return
+    try:
         job = {"usb": stick, "dir": DIR, "backups": os.path.join(DIR, "dj-backups")}
         try:
             r = subprocess.run([dj.PY, os.path.join(DIR, "rekordbox_usb.py"), "mend"], input=json.dumps(job),
@@ -1463,6 +1463,8 @@ def usb_mend(seen):
         except subprocess.TimeoutExpired:
             dj.log(DIR, f'ANALYSIS PROBLEM on "{usb}": the mend took over 10 minutes and was stopped')
             return
+    finally:
+        decklock.release(lock)
     if r.returncode:
         dj.log(DIR, f'ANALYSIS PROBLEM on "{usb}": ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
         return
