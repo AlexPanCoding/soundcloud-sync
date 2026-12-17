@@ -69,7 +69,7 @@ class Chips(unittest.TestCase):
         html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
         d = html[html.index('<dialog id="faq"'):]
         d = d[:d.index("</dialog>")]
-        names = [n.replace("&#8943;", "⋯").replace("&#9654;", "▶") for n in re.findall(r'<b class="ui[^"]*">([^<]+)</b>', d)]
+        names = [n.replace("&#8943;", "⋯").replace("&#9654;", "▶").replace("&amp;", "&") for n in re.findall(r'<b class="ui[^"]*">([^<]+)</b>', d)]
         self.assertGreater(len(names), 15)
         self.shown(sorted(set(names)), "dj.html How it works")
         self.assertFalse(re.search(r"<b>(Undo|Options|Cue Editor|Add before|Add after|One folder|Go ahead)</b>", d))

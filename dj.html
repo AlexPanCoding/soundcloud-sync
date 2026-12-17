@@ -55,6 +55,15 @@
   .alert { margin-top: var(--stack); padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
   .alert button { margin: 0; padding: 8px 16px; font-size: 15px; }
   .alert[hidden] { display: none; }
+  .runAt { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
+  .runAt small { color: var(--dim); font-size: 12px; }
+  .alert details { flex: 1 1 260px; }
+  .alert summary { cursor: pointer; }
+  .songs { margin: 8px 0 0; padding: 0; list-style: none; color: var(--text); font-size: 14px; }
+  .songs li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
+  .songs li small { color: var(--dim); }
+  .songs button { padding: 3px 10px; font-size: 13px; }
+  .alert .warnLine { flex-basis: 100%; font-size: 13px; color: var(--dim); }
   /* Set-up that is still to do: a card of its own, never small print. */
   .setup { border: 1px solid var(--hot); border-radius: 16px; background: linear-gradient(180deg, #1f0f15, var(--panel)); padding: 22px 24px 24px; margin-bottom: 20px; }
   .setup[hidden] { display: none; }
@@ -544,7 +553,7 @@
     </div>
     <div class="acts">
       <a class="ghost lib" href="/">&larr; The Crate</a>
-      <button class="go" id="run">Update decks now</button>
+      <span class="runAt"><button class="go" id="run">Sync &amp; fix USB</button><small>rekordbox · Engine · Serato</small></span>
     </div>
   </header>
   <div class="ceTabs" role="tablist" aria-label="Library Manager">
@@ -578,7 +587,7 @@
     </ol>
 
     <h3>When it runs</h3>
-    <p>By itself: after every sync, when you plug in your USB, and when you change a genre here. Or press <b class="ui go">Update decks now</b>.</p>
+    <p>By itself: after every sync, when you plug in your USB, and when you change a genre here. Or press <b class="ui go">Sync &amp; fix USB</b>.</p>
 
     <h3>Genres</h3>
     <p>Each genre is a playlist on your decks. A song's genre comes from the file, from SoundCloud, or from its sound. Your own pick here always wins.</p>
@@ -641,6 +650,7 @@
   </dialog>
 
   <div class="alert" id="alert" hidden></div>
+  <div class="alert" id="usbAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -653,7 +663,7 @@
   <summary class="hd"><b>Your decks</b>
     <button class="q" data-help="hDecks" aria-expanded="false" aria-label="How your decks are updated">?</button></summary>
   <div class="help" id="hDecks" hidden>
-    <p><b>Update decks now</b> sends new songs, genres, tempo and key to your USB and rekordbox right away. rekordbox is written only while it's closed; it catches up when you close it.</p>
+    <p><b>Sync &amp; fix USB</b> sends new songs, genres, tempo and key to your USB, rekordbox, Engine and Serato right away, then checks every song and fixes what it can. rekordbox is written only while it's closed; it catches up when you close it.</p>
     <p><b>Cues</b> you set on the Prime 4, in rekordbox or on a club's decks reach the others. Newest wins, none is deleted, and <b>Undo</b> puts the last change back.</p>
     <p><b>Never:</b> moves or deletes your own playlists, folders or files.</p>
     <p><b>Undo:</b> every library is copied to <b>dj-backups</b> first.</p>
@@ -836,6 +846,7 @@ const crateName = () => (S && S.place && S.place.name) || 'SoundCloud Sync';  //
 let picks = new Set();        // the songs ticked in the list (their files)
 let look = new Set();         // songs whose "which one is it?" candidates are open
 let inList = [];              // the songs in the list right now (what "Select all" ticks)
+let ranAt = 0;  // when Sync & fix USB was pressed: its result shows once the check after it is in
 let fixUsb = location.hash === '#repair', fixPick = '';  // "Repair this USB" is open, and the backup picked in it ("USB name\nbackup")
 let jobs = { aiff: false, details: false, naming: false };  // which of the list's jobs was running at the last look
 let checking = new Map();     // songs whose name is being checked or written right now: what the row says meanwhile
@@ -849,6 +860,42 @@ const TODO = [[' low', 'Below gig quality', s => s.low, 'Every song is gig quali
   [' tempo', 'Check tempo', s => !!s.check, 'Every tempo looks right.']];
 
 let saidAt = 0;
+// The USB's own prompt, once per plug-in at most (health.py: what it couldn't put right by itself), and Rebuild
+// this USB (rebuild.py) as it goes: plain words, the songs on a click, one button each
+const songList = (rows, fix) => el('ul', { className: 'songs' }, ...rows.map(r => el('li', { title: r.where },
+  el('span', {}, r.name, ' ', el('small', { textContent: r.what })),
+  fix && r.act && r.act !== 'wait' ? el('button', { className: 'ghost mini', textContent: 'Fix',
+    onclick: () => post('/api/dj/health-fix', { where: r.where }).then(ok => ok && say('On its way.')) }) : '')));
+const hurtN = n => num(n) + ' damaged song' + (n === 1 ? '' : 's');
+function usbAlert(H) {
+  const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, name = '"' + ((R && R.usb) || S.usb || 'your USB') + '"';
+  const btn = (t, f, c) => el('button', { className: c || '', textContent: t, onclick: f });
+  const rebuild = () => post('/api/dj/rebuild', {}).then(ok => ok && say('Making everything on ' + name + ' safe on this Mac first.'));
+  const newUsb = () => { fixUsb = true; fixPick = ''; draw(); $('backup').scrollIntoView({ block: 'center' }); };
+  const live = R && (H.rebuilding || R.stage === 'securing' || R.stage === 'ready' || R.stage === 'refused' || R.stage === 'failed'
+    || (R.stage === 'checking' && R.at > (H.at || 0))) && Date.now() / 1000 - (R.at || 0) < 86400;
+  let kids = null;
+  if (live) {
+    const spin = t => [el('span', {}, el('span', { className: 'spin' }), ' ', t)];
+    kids = R.stage === 'securing' ? spin('Making everything on ' + name + ' safe on this Mac first.')
+      : R.stage === 'erasing' || R.stage === 'restoring' ? spin('Rebuilding ' + name + '. Keep it plugged in.')
+      : R.stage === 'checking' ? spin('Rebuilt ' + name + '. Checking it now.')
+      : R.stage === 'refused' ? [el('span', { textContent: 'Can\'t rebuild ' + name + ': ' + R.why + '.' }), btn('Try again', rebuild)]
+      : R.stage === 'failed' ? [el('span', { textContent: R.why }), btn('Use a new USB', newUsb)]
+      : [btn('Erase and rebuild ' + name + ' (' + num(R.songs) + ' songs)', () => post('/api/dj/rebuild', { go: true, usb: R.usb, songs: R.songs })
+          .then(ok => ok && say('Rebuilding ' + name + '. Keep it plugged in.'))),
+        el('span', { className: 'warnLine', textContent: 'This erases the USB and puts everything back. There\'s no undo.' })];
+  } else if (P) {
+    const left = H.damaged || [];
+    const said = P.worn ? 'This USB\'s memory is wearing out. Use a new USB.' : left.length ? 'Your USB has ' + hurtN(left.length) + '.'
+      : 'Damaged songs keep turning up on this USB.';
+    kids = [left.length ? el('details', {}, el('summary', { textContent: said }), songList(left, true)) : el('span', { textContent: said }),
+      P.worn ? btn('Use a new USB', newUsb) : btn('Sync & fix USB', () => $('run').click()), P.rebuild ? btn('Rebuild this USB', rebuild) : ''];
+  }
+  const key = JSON.stringify([live && R, P, H && H.damaged && H.damaged.length]);
+  a.hidden = !kids;
+  if (kids && a.dataset.k !== key) a.dataset.k = key, a.replaceChildren(...kids);
+}
 function say(text, bad) { saidAt = Date.now(); const n = $('note'); n.textContent = text || ''; n.className = 'note' + (bad ? ' bad' : ''); }
 // Every press that starts something gets a spinner on its own button while it runs (the label stays), then a ✓ with
 // the line that says what happened, or the reason in red; never nothing. (pressed: what was just pressed)
@@ -1573,6 +1620,7 @@ function draw() {
   if (a.dataset.p !== key) a.dataset.p = key, a.title = S.problem ? S.problem.replace(/^\S+ \S+\s+/, '') : '',
     a.replaceChildren(el('span', { textContent: S.pressed ? 'Putting it right: ' + pl.say.charAt(0).toLowerCase() + pl.say.slice(1) : pl.say }),
       S.pressed ? '' : el('button', { textContent: pl.label || 'Put it right', onclick: () => fixProblem(S.problem) }));
+  usbAlert(S.health);
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');
@@ -1651,8 +1699,14 @@ function draw() {
     if (G) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (G.ready ? ' ok' : ' warn') }),
       el('div', {}, G.say, G.ready ? '' : el('div', { className: 'fix' }, el('button', { textContent: 'Put it right',
         onclick: () => post('/api/dj/health-fix', {}).then(ok => ok && say('On its way.')) })))));
+    const fixed = H.fixedSongs || [], dmg = H.damaged || [];
+    if (fixed.length) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot ok' }),
+      el('details', {}, el('summary', { textContent: 'Fixed ' + hurtN(fixed.length) }), songList(fixed))));
+    if (dmg.length && !H.prompt) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot warn' }),
+      el('details', {}, el('summary', { textContent: 'Your USB has ' + hurtN(dmg.length) + '.' }), songList(dmg, true))));
+    if (ranAt && H.at >= ranAt && !S.usbCopy) { say(left ? 'USB synced and checked. Still to fix: ' + num(left) + '.' : 'USB synced and checked: ' + num(H.songs || c.checked || 0) + ' songs'); ranAt = 0; }
     hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (left ? ' warn' : ' ok') }),
-      el('div', {}, left ? 'Some things need a look' : 'Everything plays and reads', el('small', { textContent: 'Last looked ' + when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + (H.readOnly ? ' (look only: ' + H.readOnly + ')' : '') }))));
+      el('div', {}, left ? 'Some things need a look' : H.usb ? 'USB synced and checked: ' + num(H.songs || c.checked || 0) + ' songs' : 'Everything plays and reads', el('small', { textContent: 'Last looked ' + when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + (H.readOnly ? ' (look only: ' + H.readOnly + ')' : '') }))));
     // each problem with its own one button (health.ACTS, sent as H.labels): it does the fix, never "go and look";
     // "wait" is a fix under way, no act a note only (his own file or row The Crate never changes)
     // ("goahead": the USB's own Go ahead, as on its card; "shop": its Bandcamp search opens, and the row is marked done)
@@ -2165,7 +2219,7 @@ $('optsClose').onclick = () => $('opts').close();
 $('opts').onclick = e => { if (e.target === $('opts')) $('opts').close(); };
 $('faqClose').onclick = () => $('faq').close();
 $('faq').onclick = e => { if (e.target === $('faq')) $('faq').close(); };
-$('run').onclick = () => { say('Updating your decks now.'); post('/api/dj/run', {}); };
+$('run').onclick = () => { ranAt = Date.now() / 1000; say('Syncing and checking your USB.'); post('/api/dj/run', {}); };
 function addGenre() {
   const name = $('addName').value.trim(); if (!name) return;
   $('addName').value = ''; $('addRow').hidden = true;
