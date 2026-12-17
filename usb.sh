@@ -78,11 +78,11 @@ PY="$HOME/.local/share/crate-dj/python/bin/python3"; [ -x "$PY" ] || PY="$HOME/.
 # A song whose name has a sign a USB can't hold (: ? * and the like) gets its look-alike on the Mac (usbsafe.py); the
 # copy on the USB and the decks' rows follow it (usb_tidy and dj.py below), so every device can open it.
 [ -z "$MID" ] && python3 "$DIR/usbsafe.py" names "$DIR" "$SRC" 2>>"$DIR/usb.log"
-# First, inside that folder only: a song you threw back on the page goes to the USB's Trash, and Soulseek songs that
+# Only files that passed the safety check (safety.py) are copied or swapped in. During a sync the check runs at its end.
+kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null || python3 "$DIR/safety.py" check "$DIR" "$SRC" 2>>"$DIR/safety.log"
+# Then, inside that folder only: a song you threw back on the page goes to the USB's Trash, and Soulseek songs that
 # sat in a folder of their own move in with the rest (so the copy below doesn't put them on it a second time).
 python3 "$DIR/usb_tidy.py" "$DIR" "$SRC" "$CRATE" >>"$DIR/usb.log" 2>&1
-# Only files that passed the safety check (safety.py) are copied. During a sync the check runs at its end.
-kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null || python3 "$DIR/safety.py" check "$DIR" "$SRC" 2>>"$DIR/safety.log"
 LIST="$DIR/.usb-list"
 # "./" first: rsync would read a name starting with # or ; as a comment
 cut -f1 "$DIR/safety-ok.tsv" 2>/dev/null | while IFS= read -r p; do [ -f "$SRC/$p" ] && echo "./$p"; done >"$LIST"

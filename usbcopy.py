@@ -8,7 +8,9 @@ usb-copied.json: {the stick (stick()): {"files": {place in The Crate's folder: {
 
 A file counts as The Crate's own only while it is at the place on record with the same size and time (rsync -a and
 a move keep the time). A file never on record counts as The Crate's only when it sits where The Crate copies a song
-(seed()) and has the very size and time of the Mac's file: anything else is his.
+(seed()) and has the very size and time of the Mac's file, or when its bytes are a file The Crate itself swapped out
+on the Mac (retire(), crate-retired.tsv: the sha256 of each song file it swapped for a good or a better copy, taken
+just before it went to the Trash). Anything else is his.
 
     usbcopy.py keep DIR SRC CRATE <list    # usb.sh: the "./rel" lines still to copy, without the songs he took off
     usbcopy.py note DIR SRC CRATE <copied  # usb.sh: after the copy, the files it just put there
@@ -19,6 +21,7 @@ follow) write it, and one must never put back an older copy over the other's.
 Standard library only."""
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import sys
@@ -29,6 +32,7 @@ import unicodedata
 
 FILE = "usb-copied.json"
 LOCK = ".usb-copied.lock"
+RETIRED = "crate-retired.tsv"  # sha256, size, the song (its place in the music folder), day: retire()
 SLACK = 2  # seconds: FAT32 keeps a file's time to 2 s
 
 
@@ -225,6 +229,55 @@ def moved(d, dest, a, b, rel=None):
         e.update(size=size, mtime=mtime) if size >= 0 else None
         s["files"][inside(dest, b)] = e
         save(d, data)
+
+
+def sha(p):
+    """The file's sha256 ("" when it can't be read)."""
+    h = hashlib.sha256()
+    try:
+        with open(p, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+    except OSError:
+        return ""
+    return h.hexdigest()
+
+
+def retire(d, path, rel):
+    """The Mac's song file at path (rel in the music folder) is about to be swapped out for another copy (a good copy
+    for one that doesn't play through, a better copy): its bytes noted, so the USB's copy of it, with no record of
+    its own (copied before the record was kept, or moved since), is known as The Crate's and follows (retired()).
+    Never stops the swap: a note that can't be written is said in the log by the caller's own words."""
+    if not d:
+        return False
+    n, h = stat(path)[0], sha(path)
+    if n < 0 or not h:
+        return False
+    with held(d):
+        with open(os.path.join(d, RETIRED), "a") as f:
+            f.write(f"{h}\t{n}\t{nfc(rel)}\t{time.strftime('%Y-%m-%d')}\n")
+    return True
+
+
+def retired(d, p, sums=None):
+    """Are the file's bytes one The Crate swapped out on the Mac (retire())? Only a file of a size on that list is
+    read. sums: {size: {sha256}}, read once by a caller that asks for many files."""
+    sums = retired_sums(d) if sums is None else sums
+    n = stat(p)[0]
+    return n in sums and sha(p) in sums[n]
+
+
+def retired_sums(d):
+    out = {}
+    try:
+        with open(os.path.join(d, RETIRED), errors="replace") as f:
+            for line in f:
+                h, n, *_ = line.rstrip("\n").split("\t") + [""]
+                if len(h) == 64 and n.isdigit():
+                    out.setdefault(int(n), set()).add(h)
+    except (OSError, TypeError):
+        pass
+    return out
 
 
 def trashed(d, dest, p):

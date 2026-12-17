@@ -589,14 +589,22 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             same = here and played.get(mac) == "" and names.get(layout_cf(os.path.basename(p))) == 1 and \
                 alike(p, mac, unread=True)
             sure = same and alike(p, mac)  # (else the USB copy is too broken to read its length: he is asked plainly)
-            # The Crate's own copy, or its older one from before the record was kept (usb_tidy.before: the Mac's
-            # file's very size, the Mac's the newer), left behind when the Mac's was swapped for a good one: swapped
-            # by itself (usb_tidy.older does the same for one that plays)
+            # The Crate's own copy, or one with no record whose bytes are a file The Crate swapped out on the Mac
+            # (usb_tidy.proven: left behind when the Mac's was swapped for a good one): swapped by itself, while no DJ
+            # app is open. Any other copy with no record is his: his press swaps it
             older = sure and crate and p.startswith(crate + "/") and (
-                usbcopy.mine(dir, crate, p) or usb_tidy.before(dir, crate, p, mac))
-            if same and (p in agreed(dir) or older):  # his press said yes, or a copy of ours
-                with hold() as ok:
-                    done = ok and may() and fix_copy(dir, p, mac, src, crate)
+                usbcopy.mine(dir, crate, p) or usb_tidy.proven(dir, crate, p)) and not usb_tidy.decks_open()
+            asked = p in agreed(dir)
+            done = False
+            if same and (asked or older):  # his press said yes, or a copy of ours
+                with hold() as ok:  # (a copy of ours: Serato's cues and grid that can't go along keep it, and ask)
+                    done = ok and may() and fix_copy(dir, p, mac, src, crate, keep=not asked)
+            if done == KEPT:
+                rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy plays, but Serato's cues and grid in "
+                              "this one couldn't be carried over", p, "yours",
+                        "The Mac's copy goes in its place without them; this one goes to the USB's Trash.", "mac")
+                rep.items[-1]["good"] = mac
+            elif same and (asked or older):
                 if done:
                     rep.bad(part, f"didn't play through ({played[p]}): the Mac's good copy put in its place", p, "fixed")
                     cache.drop(p)
@@ -1017,11 +1025,30 @@ def alike(a, b, unread=False):
     return x is not None and y is not None and abs(x - y) <= 2
 
 
-def fix_copy(dir, bad, good, src, crate):
-    """The good copy written beside the one that doesn't play (a copy coming into the music folder passes the safety
-    check first), then the bad one to the Trash (the USB's own Trash for one on the USB), then the good one in its
-    place: a copy that fails leaves the bad one where it was, never nothing."""
+KEPT = "kept"  # fix_copy: not swapped, Serato's cues and grid in the USB's copy couldn't go along (his press next)
+
+
+def fix_copy(dir, bad, good, src, crate, keep=True):
+    """The good copy in place of the one that doesn't play, never leaving nothing. On the USB: usb_tidy.put_in (written
+    beside it and checked, the old copy kept in the USB's Trash, then renamed over it; Serato's cues and grid carried,
+    and with keep, KEPT is returned when they can't be, nothing changed). On the Mac: a copy coming into the music
+    folder passes the safety check first, the bad one's bytes are noted as The Crate's (usbcopy.retire: so the USB's
+    copy of it follows), then it goes to the Trash and the good one takes its place."""
     import aiff, safety, usb_tidy
+    usb = bool(crate and bad.startswith(crate + "/"))
+    if usb:
+        try:
+            usb_tidy.put_in(crate, good, bad, dir, os.path.basename(good) if good.startswith(src + "/") else None,
+                            keep=keep)
+        except usb_tidy.Kept:
+            log(dir, f"{os.path.basename(bad)} on the USB doesn't play through; Serato's cues and grid in it couldn't be "
+                     "carried over, so it is left as it is until you say (Health check)")
+            return KEPT
+        except OSError:
+            return False
+        if not good.startswith(src + "/"):
+            usbcopy.put(dir, crate, bad, os.path.basename(good))  # (the new copy is The Crate's own, as the old one was)
+        return True
     tmp = os.path.join(os.path.dirname(bad), ".crate-tmp-" + os.path.basename(bad))
     try:
         shutil.copy2(good, tmp)
@@ -1033,17 +1060,13 @@ def fix_copy(dir, bad, good, src, crate):
         except OSError:
             pass
         return False
-    usb = bool(crate and bad.startswith(crate + "/"))
-    if usb and usb_tidy.carry(bad, tmp) is False:  # (Serato's cues and grid in its tag: a copy that plays comes first)
-        log(dir, f"{os.path.basename(bad)}: Serato's cues and grid in the copy that didn't play couldn't be carried "
-                 "over (it is in the USB's Trash)")
-    to = usb_tidy.trash(crate, bad) if usb else aiff.trash(dir, bad, "didn't play through")
+    if bad.startswith(src + "/"):
+        usbcopy.retire(dir, bad, os.path.relpath(bad, src))
+    to = aiff.trash(dir, bad, "didn't play through")
     if not to:
         os.remove(tmp)
         return False
     os.replace(tmp, bad)
-    if usb:  # (the new copy is The Crate's own, as the old one was)
-        usbcopy.put(dir, crate, bad, os.path.basename(good), mac=good if good.startswith(src + "/") else None)
     return True
 
 

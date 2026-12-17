@@ -16,13 +16,18 @@ the decks' libraries were made from (usb.sh itself only ever adds):
   a song whose file was swapped on the Mac since it was copied (a good copy for one that didn't play through, a
     better copy, the same name kept): the USB's copy is the older file even at the very same size (older()), so it is
     swapped too. Serato's cues and grid in the old copy's tag go into the new one (carry()); every other deck keeps
-    them in its own library, by the file's place, which stays.
+    them in its own library, by the file's place, which stays. A copy with no record is swapped only when its bytes
+    are a file The Crate itself swapped out on the Mac (usbcopy.retired); any other stays his.
+  Every swap: never while a DJ app is open (decks_open()), only for a Mac file that plays through (sound()); the new
+    copy is written beside the old one and checked (size and sha256) before the old one is kept in the USB's Trash and
+    the new one renamed into its place: a crash or an unplug leaves the old song where it was (put_in()).
 
   usb_tidy.py DIR SRC DEST    DIR: the app folder; SRC: the music folder on the Mac; DEST: its copy on the USB
 
 Only files inside DEST are ever touched; anything else on the USB is left alone. Run by usb.sh before it copies, and
-by dj.py before it writes the decks' libraries. Standard library only."""
-import filecmp, os, shutil, sys, time, unicodedata
+by dj.py before it writes the decks' libraries. Run on its own (usb.sh), it holds the decks' lock (decklock.py), so no
+swap is half made by another run while it looks. Standard library only."""
+import filecmp, os, shutil, subprocess, sys, time, unicodedata
 
 import usbcopy  # which files on the USB The Crate put there itself: only those are ever swapped, moved or taken off
 
@@ -31,6 +36,9 @@ FILLED = "details-changed.tsv"  # songs whose tags details.py changed: their cop
 MOVES = "dj-moved.tsv"  # a song's file that moved inside the music folder (dj.py notes each): where it was, where it is
 CHECKED = "safety-ok.tsv"  # the files that passed the safety check (safety.py): the only ones usb.sh copies
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus", ".alac", ".aac")
+DECK_APPS = ("rekordbox", "Engine DJ", "Serato DJ Pro", "Serato DJ Lite")  # (their process names, as app.py's)
+HALF = ".crate-"  # a swap's copy being written beside the song (a cut-short one is cleared after AGE)
+AGE = 3600
 
 
 def rows(d, name):
@@ -148,16 +156,46 @@ def older(d, dest, mine, p, changed=False, data=None):
         return True
     if a != b:
         return True
-    return (changed or at > bt + usbcopy.SLACK) and not alike(mine, p)
+    if not (changed or at > bt + usbcopy.SLACK):
+        return False
+    if alike(mine, p):  # (the same bytes: noted, so it isn't read through again every run)
+        if e and usbcopy.matches(e, p):
+            usbcopy.put(d, dest, p, e["rel"], mac=mine)
+        return False
+    return True
 
 
-def before(d, dest, p, mine, data=None):
-    """Is the file at p, at the place The Crate copies the Mac's song mine and with no record there, The Crate's own
-    copy from before the record was kept, left behind when the Mac's file was swapped (the same name kept)? The very
-    size of the Mac's file, which is the newer. One he put there by hand is another size; a place the record says is
-    another file stays his."""
-    (a, at), (b, bt) = usbcopy.stat(mine), usbcopy.stat(p)
-    return a >= 0 and a == b and at > bt + usbcopy.SLACK and not usbcopy.known(d, dest, p, data)
+def proven(d, dest, p, data=None, sums=None):
+    """Is the file at p, with no record there, surely The Crate's own older copy: its bytes are a song file The Crate
+    swapped out on the Mac (usbcopy.retired)? A size or a time is no proof: a file with no record stays his."""
+    return bool(d) and not usbcopy.known(d, dest, p, data) and usbcopy.retired(d, p, sums)
+
+
+def decks_open():
+    """The DJ apps open right now: no song is swapped under one (it may be reading or writing that file)."""
+    out = set()
+    for a in DECK_APPS:
+        try:
+            if subprocess.run(["/usr/bin/pgrep", "-x", a], capture_output=True, timeout=10).returncode == 0:
+                out.add(a)
+        except (OSError, subprocess.SubprocessError):
+            out.add(a)  # (can't tell: as if open)
+    return out
+
+
+def sound(d, mine):
+    """Does the Mac's file play through? The health check's own note of it while the file's size, time and inode are
+    as they were (health-cache.json), else played through now (health.decode, ffmpeg). Only a file that does is ever
+    put on the USB in place of another."""
+    import health
+    try:
+        st = os.stat(mine)
+        e = health.Cache(d).d.get(mine) if d else None
+        if e and health.same(e.get("k"), [st.st_size, st.st_mtime_ns, st.st_ino]) and e.get("play") == "":
+            return True
+        return health.decode(mine) == ""
+    except Exception:
+        return False
 
 
 def alike(a, b):
@@ -171,15 +209,72 @@ SERATO = b"Serato "  # (Serato's own frames in a song's tag: "Serato Markers2", 
 
 
 def serato_in(p):
-    """Does the file hold anything of Serato's (cues, loops, grid, overview)? Its tag is at the start of an MP3, and
-    may be at the end of an AIFF or WAV."""
+    """Does the file hold anything of Serato's (cues, loops, grid, overview)? Its whole tag is read, wherever the kind
+    of file keeps it: the ID3 tag at an MP3's start (its own size says how long), an ID3 chunk anywhere in a WAV or
+    AIFF, a FLAC's comments, an M4A's "moov". A file that can't be read: as if it did (nothing is swapped blindly)."""
     try:
         with open(p, "rb") as f:
-            head = f.read(1 << 21)
-            f.seek(max(0, os.path.getsize(p) - (1 << 21)))
-            return SERATO in head or SERATO in f.read()
+            return _serato(f, os.fstat(f.fileno()).st_size)
     except OSError:
+        return True
+
+
+def _serato(f, n):
+    import struct
+    head = f.read(12)
+    if head[:3] == b"ID3" and len(head) >= 10:
+        z = head[6:10]
+        size = (z[0] << 21) | (z[1] << 14) | (z[2] << 7) | z[3]
+        f.seek(0)
+        return SERATO in f.read(10 + size + (10 if head[5] & 0x10 else 0))
+    if head[:4] in (b"RIFF", b"FORM") and head[8:12] in (b"WAVE", b"AIFF", b"AIFC"):
+        big, at = head[:4] == b"FORM", 12
+        while at + 8 <= n:
+            f.seek(at)
+            c = f.read(8)
+            if len(c) < 8:
+                break
+            size = struct.unpack(">I" if big else "<I", c[4:])[0]
+            if c[:4].lower() == b"id3 ":
+                return SERATO in f.read(size)
+            at += 8 + size + (size & 1)
         return False
+    if head[:4] == b"fLaC":
+        at, out = 4, b""
+        while at + 4 <= n:
+            f.seek(at)
+            b = f.read(4)
+            if len(b) < 4:
+                break
+            size = int.from_bytes(b[1:4], "big")
+            if b[0] & 0x7F in (2, 4):  # (APPLICATION, VORBIS_COMMENT: where Serato's go)
+                out += f.read(size)
+            if b[0] & 0x80:
+                break
+            at += 4 + size
+        return b"serato" in out.lower()
+    if head[4:8] == b"ftyp":
+        at = 0
+        while at + 8 <= n:
+            f.seek(at)
+            b = f.read(8)
+            size = struct.unpack(">I", b[:4])[0]
+            if size == 1:
+                size = struct.unpack(">Q", f.read(8))[0]
+            elif size == 0:
+                size = n - at
+            if b[4:8] == b"moov":
+                f.seek(at)
+                return b"serato" in f.read(size).lower()
+            if size < 8:
+                break
+            at += size
+        return False
+    f.seek(0)  # (another kind: read through)
+    for b in iter(lambda: f.read(1 << 20), b""):
+        if SERATO in b:
+            return True
+    return False
 
 
 def analyser():
@@ -213,24 +308,103 @@ def carry(old, new):
         return False
 
 
-def swap(dest, src_file, p, d=None, rel=None, keep=True):
-    """The library's file in place of the one at p (which goes to the USB's Trash). Copied beside it first, so a
-    copy that fails (a full USB) leaves what was there. Serato's cues and grid in the old copy's tag go along
-    (carry()); keep: when they can't, the old copy stays (tried again next run)."""
-    tmp = os.path.join(os.path.dirname(p), ".crate-" + os.path.basename(p))
+class Kept(OSError):
+    """Not swapped: Serato's cues and grid in the old copy couldn't go along, so the old copy stays as it is."""
+
+
+def put_in(dest, src_file, p, d=None, rel=None, keep=True):
+    """src_file in place of the file at p, never leaving p without a song:
+      1. copied beside it (HALF), written through to the drive (fsync), its size and sha256 checked against src_file;
+      2. Serato's cues and grid in the old copy's tag carried into it (carry()); keep: when they can't, Kept is raised
+         and the old copy stays;
+      3. the old copy kept in the USB's Trash (copied there, so it is still in its place);
+      4. the new copy renamed over it (one rename: the old song or the new one is there, at any moment);
+      5. the record (usbcopy.put, d) says the new copy is The Crate's, made from src_file.
+    Returns where the old copy is kept. Raises OSError (Kept included) with p as it was; what was made is cleared."""
+    tmp = os.path.join(os.path.dirname(p), HALF + os.path.basename(p))
+    kept = ""
     try:
         shutil.copy2(src_file, tmp)
-        if size(tmp) != size(src_file) or carry(p, tmp) is False and keep or not trash(dest, p):
-            raise OSError("not swapped")
-        os.rename(tmp, p)
-        if rel:
-            usbcopy.put(d, dest, p, rel, mac=src_file)
-        return True
-    except OSError:
+        sync(tmp)
+        if size(tmp) != size(src_file) or usbcopy.sha(tmp) != usbcopy.sha(src_file):
+            raise OSError("the copy written to the USB isn't the Mac's file")
+        c = carry(p, tmp)
+        if c is False and keep:
+            raise Kept("Serato's cues and grid in it couldn't be carried over")
+        if c:
+            sync(tmp)
+        kept = keep_old(dest, p)
+        if not kept:
+            raise OSError("the old copy couldn't be kept in the USB's Trash")
+        os.replace(tmp, p)
+    except BaseException:
+        for f in (tmp, kept):
+            try:
+                if f:
+                    os.remove(f)  # (only what this made: the half-made copy, and the Trash's copy of a song still here)
+            except OSError:
+                pass
+        raise
+    if os.path.isfile(shadow(p)):
         try:
-            os.remove(tmp)
+            os.remove(shadow(p))  # (macOS's "._" file of the old copy: the new copy gets its own)
         except OSError:
             pass
+    if rel:
+        usbcopy.put(d, dest, p, rel, mac=src_file)
+    return kept
+
+
+def sync(p):
+    with open(p, "rb+") as f:
+        os.fsync(f.fileno())
+
+
+def keep_old(dest, p):
+    """A copy of the file at p in the USB's Trash (or the USB's own folder for it), written through to the drive; the
+    file itself stays where it is. Returns where, or ""."""
+    name, ext = os.path.splitext(os.path.basename(p))
+    for folder in bins(dest):
+        to = ""
+        try:
+            os.makedirs(folder, exist_ok=True)
+            to = os.path.join(folder, os.path.basename(p))
+            n = 1
+            while os.path.exists(to):
+                to = os.path.join(folder, f"{name} {time.strftime('%Y-%m-%d %H%M%S')}{f' {n}' if n > 1 else ''}{ext}")
+                n += 1
+            shutil.copy2(p, to)
+            sync(to)
+            if size(to) != size(p):
+                raise OSError("short")
+            return to
+        except OSError:
+            if to and os.path.exists(to):
+                try:
+                    os.remove(to)
+                except OSError:
+                    pass
+            continue
+    return ""
+
+
+def swap(dest, src_file, p, d=None, rel=None, keep=True):
+    """The library's file in place of the one at p (put_in(): the old one kept in the USB's Trash, p never without a
+    song). True when swapped; False when it couldn't be (tried again next run)."""
+    try:
+        put_in(dest, src_file, p, d, rel, keep)
+        return True
+    except OSError:
+        return False
+
+
+def stale(p):
+    """A half-made copy (HALF) no run is writing now: made over an hour ago (its own making time: a copy keeps the
+    song's time)."""
+    try:
+        st = os.stat(p)
+        return time.time() - max(getattr(st, "st_birthtime", 0), st.st_ctime) > AGE
+    except OSError:
         return False
 
 
@@ -255,7 +429,7 @@ def doubles(src, dest, rels, changed=(), d=None):
             except OSError:
                 found = []
             for f in found:
-                if f.startswith(".crate-"):  # a swap that was cut short left its half-made copy
+                if f.startswith(HALF) and stale(os.path.join(dest, folder, f)):  # a swap cut short left it
                     try:
                         os.remove(os.path.join(dest, folder, f))
                     except OSError:
@@ -264,11 +438,17 @@ def doubles(src, dest, rels, changed=(), d=None):
         return folders[folder]
     data = usbcopy.load(d) if d else None
     ours = lambda p: usbcopy.mine(d, dest, p, data)
+    sums = usbcopy.retired_sums(d) if d else {}
+    apps = None
     for rel in rels:
         mine, p = os.path.join(src, rel), os.path.join(dest, layout.spot(spots, rel))
-        if size(p) >= 0 and size(mine) >= 0 and (ours(p) or before(d, dest, p, mine, data)) and \
-                older(d, dest, mine, p, rel in changed, data):
-            if swap(dest, mine, p, d, rel):
+        if size(p) >= 0 and size(mine) >= 0 and (
+                ours(p) and older(d, dest, mine, p, rel in changed, data) or
+                not ours(p) and proven(d, dest, p, data, sums) and not alike(mine, p)):
+            apps = decks_open() if apps is None else apps
+            if apps or (d and not sound(d, mine)):
+                pass  # (a DJ app open, or the Mac's file doesn't play through: left as it is, looked at next run)
+            elif swap(dest, mine, p, d, rel):
                 swapped += 1
             else:
                 stuck += 1
@@ -415,8 +595,8 @@ def say(off, moved, stuck, swapped=0, twice=0):
     s = lambda n: "" if n == 1 else "s"
     parts = ([f"{off} song{s(off)} you threw back or removed taken off it (in the USB's Trash)"] if off else []) + \
             ([f"{moved} song{s(moved)} moved or renamed to match the Mac"] if moved else []) + \
-            ([f"{swapped} file{s(swapped)} that {'was' if swapped == 1 else 'were'} another download of a song "
-              "swapped for your library's (the old one is in the USB's Trash)"] if swapped else []) + \
+            ([f"{swapped} song{s(swapped)} swapped for a better copy (your library's; the old one is in the USB's "
+              "Trash)"] if swapped else []) + \
             ([f"{twice} double{s(twice)} taken off it (a song that was on it twice; in the USB's Trash)"]
              if twice else []) + \
             ([f"PROBLEM: {stuck} file{s(stuck)} couldn't be moved (is the USB locked or full?)"] if stuck else [])
@@ -426,6 +606,11 @@ def say(off, moved, stuck, swapped=0, twice=0):
 if __name__ == "__main__":
     if len(sys.argv) != 4:
         sys.exit(__doc__)
-    said = say(*tidy(*sys.argv[1:4]))
+    import decklock
+    try:
+        with decklock.held(os.path.join(sys.argv[1], ".dj.lock"), exclusive=True, what="Tidying the USB"):
+            said = say(*tidy(*sys.argv[1:4]))
+    except decklock.Busy:
+        sys.exit(0)  # (said in dj.log; the next run tidies it)
     if said:
         print(f"{time.strftime('%F %R')}  USB: {said}")
