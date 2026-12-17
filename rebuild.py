@@ -190,10 +190,17 @@ def every(top, skip=(), dirs=None):
 def info(usb):
     """The disk tool's word on the volume: its format (a personality), volume name, device, and the ids it is known
     by (VOLUME)."""
-    r = RUN([DISKUTIL, "info", "-plist", usb], capture_output=True, timeout=60)
-    if r.returncode:
-        raise Refused("macOS couldn't say how it is formatted")
-    d = plistlib.loads(r.stdout)
+    try:  # (the disk tool hung, couldn't start, or said something that isn't its list: a plain refusal, never a crash)
+        r = RUN([DISKUTIL, "info", "-plist", usb], capture_output=True, timeout=60)
+        if r.returncode:
+            raise Refused("macOS couldn't say how it is formatted")
+        d = plistlib.loads(r.stdout)
+        if not isinstance(d, dict):
+            raise ValueError("not a dict")
+    except subprocess.TimeoutExpired:
+        raise Refused("macOS took too long to say what this USB is (unplug it and plug it in again)") from None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise Refused("macOS couldn't say how it is formatted") from None
     kind = FORMATS.get((d.get("FilesystemType") or "").lower())
     if kind == "MS-DOS FAT32" and "32" not in (d.get("FilesystemName") or "FAT32"):
         kind = None
@@ -631,10 +638,10 @@ def put_back(dir, plan, missing=False, expect=None):
     every_one = sorted(plan["files"]) + [rel + "/" for rel in plan.get("dirs") or ()]
     mark = os.path.join(usb, f".crate-rebuild-{os.getpid()}-{time.time_ns()}")
 
-    def proven():
+    def proven():  # (anything that keeps the disk from being proven: not proven, so nothing goes on it)
         try:
             return bool(expect) and same(info(usb)["disk"], expect, VOLUME)
-        except Refused:
+        except (Refused, OSError, ValueError, subprocess.SubprocessError):
             return False
     if not proven():  # (another disk mounted in its place since it was proven: nothing goes on it, not even the mark)
         return every_one

@@ -4317,19 +4317,24 @@ def usb_follow():
     """While a sync runs and the USB is plugged in, tracks that passed the safety check since the last copy go on it
     as they arrive (usb.sh doesn't eject mid-sync; the sync's own last copy does, or this once the sync is over)."""
     usb = read("usb.txt")
-    if not usb or not os.path.isdir(f"/Volumes/{usb}") or usb_copy() or not usb_plugged():  # (your main one, by its id)
+    again = os.path.join(DIR, ".usb-again")
+    if usb_copy():
+        return
+    if not usb or not os.path.isdir(f"/Volumes/{usb}") or not usb_plugged():  # (your main one, by its id)
+        with contextlib.suppress(OSError):  # (Main went: the copy that waited is moot, and a left one would keep
+            os.remove(again)                 # the next plug-in's copy from ejecting)
         return
     if sync_running():
         if not newer("safety-ok.tsv", ".usb-done"):
             return
         env = None
-    elif os.path.exists(again := os.path.join(DIR, ".usb-again")) or \
-            (usb_result(read("usb.log").splitlines()) or {}).get("mid"):
+    elif (waited := os.path.exists(again)) or (usb_result(read("usb.log").splitlines()) or {}).get("mid"):
         # the sync ended without its last copy (stopped, an older sync.sh, or asked while the USB's copy or full check
-        # still ran: usb.sh's .usb-again): it runs now
+        # still ran: usb.sh's .usb-again): it runs now. CRATE_AGAIN: the one that waited, so it ejects (when ticked)
+        # even with nothing new left to copy (the copy it waited for took them)
         with contextlib.suppress(OSError):
             os.remove(again)
-        env = {**os.environ, "CRATE_FINAL": "1"}
+        env = {**os.environ, "CRATE_FINAL": "1", **({"CRATE_AGAIN": "1"} if waited else {})}
     else:
         return
     subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True, env=env,

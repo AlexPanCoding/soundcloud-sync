@@ -1,6 +1,6 @@
 """The health check (health.py), on scratch folders only: the real music folder, USB, Trash and rekordbox are never
 touched. Run in the analyser's Python (it plays songs through with ffmpeg when the Mac has it, else afinfo)."""
-import json, os, re, shutil, struct, tempfile, time, unittest, wave
+import contextlib, json, os, re, shutil, struct, subprocess, tempfile, time, unittest, wave
 from unittest import mock
 
 import cues, health, usbcopy
@@ -683,7 +683,8 @@ class Banner(unittest.TestCase):
             self.assertEqual(started, [])  # (the copy and its check still run: never two at once)
             busy[0] = False
             app.usb_follow()
-            self.assertEqual([e.get("CRATE_FINAL") for e in started], ["1"])  # (it runs now, as the sync's last)
+            self.assertEqual([(e.get("CRATE_FINAL"), e.get("CRATE_AGAIN")) for e in started], [("1", "1")])
+            # (it runs now, as the sync's last, and ejects even with nothing new left: usb.sh's AGAIN)
             self.assertFalse(os.path.exists(os.path.join(self.dir, ".usb-again")))
             app.usb_follow()
             self.assertEqual(len(started), 1)  # (once)
@@ -692,6 +693,46 @@ class Banner(unittest.TestCase):
         guard = sh[sh.index('STATE="$DIR/.usb-copy"'):]
         self.assertLess(guard.index('touch "$DIR/.usb-again"'), guard.index("exit 0"))  # (kept, never lost)
         self.assertIn('[ ! -e "$DIR/.usb-again" ]; }; then', sh)  # (no eject while it waits)
+
+    def test_a_copy_that_waited_ejects_and_one_left_after_main_went_is_cleared(self):
+        import app
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Stick\n")
+        again = os.path.join(self.dir, ".usb-again")
+        started, plugged = [], [False]
+        real_isdir = os.path.isdir
+        with mock.patch.object(app, "usb_copy", lambda: False), mock.patch.object(app, "usb_plugged", lambda: plugged[0]), \
+                mock.patch.object(app, "sync_running", lambda: False), \
+                mock.patch.object(app.os.path, "isdir", lambda p: p == "/Volumes/Stick" or real_isdir(p)), \
+                mock.patch.object(app.subprocess, "Popen", lambda a, **k: started.append(k.get("env") or {})):
+            open(again, "w").close()
+            app.usb_follow()  # (Main unplugged: the copy that waited for it is moot)
+            self.assertFalse(os.path.exists(again))
+            self.assertEqual(started, [])
+            plugged[0] = True
+            with mock.patch.object(app, "usb_copy", lambda: True):
+                open(again, "w").close()
+                app.usb_follow()  # (another copy runs: it still waits, kept)
+                self.assertTrue(os.path.exists(again))
+        # usb.sh: the run that is the waited-for copy ejects with nothing new; a kept stick's or a mid-sync one never
+        with open(os.path.join(HERE_H, "usb.sh"), encoding="utf-8") as f:
+            sh = f.read()
+        part = sh[sh.index('AGAIN="${CRATE_AGAIN:+1}"'):sh.index('[ -n "$KEEP" ] && AGAIN=""') + len('[ -n "$KEEP" ] && AGAIN=""')]
+        self.assertIn('|| [ -n "$AGAIN" ]; } && [ -z "$VOLUMES" ]; then', sh)
+        zsh = shutil.which("zsh")
+        if not zsh:
+            self.skipTest("no zsh")
+        for env, left, keep, mid, want in (({"CRATE_AGAIN": "1"}, False, "", "", "1"), ({}, True, "", "", "1"),
+                                           ({}, True, "1", "", ""), ({}, True, "", "1", ""), ({}, False, "", "", "")):
+            if left:
+                open(again, "w").close()
+            out = subprocess.run([zsh, "-fc", f'DIR="$1"; KEEP="$2"; MID="$3"\n{part}\nprint -r -- "$AGAIN"',
+                                  "zsh", self.dir, keep, mid], env={"PATH": "/usr/bin:/bin", **env},
+                                 capture_output=True, text=True).stdout.strip()
+            self.assertEqual(out, want, (env, left, keep, mid))
+            self.assertEqual(os.path.exists(again), left and bool(keep or mid), (env, left, keep, mid))
+            with contextlib.suppress(OSError):
+                os.remove(again)
 
     HL = ("2026-12-15 17:08:52 HEALTH PROBLEM: 18 newly broken (rekordbox on the USB lists a song that isn't there: "
           "Volumes/Lexar/SoundCloud Sync/No genre yet/Billy Gillies - DNA (Loving You) [feat. Hannah Boleyn] "

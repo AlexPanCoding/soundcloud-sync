@@ -967,6 +967,29 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(self.rebuild.put_back(self.dir, plan, expect=that), [])
         self.assertTrue(os.path.isdir(os.path.join(self.usb, "Empty")))
 
+    def test_a_disk_tool_that_hangs_or_says_nonsense_stops_a_restore_plainly(self):
+        plan, that = self.held_plan(), dict(self.rebuild.info(self.usb)["disk"])
+        before = set(os.listdir(self.usb))
+        real = self.diskutil
+
+        def hangs(cmd, **kw):
+            if cmd[0] == self.rebuild.DISKUTIL and cmd[1] == "info":
+                raise subprocess.TimeoutExpired(cmd, 60)
+            return real(cmd, **kw)
+
+        def nonsense(cmd, **kw):
+            if cmd[0] == self.rebuild.DISKUTIL and cmd[1] == "info":
+                return subprocess.CompletedProcess(cmd, 0, b"not a plist", b"")
+            return real(cmd, **kw)
+        for bad, said in ((hangs, "took too long"), (nonsense, "couldn't say how it is formatted")):
+            with mock.patch.object(self.rebuild, "RUN", bad):
+                with self.assertRaises(self.rebuild.Refused) as e:
+                    self.rebuild.info(self.usb)
+                self.assertIn(said, str(e.exception))
+                self.assertEqual(self.rebuild.put_back(self.dir, plan, expect=that), ["a.mp3", "Empty/"])
+            self.assertEqual(set(os.listdir(self.usb)), before)  # (nothing went on it, not even its mark)
+        self.assertEqual(self.rebuild.put_back(self.dir, plan, expect=that), [])  # (once macOS answers: put back)
+
     def test_a_folder_that_wont_go_back_is_said(self):
         plan, that = self.held_plan(), self.rebuild.info(self.usb)["disk"]
         with open(os.path.join(self.usb, "Empty"), "wb") as f:  # (a file of his where the folder goes)

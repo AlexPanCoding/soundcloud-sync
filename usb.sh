@@ -119,6 +119,11 @@ kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
 # A copy while a sync is still getting tracks (not the sync's own last one) never ejects: more tracks are coming, and
 # the page copies them over as they arrive. The sync's last copy ejects once, at the end.
 MID=""; [ -z "$CRATE_FINAL" ] && kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && MID=1
+# (the sync's last copy that waited for another: this run is it, so it ejects even with no new tracks left to copy.
+# CRATE_AGAIN: app.usb_follow ran it for that; a .usb-again still here: the copy it waited for just ended)
+AGAIN="${CRATE_AGAIN:+1}"
+[ -z "$KEEP" ] && [ -z "$MID" ] && [ -e "$DIR/.usb-again" ] && rm -f "$DIR/.usb-again" && AGAIN=1
+[ -n "$KEEP" ] && AGAIN=""
 fail() {
   if [ -n "$KEEP" ]; then echo "$(date '+%F %R')  USB \"$NAME\" (kept up to date): copy failed: $1" >> "$DIR/usb.log"
   else echo "$(date '+%F %R')  COPY FAILED to \"$NAME\": $1" >> "$DIR/usb.log"; fi
@@ -230,7 +235,7 @@ fi
 # New tracks landed: say so, and eject the USB only if "Eject" is ticked on the page (off unless chosen).
 if [ -n "$MID" ]; then
   [ "$NEW" -gt 0 ] && [ -z "$VOLUMES" ] && osascript -e "display notification \"$NEW new on $NAME so far. Still syncing: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
-elif { [ "$NEW" -gt 0 ] || [ -e "$DIR/.usb-mid" ] || [ -n "$HELD" ]; } && [ -z "$VOLUMES" ]; then
+elif { [ "$NEW" -gt 0 ] || [ -e "$DIR/.usb-mid" ] || [ -n "$HELD" ] || [ -n "$AGAIN" ]; } && [ -z "$VOLUMES" ]; then
   [ -z "$KEEP" ] && rm -f "$DIR/.usb-mid"
   [ "$NEW" = 0 ] && MSG="All $TOTAL tracks on $NAME." || { [ "$NEW" = 1 ] && MSG="1 new track on $NAME." || MSG="$NEW new tracks on $NAME."; }
   if [ -n "$HELD" ]; then  # (not done yet: no eject and not the done sound)
