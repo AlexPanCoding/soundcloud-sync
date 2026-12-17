@@ -514,6 +514,13 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 continue
             played[p] = why_not
     cache.save()
+    safe_ = None
+
+    def cleared(f):  # (a Mac file goes on the USB only once it passed the safety check: safety-ok.tsv, as usb.sh)
+        nonlocal safe_
+        if safe_ is None:
+            safe_ = set(usb_tidy.checked(dir, src))  # (read once a run, only when a USB copy may be swapped)
+        return os.path.relpath(f, src) in safe_
     for p in mac_songs + usb_songs:
         if p not in played:
             continue
@@ -531,6 +538,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         # (a USB copy is swapped only when it is the very file The Crate put there: one he copied or replaced by hand
         # in Finder is his: usbcopy.py)
         ours = ours and not (crate and p.startswith(crate + "/") and not usbcopy.mine(dir, crate, p))
+        good = good and not (usb and p.startswith(usb + "/") and other.startswith(src + "/") and not cleared(other))
         if good and ours:
             asked = p in agreed(dir)  # (his press: Serato's cues and grid that can't go along don't keep it)
             with hold() as ok:
@@ -606,8 +614,10 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             ours = sure and crate and p.startswith(crate + "/") and (
                 usbcopy.mine(dir, crate, p) or usb_tidy.proven(dir, crate, p, os.path.relpath(mac, src)))
             asked = p in agreed(dir)
+            # (only a Mac file that passed the safety check (safety-ok.tsv, as usb.sh) ever goes on the USB)
+            safe = same and cleared(mac)
             done, busy = False, []
-            if same and (asked or ours):  # his press said yes, or a copy of ours (never under an open DJ app: put_in)
+            if safe and (asked or ours):  # his press said yes, or a copy of ours (never under an open DJ app: put_in)
                 with hold() as ok:  # (a copy of ours: Serato's cues and grid that can't go along keep it, and ask)
                     done = ok and may() and fix_copy(dir, p, mac, src, crate, keep=not asked)
                 if done == BUSY:
@@ -620,6 +630,9 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             elif busy:  # swapped by itself (or as he said) once no DJ app has it open
                 rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy plays and goes in its place by "
                               f"itself once {' and '.join(busy)} is closed", p, "fixable", act="wait")
+            elif same and not safe:
+                rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy plays and goes in its place once it "
+                              "has passed the safety check", p, "fixable", act="wait")
             elif same and (asked or ours):
                 if done:
                     rep.bad(part, f"didn't play through ({played[p]}): the Mac's good copy put in its place", p, "fixed")

@@ -43,6 +43,8 @@ class Health(unittest.TestCase):
              mock.patch.object(health, "MASTER", os.path.join(self.t, "no-master.db")),
              mock.patch.object(health, "soundcloud_again", lambda d, link, into: "")]  # (never the network)
         p.append(mock.patch("soulseek.trash", lambda d, path, word="": self.trash(d, path, word)))  # (nor the Trash)
+        p.append(mock.patch("usb_tidy.checked", lambda d, src: [  # (the safety check passed every Mac file here)
+            os.path.relpath(os.path.join(r, f), src) for r, _, fs in os.walk(src) for f in fs]))
         for x in p:
             x.start()
             self.addCleanup(x.stop)
