@@ -60,8 +60,7 @@ VOLUME = DISK + ("DeviceIdentifier", "VolumeUUID")  # and the volume on it as it
 OWN = ("DiskUUID", "Serial")  # the disk's own ids, kept through an erase (an MBR stick has no DiskUUID, and not every
 STRONG = OWN + ("VolumeUUID",)  # stick says its serial); with the volume's: what can tell one stick from its twin
 SYSTEM = (".trashes",)  # (with usb_ask.SYSTEM: a drive's own, not his)
-CUT = ("It was cut short. Everything on it is kept on this Mac: press Rebuild this USB again to put it all back, "
-       "or use a new USB.")
+CUT = "It was cut short. Everything on it is kept on this Mac: press Rebuild this USB again to put it all back."
 PART = ".crate-part-"  # (a scratch file of the restore's own, made new beside the file it becomes)
 BROKEN = ("its rebuild record on this Mac can't be read, so nothing is erased, planned or put back by itself: "
           "everything it had is kept on this Mac (in usb-rebuild)")
@@ -541,7 +540,14 @@ def erase(plan):
     """Erased in the format and under the volume name it had. Returns the disk tool's word on what came back once it
     is mounted again (found by its device: its "mount" may be "NAME 1"), and only once that is the same disk (its own
     ids, or with none the same device in this very run), empty, under a new volume id: the proof it was erased.
-    Raises OSError otherwise."""
+    Raises OSError otherwise; and before it, when the device id isn't that very disk and volume any more (the
+    stick swapped while its files were looked over: macOS may give the id to another disk)."""
+    try:
+        now = info(plan["device"])
+    except Refused as e:
+        raise OSError(f"it couldn't be read again before the erase ({e}): nothing on it was erased")
+    if not same(now["disk"], plan["disk"], VOLUME):
+        raise OSError("another disk is plugged in now: check it again first")
     r = RUN([DISKUTIL, "eraseVolume", plan["format"], plan["volume"], plan["device"]], capture_output=True, timeout=900)
     if r.returncode:
         raise OSError(f"macOS couldn't erase it ({(r.stderr or b'').decode(errors='replace').strip()[-200:]})")
@@ -784,7 +790,7 @@ def _go(dir, usb, src, shown, st):
     if bad:
         say(dir, stage="failed", usb=shown, songs=plan["songs"],
             why=f"{len(bad)} files wouldn't go back on it ({', '.join(bad[:3])}{'…' if len(bad) > 3 else ''}): "
-                "they are kept on this Mac: press Rebuild this USB to put them back again, or use a new USB.")
+                "they are kept on this Mac: press Rebuild this USB to put them back again.")
         return False, True
     # (every file back, each read back: what's held stays on this Mac until that USB's full check, read afresh off
     # the stick, finds it gig ready, or a week (tidy): a read straight after a write may be the Mac's memory of it)

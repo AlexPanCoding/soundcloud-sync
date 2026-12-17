@@ -888,14 +888,14 @@ function usbAlert(H) {
   let kids = null;
   if (H && H.cut && !live) {
     kids = [el('span', { textContent: 'The rebuild of ' + name + ' was cut short. Everything it had is kept on this Mac.' }),
-      btn('Rebuild this USB', rebuild), btn('Use a new USB', newUsb, 'ghost')];
+      btn('Rebuild this USB', rebuild)];  // (one button: the way back for what's held)
   } else if (live) {
     const spin = t => [el('span', {}, el('span', { className: 'spin' }), ' ', t)];
     kids = R.stage === 'securing' ? spin('Making everything on ' + name + ' safe on this Mac first.')
       : R.stage === 'erasing' || R.stage === 'restoring' ? spin('Rebuilding ' + name + '. Keep it plugged in.')
       : R.stage === 'checking' ? spin('Rebuilt ' + name + '. Checking it now.')
       : R.stage === 'refused' ? [el('span', { textContent: 'Can\'t rebuild ' + name + ': ' + R.why + '.' }), btn('Try again', rebuild)]
-      : R.stage === 'failed' ? [el('span', { textContent: R.why }), btn('Rebuild this USB', rebuild), btn('Use a new USB', newUsb, 'ghost')]
+      : R.stage === 'failed' ? [el('span', { textContent: R.why }), btn('Rebuild this USB', rebuild)]
       : R.stage === 'starting' ? spin('Starting the rebuild of ' + name + '.')
       : R.stage === 'done' ? [el('span', { textContent: R.why })]
       : R.resume ? [btn('Put everything back on ' + name + ' (' + num(R.songs) + ' songs)', () => post('/api/dj/rebuild', { go: true, usb: R.usb, songs: R.songs })

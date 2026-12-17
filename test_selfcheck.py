@@ -194,6 +194,28 @@ class CheckRepairs(unittest.TestCase):
         self.assertEqual(item["act"], "quit")  # (close rekordbox: then it goes in by itself)
         self.assertEqual([r.get("act") for r in out["damaged"]], ["quit"])  # (the song's own row: the same button)
 
+    def test_serato_cues_changed_on_both_copies_keep_the_damaged_one(self):
+        from mutagen.id3 import GEOB, ID3
+
+        def cues(p, data):
+            t = ID3(p) if open(p, "rb").read(3) == b"ID3" else ID3()
+            t.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers2", data=data))
+            t.save(p)
+        cues(self.mac, b"\x01\x01MAC CUES")  # (set in Serato on the Mac)
+        os.utime(self.mac, (T0 + MONTH, T0 + MONTH))
+        p = os.path.join(self.crate, "Frostbite.mp3")
+        shutil.copyfile(self.mac, p)
+        cues(p, b"\x01\x01DECK CUES")  # (set on a deck: no record says which side changed them)
+        damage(p, 12 / 15)
+        os.utime(p, (T0, T0))
+        old = read(p)
+        out = self.go()
+        self.assertEqual(read(p), old)  # (never swapped by itself: his deck cues stay)
+        self.assertEqual((out["counts"]["fixed"], out["fixedSongs"]), (0, []))
+        self.assertEqual([i["act"] for i in out["items"] if i["where"] == p], ["mac"], json.dumps(out["items"]))
+        self.assertIn(b"MAC CUES", read(self.mac))
+        self.assertEqual([f for f in os.listdir(self.crate) if f.startswith(".crate-")], [])
+
     def test_another_recording_is_never_swapped(self):
         p = self.on_usb(12 / 15, freq=660)
         old = read(p)
@@ -772,6 +794,22 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(self.rebuild.state(self.dir)["stage"], "checking")
         self.assertEqual(len(self.erases()), 1)
 
+    def test_the_device_id_moved_to_another_disk_is_never_erased(self):
+        before = self.everything()
+        self.rebuild.check(self.dir, self.usb, self.src)
+        real = self.rebuild.changed
+
+        def replugged(*a):  # (unplugged while its files were looked over: disk9s1 is another disk now)
+            got = real(*a)
+            self.disk = self.disk | {"DiskUUID": "D-OTHER", "VolumeUUID": "V-OTHER"}
+            return got
+        with mock.patch.object(self.rebuild, "changed", replugged):
+            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertEqual(self.erases(), [])
+        self.assertIn("another disk", self.rebuild.state(self.dir)["why"])
+        self.assertFalse(self.going())
+        self.assertEqual(self.everything(), before)
+
     def test_a_put_back_confirm_never_erases(self):
         self.rebuild.check(self.dir, self.usb, self.src)
         self.crash_in("put_back")  # (erased, then the Mac went off)
@@ -1178,6 +1216,17 @@ class PageSide(unittest.TestCase):
             json.dump({"at": T0 + self.app.WEEK, "full": {"LEXAR": T0, "OTHER": T0 + self.app.WEEK}}, f)
         self.assertTrue(self.app.usb_weekly(T0 + self.app.WEEK + 1))
         self.assertEqual(self.started, [[os.path.join(self.dir, "usb.sh")]])
+
+    def test_each_rebuild_alert_has_one_button(self):
+        with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
+            page = f.read()
+        cut = page[page.index("if (H && H.cut && !live) {"):page.index("} else if (live) {")]
+        failed = re.search(r"R\.stage === 'failed' \? \[(.*)\]\n", page).group(1)
+        for alert in (cut, failed):
+            self.assertEqual(alert.count("btn("), 1, alert)
+            self.assertIn("btn('Rebuild this USB', rebuild)", alert)
+        import rebuild
+        self.assertNotIn("new USB", rebuild.CUT)  # (its words name only the button it has)
 
     def test_use_a_new_usb_never_puts_the_backup_back_on_the_worn_one(self):
         with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
