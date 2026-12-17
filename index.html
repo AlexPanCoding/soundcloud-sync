@@ -690,6 +690,7 @@ function render(s) {
         : 'Apple Music playlists: up to 300 songs each.')
       : '', false, true);
   paintSetup(s); last = s; draw(); paintStart(s); paintHelper(); scplLine(s);
+  adoptOldPick(s);  // (an old browser pick saved once, whichever tab is open)
 }
 
 // The Get started list: each step a friend needs once, ticked from what the app can see, with a button that opens
@@ -757,16 +758,32 @@ document.querySelectorAll('button.q').forEach(b => b.onclick = () => {
 $('faqClose').onclick = () => $('faq').close();
 $('faq').onclick = e => { if (e.target === $('faq')) $('faq').close(); };  // a click on the dark backdrop closes it
 // Claude or Codex, step by step: it opens The Crate's list of free links in the friend's own Chrome, clicks each and
-// downloads the song, and The Crate picks the files up from Downloads as usual. Both are always offered; steps tick
-// from what the app can see (installed, Claude in Chrome added) and each says exactly what to press.
+// downloads the song, and The Crate picks the files up from Downloads as usual. The one installed does it; with both,
+// the one picked once (saved in the options; Options on the Library Manager changes it); with neither, the guide
+// sets up the one picked there. Steps tick from what the app can see and each says exactly what to press.
 const AGENT = { claude: 'Claude', codex: 'Codex' };
 const CLAUDE_EXT = 'https://chromewebstore.google.com/detail/fcoeoabgfenejglbffodgkkbkcdhcgfn';
 const CODEX_APP = 'https://developers.openai.com/codex/app';
 const CODEX_CHROME = 'https://learn.chatgpt.com/docs/chrome-extension';
 const GET_CHROME = 'https://www.google.com/chrome/';
-let helperWho = '', helperDone = {}, helperMsg = '', helperKey = '', helperJob = 'free';  // or 'scpl': USB to SoundCloud
-try { helperWho = localStorage.getItem('crateAgent') || ''; } catch (e) {}
-if (!AGENT[helperWho]) helperWho = '';
+let helperDone = {}, helperMsg = '', helperKey = '', helperJob = 'free';  // or 'scpl': USB to SoundCloud
+let oldPick = '';  // a pick saved only in this browser before it was kept in the options: moved there once
+try { oldPick = localStorage.getItem('crateAgent') || ''; } catch (e) {}
+// The helper that does it: the only one installed, else the one picked (s.agent; s.helper is the Get started switch), else none yet ('').
+const chosen = s => (s.agents || []).length === 1 ? s.agents[0] : AGENT[s.agent] ? s.agent : '';
+const mustAsk = s => (s.agents || []).length === 2 && !AGENT[s.agent];  // both installed, none picked: asked once
+function pickHelper(w) {
+  helperMsg = '';
+  return call('/api/dj/options', { helper: w }).then(() => {
+    if (last) last.agent = w;
+    try { localStorage.removeItem('crateAgent'); } catch (e) {}
+    paintHelper(true); draw();
+  }).catch(e => { helperMsg = e.message; paintHelper(true); });
+}
+function adoptOldPick(s) {
+  if (!AGENT[oldPick] || AGENT[s.agent]) return;
+  const w = oldPick; oldPick = ''; pickHelper(w);
+}
 // Which one the guide opens on, when the friend hasn't picked: the one furthest set up (installed counts most, then
 // its Chrome add-on), then the one they already use (its app or command is on the Mac). A tie goes to Claude:
 // it starts with one click and needs no pasting.
@@ -794,10 +811,17 @@ function paintHelper(force) {
   const s = last; if (!s || !(force || $('helper').open)) return;
   const agents = s.agents || [], scpl = helperJob === 'scpl';
   const n = scpl ? (s.scpl || {}).left || 0 : s.buy.filter(t => !live(t) && !waiting(t) && t.free && !notFree(t)).length;
-  const who = helperWho || bestAgent(s), has = agents.includes(who);
-  const key = JSON.stringify([agents, s.claudeInChrome, s.codexInChrome, s.chrome, s.claudeSignedIn, s.agentGates, n, who, helperDone, helperMsg, helperJob]);
+  const ask = mustAsk(s), who = chosen(s) || bestAgent(s), has = agents.includes(who);
+  const key = JSON.stringify([agents, s.claudeInChrome, s.codexInChrome, s.chrome, s.claudeSignedIn, s.agentGates, n, who, ask, helperDone, helperMsg, helperJob]);
   if (key === helperKey && !force) return;
   helperKey = key;
+  const picker = () => el('div', { className: 'pick' }, ...['claude', 'codex'].map(w => {
+    const p = el('button', { className: 'ghost ag ' + w, textContent: AGENT[w], onclick: () => pickHelper(w) });
+    p.setAttribute('aria-pressed', !ask && w === who); return p; }));
+  if (ask) {  // both installed: asked once, then kept (Options on the Library Manager changes it)
+    $('helperHead').textContent = 'Which should do it?';
+    return $('helperBody').replaceChildren(picker(), ...(helperMsg ? [el('p', { className: 'note bad', textContent: helperMsg })] : []));
+  }
   const b = t => el('b', { textContent: t });
   const alone = who === 'claude' && !scpl && s.agentGates;  // runs by itself in the background: nothing to answer
   const answer = scpl ? { title: 'Check the ones it isn\'t sure of', how: ['They wait under ', b('Needs a look'), ' on its list.'] }
@@ -839,13 +863,9 @@ function paintHelper(force) {
   ])];
   // Later steps wait for the one before (nothing to open before it's installed), so only the current step has buttons.
   const next = list.findIndex(x => !x.done);
-  $('helperHead').replaceChildren(scpl ? 'Make them with ' : 'Get them with ', agentName('claude'), ' or ', agentName('codex'));
+  $('helperHead').replaceChildren(scpl ? 'Make them with ' : 'Get them with ', agentName(who));
   $('helperBody').replaceChildren(
-    el('div', { className: 'pick' }, ...['claude', 'codex'].map(w => {
-      const p = el('button', { className: 'ghost ag ' + w, textContent: AGENT[w],
-        onclick: () => { helperWho = w; helperMsg = ''; try { localStorage.setItem('crateAgent', w); } catch (e) {} paintHelper(); } });
-      if (!agents.includes(w)) p.append(el('small', { textContent: 'not installed' }));
-      p.setAttribute('aria-pressed', w === who); return p; })),
+    ...(agents.length ? [] : [picker()]),  // neither installed yet: pick which one to set up
     el('p', { className: 'lead' }, agentName(who), scpl ? ` adds your ${n} song${n === 1 ? '' : 's'} to private SoundCloud playlists in Chrome.`
       : ` downloads your ${n} free song${n === 1 ? '' : 's'} in Chrome for you.`),
     ...list.map((x, i) => el('div', { className: 'step' + (x.done ? ' done' : '') + (i === next ? ' next' : '') },
@@ -859,6 +879,7 @@ function paintHelper(force) {
 }
 // One click: Claude set up and allowed to follow, like and repost (Options) starts straight away, in the background.
 const claudeAlone = s => (s.agents || []).includes('claude') && s.claudeInChrome && s.chrome && s.claudeSignedIn && s.agentGates;
+const oneClick = s => chosen(s) === 'claude' && claudeAlone(s);
 let freeMsg = '', reportOpen = false, askComment = false, askBox = null;
 function startClaude(btn) {
   // The first run asks once what to do when a gate won't open without a comment (Options on the Library Manager
@@ -895,7 +916,7 @@ function runNote(s, h, line) {
       el('details', {}, el('summary', { textContent: 'What it did' }), el('p', { textContent: end.text })))] : []),
     ...(h.need || []).map(x => line('need', `Needs you: ${x.name}: ${x.note || 'see its tab in Chrome'}`)),
     going ? line('', 'Keep Chrome open.') : el('div', { className: 'agents' }, el('button', { className: 'ghost',
-      onclick: e => claudeAlone(s) ? startClaude(e.target) : openHelper('free') }, '✨ Start again'))];
+      onclick: e => oneClick(s) ? startClaude(e.target) : openHelper('free') }, '✨ Start again'))];
 }
 $('startShow').onclick = () => { setHidden(false); $('start').scrollIntoView({ behavior: 'smooth' }); };
 
@@ -1190,11 +1211,13 @@ function draw() {
     : [line('', 'Tap Free Download and leave the file in Downloads. It moves in by itself.'),
       // Claude or Codex can do the clicking. Claude set up and allowed to follow, like and repost starts with one
       // click; otherwise the button opens a short guide, set up for what this Mac has.
-      ...(freeAll.length && askComment && claudeAlone(s) ? [commentAsk()]
-      : freeAll.length ? [el('div', { className: 'agents' }, ...(claudeAlone(s) ? [
-        el('button', { className: 'ghost', onclick: e => startClaude(e.target) }, '✨ Have ', agentName('claude'), ' download them'),
-        el('button', { className: 'link', textContent: 'or Codex', onclick: () => { helperWho = 'codex'; openHelper('free'); } })]
-        : [el('button', { className: 'ghost', onclick: () => openHelper('free') }, '✨ Have ', agentName('claude'), ' or ', agentName('codex'), ' download them')]))] : []),
+      // Its label names the helper that does it (the one installed, or the one picked); with both and none picked
+      // yet, the guide asks once.
+      ...(freeAll.length && askComment && oneClick(s) ? [commentAsk()]
+      : freeAll.length ? [el('div', { className: 'agents' }, oneClick(s)
+        ? el('button', { className: 'ghost', onclick: e => startClaude(e.target) }, '✨ Have ', agentName('claude'), ' download them')
+        : el('button', { className: 'ghost', onclick: () => openHelper('free') }, '✨ Have ',
+          ...(chosen(s) ? [agentName(chosen(s))] : [agentName('claude'), ' or ', agentName('codex')]), ' download them'))] : []),
       ...(freeMsg ? [line('need', freeMsg)] : [])]));
   const BY = { claude: 'Claude', codex: 'Codex', you: 'you' };
   // ⋯ on a song still to get: "Don't get this song" by its link (ignore.py); its Undo: the toast, the Skipped tab, Options on /dj.

@@ -383,7 +383,7 @@ class PaidEdition(unittest.TestCase):
         src = self.src("dj.html")
         start = src.index("  if (!NODL) {  // (a paid edition: no Soulseek, no free-download gates)")
         end = src.index("  const keep = (S.backup || {}).songs;")
-        for opt in ("Downloads from Soulseek", "Free downloads: follow, like and repost for me",
+        for opt in ("Downloads from Soulseek", "Free downloads: follow, like and repost for me", "line('Helper',",
                     "When a gate needs a comment"):
             self.assertTrue(start < src.index(opt) < end, opt)
         self.assertEqual(src[start:end].count("{"), src[start:end].count("}"))  # the block closes before the backup

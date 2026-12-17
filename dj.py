@@ -38,6 +38,7 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "comment": True,     # ...and when a gate won't open without a comment, posts commentText (else skips it)
             "commentAsked": False}  # the comment choice was shown once (index.html asks at the first run)
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
+CHOICES = {"helper": ("claude", "codex")}  # Claude or Codex does the clicking (index.html); "" until picked
 
 
 def options(dir):
@@ -50,7 +51,8 @@ def options(dir):
             "smartCues": smartedit.mode(got.get("smartCues")),
             **({"smartAsked": True} if "smartCues" in got and "smartAsked" not in got else {}),  # chose before it asked
             "smartLook": smartedit.look(got.get("smartLook")) or {},
-            **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()}}
+            **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()},
+            **{k: got[k] if got.get(k) in v else "" for k, v in CHOICES.items()}}
 
 
 def set_options(dir, body):
@@ -66,6 +68,9 @@ def set_options(dir, body):
                 return "That isn't one of the options."
             if v == "new" and new[k] != "new":  # new songs: from now on
                 smartedit.queue(dir, {"op": "since"})
+        elif k in CHOICES:
+            if v not in CHOICES[k]:
+                return "That isn't one of the options."
         elif k == "smartLook":
             v = smartedit.look(v)
             if v is None:
@@ -1306,12 +1311,14 @@ def adopt(dir, songs, there):
     the other library and the genre playlists follow it instead of The Crate writing its own genre back over
     yours. Only a track whose genre is different from what The Crate last saw there counts; a genre you emptied
     doesn't, and neither does the file's own label showing up (the deck software read the file again, you didn't
-    type it). Returns how many picks changed."""
+    type it). The words you gave a genre never turn what you typed into another genre: "Bass House" typed on a deck
+    stays Bass House even when Bassline has the word "bass house". Returns how many picks changed."""
     try:
         was = json.load(open(os.path.join(dir, WRITTEN)))
     except (OSError, ValueError):
         return 0
-    table = genres.table_of(genres.load(dir))
+    named = genres.table_of(genres.load(dir), words=False)  # (never your words: what you typed on a deck wins)
+    match = lambda x: genres.match(x, named)  # a genre you typed is that genre; a name not on your list joins it
     picks, said = {}, []
     names = {"rekordbox": "rekordbox", "rekordbox-usb": "rekordbox on the USB", "engine": "Engine DJ"}
     was = was if isinstance(was, dict) else {}
@@ -1329,8 +1336,8 @@ def adopt(dir, songs, there):
                 continue
             if genres.norm(new) == genres.norm(s.get("tag_genre")):
                 continue
-            parts = [genres.match(p, table) for p in re.split(r"[;/,|]", new)]
-            mine = [genres.match(new, table)] if genres.match(new, table) else [p for p in parts if p][:3] or [new]
+            parts = [match(p) for p in re.split(r"[;/,|]", new)]
+            mine = [match(new)] if match(new) else [p for p in parts if p][:3] or [new]
             if s["genres"][:1] == mine[:1]:
                 continue  # it already says what the page says, written another way
             picks[s["key"]] = list(dict.fromkeys(mine))
