@@ -100,7 +100,8 @@ def names_of(app, rels=(), songs=()):
     Title" counts as both); "now": the title its file name and tags give today. Titles and artists are never taken
     from two different sources: a file named "B - Home" tagged "A", "Home (Extended Mix)" is neither A's "Home" nor
     B's "Home (Extended Mix)". Nor from the names it went by (names.json): those keep artists and titles apart, so
-    which went together isn't known."""
+    which went together isn't known. "loose": the same with a song's own details as the library had them when it
+    left the Mac (removed.json): those may be filled in from its file name, so they only ever make a match unsure."""
     def read(name):
         try:
             with open(os.path.join(app, name)) as f:
@@ -112,20 +113,26 @@ def names_of(app, rels=(), songs=()):
     out = {}
     for r, s in [(r, {}) for r in rels] + [(s["rel"], s) for s in songs]:
         a = cache.get(r) if isinstance(cache.get(r), dict) else {}
-        got = out.setdefault(r, {"pairs": set(), "now": set()})
+        got = out.setdefault(r, {"pairs": set(), "now": set(), "loose": {"pairs": set(), "now": set()}})
         x, sep, t = os.path.splitext(os.path.basename(r))[0].partition(" - ")
-        got["now"].add(_fold(t if sep else x))
-        if sep and _artists(x) and _fold(t):
-            got["pairs"].add((_artists(x), _fold(t)))
-        for x, t in ((a.get("artist"), a.get("title")), (s.get("artist"), s.get("title"))):
+        own = _fold(t if sep else x)
+        for g in (got, got["loose"]):
+            g["now"].add(own)
+            if sep and _artists(x) and own:
+                g["pairs"].add((_artists(x), own))
+        for x, t, gs in ((a.get("artist"), a.get("title"), (got, got["loose"])),
+                         (s.get("artist"), s.get("title"), (got["loose"],))):
             if not t:
                 continue
+            # (a title tag that is the file's own title, dashes and all, is that title; else "Artist - Title")
             y, sep, t2 = str(t).partition(" - ")
+            sep = sep and _fold(t) != own
             t = _fold(t2 if sep else t)
-            got["now"].add(t)
-            for who in (_artists(y) if sep else None, _artists(x)):
-                if who and t:
-                    got["pairs"].add((who, t))
+            for g in gs:
+                g["now"].add(t)
+                for who in (_artists(y) if sep else None, _artists(x)):
+                    if who and t:
+                        g["pairs"].add((who, t))
     return out
 
 
@@ -141,7 +148,11 @@ def renamed(here, places, moves, follow, names):
     here = n(here)
     folder, base = os.path.dirname(here), os.path.basename(here).casefold()
     near = {r: n(p) for r, p in places.items() if os.path.dirname(n(p)).casefold() == folder.casefold()}
-    if not near:
+    # (only a song straight in the music folder is filed by its name, and only in The Crate's own layout folders:
+    # the one folder, EDM, Other, No genre yet and a genre in one; a copy he moved into a folder of his own isn't)
+    import layout
+    parts = [p for p in folder.split("/") if p]
+    if not near or len(parts) > 2 or parts and layout.cf(parts[0]) not in layout.tops():
         return ""
     # (a record of a song straight in the music folder on the Mac renamed to another one straight there: only such
     # songs are filed in a layout folder by their name, layout.plain; one in a folder of its own sits at its own
@@ -165,9 +176,10 @@ def renamed(here, places, moves, follow, names):
     named = lambda p: _fold((lambda t: t[2] if t[1] else t[0])(os.path.splitext(os.path.basename(p))[0].partition(" - ")))
     known = names()
     fits = lambda k: bool(k) and k["now"] == {title} and (who, title) in k["pairs"]
+    could = lambda k: bool(k) and title in k["loose"]["now"] and (who, title) in k["loose"]["pairs"]
     hit = [r for r, p in near.items() if os.path.splitext(p)[1].lower() == ext.lower() and named(p) == title
-           and fits(known.get(r))]
-    return hit[0] if len(hit) == 1 else ""
+           and could(known.get(r))]
+    return hit[0] if len(hit) == 1 and fits(known.get(hit[0])) else ""
 
 
 GONE = "gone:"  # a crate line whose file The Crate took off the USB: it goes
@@ -235,6 +247,8 @@ def settles(usb, app, src, f, memo=None):
             if "names" not in memo:
                 memo["names"] = deck_names(app, memo["at"], memo["kept"])
             return memo["names"]
+        if here in {unicodedata.normalize("NFC", p) for p in memo["at"].values()}:
+            return False  # (write() keeps a line at a song's own place as that song's: it waits for its file)
         keep = to(here) or renamed(here, memo["at"], full, to, names)
         return bool(keep) and keep.lower().endswith(KINDS) and os.path.isfile(os.path.join(crate, memo["at"][keep]))
     return on_usb(keep)

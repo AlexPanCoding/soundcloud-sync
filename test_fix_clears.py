@@ -98,14 +98,15 @@ class FixClears(dead_rows.DeadRows):
     TAGS = {"title": "Dr. Fresch & Capochino - Frostbite", "artist": "House Call Records"}  # (the real song's)
 
     def _renamed(self, moved=True, was=None, also=(), folder="EDM/Electro", first=None, old=None, here=None,
-                 tags=None, kept=(), records=(), elsewhere=()):
+                 tags=None, kept=(), records=(), elsewhere=(), off=()):
         """The real case: the Mac's song is flat (NEW), filed on the USB in EDM/Electro/, and Serato's crates still
         list it under its old name there (OLD, its file gone). moved: The Crate's record of the rename (by the Mac's
         names, never the USB's places); was: names.json's names it went by; also: more songs in that folder. Returns
         (the gone line's full path, the crates' lines after the deck run's Serato step, the check before it).
         here: the gone line's place (EDM/Electro/OLD); tags: dj-analysis.json; kept: songs removed from the Mac only,
         their files on the USB in that folder (removed.json); records: more of The Crate's records of renames (from,
-        to); elsewhere: songs of the library in a folder of their own, at their own place on the USB."""
+        to); elsewhere: songs of the library in a folder of their own, at their own place on the USB (off: but their
+        file isn't on it yet)."""
         import json, removed, usbcopy
         songs, first, old = [], first or self.NEW, old or self.OLD
         here = here or f"EDM/Electro/{old}"
@@ -118,6 +119,9 @@ class FixClears(dead_rows.DeadRows):
         for n, r in enumerate((first,) + tuple(also) + tuple(elsewhere), 3):
             at = r if r in elsewhere else f"{folder}/{r}" if folder else r
             self.put(r, n, where=self.src)
+            if r in off:
+                songs.append({"rel": r, "at": at, "title": "", "artist": ""})
+                continue
             self.put(at, n, where=self.crate)
             usbcopy.put(self.dir, self.crate, os.path.join(self.crate, at), r)  # (the USB copy's own record)
             songs.append({"rel": r, "at": at, "title": "", "artist": ""})
@@ -270,6 +274,44 @@ class FixClears(dead_rows.DeadRows):
         self.assertEqual(before, ("fixable", "run"))
         for lines in after.values():
             self.assertNotIn(f"EDM/Electro/{self.OLD}", lines)
+
+    def test_a_copy_he_moved_into_a_folder_of_his_own_is_never_a_layout_rename(self):
+        """The record says the flat "01 Intro.mp3" became "Outro.mp3", and he moved its USB copy into "Album B/"
+        himself: a gone "Album B/01 Intro.mp3" line there is another song (The Crate never filed one there)."""
+        gone, after, before = self._renamed(moved="01 Intro.mp3", first="Outro.mp3", folder="Album B",
+                                            old="01 Intro.mp3", here="Album B/01 Intro.mp3")
+        self.assertEqual(before, ("yours", ""))
+        for lines in after.values():
+            self.assertIn("Album B/01 Intro.mp3", lines)
+
+    def test_a_song_kept_on_the_usb_by_its_saved_details_alone_never_settles_a_line(self):
+        """Removed from the Mac and kept on the USB, "B - Home.mp3" was saved as artist A, title Home (the library
+        may fill those from a file name): not proof it was "A - Home.mp3", so that gone line stays."""
+        gone, after, before = self._renamed(moved=False, first="Z - Other.mp3", old="A - Home.mp3",
+                                            kept=({"rel": "B - Home.mp3", "artist": "A", "title": "Home"},))
+        self.assertEqual(before, ("yours", ""))
+        for lines in after.values():
+            self.assertIn("EDM/Electro/A - Home.mp3", lines)
+
+    def test_a_title_tag_with_a_dash_of_its_own_is_the_whole_title(self):
+        """Tagged A & B, "Home - Extended Mix", its file "B - Home - Extended Mix.mp3": the gone
+        "A & B - Home - Extended Mix.mp3" line beside it is that song."""
+        new, old = "B - Home - Extended Mix.mp3", "A & B - Home - Extended Mix.mp3"
+        gone, after, before = self._renamed(moved=False, first=new, old=old,
+                                            tags={new: {"artist": "A & B", "title": "Home - Extended Mix"}})
+        self.assertEqual(before[0], "fixable")
+        for lines in after.values():
+            self.assertEqual(lines, [f"EDM/Electro/{new}"])
+
+    def test_a_line_at_a_songs_own_place_waits_for_its_file(self):
+        """ "EDM/01 Intro.mp3" is a song of the library whose file isn't on the USB yet: the run keeps the line as
+        that song's, so a record that a flat "01 Intro.mp3" became "Outro.mp3" (filed in EDM) never settles it."""
+        own = "EDM/01 Intro.mp3"
+        gone, after, before = self._renamed(moved="01 Intro.mp3", first="Outro.mp3", folder="EDM",
+                                            old="01 Intro.mp3", here=own, elsewhere=(own,), off=(own,))
+        self.assertEqual(before, ("yours", ""))
+        for lines in after.values():
+            self.assertIn(own, lines)
 
     def test_a_rekordbox_copy_of_a_list_stays_fixable_beside_a_serato_line_left(self):
         """rekordbox's "Electro (1)" is merged by the run whatever Serato holds: only a count off by a line the run
