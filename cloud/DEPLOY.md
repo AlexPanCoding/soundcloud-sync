@@ -3,7 +3,7 @@
 The cloud is one Cloudflare Worker with a D1 database and an R2 file store, on **Michael's own personal Cloudflare
 account**: never Almari's. The iPhone talks only to it; each Mac sends its songs' cues, waveforms and playlists up and
 takes the phone's edits back, and the songs themselves go up too, so the phone plays them with the Mac off. It can
-never cost more than the table under **Spending** says ($9.99 a month), even with every account hijacked.
+never cost more than the table under **Spending** says ($9.97 a month), even with every account hijacked.
 
 ## Michael's steps (once, about 10 minutes)
 
@@ -45,18 +45,18 @@ the site; it never remakes the keys (that would sign everyone out).
 
 Settings in `wrangler.toml`: `ACCOUNT_USD = "10"` (the whole Cloudflare account's ceiling; the code takes no more than
 10), `PER_USER_USD = "5"` (each account's month), `MAX_GB = "200"` (each account's space), `MAX_SONGS = "20000"`.
-Space for everyone together follows from `ACCOUNT_USD`: 532 GB, the most whose month stays under $10 (`TOTAL_GB` may
+Space for everyone together follows from `ACCOUNT_USD`: 531 GB, the most whose month stays under $10 with 0.5 GB to spare (`TOTAL_GB` may
 set less; `"0"` keeps songs on each Mac and iCloud and stores only cues, waveforms and playlists).
 
 | Line on the bill | The worst month | Why it can't go higher |
 |---|---|---|
-| R2 storage | ≤ $9.99 | bytes counted in D1 before R2 sees them, uploads in progress included; 532 GB held the whole of a 31-day month = 549.7 GB-month, rounded up to 550, − 10 free = 540 × $0.0185 (the price for new R2 plans from Jan 1, 2027; $0.015 before) |
+| R2 storage | ≤ $9.97 | bytes counted in D1 before R2 sees them, uploads in progress included; 531 GB, plus the audit's 200 MB of files D1 doesn't count, held the whole of a 31-day month = 548.9 GB-month, rounded up to 549, − 10 free = 539 × $0.0185 (the price for new R2 plans from Jan 1, 2027; $0.015 before) |
 | R2 writes (Class A) | $0 | ≤ 800,000 a month for everyone (1M free); every R2 call counted in D1 first and refused past it |
 | R2 reads (Class B) | $0 | ≤ 8M a month (10M free); the same |
 | R2 deletes, downloads | $0 | free on R2 |
 | Workers | $0 | Workers Free: past 100,000 requests a day it refuses (error 1027), never bills |
 | D1 | $0 | on Workers Free it refuses past its daily limits, never bills |
-| **The worst month** | **≤ $9.99** | with every account hijacked and filling every byte on the 1st |
+| **The worst month** | **≤ $9.97** | with every account hijacked and filling every byte on the 1st, plus the audit's 200 MB D1 doesn't count |
 
 **Each account's month ($5).** The Worker keeps a meter for every account in D1: its space (the month's peak, at
 $0.0185 a GB-month) plus its own writes and reads at list price ($4.50 and $0.36 a million), with no free amount taken
@@ -64,11 +64,12 @@ off, so the meter reads high, never low. Its page (Your crate), the phone and th
 80% "You've used $4 of your $5 this month."; at $5 the account uploads and plays nothing more until the 1st (other
 accounts carry on) and every screen says:
 
-> You've reached this month's limit. The app's administrator is covering your costs for now. To extend it, email <address>.
+> You've reached this month's limit. The app's administrator is covering your costs for now.
 
 with one button, **Ask for more**: one press keeps a request in D1 (one a day), nothing is sent anywhere, and the
-button reads "Sent. Michael will get back to you." The address comes from `admin.txt` (one line, kept out of git
-because this repo is public); `deploy.sh` refuses without it, since it also names the administrator (`ADMIN_EMAIL`):
+button reads "Sent. Michael will get back to you." (pressed again, the same words, and the note closes). The
+administrator's address comes from `admin.txt` (one line, kept out of git because this repo is public); `deploy.sh`
+refuses without it, since it names the administrator (`ADMIN_EMAIL`):
 the one account that sees the requests. In that account's Crate, on the Mac and the phone, each request is one line
 ("Jordan asked for more · $4.90 of $5 · 31.2 GB · 1,240 songs · limit reached") with one button, **Give $5 more**,
 which does what `./deploy.sh extend` does and closes the request; the Mac's 10-minute cloud check shows a macOS
@@ -102,7 +103,7 @@ What holds the whole account under $10, even with every account hijacked overnig
   account's delete leave those be (a delete keeps them counted for a day), and a put that finds its row or account
   gone deletes its own file. The phone's media links stay the same all day, so its browser keeps them.
 - **The audit**: each watch lists a few pages of the bucket and adds up files D1 doesn't count (an hour old or more);
-  past 300 MB uploads pause for everyone ("full for now"), each file is logged, nothing is deleted, and only
+  past 200 MB uploads pause for everyone ("full for now"), each file is logged, nothing is deleted, and only
   `./deploy.sh start` lifts it, once looked at.
 - **The watch** (a Cron Trigger, every 5 minutes, separate from any request): it works out the month's bill so far
   (space at its peak, plus writes and reads past the free amounts); past 90% of `ACCOUNT_USD`, of the month's writes or

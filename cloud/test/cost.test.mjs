@@ -7,7 +7,7 @@ import {start, signIn, connectMac, sha} from './harness.mjs';
 import {cost, PRICE} from '../src/limits.js';
 import {ASKED, askLine, isAdmin, limitText} from '../src/spend.js';
 
-const TEXT = "You've reached this month's limit. The app's administrator is covering your costs for now. To extend it, email admin@example.com.";
+const TEXT = "You've reached this month's limit. The app's administrator is covering your costs for now.";
 let env;
 before(async () => { env = await start({PER_USER_USD: '0.00002', ADMIN_EMAIL: 'admin@example.com'}); });
 after(() => env.stop());
@@ -26,10 +26,10 @@ const month = () => new Date().toISOString().slice(0, 7);
 const all = async () => await env.db.prepare(`SELECT coalesce(sum(a), 0) a, coalesce(sum(b), 0) b FROM spend
     WHERE who <> '*' AND period = ?`).bind(month()).first();
 
-test('the words: exact, with the address from ADMIN_EMAIL (never one in the code)', () => {
+test('the words: exact, and no address to email beside the Ask for more button (the button is the way)', () => {
   assert.equal(limitText({ADMIN_EMAIL: 'admin@example.com'}), TEXT);
-  assert.equal(limitText({}), "You've reached this month's limit. The app's administrator is covering your costs for now. To extend it, email the app's administrator.");
-  assert.equal(limitText({ADMIN_EMAIL: 'not an address'}), limitText({}));
+  assert.equal(limitText({}), TEXT);
+  assert.doesNotMatch(limitText({ADMIN_EMAIL: 'admin@example.com'}), /email|@/);
 });
 
 test('at its limit an account takes no more uploads or reads, before R2; nobody else pays; extend lifts it', async () => {

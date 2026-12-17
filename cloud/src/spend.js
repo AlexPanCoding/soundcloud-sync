@@ -38,9 +38,8 @@ const tired = (at = new Date()) =>
 const spent = (at = new Date()) =>
   json({error: "The Crate's cloud has done all it can for today. It is back tomorrow."}, 503, wait(at, midnight(at)));
 
-/** An account past its month's limit: the words the app shows (its one button: Ask for more, spend.js ask). */
-export const limitText = env => `You've reached this month's limit. The app's administrator is covering your costs for now. ${
-  admin(env) ? `To extend it, email ${admin(env)}.` : 'To extend it, email the app\'s administrator.'}`;
+/** An account past its month's limit: the words the app shows, beside its one button: Ask for more (spend.js ask). */
+export const limitText = () => "You've reached this month's limit. The app's administrator is covering your costs for now.";
 const admin = env => /^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/i.test(env.ADMIN_EMAIL || '') ? env.ADMIN_EMAIL : '';
 export const limited = (env, at = new Date()) => json({error: limitText(env), limit: true}, 429, wait(at, firstOfNextMonth(at)));
 
@@ -240,8 +239,9 @@ export async function watch(env, at = new Date()) {
 const stop = (env, mode, why, t) => env.DB.prepare(`INSERT INTO halt (id, mode, why, at) VALUES (1, ?1, ?2, ?3)
     ON CONFLICT (id) DO UPDATE SET mode = ?1, why = ?2, at = ?3 WHERE halt.mode <> 'stopped'`).bind(mode, why, t).run();
 
-/** Files in R2 that D1 doesn't count, at most this many bytes, before the watch stops uploads (a few hundred MB). */
-export const AUDIT_MAX = 300e6;
+/** Files in R2 that D1 doesn't count, at most this many bytes, before the watch stops uploads (200 MB: under the
+ * 0.5 GB limits.js MARGIN_GB keeps free, so the month stays under ACCOUNT_USD even then). */
+export const AUDIT_MAX = 200e6;
 const AUDIT_PAGES = 3;  // (1,000 files a page, each listing one Class A: about 860 a day, counted as 'audit')
 const SETTLED = 3600_000;  // (a file this new may still be on its way: its row comes with it)
 
