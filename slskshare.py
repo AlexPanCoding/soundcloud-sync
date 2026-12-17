@@ -19,18 +19,18 @@ turned your downloads away ("Banned", "File not shared.": what Soulseek programs
 and sign-ins the server didn't answer (a blocked account gets no answer at all, see SLSKPROTOCOL.md). No internet,
 or Soulseek's server out of reach, is "offline" and never counts as blocked: "noanswer" only when the server could be
 reached (reachable()). The page shows one line from it (app.py's soulseekShare)."""
-import hashlib, json, os, re, secrets, signal, socket, subprocess, sys, threading, time, urllib.request
+import hashlib, json, os, re, secrets, signal, socket, subprocess, sys, tempfile, threading, time, urllib.request
 
 SLSKD = os.path.expanduser("~/.local/bin/slskd")
 SERVICE = "soundcloud-sync-soulseek"  # the Keychain item soulseek-login.sh and the page's sign-in save
 STATE = "soulseek-share.json"  # what sharing is doing (the page reads it through app.py), and its waits
 SENT = "soulseek-sent.json"  # what was uploaded today (the daily cap)
 ACCOUNT = "soulseek-account.json"  # how Soulseek treated this account lately
-BUSY = ".soulseek-busy"  # soulseek.sh's process id while sockseek is signed in
+BUSY = ".soulseek-busy"  # who is signed in as this name now (soulseek.sh, soulseek-login.sh, app.py's check): claim()
 PIDF = ".slskd.pid"  # slskd's process id, so a stop from soulseek.sh or a later start finds it
 HOME = ".slskd"  # slskd's own folder (settings, logs, its empty download folders)
 SLOTS = 2  # people downloading from you at once
-SPEED = 1024  # KiB/s for all of them together: a DJ's internet stays free for everything else
+SPEED = 976  # KiB/s for all of them together (1 MB/s): a DJ's internet stays free for everything else
 DAILY = 5 * 10**9  # bytes uploaded a day at most; then sharing waits for the next day
 SERVER = ("vps.slsknet.org", 2271)  # Soulseek's server (slskd's own default)
 AUDIO = "mp3|flac|wav|aiff?|m4a|ogg|opus|alac|aac"
@@ -51,10 +51,18 @@ def _now():
 
 
 def _dump(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=1)
-    os.replace(tmp, path)
+    """Written whole or not at all, readable by this Mac's user only (mkstemp makes it 0600)."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=os.path.basename(path) + ".")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _load(path, default):
@@ -213,7 +221,8 @@ def keychain():
             return "", ""
         p = subprocess.run(["security", "find-generic-password", "-s", SERVICE, "-w"], capture_output=True,
                            text=True, timeout=10)
-        return (m.group(1), p.stdout.rstrip("\n")) if p.returncode == 0 else ("", "")
+        user, pw = (m.group(1), p.stdout.rstrip("\n")) if p.returncode == 0 else ("", "")
+        return (user, pw) if usable(user, pw) else ("", "")
     except (OSError, subprocess.TimeoutExpired):
         return "", ""
 
@@ -253,13 +262,57 @@ def busy(dir):
     return 0
 
 
+def claim(dir, pid, wait=0):
+    """BUSY for `pid` (soulseek.sh, soulseek-login.sh, app.py's sign-in check: each signs in as the same name), unless
+    another live one holds it: then this waits up to `wait` seconds for it to end. True once BUSY is `pid`'s. The
+    note is written whole before it appears (a link that fails if one is there), so two never both take it."""
+    path = os.path.join(dir, BUSY)
+    end = _now() + wait
+    while True:
+        held = busy(dir)
+        if held == pid:
+            return True
+        if not held:
+            fd, tmp = tempfile.mkstemp(dir=dir, prefix=BUSY + ".")
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write(str(pid))
+                os.link(tmp, path)
+                return True
+            except FileExistsError:
+                pass  # another took it just now
+            finally:
+                os.remove(tmp)
+        if _now() >= end:
+            return False
+        time.sleep(0.5)
+
+
+def unclaim(dir, pid):
+    """BUSY removed, only if `pid` holds it (a script never clears another's note)."""
+    path = os.path.join(dir, BUSY)
+    try:
+        with open(path) as f:
+            if int(f.read().strip() or 0) != pid:
+                return
+        os.remove(path)
+    except (OSError, ValueError):
+        pass
+
+
+def usable(user, pw):
+    """A sign-in the settings files can hold as typed: no quote, backslash or line break (sockseek's settings file
+    and the Keychain command take it on one line)."""
+    return bool(user) and bool(pw) and not any(c in user + pw for c in '"\\\n\r\t')
+
+
 def pause(dir, pid, wait=30):
     """soulseek.sh and soulseek-login.sh, before they sign in as the same name: BUSY says so (their process id), and
     this waits until slskd has ended (The Crate stops it within seconds; after `wait` seconds it is ended here).
     Sharer.start() writes PIDF before it looks at BUSY, and this writes BUSY before it reads PIDF: whichever comes
     second sees the other, so the two are never signed in at once."""
-    with open(os.path.join(dir, BUSY), "w") as f:
-        f.write(str(pid))
+    if not claim(dir, pid):  # (another holds it: that one stopped sharing already, and this one won't sign in)
+        return
     end = _now() + wait
     while True:
         try:
@@ -388,6 +441,8 @@ class Sharer:
         self.started = num("started")
         if self.not_before > _now() + 2 * 3600:  # (a clock that went back: never a wait longer than any real one)
             self.not_before = _now() + GAP
+        # A slskd an earlier run left (killed before its watcher ran) stops now, even if The Crate stays closed.
+        self._clear_stale()
 
     # -- what the page sees
     def _set(self, state, **kw):
@@ -730,7 +785,11 @@ if __name__ == "__main__":
         record(sys.argv[2], sys.argv[3:])
     elif len(sys.argv) == 3 and sys.argv[1] == "counts":
         print(counts(sys.argv[2]))
+    elif len(sys.argv) in (4, 5) and sys.argv[1] == "claim":  # exit 1: another holds it
+        sys.exit(0 if claim(sys.argv[2], int(sys.argv[3]), float(sys.argv[4]) if len(sys.argv) == 5 else 0) else 1)
+    elif len(sys.argv) == 4 and sys.argv[1] == "unclaim":
+        unclaim(sys.argv[2], int(sys.argv[3]))
     elif len(sys.argv) == 4 and sys.argv[1] == "pause":
         pause(sys.argv[2], int(sys.argv[3]))
     else:
-        sys.exit("usage: slskshare.py record <dir> <log>... | counts <dir> | pause <dir> <pid>")
+        sys.exit("usage: slskshare.py record <dir> <log>... | counts <dir> | claim <dir> <pid> [wait] | unclaim <dir> <pid> | pause <dir> <pid>")

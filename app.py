@@ -515,12 +515,16 @@ def soulseek_login(user, pw):
         return "Wait a few seconds, then try again."
     if not user or not pw:
         return "Type a Soulseek name and a password."
-    if len(user) > 30 or len(pw) > 64 or any(c in user + pw for c in '"\\\n\r\t'):
+    if len(user) > 30 or len(pw) > 64 or not slskshare.usable(user, pw):
         return "Use a name up to 30 characters and a password up to 64, without quotes or backslashes."
     if not os.access(SOCKSEEK, os.X_OK):
         tools(("sockseek.sh",))  # a fresh Mac: get it now (about 30 MB), then go on
     if not os.access(SOCKSEEK, os.X_OK):
         return "The Soulseek downloader couldn't be installed yet. Check the internet, then try again."
+    # One sign-in per name: never while soulseek.sh (a sync's search) or soulseek-login.sh is signed in. BUSY is this
+    # check's own meanwhile, so neither starts during it.
+    if not slskshare.claim(DIR, os.getpid()):
+        return "Soulseek is searching right now. Try again once it's done."
     _slsk_try["at"] = time.time()
     SHARE.hold()
     saved = False
@@ -541,6 +545,7 @@ def soulseek_login(user, pw):
         saved = True
         return ""
     finally:
+        slskshare.unclaim(DIR, os.getpid())
         SHARE.release(changed=saved)
 
 
@@ -578,7 +583,7 @@ def share_on():
     return bool(EDITION["downloads"]) and dj.options(DIR).get("share", True)
 
 
-# Whether The Crate is open: its menu-bar app runs, or a page said so lately (POST /api/open, from alive.js).
+# Whether The Crate is open: its menu-bar app runs, or a page said so lately (POST /api/alive, from alive.js).
 # app.py itself runs all the time (launchd), so it never counts on its own.
 OPEN = slskshare.Open(os.environ.get("CRATE_APP"))
 
@@ -3735,7 +3740,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, {"error": "bad request"})
         if self.path.startswith("/m/api/"):  # The Crate on the iPhone (phone.py)
             return self.phone_post(body)
-        if self.path == "/api/open":  # a page is open (alive.js: on opening, every minute, and as it closes)
+        if self.path == "/api/alive":  # a page is open (alive.js: on opening, every minute, and as it closes)
             if not isinstance(body, dict) or not isinstance(body.get("page"), str) or not body["page"]:
                 return self.send(400, {"error": "bad request"})
             OPEN.beat(body["page"], gone=bool(body.get("gone")))

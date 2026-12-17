@@ -95,13 +95,25 @@ class StartUp(unittest.TestCase):
         o = app.slskshare.Open(None)
         with mock.patch.object(app, "OPEN", o), Server() as s:
             self.assertFalse(o())
-            self.assertEqual(s.post("/api/open", {"page": "p1"}, origin="https://evil.example"), 403)
+            self.assertEqual(s.post("/api/alive", {"page": "p1"}, origin="https://evil.example"), 403)
             self.assertFalse(o())
-            self.assertEqual(s.post("/api/open", {"page": ""}), 400)
-            self.assertEqual(s.post("/api/open", {"page": "p1"}), 200)
+            self.assertEqual(s.post("/api/alive", {"page": ""}), 400)
+            self.assertEqual(s.post("/api/alive", {"page": "p1"}), 200)
             self.assertTrue(o())
-            self.assertEqual(s.post("/api/open", {"page": "p1", "gone": True}, kind="text/plain"), 200)
+            self.assertEqual(s.post("/api/alive", {"page": "p1", "gone": True}, kind="text/plain"), 200)
             self.assertFalse(o())
+
+    def test_get_started_buttons_still_open_their_page(self):
+        """/api/open {what} is the Get started buttons' (Full Disk Access, SoundCloud sign-in, virus scanner), never
+        taken for an open page's heartbeat (that is /api/alive)."""
+        asked = []
+        o = app.slskshare.Open(None)
+        with mock.patch.object(app, "OPEN", o), mock.patch.object(app, "state", lambda: {}), \
+                mock.patch.object(app, "open_for_setup", lambda what: asked.append(what)), Server() as s:
+            for what in ("fda", "soundcloud", "virus"):
+                self.assertEqual(s.post("/api/open", {"what": what}), 200)
+            self.assertEqual(asked, ["fda", "soundcloud", "virus"])
+            self.assertFalse(o())  # (and nothing said a page is open)
 
     def test_a_page_asked_with_a_query_is_still_that_page(self):
         """The main page's "Open in Cue Editor" goes to /dj?cue=<file>#cues: never a 404, starting or ready."""
@@ -413,7 +425,7 @@ eval(fs.readFileSync(process.argv[process.argv.length - 1], 'utf8'));
 (async () => {
   assert.strictEqual(posts.length, 1);
   const [url, init] = posts[0];
-  assert.strictEqual(url, '/api/open');
+  assert.strictEqual(url, '/api/alive');
   assert.strictEqual(init.method, 'POST');
   const page = JSON.parse(init.body).page;
   assert.ok(page.length > 8);
@@ -425,7 +437,7 @@ eval(fs.readFileSync(process.argv[process.argv.length - 1], 'utf8'));
   assert.ok(posts.every(p => JSON.parse(p[1].body).page === page));
   on.pagehide();
   assert.strictEqual(beacons.length, 1);
-  assert.strictEqual(beacons[0][0], '/api/open');
+  assert.strictEqual(beacons[0][0], '/api/alive');
   assert.deepStrictEqual(JSON.parse(await beacons[0][1].text()), { page, gone: true });
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });

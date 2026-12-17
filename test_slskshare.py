@@ -156,7 +156,9 @@ class Settings(unittest.TestCase):
         self.assertIn('--searches-renew-time "$WINDOW"', sh)
         self.assertIn("WINDOW=${SLSK_WINDOW:-220}", sh)
         self.assertIn("--concurrent-searches 2", sh)
-        self.assertIn('echo $$ >"$DIR/.soulseek-busy"', sh)
+        self.assertIn('slskshare.py" claim "$DIR" $$', sh)
+        self.assertIn('slskshare.py" unclaim "$DIR" $$', sh)
+        self.assertNotIn('"$DIR/.soulseek-busy"', sh)  # (taken and removed only through claim and unclaim)
         self.assertIn('slskshare.py" pause "$DIR" $$', sh)
         self.assertIn("slskshare.py\" record", sh)
 
@@ -166,9 +168,14 @@ class Settings(unittest.TestCase):
         self.assertNotIn("--pass", sh)
         self.assertNotIn("--user", sh)
         self.assertIn('--config "$CONF"', sh)
-        self.assertIn('echo $$ >"$DIR/.soulseek-busy"', sh)
+        self.assertIn('slskshare.py" claim "$DIR" $$', sh)
+        self.assertIn('slskshare.py" unclaim "$DIR" $$', sh)
+        self.assertNotIn('"$DIR/.soulseek-busy"', sh)  # (taken and removed only through claim and unclaim)
         self.assertIn('slskshare.py" pause "$DIR" $$', sh)
         self.assertLess(sh.index("slskshare.py\" pause"), sh.index('OUT="$("$SOCKSEEK"'))
+
+
+KEYCHAIN = slskshare.keychain  # (the real one: Sharing's setUp puts a stand-in in its place)
 
 
 class Sharing(unittest.TestCase):
@@ -395,6 +402,64 @@ class Sharing(unittest.TestCase):
         self.assertEqual(calls, [1])
         self.assertEqual(free, [True])
 
+    def test_a_slskd_left_by_an_earlier_run_stops_even_with_the_crate_closed(self):
+        """The Crate restarted (launchd) while a slskd it left still runs, and sharing isn't wanted now: it ends at
+        once, not at the next start."""
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", "slskd"])  # (as ps shows it)
+        threading.Thread(target=left.wait, daemon=True).start()  # (reaped as it ends, so it is seen gone)
+        self.addCleanup(lambda: left.poll() is None and left.kill())
+        with open(os.path.join(self.dir, slskshare.PIDF), "w") as f:
+            f.write(str(left.pid))
+        time.sleep(0.2)  # (the stand-in is running as slskd)
+        self.want = False
+        self.sharer()
+        left.wait(5)
+        self.assertIsNotNone(left.poll())
+        self.assertFalse(os.path.exists(os.path.join(self.dir, slskshare.PIDF)))
+
+    def test_its_state_file_is_written_whole_and_private(self):
+        self.sh.step()
+        path = os.path.join(self.dir, slskshare.STATE)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual([n for n in os.listdir(self.dir) if n.startswith(slskshare.STATE + ".")], [])  # no leftovers
+
+    def test_uploads_are_capped_at_1_mb_a_second(self):
+        self.assertEqual(slskshare.SPEED, 976)  # KiB/s: 976 * 1024 bytes is 1 MB (10**6) a second, not 1 MiB
+        self.assertLessEqual(slskshare.SPEED * 1024, 10**6)
+
+    def test_only_one_signed_in_at_a_time_and_each_clears_only_its_own_note(self):
+        other = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.assertTrue(slskshare.claim(self.dir, other.pid))
+        self.assertFalse(slskshare.claim(self.dir, os.getpid()))  # a search holds it: no sign-in check now
+        slskshare.unclaim(self.dir, os.getpid())  # (not this one's: left alone)
+        self.assertEqual(slskshare.busy(self.dir), other.pid)
+        slskshare.pause(self.dir, os.getpid(), wait=0)  # (nor taken over by a pause)
+        self.assertEqual(slskshare.busy(self.dir), other.pid)
+        cli = lambda *a: subprocess.run([sys.executable, os.path.join(HERE, "slskshare.py"), *a, self.dir,
+                                         str(os.getpid())], capture_output=True, text=True, timeout=10)
+        self.assertEqual(cli("claim").returncode, 1)
+        slskshare.unclaim(self.dir, other.pid)
+        self.assertEqual(slskshare.busy(self.dir), 0)
+        self.assertEqual(cli("claim").returncode, 0)
+        self.assertEqual(slskshare.busy(self.dir), os.getpid())
+        self.assertTrue(slskshare.claim(self.dir, os.getpid()))  # (already its own)
+        self.assertEqual(cli("unclaim").returncode, 0)
+        self.assertEqual(slskshare.busy(self.dir), 0)
+        self.assertEqual([n for n in os.listdir(self.dir) if n.startswith(slskshare.BUSY)], [])
+
+    def test_a_sign_in_with_a_quote_or_line_break_is_never_used(self):
+        for user, pw in (("someone", 'a"b'), ("some\none", "pw"), ("someone", "pw\nextra = 1"), ("someone", "a\\b"),
+                         ("", "pw"), ("someone", "")):
+            self.assertFalse(slskshare.usable(user, pw), (user, pw))
+        self.assertTrue(slskshare.usable("some one", "p@ss w0rd!"))
+        for keyed in ('a"b', "pw\nx"):
+            with mock.patch.object(slskshare.subprocess, "run", side_effect=[
+                    subprocess.CompletedProcess([], 0, '    "acct"<blob>="someone"\n', ""),
+                    subprocess.CompletedProcess([], 0, keyed + "\n", "")]):
+                self.assertEqual(KEYCHAIN(), ("", ""))
+
     def test_a_search_starting_as_slskd_starts_stops_it(self):
         """soulseek.sh writes its note (BUSY) and then looks for slskd (PIDF); a start writes PIDF and then looks
         at BUSY. A search that began between the turn's first look and PIDF is still seen."""
@@ -603,8 +668,9 @@ class AppSide(unittest.TestCase):
             self.assertFalse(app.share_now())
         self.assertIs(app.SHARE.want, app.share_now)
 
-    def check(self, out, timeout=False):
-        """soulseek_login with a stand-in sockseek and Keychain; what sockseek was given, and what came back."""
+    def check(self, out, timeout=False, busy=None):
+        """soulseek_login with a stand-in sockseek and Keychain; what sockseek was given, and what came back.
+        busy: the process id of a search already signed in (its note, BUSY)."""
         app, seen = self.app, {}
         def run(args, **kw):
             if args[0] == app.SOCKSEEK:
@@ -615,6 +681,7 @@ class AppSide(unittest.TestCase):
                     seen["conf"] = f.read()
                 seen["conf_path"] = conf
                 seen["held"] = app.SHARE.held
+                seen["busy"] = app.slskshare.busy(app.DIR)
                 if timeout:
                     raise subprocess.TimeoutExpired(args, 90)
                 return subprocess.CompletedProcess(args, 0, out, "")
@@ -623,6 +690,8 @@ class AppSide(unittest.TestCase):
             raise AssertionError(args)
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
+        if busy:
+            self.assertTrue(app.slskshare.claim(d, busy))
         with mock.patch.object(app.subprocess, "run", run), mock.patch.object(app, "DIR", d), \
                 mock.patch.object(app.os, "access", lambda p, m: True), \
                 mock.patch.object(app.slskshare, "reachable", lambda *a, **k: True), \
@@ -631,6 +700,7 @@ class AppSide(unittest.TestCase):
                 mock.patch.object(app.SHARE, "_save", lambda: None):
             said = app.soulseek_login("crate-test", "pw-for-test")
             seen["after"] = app.SHARE.held
+            seen["busy_after"] = app.slskshare.busy(d)
         return said, seen
 
     def test_sign_in_check_keeps_the_password_off_the_command_line(self):
@@ -643,6 +713,7 @@ class AppSide(unittest.TestCase):
         self.assertIn("password = pw-for-test", seen["conf"])
         self.assertFalse(os.path.exists(seen["conf_path"]))  # removed after
         self.assertEqual((seen["held"], seen["after"]), (1, 0))  # sharing paused for it, then free again
+        self.assertEqual((seen["busy"], seen["busy_after"]), (os.getpid(), 0))  # signed in as its own BUSY, then off
         self.assertEqual(self.app._login, sc)  # SoundCloud's sign-in record untouched (its own `_login`)
 
     def test_sign_in_check_always_lets_sharing_go_on(self):
@@ -651,13 +722,34 @@ class AppSide(unittest.TestCase):
             self.assertTrue(said)
             self.assertEqual(seen["after"], 0, out)
         app = self.app
-        with mock.patch.object(app, "_slsk_check", side_effect=RuntimeError("boom")), \
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with mock.patch.object(app, "_slsk_check", side_effect=RuntimeError("boom")), mock.patch.object(app, "DIR", d), \
                 mock.patch.object(app.SHARE, "held", 0), mock.patch.dict(app._slsk_try, at=0.0), \
                 mock.patch.object(app.SHARE, "_save", lambda: None), \
                 mock.patch.object(app.os, "access", lambda p, m: True):
             with self.assertRaises(RuntimeError):
                 app.soulseek_login("crate-test", "pw-for-test")
             self.assertEqual(app.SHARE.held, 0)
+            self.assertEqual(app.slskshare.busy(d), 0)
+
+    def test_no_sign_in_check_while_a_search_is_signed_in(self):
+        """soulseek.sh (or soulseek-login.sh) holds BUSY: a second sign-in as the same name would end its session."""
+        search = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(search.wait)
+        self.addCleanup(search.kill)
+        said, seen = self.check("Results: 3\n", busy=search.pid)
+        self.assertEqual(said, "Soulseek is searching right now. Try again once it's done.")
+        self.assertNotIn("args", seen)  # sockseek never ran
+        self.assertEqual(seen["busy_after"], search.pid)  # its note left alone
+        self.assertEqual(seen["after"], 0)
+        self.assertEqual(self.app._slsk_try["at"], 0.0)  # (and no 20-second wait for the next try)
+
+    def test_a_quote_or_line_break_in_the_sign_in_is_refused(self):
+        app = self.app
+        with mock.patch.dict(app._slsk_try, at=0.0):
+            for user, pw in (("crate-test", 'p"w'), ("crate\ntest", "pw"), ("crate-test", "pw\nx")):
+                self.assertIn("without quotes", app.soulseek_login(user, pw))
 
     def test_no_internet_at_the_sign_in_check_says_so(self):
         said, _ = self.check(NO_INTERNET.splitlines()[0])
