@@ -1074,7 +1074,7 @@ def smart_ours(song, place, rel, cues, named=None):
     marks = smart_marks(song, place, rel)
     out = {}
     for key, v in cues.items():
-        if not v or not marks:
+        if not v or not marks or v.get("end") is not None:  # (The Crate puts no loops: a loop on its cue is yours)
             continue
         bare = place == "usbanlz" and not v.get("name")
         twin = smart_twin(named, key, v) if bare and named else None
@@ -1189,6 +1189,7 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
     (merge never takes one off). Places that can't be written now (rekordbox open): held, for next run."""
     if not song.get("points") and not song.get("gone"):
         return
+    was = dict(truth)  # (the pads' names before this run takes any off: a USB's nameless cue goes by them)
     if keep:
         for p in places:  # (placed before cues were kept in step: the shared cues get them first)
             have = p.cues(rel) if p.kind in ("mac", "usbdb") else None
@@ -1205,7 +1206,7 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
         cues = p.mp3[rel]["cues"] if apart else p.cues(rel)
         if cues is None:
             continue
-        named = (truth or next((q.cues(rel) for q in places if q.kind == "usbdb" and q.cues(rel)), None)
+        named = ({**was, **truth} or next((q.cues(rel) for q in places if q.kind == "usbdb" and q.cues(rel)), None)
                  if p.kind == "usbanlz" else None)  # (its pads with their names: a nameless cue of yours stays)
         out = smart_fix(song, p.kind, rel, cues, named)
         if out and not p.writable:  # (kept in step: merge() holds the change too, but the page's edit waits here)
@@ -1397,12 +1398,14 @@ def smart_refill(rel, song, places, truth, writes, marks, keep, more=lambda: ())
     bar = int(float(song.get("bar") or 0) * 1000)
     if not pts or not bar:
         return
+    done, filled = set(song.get("done") or []), set(song.get("filled") or [])
+    if not ({p.name for p in places} | ({"truth"} if keep else set())) & (done - filled):
+        return  # (every place here has had them: nothing to look at, Serato's tags included)
     every = smartedit.ids(song)
     if not song.get("asked") and not smartedit.none_own(smart_own(rel, song, places, truth, more()), every,
                                                         song.get("down")):
         song.pop("fill")  # (yours are there: the new ones stay off, as for a new song)
         return
-    done, filled = set(song.get("done") or []), set(song.get("filled") or [])
     named = lambda p: smartedit.shown(song, p)  # noqa: E731
     colored = lambda p: smartedit.color(p, song.get("look"))  # noqa: E731
 
@@ -1462,7 +1465,8 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
     for rel in rels:
         song = data["songs"].get(rel) or {}
         done = name in (song.get("done") or [])
-        edit = done and song.get("rev", 0) != (song.get("srev") or {}).get(name, 0)
+        edit = done and (song.get("rev", 0) != (song.get("srev") or {}).get(name, 0) or  # (or a redo's new points
+                         bool(refill and song.get("fill") and name not in (song.get("filled") or [])))  # still to go in)
         if not edit and (done or not song.get("points") or not song.get("bar") or
                          (want is not None and rel not in want)):
             continue
@@ -2180,6 +2184,12 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 brought[name] = brought.get(name, 0) + n
             for name, keys in w.items():
                 writes.setdefault(name, {}).setdefault(rel, {}).update(keys)
+            for p in places:  # (Engine's cues kept apart, which merge() never sees: for Undo too)
+                if p.cues(rel) is None and rel in getattr(p, "mp3", {}):
+                    had = p.mp3[rel].get("cues") or {}
+                    hist += [{"rel": rel, "key": k, "place": p.name, "old": had.get(k), "new": v,
+                              **({"redo": True} if rel in redone else {})}
+                             for k, v in (writes.get(p.name, {}).get(rel) or {}).items() if had.get(k) != v]
             saved_bases[rel] = bases
             seen[rel] = smart_seen(rel, song, places, truth)
             if smart_both(data, rel, song, places, truth):
@@ -2322,18 +2332,23 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
             p = next((p for p in places if p.name == c["place"]), None)
             if c["old"] is None and not c.get("redo"):  # (added: stays, but for the redo's own)
                 continue
-            if p is None or not p.writable or p.cues(c["rel"]) is None:
+            have = None if p is None else p.cues(c["rel"])
+            if have is None and p is not None:  # (Engine's cues kept apart)
+                have = (getattr(p, "mp3", {}).get(c["rel"]) or {}).get("cues")
+            if p is None or not p.writable or have is None:
                 left.append(c)
                 continue
-            if p.cues(c["rel"]).get(c["key"]) == c["new"] and (c["old"] is not None or c["new"] is not None):
+            if have.get(c["key"]) == c["new"] and (c["old"] is not None or c["new"] is not None):
                 writes.setdefault(p.name, {}).setdefault(c["rel"], {})[c["key"]] = c["old"]
         done = apply(places, usb, writes, backups, problems, is_open)
         state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
         for rel, truth in last.get("truth", {}).items():
             state["tracks"].setdefault(rel, {})["truth"] = truth
+        apart = {(p.name, r) for p in places if p.kind == "engine" for r in getattr(p, "mp3", {}) if p.cues(r) is None}
         for name in done:
             for rel, keys in writes[name].items():
-                state["tracks"].setdefault(rel, {"truth": {}}).setdefault(name, {}).update(keys)
+                if (name, rel) not in apart:  # (no starting point kept for cues kept apart)
+                    state["tracks"].setdefault(rel, {"truth": {}}).setdefault(name, {}).update(keys)
         save(os.path.join(dir, "cues-state.json"), state)
         if not left and len(done) == len(writes):
             if redone:  # (the songs as they were before the redo, which isn't done again: yours now)

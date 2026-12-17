@@ -621,10 +621,12 @@ def remap(have, got):
         got["bar"] = have.get("bar", got["bar"])
     near = 1.5 * float(got.get("bar") or have.get("bar") or 2.0)  # (another part only where the old one was)
     new = {**{k: have[k] for k in ("bars", "look") if k in have}, **got}  # (the names its cues get now)
-    pairs = sorted(((head(a) != head(b), abs(a["s"] - b["s"]), i, j) for i, a in enumerate(got["points"])
-                    for j, b in enumerate(old) if head(a) == head(b) or abs(a["s"] - b["s"]) <= near))
+    hit = lambda p: p["label"].endswith("Hit")  # noqa: E731  (a Drop Hit takes an old pad only once the parts have theirs)
+    pairs = sorted(((hit(a), head(a) != head(b) or hit(a) != hit(b), abs(a["s"] - b["s"]), i, j)
+                    for i, a in enumerate(got["points"]) for j, b in enumerate(old)
+                    if head(a) == head(b) or abs(a["s"] - b["s"]) <= near))
     took, used = {}, set()
-    for _, _, i, j in pairs:
+    for *_, i, j in pairs:
         if i not in took and j not in used:
             took[i] = j
             used.add(j)
@@ -769,18 +771,21 @@ def rerun(have, got, lock=(), step=None):
     head = lambda p: p["label"].split(" ")[0]  # noqa: E731
     drops = lambda ps: sum(1 for p in ps if head(p) == "Drop" and not p["label"].endswith("Hit"))  # noqa: E731
     part = {**have, "put": sorted(free)}  # (remap and ruled() take only these; the locked ones keep their ids)
-    if drops(got.get("points") or []) < drops([p for p in pts if p["id"] in free]):  # (it would lose a drop)
-        got = ruled(part, got, step) or got
     keep = [dict(p, you=True) for p in pts if p["id"] in locked]
     cut = [c[0] for c in have.get("cut") or []]  # (ones you took off on the page: yours too, never put back)
     near = 1.5 * float(have.get("bar") or got.get("bar") or 2.0)
-    got = dict(got, points=[p for p in got.get("points") or [] if all(abs(p["s"] - k["s"]) > near for k in keep)
-                            and all(abs(p["s"] - s) > near for s in cut)])
+    clear = lambda g: dict(g, points=[p for p in g.get("points") or [] if all(  # noqa: E731
+        abs(p["s"] - k["s"]) > near for k in keep) and all(abs(p["s"] - s) > near for s in cut)])
+    if drops(clear(got)["points"]) < drops([p for p in pts if p["id"] in free]):  # (it would lose a drop: counted
+        got = ruled(part, got, step) or got  # without the ones heard where yours are)
+    got = clear(got)
     out = remap(part, got)
     new = [p["id"] for p in out["points"] if p["id"] not in {q["id"] for q in pts}]
     out["points"] = sorted(out["points"] + keep, key=lambda p: p["s"])
     out["put"] = sorted(set(out["put"]) | locked)
-    out["fill"] = [] if keep or cut else sorted(new)
+    was = {str(w[1]).split(" ")[0] for w in have.get("gone") or []}  # (parts taken off before: by you on the page
+    out["fill"] = [] if keep or cut else sorted(  # before "cut" was kept, or by an earlier redo; the two can't be told
+        p["id"] for p in out["points"] if p["id"] in new and head(p) not in was)  # apart: never put back on a pad)
     return out
 
 
