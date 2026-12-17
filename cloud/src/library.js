@@ -3,8 +3,10 @@
 import {now, random, json, fail, body} from './util.js';
 import {tidy, keyed, unkeyed, view, merge, changed, clean} from './cues.js';
 import {limits} from './limits.js';
+import {forget as forgetStyle} from './style.js';
 import {signedUrl} from './media.js';
 import {hold, isAdmin, limited, meter, openAsks, r2, refusal, Refused, withinLimit} from './spend.js';
+import {unread} from './inbox.js';
 
 const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
 
@@ -187,12 +189,14 @@ export async function macState(env, user) {
   const {results: s} = await env.DB.prepare('SELECT f, hash FROM songs WHERE user_id = ?').bind(user.id).all();
   const {results: b} = await env.DB.prepare('SELECT sha FROM blobs WHERE user_id = ? AND pending = 0').bind(user.id).all();
   const last = await env.DB.prepare('SELECT max(seq) n FROM edits WHERE user_id = ?').bind(user.id).first();
-  const u = await env.DB.prepare('SELECT lists_hash FROM users WHERE id = ?').bind(user.id).first();
+  const u = await env.DB.prepare('SELECT lists_hash, style_at FROM users WHERE id = ?').bind(user.id).first();
   return json({email: user.email, bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
     audio: L.audio,  // (false: songs' sound and covers stay on the Mac; only waveforms and playlists come up)
     cost: await meter(env, user.id),  // (this month's estimate against its limit: {usd, cap, warn, limited})
     hold: await hold(env, user.id),  // (an upload would be refused now: its words, and the Mac sends no file until it's gone)
-    ...(isAdmin(env, user) ? {asks: await openAsks(env)} : {}),  // (the administrator's Mac: requests to answer, and a notification)
+    unread: await unread(env, user.id),  // (the bell's count)
+    styleAt: u?.style_at || 0,  // (when the account's cue style was learnt: the Mac fetches it only when newer)
+    ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env)} : {}),  // (the administrator's Mac: requests to answer, and a notification)
     songs: Object.fromEntries(s.map(r => [r.f, r.hash])), blobs: b.map(r => r.sha), last: last.n || 0});
 }
 
@@ -277,6 +281,11 @@ export async function blob(req, env, user) {
   return json({ok: true});
 }
 
+/** The Mac has taken the phone's edits up to `seq` (it asks for those after it): kept, so the administrator's delete
+ * can tell the edits it hasn't taken yet (admin.js). Only ever forward, and never past the newest edit there is. */
+const macTook = (env, user, seq) => seq > 0 && env.DB.prepare(`UPDATE users SET mac_seq = ?1 WHERE id = ?2 AND mac_seq < ?1
+    AND ?1 <= coalesce((SELECT max(seq) FROM edits WHERE user_id = ?2), 0)`).bind(seq, user.id).run();
+
 /**
  * The Mac's songs, changed or new: each as the Mac has it now, after the phone edits up to `ack` (seq) went in there.
  * Phone edits after `ack` stay on top until the Mac takes them.
@@ -285,6 +294,7 @@ export async function putSongs(req, env, user) {
   const b = await body(req, 8_000_000);
   if (!b || !Array.isArray(b.songs) || b.songs.length > MAX_SONGS) return fail(400, 'bad request');
   const ack = Number.isInteger(b.ack) && b.ack >= 0 ? b.ack : 0, t = now(), p = limits(env);
+  await macTook(env, user, ack);
   // (edits the Mac has taken, older than 30 days, go: undo stops there)
   await env.DB.prepare('DELETE FROM edits WHERE user_id = ? AND seq <= ? AND t < ?').bind(user.id, ack, t - 30 * 86400).run();
   if (typeof b.liked === 'string' && b.liked.length <= 200)
@@ -394,6 +404,7 @@ export async function lists(env, user) {
 /** The phone's edits after `since` (as the phone sent them: the Mac runs phone.sync on them) and every review. */
 export async function macEdits(req, env, user) {
   const since = Math.max(0, Number.parseInt(new URL(req.url).searchParams.get('since') || '0', 10) || 0);
+  await macTook(env, user, since);
   const {results} = await env.DB.prepare(`SELECT seq, id, f, source, edit_t, raw FROM edits
       WHERE user_id = ? AND seq > ? AND raw IS NOT NULL ORDER BY seq LIMIT 500`).bind(user.id, since).all();
   const {results: ok} = await env.DB.prepare('SELECT f, ok FROM songs WHERE user_id = ? AND ok != 0').bind(user.id).all();
@@ -419,20 +430,21 @@ export async function gc(env, user) {
 }
 
 /** Everything of this user's gone: songs, edits, files, sessions, the account. */
-export async function deleteAccount(env, user) {
+export async function deleteAccount(env, user, first = []) {  // (first: statements in the same batch, before the rows go)
   // the rows first (with the files they name): an upload already on its way is then refused. The files stay counted in
   // the cloud's total (orphans) until R2 has let them go: here, or by the cron's watch if this is cut short. A file on
   // its way stays counted a day (until), deleted again by every watch: its put, landing late, finds no row and takes
   // it out itself (blob)
-  const t = now(), [files] = await env.DB.batch([
+  const t = now(), [files] = (await env.DB.batch([...first,
     env.DB.prepare(`INSERT OR IGNORE INTO orphans (key, size, until)
         SELECT 'u/' || ?1 || '/' || sha, size, CASE WHEN pending <> 0 THEN ?2 + 86400 END FROM blobs WHERE user_id = ?1
         UNION ALL SELECT 'u/' || ?1 || '/lists.json', lists_bytes, CASE WHEN lists_busy > ?2 THEN ?2 + 86400 END
           FROM users WHERE id = ?1 RETURNING key, until`).bind(user.id, t)].concat(
-    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks'].map(tb =>
+    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox'].map(tb =>
       env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)),
     env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(user.id),  // (a used invite gone: never usable again)
-    env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id)));
+    ...forgetStyle(env, user.id),  // (its installs' shared cue styles, and their claims)
+    env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id)))).slice(first.length);
   // the files by name (deletes are free at R2), then one listing for anything that landed meanwhile (Class A, counted;
   // past the budget it is skipped and logged: the files named in D1 are gone already)
   const keys = files.results.map(r => r.key), bucket = r2(env, user.id);
