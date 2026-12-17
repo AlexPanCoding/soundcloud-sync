@@ -306,11 +306,16 @@ export async function joinUse(req, env) {
   const b = await body(req, 4096), c = String(b?.c || '');
   if (!INVITE.test(c)) return page('Join The Crate', '<p>That invite isn\'t complete.</p>', 400);
   const hash = await sha256(c), user = newId(), t = now();
+  // (the administrator's invite carries its address: one account per address, so one already there is signed in to instead)
+  const inv = await env.DB.prepare('SELECT email FROM invites WHERE hash = ? AND user_id IS NULL AND expires > ?').bind(hash, t).first();
+  const email = inv?.email ? String(inv.email).toLowerCase() : null;
+  if (email && await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first())
+    return page('Join The Crate', '<p>That address already has an account. Sign in with it instead: <a href="/signin">Sign in</a>.</p>', 400);
   const got = await env.DB.prepare('UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ? RETURNING label')
     .bind(user, hash, t).first();
   if (!got) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO users (id, email, created) VALUES (?, NULL, ?)').bind(user, t),
+    env.DB.prepare('INSERT INTO users (id, email, created) VALUES (?, ?, ?)').bind(user, email, t),
     env.DB.prepare('INSERT INTO identities (provider, subject, user_id, created) VALUES (?, ?, ?, ?)').bind('invite', hash, user, t)]);
   return signedIn(req, env, user, '/link');
 }

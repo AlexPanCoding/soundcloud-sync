@@ -460,8 +460,23 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             break
 
     # The account at its limit, or the cloud resting or full for everyone: nothing is sent until that's over (no
-    # uploads, no details, no tidying: each would only be refused again, every 10 minutes, and counted).
+    # uploads, no details: each would only be refused again, every 10 minutes, and counted). What only frees room
+    # still goes (songs gone from this Mac, files no song needs: never counted, never refused), so a full cloud can
+    # empty out and open again by itself.
     if st.get("hold"):
+        try:
+            here = {r["f"] for r in (songs().get("songs") or [])}
+            gone = [rel for rel in (st.get("songs") or {}) if rel not in here]
+            if gone:
+                api(dir, "POST", "/api/mac/remove", {"files": gone})
+                with change(dir) as c:
+                    for k in ("sent", "media"):
+                        c[k] = {rel: v for rel, v in (c.get(k) or {}).items() if rel not in gone}
+            api(dir, "POST", "/api/mac/gc", {})
+        except CloudError as e:
+            if e.status == 401:
+                raise
+            _log(dir, f"cloud: freeing room waits ({e})")
         with change(dir) as c:
             if token(dir):
                 c["error"] = st["hold"]
@@ -502,7 +517,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         except Exception as e:  # one song that can't be read never stops the others
             _log(dir, f"CLOUD PROBLEM: {rel!r} could not be read ({e!r}); passed over")
             continue
-        if sent.get(rel) == h and server.get(rel) == h and not m.get("stale") \
+        if sent.get(rel) == h and server.get(rel) == h and not m.get("stale") and not m.get("wave_due") \
                 and all(v in have for k, v in m.items() if k in ("aac", "wave", "cover")) and (m.get("aac") or m.get("big") == sig or not audio):
             continue
         k = skip.get(rel) or []
@@ -526,12 +541,29 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         for rel, x, body, sig, h in todo[i:i + BATCH]:
             try:
                 m, prev = dict(media.get(rel) or {}), media.get(rel) or {}
-                if m.get("sig") != sig or m.get("stale") or (audio and m.get("aac") not in have and m.get("big") != sig):
-                    m = {"sig": sig}
-                    try:
-                        w = x["wave"]() if callable(x.get("wave")) and not rest else None
+                if m.get("wave_due") and m.get("sig") == sig and not m.get("stale") and not rest:
+                    try:  # (its waveform refused for now last time: tried again on its own, the rest as it was)
+                        w = x["wave"]() if callable(x.get("wave")) else None
                         if w is not None:
                             m["wave"] = _upload(dir, have, json.dumps(w).encode(), "wave")
+                        m.pop("wave_due")
+                    except CloudError as e:
+                        if e.status in (429, 503):
+                            full, rest = True, str(e)
+                        elif e.status != 413:
+                            raise
+                        elif str(e) == "too large":
+                            m.pop("wave_due")
+                        else:
+                            full = True
+                    media[rel] = m
+                if m.get("sig") != sig or m.get("stale") or (audio and m.get("aac") not in have and m.get("big") != sig):
+                    m, wave_due = {"sig": sig}, callable(x.get("wave"))
+                    try:
+                        w = x["wave"]() if wave_due and not rest else None
+                        if w is not None:
+                            m["wave"] = _upload(dir, have, json.dumps(w).encode(), "wave")
+                        wave_due = wave_due and bool(rest)  # (sent, or none to send; held back by a resting cloud: due)
                         pic = _cover(x["path"]) if audio and not full and not rest else None
                         if pic and len(pic) < 4 << 20:
                             m["cover"] = _upload(dir, have, pic, "cover")
@@ -551,10 +583,13 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                         elif e.status != 413:
                             raise
                         elif str(e) == "too large":
+                            wave_due = False
                             m["big"] = sig  # (this one file is over the cloud's size: not tried again until it changes)
                             _log(dir, f"cloud: {rel!r} is too large for the cloud; it goes up without its sound")
                         else:
                             full = True  # (the songs' details still go up: only their audio waits for room)
+                    if wave_due and "wave" not in m:
+                        m["wave_due"] = True  # (refused for now: tried again next run, even with no sound to send)
                     if audio and "aac" not in m and prev.get("aac") in have and not m.get("big"):
                         m.update(aac=prev["aac"], z=prev.get("z"), stale=True)  # (the sound already up stays until there's room for the new)
                     media[rel] = m

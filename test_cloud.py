@@ -8,8 +8,7 @@ import cloud, cueedit, phone
 from test_phone import A, B, keyed, pads
 
 
-LIMIT = ("You've reached this month's limit. The app's administrator is covering your costs for now. "
-         "To extend it, email admin@example.com.")
+LIMIT = "You've reached this month's limit. The app's administrator is covering your costs for now."
 
 
 class Fake:
@@ -362,12 +361,26 @@ class Cloud(unittest.TestCase):
         self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
         self.assertEqual(cloud.status(self.dir)["error"], "")
 
+    def test_songs_off_a_waveform_refused_for_now_goes_up_once_the_cloud_opens(self):
+        self.connect()
+        self.fake.audio, self.fake.resting = False, True
+        self.run_once()
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
+        self.assertTrue(all(not s["wave"] for s in self.fake.songs.values()))
+        self.fake.resting = False
+        self.run_once()
+        self.assertTrue(all(s["wave"] and not s["aac"] for s in self.fake.songs.values()))
+        calls = len(self.fake.calls)
+        self.run_once()  # (sent: not again)
+        self.assertNotIn(("PUT", "/api/mac/blob"), self.fake.calls[calls:])
+
     def test_an_account_at_its_limit_says_so_and_sends_nothing_until_it_is_raised(self):
         self.connect()
         self.fake.limited = True
-        for _ in range(3):  # (each 10-minute check: no uploads, no details, no tidying; only the cloud's state read)
+        for _ in range(3):  # (each 10-minute check: no uploads, no details; only the state read and the free tidying)
             cloud.run(self.dir, self.listing, self.current, keyed, self.extra)
-        self.assertEqual({c for c in self.fake.calls if c[1].startswith("/api/mac/")} - {("GET", "/api/mac/state"), ("GET", "/api/mac/edits")}, set())
+        self.assertEqual({c for c in self.fake.calls if c[1].startswith("/api/mac/")}
+                         - {("GET", "/api/mac/state"), ("GET", "/api/mac/edits"), ("POST", "/api/mac/gc")}, set())
         st = cloud.status(self.dir)
         self.assertEqual(st["error"], LIMIT)
         self.assertEqual(self.fake.songs, {})
@@ -382,6 +395,18 @@ class Cloud(unittest.TestCase):
         self.assertEqual(cloud.status(self.dir)["error"], "")
         self.assertEqual(cloud.status(self.dir)["cost"], {"usd": 0.12, "cap": 5, "warn": False, "limited": False})
         self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
+
+    def test_held_a_song_gone_from_this_mac_still_goes_from_the_cloud_so_it_can_open_again(self):
+        self.connect()
+        self.run_once()
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
+        self.fake.limited = True
+        del self.mac["two.aiff"]
+        self.run_once()
+        self.assertEqual(set(self.fake.songs), {"song.aiff"})  # (removing frees room: never refused, never counted)
+        self.assertIn(("POST", "/api/mac/gc"), self.fake.calls)
+        self.assertNotIn("two.aiff", cloud.load(self.dir).get("sent") or {})
+        self.assertEqual(cloud.status(self.dir)["error"], LIMIT)
 
     def test_a_full_cloud_sends_a_waiting_song_only_once_then_one_a_run_to_see_if_theres_room(self):
         self.connect()

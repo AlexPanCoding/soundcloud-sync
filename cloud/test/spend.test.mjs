@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import {start, signIn, connectMac, sha} from './harness.mjs';
 import {limits, budget, bill, storageGb, CEILING, SMALL, GB, D1_FREE, WORKERS_FREE, WRITES, REQUESTS} from '../src/limits.js';
-import {spend, watch, restingUntil} from '../src/spend.js';
+import {spend, watch, restingUntil, AUDIT_MAX} from '../src/spend.js';
 
 let env;
 before(async () => {
@@ -30,12 +30,12 @@ const month = async () => await env.db.prepare(`SELECT coalesce(sum(a), 0) a, co
 
 test('the ceilings: songs on by default, every account together under $10 a month; vars lower but never raise', () => {
   const on = limits({});
-  assert.deepEqual(on, {audio: true, bytes: 200 * GB, songs: 20000, total: 532 * GB, usd: 10, perUser: 5});
+  assert.deepEqual(on, {audio: true, bytes: 200 * GB, songs: 20000, total: 531 * GB, usd: 10, perUser: 5});
   assert.ok(on.bytes >= 128 * GB);  // (a friend's 128 GB USB fits)
   assert.deepEqual(limits({TOTAL_GB: 'lots'}), on);  // (an odd value: the ceiling, never past it)
-  assert.equal(limits({TOTAL_GB: '9000'}).total, 532 * GB);
+  assert.equal(limits({TOTAL_GB: '9000'}).total, 531 * GB);
   assert.equal(limits({TOTAL_GB: '50'}).bytes, 50 * GB);
-  assert.equal(limits({ACCOUNT_USD: '50'}).total, 532 * GB);  // (a var can't raise the $10)
+  assert.equal(limits({ACCOUNT_USD: '50'}).total, 531 * GB);  // (a var can't raise the $10)
   assert.equal(limits({ACCOUNT_USD: '2'}).total, storageGb(2) * GB);
   assert.equal(limits({PER_USER_USD: '3'}).perUser, 3);
   const off = limits({TOTAL_GB: '0', MAX_GB: '150'});
@@ -47,10 +47,17 @@ test('the ceilings: songs on by default, every account together under $10 a mont
   // the worst month (DEPLOY.md): every account full all of a 31-day month (R2 bills the daily peak averaged over 30
   // days), at $0.0185 (the dearest rate, from Jan 1 2027), and the operations' whole budget, inside the free amounts
   const at = new Date('2027-01-15T00:00:00Z'), worst = bill({peak: on.total, a: CEILING.a, b: CEILING.b}, at);
-  assert.equal(worst.toFixed(2), '9.99');
+  assert.equal(worst.toFixed(2), '9.97');
   assert.ok(worst < CEILING.usd);
   assert.equal(bill({peak: SMALL.gb * GB, a: SMALL.a, b: SMALL.b}, at), 0);  // (songs off: $0)
   for (const usd of [1, 2.5, 5, 10]) assert.ok(bill({peak: storageGb(usd) * GB}, at) <= usd, `$${usd}`);
+  // the very worst: every byte the cloud counts, plus the most the audit lets R2 hold that D1 doesn't count (a put
+  // cut short, a bug) before it stops uploads, all of a 31-day month, with the operations' whole budget
+  for (const usd of [1, 2.5, 5, 7.5, 10]) {
+    const most = bill({peak: limits({ACCOUNT_USD: String(usd)}).total + AUDIT_MAX, a: CEILING.a, b: CEILING.b}, at);
+    assert.ok(most <= usd, `$${usd}: ${most}`);
+  }
+  assert.ok(bill({peak: on.total + AUDIT_MAX, a: CEILING.a, b: CEILING.b}, at) <= 10);
   assert.ok(CEILING.a < 1_000_000 && CEILING.b < 10_000_000);
   // every account together maxing out every day of a 31-day month still stays inside the month's budget, and one
   // account's day inside everyone's
@@ -268,8 +275,8 @@ const kept = async () => (await env.db.prepare('SELECT coalesce(sum(bytes_used),
 test("a deleted account's files stay counted until R2 has let them go", async () => {
   const {mac, id, web} = await user('orphan@example.com');
   await env.db.prepare('DELETE FROM spend').run();  // (the month's budget fresh again)
-  await env.db.prepare("INSERT INTO orphans (key, size) VALUES ('u/someone/big', 532e9 - 1000 - ?)").bind(await kept()).run();
-  const big = await upload(mac, 'x'.repeat(2000));  // (the cloud's 532 GB, with the orphan in it)
+  await env.db.prepare("INSERT INTO orphans (key, size) VALUES ('u/someone/big', 531e9 - 1000 - ?)").bind(await kept()).run();
+  const big = await upload(mac, 'x'.repeat(2000));  // (the cloud's 531 GB, with the orphan in it)
   assert.equal(big.r.status, 413);
   assert.equal(big.r.data.error, 'Your cloud space is full.');
   await env.db.prepare('DELETE FROM orphans').run();

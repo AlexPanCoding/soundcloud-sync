@@ -33,9 +33,8 @@ const tired = (at = new Date()) =>
 const spent = (at = new Date()) =>
   json({error: "The Crate's cloud has done all it can for today. It is back tomorrow."}, 503, wait(at, midnight(at)));
 
-/** An account past its month's limit: the words the app shows (its one button: Ask for more, spend.js ask). */
-export const limitText = env => `You've reached this month's limit. The app's administrator is covering your costs for now. ${
-  admin(env) ? `To extend it, email ${admin(env)}.` : 'To extend it, email the app\'s administrator.'}`;
+/** An account past its month's limit: the words the app shows, beside its one button: Ask for more (spend.js ask). */
+export const limitText = () => "You've reached this month's limit. The app's administrator is covering your costs for now.";
 const admin = env => /^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/i.test(env.ADMIN_EMAIL || '') ? env.ADMIN_EMAIL : '';
 export const limited = (env, at = new Date()) => json({error: limitText(env), limit: true}, 429, wait(at, firstOfNextMonth(at)));
 
@@ -139,7 +138,7 @@ export async function spend(env, who, a, b, at = new Date()) {
   const all = (c, d) => `(SELECT coalesce(sum(${d ? `CASE WHEN day = ?5 THEN ${c} END` : c}), 0) FROM spend WHERE period = ?1 AND who <> '*')`;
   const cap = 'coalesce((SELECT cap_usd FROM users WHERE id = ?2), ?7)', bytes = 'coalesce((SELECT bytes_used FROM users WHERE id = ?2), 0)';
   const today = c => `CASE WHEN day = excluded.day THEN ${c} ELSE 0 END`;
-  const row = await env.DB.prepare(`INSERT INTO spend (period, who, a, b, day, da, db, peak)
+  const take = () => env.DB.prepare(`INSERT INTO spend (period, who, a, b, day, da, db, peak)
         SELECT ?1, ?2, ?3, ?4, ?5, ?3, ?4, ${bytes}
         WHERE ${open} AND ${all('a')} + ?3 <= ?10 AND ${all('b')} + ?4 <= ?11
           AND ${all('da', 1)} + ?3 <= ?12 AND ${all('db', 1)} + ?4 <= ?13
@@ -149,7 +148,10 @@ export async function spend(env, who, a, b, at = new Date()) {
       WHERE ${today('da')} + excluded.da <= ?8 AND ${today('db')} + excluded.db <= ?9
         AND ${costSql('max(peak, excluded.peak)', 'a + excluded.a', 'b + excluded.b', at)} <= ${cap}
       RETURNING a`).bind(month, who, a, b, day, null, limits(env).perUser, B.dayA, B.dayB, B.a, B.b, B.allA, B.allB).first();
-  return row ? null : why(env, who, a, b, at);
+  if (await take()) return null;
+  // refused: never an R2 call without its count. The read says why; when it sees no reason (a halt lifted between the
+  // two, or a cost a hair over the limit in one and not the other) the count is tried once more, then refused
+  return await why(env, who, a, b, at) || (await take() ? null : limited(env, at));
 }
 
 /** Why `a`, `b` more calls for this account would be refused now (the answer to give), or null: one read. */
@@ -175,6 +177,9 @@ export async function hold(env, who, at = new Date()) {
   const no = await why(env, who, 1, 0, at);
   return no ? (await no.json()).error : null;
 }
+
+/** The answer an upload from this account would get now, or null: one read, before anything is reserved for it. */
+export const refusal = (env, who, at = new Date()) => why(env, who, 1, 0, at);
 
 /**
  * The cron (wrangler.toml [triggers], every 5 minutes): reads the month's counts and the space kept, apart from the
@@ -229,8 +234,9 @@ export async function watch(env, at = new Date()) {
 const stop = (env, mode, why, t) => env.DB.prepare(`INSERT INTO halt (id, mode, why, at) VALUES (1, ?1, ?2, ?3)
     ON CONFLICT (id) DO UPDATE SET mode = ?1, why = ?2, at = ?3 WHERE halt.mode <> 'stopped'`).bind(mode, why, t).run();
 
-/** Files in R2 that D1 doesn't count, at most this many bytes, before the watch stops uploads (a few hundred MB). */
-export const AUDIT_MAX = 300e6;
+/** Files in R2 that D1 doesn't count, at most this many bytes, before the watch stops uploads (200 MB: under the
+ * 0.5 GB limits.js MARGIN_GB keeps free, so the month stays under ACCOUNT_USD even then). */
+export const AUDIT_MAX = 200e6;
 const AUDIT_PAGES = 3;  // (1,000 files a page, each listing one Class A: about 860 a day, counted as 'audit')
 const SETTLED = 3600_000;  // (a file this new may still be on its way: its row comes with it)
 

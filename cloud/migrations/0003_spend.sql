@@ -23,6 +23,13 @@ ALTER TABLE blobs ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
 
 -- u/<id>/lists.json counted in bytes_used too (its size now, so a new copy counts only the difference)
 ALTER TABLE users ADD COLUMN lists_bytes INTEGER NOT NULL DEFAULT 0;
+-- (a copy made before this was counted nowhere: its hash forgotten, so each Mac sends it again on its next run and the
+-- copy is counted then, at its size)
+UPDATE users SET lists_hash = NULL WHERE lists_hash IS NOT NULL;
+
+-- the administrator's own invite (./deploy.sh invite --admin) carries admin.txt's address: the account it makes is the
+-- administrator's (ADMIN_EMAIL), with no Google, Apple or email sign-in needed. Only deploy.sh writes it.
+ALTER TABLE invites ADD COLUMN email TEXT;
 -- until when a copy of it is on its way (one at a time: the size counted is the copy kept)
 ALTER TABLE users ADD COLUMN lists_busy INTEGER NOT NULL DEFAULT 0;
 

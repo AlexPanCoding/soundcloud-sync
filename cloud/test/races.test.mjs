@@ -60,6 +60,53 @@ test('gc while an upload is on its way: left be; a day stale, let go, and the la
   assert.equal(await bytes(id), was + 500);
 });
 
+const put = (mac, s, data) => mac(`/api/mac/blob?sha=${s}&kind=cover`, {method: 'PUT', raw: data,
+  headers: {'Content-Type': 'application/octet-stream', 'Content-Length': String(data.length)}});
+
+test('a put cut short a day ago never blocks the file: its place let go on the next try, counted once', async () => {
+  const {mac, id} = await user('stuck@example.com');
+  const was = await bytes(id), data = 'k'.repeat(300), s = await sha(data), t = Math.floor(Date.now() / 1000);
+  // (a Worker that ended between its row and its put: the row and its bytes left behind)
+  await env.db.batch([
+    env.db.prepare('INSERT INTO blobs (user_id, sha, kind, size, created, pending) VALUES (?, ?, ?, ?, ?, ?)').bind(id, s, 'cover', 300, t - 90000, 7),
+    env.db.prepare('UPDATE users SET bytes_used = bytes_used + 300 WHERE id = ?').bind(id)]);
+  assert.equal((await put(mac, s, data)).status, 200);
+  assert.equal(await bytes(id), was + 300);
+  assert.equal((await env.db.prepare('SELECT pending FROM blobs WHERE sha = ?').bind(s).first()).pending, 0);
+});
+
+test("a put cut short a day ago whose file R2 did keep: the file goes with its row, so nothing is left uncounted", async () => {
+  const {mac, id} = await user('stuck-kept@example.com');
+  const was = await bytes(id), data = 'q'.repeat(400), s = await sha(data), t = Math.floor(Date.now() / 1000);
+  // (a Worker that ended after its put but before its row was marked: the file in R2, its row still "on its way")
+  await env.db.batch([
+    env.db.prepare('INSERT INTO blobs (user_id, sha, kind, size, created, pending) VALUES (?, ?, ?, ?, ?, ?)').bind(id, s, 'cover', 400, t - 90000, 9),
+    env.db.prepare('UPDATE users SET bytes_used = bytes_used + 400 WHERE id = ?').bind(id)]);
+  await env.bucket.put(`u/${id}/${s}`, data);
+  // (sent again while the cloud is stopped: the stale row is let go first, then the new put refused)
+  await env.db.prepare("INSERT INTO halt (id, mode, why, at) VALUES (1, 'stopped', 'by hand', 0)").run();
+  try {
+    assert.equal((await put(mac, s, data)).status, 503);
+  } finally { await env.db.prepare('DELETE FROM halt').run(); }
+  // (its row and its file both gone, its bytes given back: nothing in R2 that D1 doesn't count)
+  assert.equal(await env.bucket.get(`u/${id}/${s}`), null);
+  assert.equal(await env.db.prepare('SELECT 1 FROM blobs WHERE sha = ?').bind(s).first(), null);
+  assert.equal(await bytes(id), was);
+});
+
+test('refused by a stop: nothing written for the upload at all', async () => {
+  const {mac, id} = await user('stopped-put@example.com');
+  const was = await bytes(id), data = 'z'.repeat(200), s = await sha(data);
+  await env.db.prepare("INSERT INTO halt (id, mode, why, at) VALUES (1, 'stopped', 'by hand', 0)").run();
+  try {
+    const before = (await env.db.prepare('SELECT count(*) n FROM blobs').first()).n;
+    const r = await put(mac, s, data);
+    assert.equal(r.status, 503);
+    assert.equal((await env.db.prepare('SELECT count(*) n FROM blobs').first()).n, before);
+    assert.equal(await bytes(id), was);
+  } finally { await env.db.prepare('DELETE FROM halt').run(); }
+});
+
 test("the account deleted while an upload is on its way: the late file goes, and stays counted until it can't land", async () => {
   const {web, mac, id} = await user('delete-race@example.com');
   const x = await slowUpload(mac, 'd'.repeat(700));

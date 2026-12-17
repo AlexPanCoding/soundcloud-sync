@@ -3,7 +3,7 @@
 // which does too), and R2 has no spending cap of its own, so the ceilings live here, and a var may lower them, never
 // raise them:
 //   ACCOUNT_USD (10): the most the whole Cloudflare account's R2 bill can reach in a month. Every account's files
-//                     together are held under the storage it buys (storageGb: 532 GB for $10) and the operations
+//                     together are held under the storage it buys (storageGb: 531 GB for $10) and the operations
 //                     inside R2's free amounts (CEILING.a, .b), so the worst month stays under it (DEPLOY.md).
 //   PER_USER_USD (5): each account's own share a month: its estimated cost (cost below), metered in D1 before every R2
 //                     call; past it the account is limited until the 1st (./deploy.sh extend raises one account's).
@@ -44,9 +44,13 @@ const under = (v, cap) => { const x = Number(v); return v != null && v !== '' &&
 /**
  * The most decimal GB every account's files may hold together for an R2 storage bill of `usd` at most. R2 bills the
  * daily peak averaged over 30 days, so a 31-day month held full is 31/30 of it; less the free 10 GB-month, rounded up
- * to a whole GB-month. $10: 532 GB (532 x 31/30 = 549.7, less 10 = 539.7, billed as 540 x $0.0185 = $9.99).
+ * to a whole GB-month. MARGIN_GB is kept free under that for files R2 holds that D1 doesn't count (the watch's audit
+ * stops uploads past spend.js AUDIT_MAX, well under it). $10: 531 GB (550 x 30/31 = 532.26, less 0.5 = 531.76; even
+ * with AUDIT_MAX more: 531.2 x 31/30 = 548.9, billed as 549, less 10 = 539 x $0.0185 = $9.97; spend.test.mjs checks).
  */
-export const storageGb = usd => Math.max(0, Math.floor((Math.floor(usd / PRICE.gbMonth) + FREE.gbMonth) * 30 / 31));
+export const MARGIN_GB = 0.5;
+export const storageGb = usd =>
+  Math.max(0, Math.floor((Math.floor(usd / PRICE.gbMonth) + FREE.gbMonth) * 30 / 31 - MARGIN_GB));
 
 /** Days in `at`'s month (UTC). */
 export const monthDays = at => new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate();
