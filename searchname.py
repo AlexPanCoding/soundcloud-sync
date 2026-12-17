@@ -155,6 +155,22 @@ def ask(d, link):
         _keep(d, asked)
 
 
+def take(d):
+    """soulseek-now.sh, as its run starts: the queue becomes the run's (RUNNING), True. An empty queue (a request
+    whose write failed, a full disk) is removed instead, False: left, the page would start a run for it again and
+    again, each searching every song."""
+    with soulseek.locked(d, LOCK):  # (never while the page adds to it)
+        q = os.path.join(d, QUEUE)
+        try:
+            if os.path.getsize(q):
+                os.replace(q, os.path.join(d, RUNNING))
+                return True
+            os.remove(q)
+        except OSError:
+            pass
+        return False
+
+
 def ended(d):
     """soulseek-now.sh, as its run ends (or stops): the songs it was for show their result for KEEP from now."""
     with soulseek.locked(d, LOCK):
@@ -275,5 +291,7 @@ def name_file(p, artist, title):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "ended":
         ended(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "take":
+        sys.exit(0 if take(sys.argv[2]) else 1)
     else:
-        sys.exit("usage: searchname.py ended <dir>")
+        sys.exit("usage: searchname.py ended|take <dir>")

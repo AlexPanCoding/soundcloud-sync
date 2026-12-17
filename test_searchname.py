@@ -529,5 +529,60 @@ class Page(unittest.TestCase):
             self.assertGreater(reads.call_count, once)
 
 
+class EmptyQueue(unittest.TestCase):
+    """A Search now request whose write failed (a full disk) leaves an empty queue: soulseek-now.sh removes it, and
+    with nothing else asked it searches nothing (the page would otherwise start a search of every song, again and
+    again, while the empty file stays)."""
+
+    def setUp(self):
+        self.home = os.path.realpath(tempfile.mkdtemp())  # (as soulseek-now.sh sees its own folder)
+        self.addCleanup(shutil.rmtree, self.home)
+        self.d = os.path.join(self.home, "crate")
+        os.makedirs(self.d)
+        os.makedirs(os.path.join(self.home, "Music", "SoundCloud Sync"))
+        os.makedirs(os.path.join(self.home, ".local", "bin"))
+        os.symlink(sys.executable, os.path.join(self.home, ".local", "bin", "python3"))
+        shutil.copy(os.path.join(HERE, "soulseek-now.sh"), self.d)
+        with open(os.path.join(self.d, "searchname.py"), "w") as f:  # the real one, run from here
+            f.write(f"import runpy, sys\nsys.path[0] = {HERE!r}\n"
+                    f"runpy.run_path({os.path.join(HERE, 'searchname.py')!r}, run_name='__main__')\n")
+        with open(os.path.join(self.d, "soulseek.sh"), "w") as f:  # what the search was for
+            f.write('#!/bin/sh\necho "${SLSK_ONLY:-every song}" >>"$(dirname "$0")/searched"\n')
+        with open(os.path.join(self.d, "usb.sh"), "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        for n in ("safety.py", "dj.py"):
+            open(os.path.join(self.d, n), "w").close()
+        for n in ("soulseek-now.sh", "soulseek.sh", "usb.sh"):
+            os.chmod(os.path.join(self.d, n), 0o755)
+
+    def run_now(self):
+        subprocess.run(["/bin/zsh", os.path.join(self.d, "soulseek-now.sh")], env={"HOME": self.home, "PATH": "/usr/bin:/bin"},
+                       capture_output=True, timeout=60, check=True)
+        try:
+            with open(os.path.join(self.d, "searched")) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def test_an_empty_queue_is_removed_and_searches_nothing(self):
+        open(os.path.join(self.d, searchname.QUEUE), "w").close()
+        self.assertEqual(self.run_now(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.d, searchname.QUEUE)))
+        self.assertFalse(searchname.take(self.d))  # (nothing left to take)
+
+    def test_an_empty_queue_with_a_thrown_back_file_searches_for_that(self):
+        open(os.path.join(self.d, searchname.QUEUE), "w").close()
+        open(os.path.join(self.d, soulseek.AGAIN), "w").close()
+        self.assertEqual(self.run_now(), ["every song"])
+        self.assertFalse(os.path.exists(os.path.join(self.d, searchname.QUEUE)))
+
+    def test_a_queue_is_searched_alone(self):
+        with open(os.path.join(self.d, searchname.QUEUE), "w") as f:
+            f.write(LINK + "\n")
+        self.assertEqual(self.run_now(), [os.path.join(self.d, searchname.RUNNING)])
+        for n in (searchname.QUEUE, searchname.RUNNING):
+            self.assertFalse(os.path.exists(os.path.join(self.d, n)))
+
+
 if __name__ == "__main__":
     unittest.main()
