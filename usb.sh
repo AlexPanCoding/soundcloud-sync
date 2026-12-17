@@ -19,22 +19,32 @@ DEST="${VOLUMES:-/Volumes}/$NAME"
 # First, before anything on it is changed: what your decks saved on it since last time (hot cues, playlists, history)
 # is copied to this Mac (backup.py: it only reads the USB), so a USB that goes wrong can be put back as it was.
 # (75: another run held the decks' libraries, or another backup, past its whole wait, said in dj.log. Nothing on the
-# USB is changed before its backup, so this copy stops here and starts again by itself a minute later, for up to an
-# hour: one waiting start at a time, .usb-retry.)
-python3 "$DIR/backup.py" run "$DIR" "$DEST" "$SRC" 2>>"$DIR/dj.log"
+# USB is changed before its backup, so this copy stops here and starts again by itself a minute later, one waiting
+# start at a time (.usb-retry). The whole wait is an hour at most from the first try (CRATE_USB_UNTIL): every lock
+# the backup waits for (its own, then the decks') shares that one deadline (CRATE_LOCK_UNTIL, decklock.py), the wait
+# before a retry is cut to what is left of it, and once it is over no backup starts.)
+NOW=$(date +%s); UNTIL=${CRATE_USB_UNTIL:-$((NOW + ${CRATE_USB_HOUR:-3600}))}
+LEFT=$((UNTIL - NOW))
+if [ "$LEFT" -lt 1 ]; then
+  echo "$(date '+%F %R')  USB \"$NAME\": not backed up, so nothing on it was changed: another run held the decks' libraries the whole time. Press Copy Now, or plug it in again." >> "$DIR/usb.log"
+  exit 75
+fi
+LOCKWAIT=${CRATE_LOCK_WAIT:-300}; [ "${LOCKWAIT%.*}" -gt "$LEFT" ] && LOCKWAIT=$LEFT
+CRATE_LOCK_WAIT=$LOCKWAIT CRATE_LOCK_UNTIL=$UNTIL python3 "$DIR/backup.py" run "$DIR" "$DEST" "$SRC" 2>>"$DIR/dj.log"
 case $? in
   0) ;;
   75)
     TRIES=${CRATE_USB_TRY:-0} RETRY="${CRATE_USB_RETRY-60}"
-    if [ "$TRIES" -ge 60 ] || [ -z "$RETRY" ] || [ "$RETRY" = 0 ]; then
+    if [ "$(date +%s)" -ge "$UNTIL" ] || [ "$TRIES" -ge 60 ] || [ -z "$RETRY" ] || [ "$RETRY" = 0 ]; then
       echo "$(date '+%F %R')  USB \"$NAME\": not backed up, so nothing on it was changed: another run held the decks' libraries the whole time. Press Copy Now, or plug it in again." >> "$DIR/usb.log"
       exit 75
     fi
+    LEFT=$((UNTIL - $(date +%s))); [ "${RETRY%.*}" -gt "$LEFT" ] && RETRY=$LEFT  # (never past the deadline)
     [ "$TRIES" = 0 ] && echo "$(date '+%F %R')  USB \"$NAME\": waiting for another run to finish before its backup; nothing on it was changed yet. It tries again every minute." >> "$DIR/usb.log"
     [ "$TRIES" = 0 ] && [ -z "$VOLUMES" ] && osascript -e "display notification \"Waiting for another run before backing up $NAME: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
     OTHER="$(cat "$DIR/.usb-retry" 2>/dev/null)"  # (one start waiting already, not this one itself: no second)
     { [ "$OTHER" != "$$" ] && kill -0 "$OTHER" 2>/dev/null; } || \
-      CRATE_USB_TRY=$((TRIES + 1)) python3 -c 'import subprocess, sys; print(subprocess.Popen(["/bin/zsh", "-c", "sleep \"$1\"; exec \"$2\"", "usb.sh", sys.argv[1], sys.argv[2]], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$RETRY" "$0" >"$DIR/.usb-retry"
+      CRATE_USB_TRY=$((TRIES + 1)) CRATE_USB_UNTIL=$UNTIL python3 -c 'import subprocess, sys; print(subprocess.Popen(["/bin/zsh", "-c", "sleep \"$1\"; exec \"$2\"", "usb.sh", sys.argv[1], sys.argv[2]], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$RETRY" "$0" >"$DIR/.usb-retry"
     exit 75 ;;
   *) echo "$(date '+%F %R')  USB \"$NAME\": its backup stopped with a problem (said in dj.log); the copy goes on" >> "$DIR/usb.log" ;;
 esac
@@ -78,11 +88,11 @@ PY="$HOME/.local/share/crate-dj/python/bin/python3"; [ -x "$PY" ] || PY="$HOME/.
 # A song whose name has a sign a USB can't hold (: ? * and the like) gets its look-alike on the Mac (usbsafe.py); the
 # copy on the USB and the decks' rows follow it (usb_tidy and dj.py below), so every device can open it.
 [ -z "$MID" ] && python3 "$DIR/usbsafe.py" names "$DIR" "$SRC" 2>>"$DIR/usb.log"
-# First, inside that folder only: a song you threw back on the page goes to the USB's Trash, and Soulseek songs that
+# Only files that passed the safety check (safety.py) are copied or swapped in. During a sync the check runs at its end.
+kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null || python3 "$DIR/safety.py" check "$DIR" "$SRC" 2>>"$DIR/safety.log"
+# Then, inside that folder only: a song you threw back on the page goes to the USB's Trash, and Soulseek songs that
 # sat in a folder of their own move in with the rest (so the copy below doesn't put them on it a second time).
 python3 "$DIR/usb_tidy.py" "$DIR" "$SRC" "$CRATE" >>"$DIR/usb.log" 2>&1
-# Only files that passed the safety check (safety.py) are copied. During a sync the check runs at its end.
-kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null || python3 "$DIR/safety.py" check "$DIR" "$SRC" 2>>"$DIR/safety.log"
 LIST="$DIR/.usb-list"
 # "./" first: rsync would read a name starting with # or ; as a comment
 cut -f1 "$DIR/safety-ok.tsv" 2>/dev/null | while IFS= read -r p; do [ -f "$SRC/$p" ] && echo "./$p"; done >"$LIST"

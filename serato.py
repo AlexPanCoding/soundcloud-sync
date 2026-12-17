@@ -24,8 +24,11 @@ is a "CUE" entry: 0, its pad (0-7), its time in ms (4 bytes), 0, its colour (RGB
 entry stays as it is. (Same source; also github.com/Holzhaus/serato-tags.) Needs mutagen (cues.py's Python).
 
   cues(path)                  {pad: {"ms", "name", "color"}}, or None for a file Serato's cues can't go in
-  add_cues(path, {pad: cue})  puts them in, beside the ones there"""
-import base64, os, struct, unicodedata
+  add_cues(path, {pad: cue})  puts them in, beside the ones there
+  carry(old, new)             everything of Serato's in one copy's tag into another copy of the song (usb_tidy.swap)
+
+    python3 serato.py carry OLD NEW"""
+import base64, os, struct, sys, unicodedata
 
 import place
 
@@ -364,3 +367,29 @@ def add_cues(path, new, same_size=False, replace=False):
         raise NoRoom(path)
     tags.save(path, v2_version=3 if getattr(tags, "version", (2, 4, 0))[1] == 3 else 4,  # its ID3 version kept
               **({"padding": room} if same_size else {}))
+
+
+def carry(old, new, only=None):
+    """What Serato keeps in the old copy's tag (cues, loops, grid, overview: its GEOB frames) put in the new copy's
+    in their place, the rest of the new one's tag as it is: a copy swapped in for an older one on the USB keeps what
+    was set in Serato. only: the names of the frames to carry ("Serato Markers2", ...); the new copy's other Serato
+    frames stay as they are (usb_tidy.carry picks each frame's side). None: every one of the old copy's, and the new
+    one's own Serato frames taken out. Returns how many were carried (0: none to carry)."""
+    a = _id3(old)
+    b = _id3(new) if a is not None else None
+    if a is None or b is None:
+        raise ValueError("Serato keeps nothing in this kind of file")
+    frames = [f for f in a.getall("GEOB") if f.desc.startswith("Serato") and (only is None or f.desc in only)]
+    if not frames:
+        return 0
+    for f in b.getall("GEOB"):
+        if f.desc.startswith("Serato") and (only is None or f.desc in only):
+            b.delall("GEOB:" + f.desc)
+    for f in frames:
+        b.add(f)
+    b.save(new, v2_version=3 if getattr(b, "version", (2, 4, 0))[1] == 3 else 4)
+    return len(frames)
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["carry"] and len(sys.argv) >= 4:
+    carry(sys.argv[2], sys.argv[3], set(sys.argv[4:]) if len(sys.argv) > 4 else None)  # (the frames' names after them)

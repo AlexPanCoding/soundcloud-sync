@@ -877,6 +877,7 @@ def better(dir, src):
                     continue
                 except Exception as e:  # never silent; the swap goes on, its records and deck rows following
                     log(dir, f"COPY PROBLEM: {name}'s cues couldn't be carried over ({e!r})"[:300])
+                usbcopy.retire(dir, was, old)  # (its bytes noted as The Crate's: the USB's copy of it follows)
                 if not soulseek.trash(dir, was):
                     left.append(row)  # (couldn't be moved: tried again next time, his grid still kept)
                     continue
