@@ -628,7 +628,7 @@
     </ol>
 
     <h3>Backup and repair</h3>
-    <p>Each time you plug in your USB, its deck libraries (cues, grids, playlists, history) and any song only it has are backed up to your iCloud Drive, or this Mac when iCloud is off. Lost or broken USB? Plug in a new one and press <b class="ui">Repair this USB</b>: every song, playlist and cue comes back. Erasing a USB is never done for you.</p>
+    <p>Each time you plug in your USB, its deck libraries (cues, grids, playlists, history) and any song only it has are backed up to your iCloud Drive, or this Mac when iCloud is off. Lost USB? Plug in a new one and press <b class="ui">New USB</b>: every song, playlist and cue comes back. Damaged songs? <b class="ui">Repair USB</b> checks and fixes them. Erasing a USB is never done for you.</p>
 
     <h3>Your USB is asked first</h3>
     <p>A USB that already has things on it is not touched until you press <b class="ui go">Go ahead</b>. After that, songs go only into The Crate's own folder and playlists into its own <b>The Crate</b> folder. Your files, folders and playlists are never moved, renamed or deleted. You can stop any time.</p>
@@ -847,7 +847,7 @@ let picks = new Set();        // the songs ticked in the list (their files)
 let look = new Set();         // songs whose "which one is it?" candidates are open
 let inList = [];              // the songs in the list right now (what "Select all" ticks)
 let ranAt = 0;  // when Sync & fix USB was pressed: its result shows once the check after it is in
-let fixUsb = location.hash === '#repair', fixPick = '';  // "Repair this USB" is open, and the backup picked in it ("USB name\nbackup")
+let fixUsb = location.hash === '#repair', fixPick = '';  // "New USB" is open, and the backup picked in it ("USB name\nbackup")
 let jobs = { aiff: false, details: false, naming: false };  // which of the list's jobs was running at the last look
 let checking = new Map();     // songs whose name is being checked or written right now: what the row says meanwhile
 // The to-do lists among the pills: each shows only while it has songs.
@@ -1799,10 +1799,12 @@ function draw() {
     up.out ? mb(up.out) + ' that macOS kept out of iCloud: being put right' : '', B.free != null && (up.why === 'full' || B.free < 10e9) ? 'iCloud has ' + size(Math.round(B.free / 1e6)) + ' free' : '',
     up.why === 'full' ? 'your iCloud is full: make room there and they carry on' : up.left && !S.usbIn ? 'plug the USB in and they carry on'
       : up.why === 'room' ? 'more go once these are up, so this Mac keeps its room' : up.why === 'unread' ? 'some could not be read: tried again at the next backup' : up.left && !mine.going ? 'they carry on at the next backup' : ''].filter(Boolean).join(' · ') }));
-  const now = el('button', { className: 'ghost mini', textContent: 'Back up now', disabled: !S.usbIn || !!doing }), fixB = el('button', { className: 'ghost mini', textContent: 'Repair this USB', disabled: !S.usbIn || !!doing });
+  const now = el('button', { className: 'ghost mini', textContent: 'Back up now', disabled: !S.usbIn || !!doing }), fixB = el('button', { className: 'ghost mini', textContent: 'New USB', disabled: !S.usbIn || !!doing }),
+    repB = el('button', { className: 'ghost mini', textContent: 'Repair USB', disabled: !S.usbIn || !!doing });
   now.onclick = async () => { if (await post('/api/dj/backup', { now: true })) say('Backing up ' + stickName + '.'); };
   fixB.onclick = () => { fixUsb = true; fixPick = ''; draw(); };
-  if (!fixUsb) bk.append(el('div', { className: 'acts' }, now, good.length ? fixB : ''));
+  repB.onclick = () => $('run').click();  // the same as Sync & fix USB: checks and fixes it (Rebuild this USB in its result, when needed)
+  if (!fixUsb) bk.append(el('div', { className: 'acts' }, now, good.length ? fixB : '', repB));
   else {
     const first = hurt && hurt.day ? good.find(g => g.mine && g.day === hurt.day) : null, key = g => g.name + '\n' + g.day;
     if (!good.some(g => key(g) === fixPick)) fixPick = key(first || good[0]);

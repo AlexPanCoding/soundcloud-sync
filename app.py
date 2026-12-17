@@ -1744,7 +1744,7 @@ def health_fix(body):
             if err:
                 said.append(err)
             continue
-        elif a == "newusb":  # (the page's Repair this USB: everything onto a new stick)
+        elif a == "newusb":  # (the page's New USB: everything onto a new stick)
             continue
         i["fix"], i["act"] = "fixable", "wait"
         i["do"] = "On its way: rekordbox is asked to quit, then The Crate puts it right." if a in (
