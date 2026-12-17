@@ -4,7 +4,7 @@ import {now, random, json, fail, body} from './util.js';
 import {tidy, keyed, unkeyed, view, merge, changed, clean} from './cues.js';
 import {limits} from './limits.js';
 import {signedUrl} from './media.js';
-import {hold, isAdmin, limited, meter, openAsks, r2, Refused, withinLimit} from './spend.js';
+import {hold, isAdmin, limited, meter, openAsks, r2, refusal, Refused, withinLimit} from './spend.js';
 
 const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
 
@@ -213,8 +213,16 @@ export async function blob(req, env, user) {
   if (!n || n > max) return fail(413, 'too large');  // (the Mac tells this from a full space by the words)
   const L = limits(env);
   if (!L.audio && kind !== 'wave') return fail(413, 'Songs stay on your own Mac and iCloud.');
-  const had = await env.DB.prepare('SELECT pending FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first();
+  let had = await env.DB.prepare('SELECT pending, size, created FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first();
+  if (had && had.pending && had.created < now() - 86400) {  // (a put cut short a day ago: its place let go, and sent again)
+    const d = await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ? AND pending = ?').bind(user.id, sha, had.pending).run();
+    if (d.meta.changes === 1) await env.DB.prepare('UPDATE users SET bytes_used = max(0, bytes_used - ?) WHERE id = ?').bind(had.size, user.id).run();
+    had = null;
+  }
   if (had) return had.pending ? fail(409, 'That file is still on its way.') : json({ok: true, had: true});
+  // (refused now, by the budget or a stop: said before anything is written for it; the put itself is counted again)
+  const no = await refusal(env, user.id);
+  if (no) return no;
   // (reserved before the put, so uploads at the same moment can't pass the ceilings together; refunded if it fails)
   // (and the account's month, with this file kept and its put, within its limit)
   const at = new Date(), room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used + ?1 WHERE id = ?2
@@ -254,7 +262,8 @@ export async function blob(req, env, user) {
   const kept = await env.DB.prepare(`UPDATE blobs SET pending = 0 WHERE user_id = ?1 AND sha = ?2 AND pending = ?3
       AND EXISTS (SELECT 1 FROM users WHERE id = ?1)`).bind(user.id, sha, tok).run();
   if (kept.meta.changes !== 1) {
-    await bucket.delete(key);
+    // (a newer put of the same file (its row, after this one's was let go) keeps the file: same sha256, same bytes)
+    if (!await env.DB.prepare('SELECT 1 FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first()) await bucket.delete(key);
     await drop();
     return fail(409, 'Send that file again.');
   }

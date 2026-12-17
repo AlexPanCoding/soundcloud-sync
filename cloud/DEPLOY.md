@@ -22,7 +22,7 @@ That's all that needs him. The rest is one command, run by Claude:
 
 ```
 ./deploy.sh                    # makes the database, the file store, the tables, the keys; prints the address
-./deploy.sh invite "Michael"   # a one-time link: open it on the iPhone, tap Join
+./deploy.sh invite --admin     # your own one-time link (admin.txt's address): open it on the iPhone, tap Join
 ```
 
 `deploy.sh` uses its own sign-in folder (`~/.config/crate-wrangler`), so it never sees the Almari login on this Mac, and

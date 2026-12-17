@@ -60,6 +60,34 @@ test('gc while an upload is on its way: left be; a day stale, let go, and the la
   assert.equal(await bytes(id), was + 500);
 });
 
+const put = (mac, s, data) => mac(`/api/mac/blob?sha=${s}&kind=cover`, {method: 'PUT', raw: data,
+  headers: {'Content-Type': 'application/octet-stream', 'Content-Length': String(data.length)}});
+
+test('a put cut short a day ago never blocks the file: its place let go on the next try, counted once', async () => {
+  const {mac, id} = await user('stuck@example.com');
+  const was = await bytes(id), data = 'k'.repeat(300), s = await sha(data), t = Math.floor(Date.now() / 1000);
+  // (a Worker that ended between its row and its put: the row and its bytes left behind)
+  await env.db.batch([
+    env.db.prepare('INSERT INTO blobs (user_id, sha, kind, size, created, pending) VALUES (?, ?, ?, ?, ?, ?)').bind(id, s, 'cover', 300, t - 90000, 7),
+    env.db.prepare('UPDATE users SET bytes_used = bytes_used + 300 WHERE id = ?').bind(id)]);
+  assert.equal((await put(mac, s, data)).status, 200);
+  assert.equal(await bytes(id), was + 300);
+  assert.equal((await env.db.prepare('SELECT pending FROM blobs WHERE sha = ?').bind(s).first()).pending, 0);
+});
+
+test('refused by a stop: nothing written for the upload at all', async () => {
+  const {mac, id} = await user('stopped-put@example.com');
+  const was = await bytes(id), data = 'z'.repeat(200), s = await sha(data);
+  await env.db.prepare("INSERT INTO halt (id, mode, why, at) VALUES (1, 'stopped', 'by hand', 0)").run();
+  try {
+    const before = (await env.db.prepare('SELECT count(*) n FROM blobs').first()).n;
+    const r = await put(mac, s, data);
+    assert.equal(r.status, 503);
+    assert.equal((await env.db.prepare('SELECT count(*) n FROM blobs').first()).n, before);
+    assert.equal(await bytes(id), was);
+  } finally { await env.db.prepare('DELETE FROM halt').run(); }
+});
+
 test("the account deleted while an upload is on its way: the late file goes, and stays counted until it can't land", async () => {
   const {web, mac, id} = await user('delete-race@example.com');
   const x = await slowUpload(mac, 'd'.repeat(700));

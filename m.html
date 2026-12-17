@@ -377,7 +377,14 @@ let url = null;
 async function openSong(i) {
   const s = view[i]; if (!s) return;
   let pack = null;
-  try { pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true); await savePack(pack).catch(() => {}); }
+  try {
+    pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
+    if (pack.cloud && !pack.wave) {  // (the cloud can't read its waveform for now: the one kept here stays, with the new cues)
+      const kept = await get('packs', s.f).catch(() => null);
+      if (kept && kept.wave) pack = {...pack, wave: kept.wave};
+    }
+    await savePack(pack).catch(() => {});
+  }
   catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
   if (!pack) return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i));
   idx = i;
