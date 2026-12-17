@@ -243,3 +243,12 @@ usb-roles.json.lock
 decks-pending.json
 decks-pending.json.tmp
 decks-pending.json.lock
+# Rebuild this USB (rebuild.py) and the USB's own checks (selfcheck.py): what is held off a USB, and their records
+usb-rebuild/
+rebuild.json
+rebuild.json.tmp
+.rebuilding
+.rebuild.lock
+usb-wear.json
+usb-wear.json.tmp
+.usb-in

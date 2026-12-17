@@ -15,7 +15,7 @@ on that USB is touched: no song copied, no list written, nothing moved to its Tr
 What The Crate does once allowed: songs go only into its own folder (SoundCloud Sync, or where you chose: place.py), its playlists are added
 beside the ones already in the USB's rekordbox, Engine DJ and Serato lists (each list is copied to dj-backups
 first), and your own files, folders and playlists are never moved, renamed or deleted. Standard library only."""
-import json, os, sys, time, uuid
+import json, os, re, sys, time, uuid
 
 import place, usb_tidy
 
@@ -175,20 +175,23 @@ REBUILD_HOLD, REBUILD_GOING = "usb-rebuild", "going.json"  # (rebuild.py's own: 
 
 def rebuilding(dir, usb):
     """A rebuild of this USB was cut short once its erase was due (rebuild.py: its going.json): only that rebuild's
-    own putting back may change it, never a copy or a deck run. One whose plan can't be read counts for every USB.
+    own putting back may change it, never a copy or a deck run. One whose plan can't be read counts for every USB; it
+    counts under its own names, the names it came back mounted under after its erase, and "NAME 1" for them.
     (Read here without rebuild.py, so usb.sh's plain python3 always gets an answer.)"""
     going = os.path.join(dir, REBUILD_HOLD, REBUILD_GOING)
     if not os.path.exists(going):
         return False
     try:
         with open(going) as f:
-            held = json.load(f)["held"]
-        with open(os.path.join(dir, REBUILD_HOLD, os.path.basename(held), "plan.json")) as f:
+            g = json.load(f)
+        with open(os.path.join(dir, REBUILD_HOLD, os.path.basename(g["held"]), "plan.json")) as f:
             plan = json.load(f)
-        names = (plan.get("shown"), plan.get("volume"))
+        names = {n for n in (plan.get("shown"), plan.get("volume"), *(g.get("mounts") or ())) if isinstance(n, str)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return True
-    return os.path.basename(os.path.normpath(usb)) in names
+    name = os.path.basename(os.path.normpath(usb))
+    # (macOS mounts it again as "NAME 1" when another volume holds its name: that is it too)
+    return name in names or re.sub(r" \d+$", "", name) in names
 
 
 def ready(dir, usb):

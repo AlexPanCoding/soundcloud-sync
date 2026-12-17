@@ -413,6 +413,12 @@ class MainOnly(Folders):
         self.assertTrue(usbroles.guard(self.dir, p, "The deck update", role="keep"))
         self.assertEqual(usbroles.main_in(self.dir), "")
 
+    def test_the_usb_check_is_mains_alone(self):
+        p = self.swap()
+        src = open(os.path.join(HERE, "health.py"), encoding="utf-8").read()
+        self.assertIn('usbroles.guard(dir, usb, "The USB check", volumes, role="main")', src)
+        self.assertFalse(usbroles.guard(self.dir, p, "The USB check", self.vol, role="main"))
+
     def test_main_is_never_demoted_by_itself(self):
         with self.assertRaises(ValueError):
             usbroles.set_role(self.dir, self.main, "keep")

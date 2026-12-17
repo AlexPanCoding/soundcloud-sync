@@ -120,6 +120,8 @@ class CheckRepairs(unittest.TestCase):
         for x in (mock.patch.object(usb_tidy, "decks_open", lambda: set()),
                   mock.patch.object(usb_tidy, "sound", lambda d, mine: True),
                   mock.patch("usb_ask.ready", lambda d, u: True),
+                  mock.patch.object(usb_tidy, "checked", lambda d, src: [  # (the safety check passed the Mac's songs)
+                      os.path.relpath(os.path.join(r, f), src) for r, _, fs in os.walk(src) for f in fs]),
                   mock.patch.object(health, "MASTER", os.path.join(self.tmp, "no-master.db")),
                   mock.patch.object(health, "soundcloud_again", lambda d, link, into: "")):
             x.start()
@@ -489,7 +491,7 @@ class Rebuild(unittest.TestCase):
         real = self.rebuild.sha
 
         def sha(p):
-            if p == os.path.join(self.usb, "Free", "Not from the library.mp3") and \
+            if p.startswith(os.path.join(self.usb, "Free", "Not from the library.mp3")) and \
                     self.rebuild.state(self.dir).get("stage") == "restoring":
                 return "0" * 64
             return real(p)
@@ -760,12 +762,16 @@ class Rebuild(unittest.TestCase):
         held, now = os.path.join(self.dir, self.rebuild.HOLD, "LEXAR"), time.time()
         health = os.path.join(self.dir, "health.json")
         self.assertEqual(self.rebuild.tidy(self.dir, now + 86400), [])
-        with open(health, "w") as f:  # (plugged in and checked since, but not clean)
-            json.dump({"at": now + 60, "items": [{"part": "usb", "what": "damaged"}]}, f)
-        self.assertEqual(self.rebuild.tidy(self.dir, now + 120), [])
-        self.assertTrue(os.path.isdir(held))
-        with open(health, "w") as f:  # (checked clean)
-            json.dump({"at": now + 60, "items": []}, f)
+        for h in ({"usb": "LEXAR", "gig": {"usb": "LEXAR", "ready": False},  # (plugged in and checked since, not clean)
+                   "items": [{"part": "Songs on the USB", "what": "damaged"}]},
+                  {"usb": "", "gig": None, "items": []},  # (a check of this Mac alone)
+                  {"usb": "OTHER", "gig": {"usb": "OTHER", "ready": True}, "items": []}):  # (another stick)
+            with open(health, "w") as f:
+                json.dump({"at": now + 60} | h, f)
+            self.assertEqual(self.rebuild.tidy(self.dir, now + 120), [])
+            self.assertTrue(os.path.isdir(held))
+        with open(health, "w") as f:  # (that USB checked gig ready)
+            json.dump({"at": now + 60, "usb": "LEXAR", "gig": {"usb": "LEXAR", "ready": True}, "items": []}, f)
         got = self.rebuild.tidy(self.dir, now + 120)
         self.assertEqual(len(got), 1)
         self.assertTrue(os.path.isfile(os.path.join(got[0], "plan.json")))  # (in the Trash, never deleted)
@@ -777,6 +783,112 @@ class Rebuild(unittest.TestCase):
         os.remove(os.path.join(self.dir, self.rebuild.HOLD, self.rebuild.GOING))
         self.assertEqual(len(self.rebuild.tidy(self.dir, now + 8 * 86400)), 1)  # (a week old)
         self.assertFalse(os.path.exists(held))
+
+    def test_a_stick_swapped_while_it_was_made_safe_is_never_erased(self):
+        self.rebuild.check(self.dir, self.usb, self.src)
+        real = self.rebuild.secure
+
+        def swapped(*a):  # (another stick he once allowed, under the same name, in before its files were read)
+            self.disk = self.disk | {"DiskUUID": "D-OTHER", "VolumeUUID": "V-OTHER"}
+            return real(*a)
+        with mock.patch.object(self.rebuild, "secure", swapped):
+            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertIn("another disk", self.rebuild.state(self.dir)["why"])
+        self.assertFalse(self.erases())
+        self.assertFalse(self.going())
+
+    def test_a_fixed_external_drive_is_never_erased(self):
+        self.disk |= {"Removable": False, "Ejectable": False, "RemovableMediaOrExternalDevice": True}
+        self.refused("removable drive")
+
+    def test_anything_changed_while_it_was_made_safe_stops_the_erase(self):
+        added = os.path.join(self.usb, "Free", "Added in Finder.mp3")
+        opened, real = set(), self.rebuild.secure
+
+        def file_added(*a):  # (a song dropped on it in Finder while its files were read)
+            plan = real(*a)
+            with open(added, "wb") as f:
+                f.write(b"\xff\xfbNEW")
+            return plan
+
+        def app_opened(*a):  # (rekordbox opened meanwhile)
+            plan = real(*a)
+            opened.add("rekordbox")
+            return plan
+        for meanwhile, why in ((file_added, "changed while it was being made safe"), (app_opened, "rekordbox is open")):
+            self.rebuild.check(self.dir, self.usb, self.src)
+            with mock.patch.object(self.rebuild, "secure", meanwhile), \
+                    mock.patch.object(usb_tidy, "decks_open", lambda: set(opened)):
+                self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+            self.assertIn(why, self.rebuild.state(self.dir)["why"])
+            self.assertFalse(self.erases())
+            self.assertFalse(self.going())
+            if os.path.exists(added):
+                os.remove(added)
+
+    def test_an_unreadable_rebuild_record_never_plans_again(self):
+        self.rebuild.check(self.dir, self.usb, self.src)
+        self.crash_in("put_back")  # (erased, then cut short)
+        plan = os.path.join(self.dir, self.rebuild.HOLD, "LEXAR", "plan.json")
+        kept, backups = read(plan), self.backups
+        for record in ("{", json.dumps({"held": "NOT THERE", "erased": True})):  # (going.json, then its plan)
+            with open(os.path.join(self.dir, self.rebuild.HOLD, self.rebuild.GOING), "w") as f:
+                f.write(record)
+            self.assertIsNone(self.rebuild.check(self.dir, self.usb, self.src))
+            st = self.rebuild.state(self.dir)
+            self.assertEqual(st["stage"], "refused")
+            self.assertIn("can't be read", st["why"])
+            self.assertEqual((read(plan), self.backups), (kept, backups))  # (never planned again over it)
+            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+            self.assertEqual(len(self.erases()), 1)
+
+    def test_a_resume_after_its_erase_never_overwrites_what_changed_since(self):
+        before = self.everything()
+        self.rebuild.check(self.dir, self.usb, self.src)
+        self.crash_in("put_back", after=True)  # (all back, then cut short before it let go)
+        pdb = os.path.join(self.usb, "PIONEER", "rekordbox", "export.pdb")
+        with open(pdb, "wb") as f:  # (a gig since: the decks saved to it)
+            f.write(b"NEWER" * 600)
+        os.remove(os.path.join(self.usb, "Free", "Not from the library.mp3"))
+        self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
+        self.assertTrue(self.rebuild.state(self.dir)["missing"])
+        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertEqual(read(pdb), b"NEWER" * 600)
+        got = self.everything()
+        got.pop("PIONEER/rekordbox/export.pdb"), before.pop("PIONEER/rekordbox/export.pdb")
+        self.assertEqual(got, before)
+        self.assertEqual(len(self.erases()), 1)
+        self.assertFalse(self.going())
+
+    def test_a_restore_cut_mid_file_never_leaves_half_a_file(self):
+        before = self.everything()
+        self.rebuild.check(self.dir, self.usb, self.src)
+        self.crash_in("erase", after=True)  # (erased, its proof never written)
+        self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
+        real = shutil.copyfile
+        rel = "Free/Not from the library.mp3"
+
+        def cut(a, b, *k, **kw):  # (the USB pulled half way through that one)
+            if a.endswith(rel):
+                with open(b, "wb") as f:
+                    f.write(self.files[rel][:100])
+                raise KeyboardInterrupt
+            return real(a, b, *k, **kw)
+        with mock.patch.object(self.rebuild.shutil, "copyfile", cut), self.assertRaises(KeyboardInterrupt):
+            self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None)
+        self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
+        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertEqual(self.everything(), before)  # (that file whole, and no half copy left beside it)
+
+    def test_a_remount_cut_short_still_holds_off_copies(self):
+        import usb_ask
+        self.rebuild.check(self.dir, self.usb, self.src)
+        self.remount = self.usb + " 1"
+        with mock.patch.object(self.rebuild, "MOUNT_WAIT", 3), mock.patch.object(self.rebuild.time, "sleep", id):
+            self.crash_in("put_back")
+        self.assertTrue(usb_ask.rebuilding(self.dir, self.remount))
+        self.assertTrue(usb_ask.rebuilding(self.dir, self.usb + " 2"))
+        self.assertFalse(usb_ask.rebuilding(self.dir, os.path.join(self.tmp, "OTHER")))
 
     def test_the_disk_tool_is_never_run_for_real_under_a_test(self):
         with self.assertRaises(RuntimeError):
@@ -910,6 +1022,39 @@ class PageSide(unittest.TestCase):
         self.assertEqual(self.started, [])
         with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
             self.assertIn("i.act === 'newusb' ? newUsb()", f.read())
+
+    def test_rebuild_and_new_usb_are_never_in_the_bulk_buttons(self):
+        import health
+        self.items("rebuild")
+        self.assertIsNone(self.app.health_plain())  # (only its own button: not the banner's Put it right)
+        self.items("rebuild", "get")
+        self.assertNotIn("more", self.app.health_plain()["say"])  # (the one it can put right, nothing more)
+        where = os.path.join(self.vol, "LEXAR")
+        g = health.gig([{"part": "USB", "what": "x", "where": where, "fix": "yours", "act": "newusb"}], where, "LEXAR")
+        self.assertEqual((g["ready"], g["fix"]), (False, 0))
+        with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
+            self.assertIn("G.ready || G.fix === 0 ? ''", f.read())  # (the gig card offers no Put it right then)
+
+    def test_a_cut_short_rebuild_keeps_its_way_back_on_show(self):
+        import rebuild
+        with open(os.path.join(self.dir, "health.json"), "w") as f:
+            json.dump({"at": T0}, f)
+        self.enterContext(mock.patch.object(self.app, "rb_running", lambda: False))
+        self.assertFalse(self.app.health_state()["cut"])
+        rebuild._write(os.path.join(self.dir, rebuild.HOLD, rebuild.GOING), {"held": "LEXAR"})
+        self.assertTrue(self.app.health_state()["cut"])
+        with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn("&& (H.cut || Date.now() / 1000 - (R.at || 0) < 86400)", page)  # (however old)
+        self.assertIn("if (H && H.cut && !live) {", page)  # (its state gone: still a way back)
+        # the prompt is drawn again when its USB or its songs change, not only their number
+        self.assertIn("H && H.usb, ((H && H.damaged) || []).map(d => [d.where, d.act, d.name])", page)
+
+    def test_what_a_rebuild_holds_is_never_put_in_git(self):
+        with open(os.path.join(HERE, ".gitignore"), encoding="utf-8") as f:
+            ignored = f.read().split("\n")
+        for name in ("usb-rebuild/", "rebuild.json", ".rebuilding", ".rebuild.lock", "usb-wear.json", ".usb-in"):
+            self.assertIn(name, ignored)
 
     def test_the_page_knows_a_copy_is_going(self):
         with open(os.path.join(HERE, "app.py"), encoding="utf-8") as f:

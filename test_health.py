@@ -43,6 +43,8 @@ class Health(unittest.TestCase):
              mock.patch.object(health, "MASTER", os.path.join(self.t, "no-master.db")),
              mock.patch.object(health, "soundcloud_again", lambda d, link, into: "")]  # (never the network)
         p.append(mock.patch("soulseek.trash", lambda d, path, word="": self.trash(d, path, word)))  # (nor the Trash)
+        p.append(mock.patch("usb_tidy.checked", lambda d, src: [  # (the safety check passed every Mac file here)
+            os.path.relpath(os.path.join(r, f), src) for r, _, fs in os.walk(src) for f in fs]))
         for x in p:
             x.start()
             self.addCleanup(x.stop)
@@ -497,6 +499,27 @@ class Health(unittest.TestCase):
             f.write(b"PMNG" + b"\0" * 60)  # (its own kind of file, not PMAI)
         out = self.go()
         self.assertEqual(out["parts"]["Analysis files"], [2, 0])
+
+    def test_the_full_usb_check_reads_every_usb_file_afresh(self):
+        on_usb, on_mac = os.path.join(self.crate, "a.mp3"), os.path.join(self.src, "a.mp3")
+        for p in (on_usb, on_mac):
+            with open(p, "wb") as f:
+                f.write(b"x" * 100)
+        read = []
+        work = lambda p: read.append(p) or ""
+        c = health.Cache(self.dir)
+        c.get(on_usb, "plays", work), c.get(on_mac, "plays", work)
+        c.save()  # (both played through once and kept)
+        read.clear()
+        for full in (False, True):
+            c = health.Cache(self.dir, self.vol if full else None)
+            c.get(on_usb, "plays", work), c.get(on_mac, "plays", work)
+        self.assertEqual(read, [on_usb])  # (only the full check, and only the USB's file: flash goes bad unseen)
+        with mock.patch.object(health, "Cache", wraps=health.Cache) as made:
+            self.go(full=True)
+        self.assertEqual(made.call_args.args[1:], (self.vol,))
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "usb.sh"), encoding="utf-8") as f:
+            self.assertIn('--wait "$HW" --full', f.read())  # (the plug-in check is the full one)
 
     def test_a_failure_an_older_check_kept_is_looked_at_again(self):
         song(os.path.join(self.src, "a.wav"))

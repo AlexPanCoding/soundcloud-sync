@@ -297,6 +297,19 @@ def desc(body):
         return None
 
 
+def geob_data(body):
+    """A GEOB frame's own bytes, after its MIME type, file name and description (a tag saved again may write those
+    in another text encoding); None when its body can't be read."""
+    try:
+        enc = body[0]
+        at = body.index(b"\x00", 1) + 1
+        _, at = _text(body, enc, at)
+        _, at = _text(body, enc, at)
+        return body[at:]
+    except (IndexError, ValueError, KeyError):
+        return None
+
+
 def serato_frames(p):
     """Serato's frames in p's tag, each by its own name: {"Serato Markers2": its bytes, ...}; None when it can't tell.
     Each frame is told apart, so a swap takes each from the side that changed it (usb_tidy.carry)."""
@@ -383,19 +396,50 @@ def mend(d, src, dest, half, data=None):
     return True
 
 
+def unswap(d, dest, p):
+    """A swap stopped before its rename (swapping() noted it): its note goes, the file at p as it was."""
+    if not d:
+        return
+    with held(d):
+        data = load(d)
+        if (stick(data, dest).get("swap") or {}).pop(inside(dest, p), None) is not None:
+            save(d, data)
+
+
 def pending(d, src, dest, data=None):
     """Every swap whose rename was cut half way, wherever on the USB it was (a layout folder, a copy with no record
-    of its own): put back from the swap notes (mend()), before anything decides what is missing. Returns how many."""
+    of its own): put back from the swap notes (mend()), before anything decides what is missing. A swap cut after
+    its rename but before its record (put()): the file at p is the noted copy, so it is recorded as that copy, made
+    from the Mac's file as it was then (never left as an old record a newer Mac file wouldn't follow). Returns how
+    many."""
     if not d:
         return 0
     n = 0
     with held(d):
         own = data is None
         data = load(d) if own else data
-        for at in list((stick(data, dest).get("swap") or {})):
+        swaps = stick(data, dest).get("swap") or {}
+        for at in list(swaps):
             p = os.path.join(dest, at)
             half = os.path.join(os.path.dirname(p), HALF + os.path.basename(p))
-            if not os.path.lexists(p) and os.path.isfile(half) and mend(d, src, dest, half, data):
+            if not os.path.lexists(p):
+                if os.path.isfile(half) and mend(d, src, dest, half, data):
+                    n += 1
+                continue
+            j = swaps[at]
+            j = {"sha": j} if isinstance(j, str) else (j or {})
+            if os.path.lexists(half):
+                continue  # (a swap may be under way: its rename not made yet)
+            if j.get("sha") and sha(p) == j["sha"]:
+                s = stick(data, dest)
+                rel = j.get("rel") or (s["files"].get(at) or {}).get("rel") or nfc(os.path.basename(p))
+                if j.get("mac"):
+                    put(d, dest, p, rel, data, sig=j)
+                else:
+                    put(d, dest, p, rel, data, mac=os.path.join(src, rel) if src else None)
+                n += 1
+            else:
+                swaps.pop(at, None)  # (stopped before its rename: the old song still there)
                 n += 1
         if own and n:
             save(d, data)
@@ -457,25 +501,32 @@ def retire(d, path, rel):
 
 
 def named(rel):
-    """How a song's file is told apart by name: its file name, NFC, any case."""
-    return nfc(os.path.basename(rel)).casefold()
+    """How a song's file is told apart by its place: each folder and the file name, NFC, any case."""
+    return tuple(x.casefold() for x in nfc(rel).replace("\\", "/").split("/") if x not in ("", "."))
+
+
+def same_song(a, b):
+    """Two places (named()) that are one song: the same, or one the tail of the other (a place noted from inside a
+    folder of the music folder, soulseek.py's). Folders that differ are two songs, never one by its file name alone."""
+    n = min(len(a), len(b))
+    return n > 0 and a[-n:] == b[-n:]
 
 
 def retired(d, p, names, sums=None):
-    """Are the file's bytes one The Crate swapped out on the Mac (retire()) for a song of one of these names (named():
-    the song it would be replaced with, and the names it had before a move)? A match against another song's old
-    bytes is no proof. Only a file of a size on that list is read. sums: retired_sums(d), read once by a caller that
-    asks for many files."""
+    """Are the file's bytes one The Crate swapped out on the Mac (retire()) for a song of one of these places (named():
+    the song it would be replaced with, and the places it had before a move)? A match against another song's old
+    bytes (another file of the same name in another folder included) is no proof. Only a file of a size on that list
+    is read. sums: retired_sums(d), read once by a caller that asks for many files."""
     sums = retired_sums(d) if sums is None else sums
     n = stat(p)[0]
     if n not in sums:
         return False
     whose = sums[n].get(sha(p))
-    return bool(whose) and bool(whose & {named(x) for x in names})
+    return bool(whose) and any(same_song(w, named(x)) for w in whose for x in names)
 
 
 def retired_sums(d):
-    """{size: {sha256: {named(song)}}} from crate-retired.tsv."""
+    """{size: {sha256: {named(song's place)}}} from crate-retired.tsv."""
     out = {}
     try:
         with open(os.path.join(d, RETIRED), errors="replace") as f:
@@ -727,11 +778,15 @@ def _follow(d, src):
 
 
 def note(d, src, dest, rels):
-    """usb.sh: the files rsync just copied (rels as they sit in the music folder and here)."""
+    """usb.sh: the files rsync just copied (rels as they sit in the music folder and here). The Mac's file is noted
+    as the one copied only while it still is (rsync -a gives the copy its size and time; FAT keeps times to 2
+    seconds): one changed during the batch is noted without it, so its newer file still follows."""
     with held(d):
         data = load(d)
         for rel in rels:
-            put(d, dest, os.path.join(dest, rel), rel, data, os.path.join(src, rel))
+            p, mac = os.path.join(dest, rel), os.path.join(src, rel)
+            (a, at), (b, bt) = stat(p), stat(mac)
+            put(d, dest, p, rel, data, mac if a >= 0 and a == b and abs(at - bt) <= 2 else None)
         save(d, data)
 
 

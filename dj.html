@@ -885,9 +885,13 @@ function usbAlert(H) {
   const btn = (t, f, c) => el('button', { className: c || '', textContent: t, onclick: f });
   const rebuild = () => post('/api/dj/rebuild', {}).then(ok => ok && say('Making everything on ' + name + ' safe on this Mac first.'));
   const live = R && (H.rebuilding || R.stage === 'securing' || R.stage === 'ready' || R.stage === 'refused' || R.stage === 'failed'
-    || R.stage === 'starting' || (R.stage === 'checking' && R.at > (H.at || 0))) && Date.now() / 1000 - (R.at || 0) < 86400;
+    || R.stage === 'starting' || (R.stage === 'checking' && R.at > (H.at || 0))) && (H.cut || Date.now() / 1000 - (R.at || 0) < 86400);
+  // (a rebuild cut short, H.cut: its going.json holds copies off the USB, so its way back stays on show, however old)
   let kids = null;
-  if (live) {
+  if (H && H.cut && !live) {
+    kids = [el('span', { textContent: 'The rebuild of ' + name + ' was cut short. Everything it had is kept on this Mac.' }),
+      btn('Rebuild this USB', rebuild), btn('Use a new USB', newUsb, 'ghost')];
+  } else if (live) {
     const spin = t => [el('span', {}, el('span', { className: 'spin' }), ' ', t)];
     kids = R.stage === 'securing' ? spin('Making everything on ' + name + ' safe on this Mac first.')
       : R.stage === 'erasing' || R.stage === 'restoring' ? spin('Rebuilding ' + name + '. Keep it plugged in.')
@@ -915,7 +919,8 @@ function usbAlert(H) {
       btn('Also keep up to date', () => role('keep', '"' + N.name + '" is kept up to date too.'), 'ghost'),
       btn('Ignore', () => role('off', '"' + N.name + '" is left alone.'), 'ghost')];
   }
-  const key = JSON.stringify([live && R, P, H && H.damaged && H.damaged.length, N && N.id]);
+  // (redrawn whenever what it shows changes: the USB, its damaged songs and their buttons, not only how many)
+  const key = JSON.stringify([live && R, P, H && H.cut, H && H.usb, ((H && H.damaged) || []).map(d => [d.where, d.act, d.name]), N && N.id]);
   a.hidden = !kids;
   if (kids && a.dataset.k !== key) a.dataset.k = key, a.replaceChildren(...kids);
 }
@@ -1724,10 +1729,11 @@ function draw() {
       notes2('health', ['After each run, every song is played through to the end, and every analysis file and deck library on this Mac and your USB is read the way the decks read it.',
         'What The Crate can put right it does: a broken analysis file of its own songs (cues kept), a song copy that no longer plays when the other copy does, a second copy no deck lists. The old file goes to the Trash first.',
         'It never erases or formats anything by itself: only Rebuild this USB does, after its own confirm, with everything made safe on this Mac first. It writes nothing while rekordbox is open (analysis files aside, the way the minute mend does).']));
-    // gig ready (health.gig): the USB alone, as the decks read it; its one button is the banner's Put it right
+    // gig ready (health.gig): the USB alone, as the decks read it; its one button is the banner's Put it right, and
+    // only while there is something it can do (G.fix: never Rebuild this USB or Use a new USB, each with its own)
     const G = H.gig;
     if (G) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (G.ready ? ' ok' : ' warn') }),
-      el('div', {}, G.say, G.ready ? '' : el('div', { className: 'fix' }, el('button', { textContent: 'Put it right',
+      el('div', {}, G.say, G.ready || G.fix === 0 ? '' : el('div', { className: 'fix' }, el('button', { textContent: 'Put it right',
         onclick: () => post('/api/dj/health-fix', {}).then(ok => ok && say('On its way.')) })))));
     const fixed = H.fixedSongs || [], dmg = H.damaged || [];
     if (fixed.length) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot ok' }),
