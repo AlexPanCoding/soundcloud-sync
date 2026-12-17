@@ -396,6 +396,17 @@ async function ranks() {
   for (const s of songs) add(s.f);
   return at;
 }
+// Songs gone from the library let their saved sound go, but never many in one fill: a list that came back short (the
+// Mac's music drive away, a list half read) would otherwise empty the phone at once. More than GONE_MAX, or a fifth of
+// the saved songs (beyond two), gone at once: none go; they stay until the list has them again, and go one at a time,
+// ranked last, only when room is needed for another (dropOne).
+const GONE_MAX = 10;
+function goneNow(at, keep) {
+  const gone = Object.keys(taken).filter(f => !at.has(f) && !keep.has(f)), n = Object.keys(taken).length;
+  if (gone.length > GONE_MAX || (gone.length > 2 && gone.length > n / 5)) {
+    console.warn(`${gone.length} of ${n} saved songs missing from the library: kept for now`); return []; }
+  return gone;
+}
 const pinned = async () => { const p = new Set((await all('edits')).map(e => e.f)); if (cur) p.add(cur.s.f); return p; };
 // The kept song ranked last goes, if it ranks below `than`. What may not go is read again each time (an edit made or a
 // song opened since the saving began). Its cues stay (small). The bytes freed; 0 when none could go.
@@ -421,7 +432,7 @@ async function fill() {
   const was = Object.keys(taken).sort().join('\n');
   try {
     const at = await ranks(), c = await caches.open(AUDIO), missed = await kv('missed', {}), now = Date.now(), keep = await pinned();
-    for (const f of Object.keys(taken)) if (!at.has(f) && !keep.has(f)) { await c.delete(aacUrl(f)); delete taken[f]; }  // gone from the library
+    for (const f of goneNow(at, keep)) { await c.delete(aacUrl(f)); delete taken[f]; }  // gone from the library (a few at most)
     await put('kv', taken, 'taken');
     let {used, cap} = await space(), n = 0;
     const room = async (need, rank) => {  // true once `need` more bytes fit, making way for them if they can

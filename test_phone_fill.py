@@ -78,6 +78,14 @@ SCENARIOS = r"""
   // out of room for a cue edit: Make room lets the last-ranked saved song go (never one open or edited)
   reset(['a', 'b', 'c'], ['a', 'b', 'c']); store.edits.push({f: 'c'}); renders = 0;
   out.room = {made: await makeRoom(1), kept: Object.keys(taken).sort(), renders};
+  // songs gone from the library: a few let their saved sound go; most of them at once (a list come back short): none
+  const ten = 'abcdefghij'.split(''); est = () => ({usage: used(), quota: 50 * GB});
+  reset(ten.slice(0, 8), ten); await fill(); out.goneFew = {kept: Object.keys(taken).sort(), cached: cache.size};
+  reset([], ten); songs = [{f: 'zz'}]; await fill(); out.goneAll = {kept: Object.keys(taken).filter(f => f !== 'zz').sort(), cached: [...cache.keys()].filter(u => !u.endsWith('zz')).length};
+  reset(ten.slice(0, 7), ten); await fill(); out.goneThree = Object.keys(taken).filter(f => ten.includes(f)).length;
+  const many = [...Array(60)].map((_, i) => 's' + i);
+  reset(many.slice(0, 49), many); await fill(); out.goneEleven = Object.keys(taken).length;
+  reset(many.slice(0, 50), many); await fill(); out.goneTen = Object.keys(taken).length;
   // saving shows on the list (its marks, "On this phone") as soon as it's done
   reset(['a', 'b']); est = null; renders = 0; await fill(); out.shown = renders;
   console.log(JSON.stringify(out));
@@ -144,6 +152,14 @@ class PhoneFill(unittest.TestCase):
 
     def test_the_list_shows_what_was_saved(self):
         self.assertEqual(self.out["shown"], 1)
+
+    def test_songs_gone_from_the_library_never_empty_the_phone_in_one_go(self):
+        self.assertEqual(self.out["goneFew"]["kept"], list("abcdefgh"))  # 2 of 10 gone: their sound goes
+        self.assertEqual(self.out["goneFew"]["cached"], 8)
+        self.assertEqual(self.out["goneAll"], {"kept": list("abcdefghij"), "cached": 10})  # the list came back short: none
+        self.assertEqual(self.out["goneThree"], 10)  # 3 of 10 (over a fifth): none
+        self.assertEqual(self.out["goneEleven"], 60)  # 11 at once (over 10): none
+        self.assertEqual(self.out["goneTen"], 50)  # 10 of 60: they go
 
     def test_not_now_is_kept_as_said(self):  # (the page's own store: a kept false stays false)
         with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:

@@ -281,6 +281,33 @@ class Cloud(unittest.TestCase):
         self.run_once()
         self.assertEqual(set(self.fake.songs), {"song.aiff"})
 
+    def test_a_list_empty_or_mostly_gone_takes_nothing_out_of_the_cloud(self):
+        # (the music drive unmounted, a library half read: the phones would let their offline copies go)
+        self.connect()
+        self.run_once()
+        both = {"song.aiff", "two.aiff"}
+        for held in (False, True):
+            self.fake.limited = held
+            keep, self.mac = self.mac, {}
+            self.run_once()
+            self.assertEqual(set(self.fake.songs), both)
+            self.assertNotIn(("POST", "/api/mac/remove"), self.fake.calls)
+            self.mac = keep
+        with open(os.path.join(self.dir, "cloud.log")) as f:
+            self.assertIn("2 of the cloud's 2 songs are missing from this Mac's list (0 songs); none taken out", f.read())
+
+    def test_more_than_a_fifth_or_more_than_50_songs_gone_in_one_run_waits(self):
+        server = {f"s{i}.mp3": "h" for i in range(400)}
+        keep = lambda n: set(list(server)[n:])
+        self.assertEqual(cloud._gone(self.dir, server, keep(50)), list(server)[:50])   # 50 of 400: goes
+        self.assertEqual(cloud._gone(self.dir, server, keep(51)), [])                  # 51: waits
+        ten = dict(list(server.items())[:10])
+        self.assertEqual(len(cloud._gone(self.dir, ten, set(list(ten)[2:]))), 2)       # 2 of 10: goes
+        self.assertEqual(cloud._gone(self.dir, ten, set(list(ten)[3:])), [])           # 3 of 10 (over a fifth): waits
+        self.assertEqual(cloud._gone(self.dir, ten, set()), [])                        # an empty list: never
+        self.assertEqual(cloud._gone(self.dir, {"a": "h"}, set()), [])
+        self.assertEqual(cloud._gone(self.dir, {"a": "h", "b": "h"}, {"a"}), ["b"])     # (a small library still tidies)
+
     def test_signed_out_is_said(self):
         self.connect()
         self.fake.token = "another"

@@ -91,6 +91,7 @@ BATCH = 20
 _lock = threading.Lock()   # one run at a time
 _conf = threading.RLock()  # cloud.json: every read-change-write under this (the run, the page and a connect)
 SKIP_DAYS = 1              # a song the cloud refused (too large, the plan's song limit) is tried again after this
+GONE_MAX, GONE_SHARE = 50, 0.2  # songs taken out of the cloud in one run: at most this many, and this share of them
 
 
 class CloudError(Exception):
@@ -391,6 +392,20 @@ def run(dir, songs, current, keyed, extra, lists=None):
         _lock.release()
 
 
+def _gone(dir, server, here):
+    """The cloud's songs no longer in this Mac's list, to take out of the cloud; none when that's too many at once.
+    A list that comes back empty or mostly gone (the music drive unmounted, a library half read) would otherwise take
+    every song out of the cloud, and every phone would then let its offline copies go. So none go, and it's logged,
+    when the list is empty, or more than GONE_MAX songs or GONE_SHARE of the cloud's (beyond two) would go in one run;
+    they go once the list has them back, or by hand."""
+    gone = [rel for rel in server if rel not in here]
+    if gone and (not here or len(gone) > GONE_MAX or (len(gone) > 2 and len(gone) > GONE_SHARE * len(server))):
+        _log(dir, f"CLOUD PROBLEM: {len(gone)} of the cloud's {len(server)} songs are missing from this Mac's list "
+                  f"({len(here)} songs); none taken out of the cloud (is the music drive there?)")
+        return []
+    return gone
+
+
 def _log(dir, line):
     try:
         with open(os.path.join(dir, "cloud.log"), "a") as f:
@@ -465,8 +480,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     # empty out and open again by itself.
     if st.get("hold"):
         try:
-            here = {r["f"] for r in (songs().get("songs") or [])}
-            gone = [rel for rel in (st.get("songs") or {}) if rel not in here]
+            gone = _gone(dir, st.get("songs") or {}, {r["f"] for r in (songs().get("songs") or [])})
             if gone:
                 api(dir, "POST", "/api/mac/remove", {"files": gone})
                 with change(dir) as c:
@@ -492,7 +506,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     # tries, to find out if there's room now
     wait, was_full, probe = dict(c.get("wait") or {}), bool(c.get("full")), False
     here = {r["f"] for r in rows}
-    gone = [rel for rel in server if rel not in here]
+    gone = _gone(dir, server, here)
     if gone:  # (first: their places count toward the account's songs)
         api(dir, "POST", "/api/mac/remove", {"files": gone})
         for rel in gone:
