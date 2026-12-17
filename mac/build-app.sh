@@ -104,7 +104,7 @@ chmod +x "$C/Resources/crate"/*.sh
 if [ "$EDITION" = friends ]; then
   print '{"app": true, "downloads": true}' >"$C/Resources/crate/edition.json"
   # Checked, not trusted: the friends' app has everything, Soulseek's scripts included.
-  for f in sync.sh soulseek.sh sockseek.sh soulseek-now.sh soulseek-login.sh ytdlp.sh freedl.py liked.py; do
+  for f in sync.sh soulseek.sh sockseek.sh soulseek-share.sh soulseek-now.sh soulseek-login.sh ytdlp.sh freedl.py liked.py; do
     [ -f "$C/Resources/crate/$f" ] || { echo "$f is missing from the friends' app" >&2; exit 1; }
   done
 else

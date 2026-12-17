@@ -90,7 +90,7 @@ class Scripts(unittest.TestCase):
             return []
 
     def test_soulseek_steps_do_nothing(self):
-        for name in ("soulseek.sh", "soulseek-now.sh", "sockseek.sh", "ytdlp.sh"):
+        for name in ("soulseek.sh", "soulseek-now.sh", "sockseek.sh", "soulseek-share.sh", "ytdlp.sh"):
             r = self.run_script(name)
             self.assertEqual(r.returncode, 0, (name, r.stderr))
         self.assertEqual(self.called(), [])

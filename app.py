@@ -9,6 +9,7 @@ import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
 import aiff, club, covers, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
+import slskshare
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -501,9 +502,16 @@ def tools(which=("ytdlp.sh", "sockseek.sh")):
                 log.write(f"{time.strftime('%F %R')}  {t} PROBLEM: {e!r}\n")
 
 
+_login = {"at": 0.0}
+
+
 def soulseek_login(user, pw):
     """Checks a Soulseek name and password with one test search, then saves them in the Keychain.
-    Soulseek makes the account the first time a new name signs in. '' when saved, else the reason in plain words."""
+    Soulseek makes the account the first time a new name signs in. '' when saved, else the reason in plain words.
+    One try every 20 seconds at most (a server asked again and again turns you away), and sharing pauses for it:
+    Soulseek allows one sign-in per name at a time."""
+    if time.time() - _login["at"] < 20:
+        return "Wait a few seconds, then try again."
     if not user or not pw:
         return "Type a Soulseek name and a password."
     if len(user) > 30 or len(pw) > 64 or any(c in user + pw for c in '"\\\n\r\t'):
@@ -512,15 +520,23 @@ def soulseek_login(user, pw):
         tools(("sockseek.sh",))  # a fresh Mac: get it now (about 30 MB), then go on
     if not os.access(SOCKSEEK, os.X_OK):
         return "The Soulseek downloader couldn't be installed yet. Check the internet, then try again."
+    _login["at"] = time.time()
+    SHARE.hold()
     try:  # sockseek takes the sign-in only as arguments; this Mac's own user is the only one who could see them
         r = subprocess.run([SOCKSEEK, "Daft Punk - Around the World", "-s", "--print", "results", "--no-config",
                             "--no-progress", "--user", user, "--pass", pw], capture_output=True, text=True, timeout=90)
         out = r.stdout + r.stderr
     except subprocess.TimeoutExpired:
+        SHARE.release()
         return "Soulseek didn't answer in time. Check the internet and try again."
-    if re.search(r"invalid ?pass|login failed|logged out|unauthor", out, re.I):
+    if re.search(r"invalid ?pass|rejected login|logged out|unauthor", out, re.I):
+        SHARE.release()
         return "Soulseek said no: that name is taken with a different password. Try another name."
+    if re.search(r"login failed", out, re.I):  # no answer to the sign-in: what a blocked name gets
+        SHARE.release()
+        return "Soulseek didn't answer that sign-in. Try again in a minute, or try another name."
     if re.search(r"error|exception", out, re.I):
+        SHARE.release()
         return "Couldn't reach Soulseek right now. Try again in a minute."
     while subprocess.run(["security", "delete-generic-password", "-s", SLSK_SERVICE],
                          capture_output=True).returncode == 0:
@@ -529,9 +545,22 @@ def soulseek_login(user, pw):
     r = subprocess.run(["security", "-i"], input=f'add-generic-password -U -s {SLSK_SERVICE} -a "{user}" '
                        f'-T /usr/bin/security -w "{pw}"\n', capture_output=True, text=True)
     if r.returncode or r.stderr.strip():
+        SHARE.release()
         return "The Mac's Keychain wouldn't save it. Try again."
     _slsk["at"] = 0.0
+    slskshare.note(DIR, {"login": "ok"}, "signin")  # a sign-in Soulseek took: an earlier refusal no longer counts
+    SHARE.release(changed=True)
     return ""
+
+
+def share_on():
+    """Sharing your music on Soulseek while The Crate is open: on unless turned off (Options, "share"), and only
+    in an edition with Soulseek."""
+    return bool(EDITION["downloads"]) and dj.options(DIR).get("share", True)
+
+
+# slskd while The Crate is open (slskshare.py); started in main(). soulseek-share.sh gets it when it's missing.
+SHARE = slskshare.Sharer(DIR, SLSK, share_on, install=lambda: tools(("soulseek-share.sh",)))
 
 
 def sync_phase():
@@ -1278,6 +1307,8 @@ def state():
     usb = read("usb.txt")
     history = read("history.log").splitlines()
     slsklog = read("soulseek.log").splitlines()
+    slskacc = ({**slskshare.status(DIR, share_on()), "seen": dj.options(DIR)["shareSeen"]} if EDITION["downloads"]
+               else {"signin": "", "on": False})
     usblog = read("usb.log").splitlines()
     safelog = read("safety.log").splitlines()
     qdir = os.path.join(DIR, "Quarantine")
@@ -1329,7 +1360,8 @@ def state():
         "soulseekReady": soulseek_ready(), "soulseekUser": _slsk["user"],
         # the last run's sign-in was turned down (soulseek.sh logs "Soulseek PROBLEM" with the reason)
         "edition": EDITION,
-        "soulseekBad": bool(slsklog) and bool(re.search(r"PROBLEM.*(login|pass)", slsklog[-1], re.I)),
+        "soulseekBad": slskacc["signin"] == "refused", "soulseekBlocked": slskacc["signin"] == "blocked",
+        "soulseekShare": slskacc,
         "lastSoulseek": slsklog[-1] if slsklog else "",
         "lastRun": history[-1] if history else "", "lastUsb": usblog[-1] if usblog else "",
         # for the Get started list: the SoundCloud sign-in as last seen, the helper's switch, the virus scanner
@@ -3050,7 +3082,7 @@ def dj_post(path, body):
         return cloud_post(body)
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
-        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked"}:  # those are the free run's
+        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "share", "shareSeen"}:  # (not the decks')
             dj_run(0)
         return err
     if path == "/api/dj/dead-clear":  # Clear: rekordbox's rows whose song is gone for good leave it once it's closed
@@ -3325,6 +3357,8 @@ def main():
     threading.Thread(target=get_ready, daemon=True).start()
     if EDITION["app"] and EDITION["downloads"] and not os.environ.get("CRATE_NO_TOOLS"):
         threading.Thread(target=tools, daemon=True).start()  # a fresh Mac with the app: no installer ran
+    if EDITION["downloads"] and not os.environ.get("CRATE_NO_TOOLS"):
+        threading.Thread(target=SHARE.run, daemon=True).start()  # your music shared while The Crate is open
     server.serve_forever()
 
 

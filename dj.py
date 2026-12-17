@@ -35,7 +35,9 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "fast": False,       # Soulseek: Best (lossless first, then a real 320 MP3) or Fast (320 MP3s only)
             "gates": True,       # free downloads: Claude follows, likes and reposts by clicking, without asking (app.py)
             "comment": True,     # ...and when a gate won't open without a comment, posts commentText (else skips it)
-            "commentAsked": False}  # the comment choice was shown once (index.html asks at the first run)
+            "commentAsked": False,  # the comment choice was shown once (index.html asks at the first run)
+            "share": True,       # Soulseek: your music folder shared while The Crate is open (slskshare.py)
+            "shareSeen": False}  # ...and its "Keep The Crate open" notice was shown once (index.html)
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
 
 

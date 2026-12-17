@@ -9,6 +9,8 @@ AGENTS="$HOME/Library/LaunchAgents"
 zsh "$DIR/ytdlp.sh"
 # sockseek, the Soulseek downloader (sockseek.sh: pinned release, checksum checked; sync.sh retries it if missing).
 zsh "$DIR/sockseek.sh"
+# slskd, what shares your music folder on Soulseek while The Crate is open (soulseek-share.sh: pinned, checksum checked).
+zsh "$DIR/soulseek-share.sh"
 # ClamAV, the free virus scanner the safety check (safety.py) uses: Homebrew's copy when this Mac has one, else
 # Cisco's own signed package, unpacked into the home folder (clamav.sh; no Homebrew or password needed).
 # Without it the check still blocks anything that isn't real audio; the app's Get started list offers it again.

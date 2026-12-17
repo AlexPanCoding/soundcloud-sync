@@ -29,6 +29,7 @@ fi
 # The virus scanner's list of known viruses: fresh every day (ClamAV's servers limit how often).
 zsh "$DIR/clamav.sh" >>"$DIR/update.log" 2>&1  # installs it if missing; refreshes the list at most daily
 [ -n "$DL" ] && zsh "$DIR/sockseek.sh" >>"$DIR/update.log" 2>&1  # the Soulseek downloader, if missing or out of date
+[ -n "$DL" ] && zsh "$DIR/soulseek-share.sh" >>"$DIR/update.log" 2>&1  # ...and slskd, which shares while The Crate is open
 
 # A Spotify or Apple Music playlist: those services only stream, so nothing downloads from them. playlists.py reads
 # the track list from the playlist's public page and writes the to-get list; Soulseek, Downloads and the shop links
@@ -142,7 +143,7 @@ python3 "$DIR/freedl.py" inbox "$DIR" "$OUT" 2>&1 | sed "s/^/$(date '+%F %R')  /
 echo "$(date '+%F %R')  have: $HAVE  to buy: $(wc -l < "$DIR/to-buy.tsv" | tr -d ' ')" | tee -a "$DIR/history.log"
 # Your Spotify Liked Songs join the list a batch at a time: EDM first, newest first, only what fits on the Mac.
 [ -n "$DL" ] && { python3 "$DIR/liked.py" add "$DIR" "$OUT" >>"$DIR/liked.log" 2>&1 || echo "$(date '+%F %R')  Liked Songs FAILED: see the lines above" >>"$DIR/liked.log"; }
-# Last fallback for whatever is still to get: Soulseek, through sockseek (download-only).
+# Last fallback for whatever is still to get: Soulseek, through sockseek (sharing pauses meanwhile: one sign-in per name).
 [ -n "$DL" ] && "$DIR/soulseek.sh"
 python3 "$DIR/liked.py" file "$DIR" "$OUT" >>"$DIR/liked.log" 2>&1 || echo "$(date '+%F %R')  Liked Songs FAILED to file away: see the lines above" >>"$DIR/liked.log"
 # The list for the USB, after every source had its turn (a track on the Mac is never on it).

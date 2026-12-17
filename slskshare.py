@@ -1,0 +1,515 @@
+"""Soulseek, the give-back side: your music folder is shared while The Crate is open, and how Soulseek treats your
+account is watched. Standard library only.
+
+Sharing: slskd (github.com/slskd/slskd, installed by soulseek-share.sh: a pinned release, checksum checked) runs as
+The Crate's child. It shares the music folder only (no USB, no other folder; hidden files and anything that isn't
+audio left out), reading files and never changing them, to 2 people at a time and at most SPEED KiB/s. It stops
+when The Crate stops: on a normal quit, and within seconds when it is killed (a small watcher ends it).
+Soulseek allows one sign-in per name, so while soulseek.sh searches (sockseek signed in as the same name) sharing
+pauses: soulseek.sh writes BUSY, this stops slskd, and starts it again once the search is done.
+
+Never a tight loop: one start a minute at most; a failed sign-in waits 2, 4, 8... minutes, up to an hour; a sign-in
+Soulseek turned down waits until the sign-in changes; when another program signs in as the same name, 30 minutes.
+
+How Soulseek treats you (ACCOUNT, written after every search by soulseek.sh, and by the sharing side): people who
+turned your downloads away ("Banned", "File not shared.": what Soulseek programs send people who share nothing),
+and sign-ins the server didn't answer (a blocked account gets no answer at all, see SLSKPROTOCOL.md). The page
+shows one line from it (app.py's soulseekShare)."""
+import hashlib, json, os, re, secrets, signal, socket, subprocess, sys, threading, time, urllib.request
+
+SLSKD = os.path.expanduser("~/.local/bin/slskd")
+SERVICE = "soundcloud-sync-soulseek"  # the Keychain item soulseek-login.sh and the page's sign-in save
+STATE = "soulseek-share.json"  # what sharing is doing (the page reads it through app.py)
+ACCOUNT = "soulseek-account.json"  # how Soulseek treated this account lately
+BUSY = ".soulseek-busy"  # soulseek.sh's process id while sockseek is signed in
+PIDF = ".slskd.pid"  # slskd's process id, so a stop from soulseek.sh or a later start finds it
+HOME = ".slskd"  # slskd's own folder (settings, logs, its empty download folders)
+SLOTS = 2  # people downloading from you at once
+SPEED = 1024  # KiB/s for all of them together: a DJ's internet stays free for everything else
+AUDIO = "mp3|flac|wav|aiff?|m4a|ogg|opus|alac|aac"
+# Applied to every folder and file path: a hidden one (.sockseek-staging, .index.sldl), a half-downloaded one,
+# anything with a non-audio extension (notes, covers, To Buy.txt), and macOS's folder icon file.
+FILTERS = [r"[\\/]\.", r"\.incomplete$", r"(?i)[\\/][^\\/]*\.(?!(?:" + AUDIO + r")$)[A-Za-z0-9]{1,8}$", "Icon\r$"]
+TURNED_AWAY = 3  # people refusing you in one run before the page says so
+RUNS = 20  # runs kept in ACCOUNT
+
+GAP = 60  # seconds between two sign-ins, whatever happens
+KICKED = 30 * 60  # another program signed in as this name
+NO_ANSWER = 2 * 60  # not signed in by then (slskd keeps trying): stopped, noted, and tried again later
+
+
+def _now():
+    return time.time()
+
+
+def _dump(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def _load(path, default):
+    try:
+        with open(path) as f:
+            got = json.load(f)
+        return got if isinstance(got, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# How Soulseek treats this account: read from sockseek's log after each run (soulseek.sh) and from slskd.
+
+REJECT = re.compile(r"TransferRejectedException: (?:Transfer rejected: )?(.+?)\s*$")
+ATTEMPT = re.compile(r"SongJob: download attempt failed: .*: ([^:\\]+)\\\.\.\\")
+# Soulseek.NET's words: "The server rejected login attempt: INVALIDPASS" (or INVALIDUSERNAME, EMPTYPASSWORD).
+REFUSED = re.compile(r"rejected login|LoginRejected|INVALIDPASS|INVALIDUSERNAME|EMPTYPASSWORD|invalid ?pass|"
+                     r"wrong password", re.I)
+NO_REPLY = re.compile(r"login failed: The wait timed out|login.{0,40}timed out", re.I)
+DOWN = re.compile(r"Connection refused|SVRFULL|SVRPRIVATE|INVALIDVERSION|Failed to connect", re.I)
+KICK = re.compile(r"Kicked from server|KickedFromServer|Relogged", re.I)
+# Anything that only happens signed in: a file found, a download tried.
+SIGNED_IN = re.compile(r"SongJob: (?:succeeded|downloading):|download attempt failed:")
+
+
+def turned_away(reason):
+    """True for the answers a Soulseek program gives someone it won't serve: Nicotine+ says "Banned" (with an
+    optional note), SoulseekQt and slskd say "File not shared." (SLSKPROTOCOL.md, "Upload Denied")."""
+    r = reason.strip().lower()
+    return r.startswith("banned") or r == "file not shared."
+
+
+def read_run(text):
+    """One sockseek run's log: who refused which download and why, and how the sign-in went.
+    {"refused": {reason: n}, "turnedAway": people, "login": "ok"|"refused"|"noanswer"|"down"|"kicked"|""}."""
+    reasons, away, peer = {}, set(), ""
+    for line in text.splitlines():
+        m = ATTEMPT.search(line)
+        if m:
+            peer = m.group(1)
+            continue
+        m = REJECT.search(line)
+        if m and not line.startswith(" ---> "):  # (the same refusal again, inside a later stack trace)
+            r = m.group(1)
+            reasons[r] = reasons.get(r, 0) + 1
+            if turned_away(r) and peer:
+                away.add(peer)
+    signed_in = bool(SIGNED_IN.search(text))
+    login = ("refused" if REFUSED.search(text) else "kicked" if KICK.search(text) else "ok" if signed_in
+             else "noanswer" if NO_REPLY.search(text) else "down" if DOWN.search(text)
+             else "ok" if "Logging in as" in text else "")
+    return {"refused": reasons, "turnedAway": len(away), "login": login}
+
+
+def note(dir, run, source="search"):
+    """Adds one run (read_run's answer, or the sharing side's {"login": ...}) to ACCOUNT, newest last."""
+    path = os.path.join(dir, ACCOUNT)
+    acc = _load(path, {})
+    runs = [r for r in acc.get("runs", []) if isinstance(r, dict)][-(RUNS - 1):]
+    runs.append({"at": int(_now()), "source": source, **run})
+    _dump(path, {"runs": runs})
+
+
+def record(dir, logs):
+    """soulseek.sh, after a run: its logs read and noted. Prints a line for soulseek.log when it matters."""
+    text = ""
+    for name in logs:
+        try:
+            with open(os.path.join(dir, name), errors="replace") as f:
+                text += f.read() + "\n"
+        except OSError:
+            pass
+    if not text.strip():
+        return
+    run = read_run(text)
+    note(dir, run)
+    if run["turnedAway"]:
+        print(f"{run['turnedAway']} people turned your downloads away (they don't serve people who share nothing)")
+    if run["login"] in ("refused", "noanswer"):
+        print("Soulseek PROBLEM: " + ("it turned down the saved sign-in" if run["login"] == "refused" else
+                                      "its server didn't answer the sign-in (the account may be blocked)"))
+
+
+def account(dir):
+    """What the page says about this account: {"turnedAway": people in the last search run (0 when fine),
+    "signin": "" | "refused" | "blocked"}. Blocked: the last two sign-ins (searches or sharing) got no answer."""
+    runs = [r for r in _load(os.path.join(dir, ACCOUNT), {}).get("runs", []) if isinstance(r, dict)]
+    logins = [r.get("login") for r in runs if r.get("login")]
+    searches = [r for r in runs if r.get("source") == "search"]
+    last = logins[-1] if logins else ""
+    signin = ("refused" if last == "refused" else
+              "blocked" if len(logins) >= 2 and logins[-1] == logins[-2] == "noanswer" else "")
+    away = searches[-1].get("turnedAway", 0) if searches else 0
+    return {"turnedAway": away if isinstance(away, int) and away >= TURNED_AWAY else 0, "signin": signin}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Sharing: slskd while The Crate is open.
+
+def config(music, home):
+    """slskd's settings (JSON is YAML too). Nothing secret: the sign-in and keys go in its environment."""
+    return {
+        "headless": True, "remote_configuration": False, "remote_file_management": False,
+        "flags": {"no_version_check": True, "no_config_watch": True},
+        "directories": {"incomplete": os.path.join(home, "incomplete"), "downloads": os.path.join(home, "downloads")},
+        "shares": {"directories": [music], "filters": FILTERS, "cache": {"storage_mode": "memory", "retention": 720}},
+        "transfers": {"upload": {"slots": SLOTS, "speed_limit": SPEED}, "download": {"slots": 1}},
+        "retention": {"logs": 7},
+        "soulseek": {"description": "Shared from The Crate.", "distributed_network": {"disable_children": True}},
+    }
+
+
+def keychain():
+    """The saved Soulseek name and password (soulseek.sh reads the same item)."""
+    try:
+        r = subprocess.run(["security", "find-generic-password", "-s", SERVICE], capture_output=True, text=True,
+                           timeout=10)
+        m = re.search(r'"acct"<blob>="([^"]*)"', r.stdout)
+        if r.returncode or not m:
+            return "", ""
+        p = subprocess.run(["security", "find-generic-password", "-s", SERVICE, "-w"], capture_output=True,
+                           text=True, timeout=10)
+        return (m.group(1), p.stdout.rstrip("\n")) if p.returncode == 0 else ("", "")
+    except (OSError, subprocess.TimeoutExpired):
+        return "", ""
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _is_slskd(pid):
+    try:
+        cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True,
+                             timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "slskd" in cmd
+
+
+def busy(dir):
+    """soulseek.sh's process id while it searches (it is signed in then), else 0. A note left by one that died
+    is cleared."""
+    path = os.path.join(dir, BUSY)
+    try:
+        with open(path) as f:
+            pid = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+    if pid and _alive(pid):
+        return pid
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return 0
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Sharer:
+    """slskd while The Crate is open. want() says if sharing is on (the page's setting); install() gets slskd when
+    it is missing. run() is the loop (a daemon thread); stop() ends it all."""
+
+    def __init__(self, dir, music, want, install=lambda: None, binary=None, server=None, tick=3.0):
+        self.dir, self.music, self.want, self.install = dir, music, want, install
+        self.binary = binary or SLSKD
+        self.server = server  # (address, port) of a test server, else Soulseek's own
+        self.tick = tick
+        self.home = os.path.join(dir, HOME)
+        self.proc = self.watcher = None
+        self.key = self.port = None
+        self.started = 0.0
+        self.not_before = 0.0  # no start before this (the backoff)
+        self.fails = 0
+        self.refused = None  # the sign-in Soulseek turned down (a hash, in memory only): not tried again
+        self.who = None
+        self.logpos = 0
+        self.tail = ""  # slskd's last words since it started (what a sign-in that failed said)
+        self.out_since = 0.0  # when it was last seen signed out
+        self.held = 0  # app.py's own sign-in check is running: one sign-in per name
+        self.lock = threading.RLock()
+        self.done = threading.Event()
+        self.state = {"state": "off"}
+        self.installed_at = 0.0
+        last = _load(os.path.join(dir, STATE), {}).get("shared")  # the counts slskd last shared (counts())
+        self.shared = last if isinstance(last, list) and len(last) == 2 else None
+
+    # -- what the page sees
+    def _set(self, state, **kw):
+        self.state = {"state": state, "at": int(_now()), **kw}
+        if "files" in kw and kw["files"]:
+            self.shared = [kw["files"], kw.get("folders", 0)]
+        if self.shared:
+            self.state["shared"] = self.shared
+        try:
+            _dump(os.path.join(self.dir, STATE), self.state)
+        except OSError:
+            pass
+
+    # -- start and stop
+    def _clear_stale(self):
+        """A slskd an earlier run of The Crate left (it was killed before its watcher ran) is ended first."""
+        try:
+            with open(os.path.join(self.dir, PIDF)) as f:
+                pid = int(f.read().strip())
+        except (OSError, ValueError):
+            return
+        if _alive(pid) and _is_slskd(pid):
+            self._end(pid)
+        try:
+            os.remove(os.path.join(self.dir, PIDF))
+        except OSError:
+            pass
+
+    @staticmethod
+    def _end(pid, wait=10):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            return
+        t = _now() + wait
+        while _now() < t and _alive(pid):
+            time.sleep(0.2)
+        if _alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def start(self):
+        with self.lock:
+            if self.proc and self.proc.poll() is None:
+                return True
+            if not os.access(self.binary, os.X_OK):
+                if _now() - self.installed_at > 3600:  # (soulseek-share.sh: pinned, checksum checked)
+                    self.installed_at = _now()
+                    self.install()
+                if not os.access(self.binary, os.X_OK):
+                    self._set("missing")
+                    return False
+            music = os.path.realpath(self.music)
+            if not os.path.isdir(music) or music.startswith("/Volumes/"):  # the music folder on this Mac, never a USB
+                self._set("off")
+                return False
+            user, pw = keychain()
+            if not user or not pw:
+                self._set("off")
+                return False
+            who = hashlib.sha256((user + "\0" + pw).encode()).hexdigest()
+            if who == self.refused:
+                self._set("refused")
+                return False
+            self.refused = None
+            self.who = who
+            self._clear_stale()
+            os.makedirs(self.home, mode=0o700, exist_ok=True)
+            os.chmod(self.home, 0o700)
+            conf = os.path.join(self.home, "slskd.yml")
+            _dump(conf, config(music, self.home))
+            self.key, self.port = secrets.token_hex(24), _free_port()
+            env = {"PATH": "/usr/bin:/bin", "HOME": os.path.expanduser("~"),
+                   "SLSKD_APP_DIR": self.home, "SLSKD_CONFIG": conf, "SLSKD_HEADLESS": "true",
+                   "SLSKD_NO_VERSION_CHECK": "true", "SLSKD_NO_LOGO": "true",
+                   "SLSKD_HTTP_IP_ADDRESS": "127.0.0.1", "SLSKD_HTTP_PORT": str(self.port), "SLSKD_NO_HTTPS": "true",
+                   "SLSKD_API_KEY": self.key,  # only The Crate knows it; the web page's own sign-in is random too
+                   "SLSKD_USERNAME": secrets.token_hex(8), "SLSKD_PASSWORD": secrets.token_hex(24),
+                   "SLSKD_JWT_KEY": secrets.token_hex(32),
+                   "SLSKD_SLSK_USERNAME": user, "SLSKD_SLSK_PASSWORD": pw}  # (environment: never on a command line)
+            if os.environ.get("TMPDIR"):
+                env["TMPDIR"] = os.environ["TMPDIR"]
+            if self.server:
+                env.update(SLSKD_SLSK_ADDRESS=self.server[0], SLSKD_SLSK_PORT=str(self.server[1]),
+                           SLSKD_SLSK_LISTEN_PORT=str(_free_port()))
+            log = open(os.path.join(self.home, "slskd.out"), "w")
+            self.logpos, self.tail, self.out_since = 0, "", _now()
+            try:
+                self.proc = subprocess.Popen([self.binary], cwd=os.path.dirname(os.path.realpath(self.binary)),
+                                             env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            except OSError:
+                log.close()
+                self._set("missing")
+                return False
+            log.close()
+            with open(os.path.join(self.dir, PIDF), "w") as f:
+                f.write(str(self.proc.pid))
+            # The watcher ends slskd within seconds if The Crate itself is killed (no chance to stop it then).
+            self.watcher = subprocess.Popen(
+                ["/bin/sh", "-c", 'while kill -0 "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null; do sleep 2; done; '
+                 'kill -TERM "$2" 2>/dev/null', "crate-share-watch", str(os.getpid()), str(self.proc.pid)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self.started = _now()
+            self.not_before = self.started + GAP
+            self._set("starting")
+            return True
+
+    def stop(self, state="off", **kw):
+        with self.lock:
+            p, self.proc = self.proc, None
+            if p and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait(5)
+            w, self.watcher = self.watcher, None
+            if w and w.poll() is None:
+                w.terminate()
+                try:
+                    w.wait(5)
+                except subprocess.TimeoutExpired:
+                    pass
+            try:
+                os.remove(os.path.join(self.dir, PIDF))
+            except OSError:
+                pass
+            self._set(state, **kw)
+
+    def running(self):
+        return bool(self.proc and self.proc.poll() is None)
+
+    # -- watching it
+    def api(self, path):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/v0/{path}", headers={"X-API-Key": self.key})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read() or b"null")
+
+    def _new_log(self):
+        try:
+            with open(os.path.join(self.home, "slskd.out"), errors="replace") as f:
+                f.seek(self.logpos)
+                text = f.read()
+                self.logpos = f.tell()
+            return text
+        except OSError:
+            return ""
+
+    def _backoff(self, wait):
+        self.not_before = max(self.not_before, _now() + max(wait, GAP))
+
+    def check(self):
+        """One look at a running slskd: signed in and sharing, or a refusal (stopped, and waits)."""
+        text = self._new_log()
+        self.tail = (self.tail + text)[-20000:]
+        if REFUSED.search(text):
+            self.refused = self.who
+            note(self.dir, {"login": "refused"}, "share")
+            return self.stop("refused")
+        if KICK.search(text):
+            note(self.dir, {"login": "kicked"}, "share")
+            self._backoff(KICKED)
+            return self.stop("kicked", until=int(self.not_before))
+        try:
+            srv = self.api("server") or {}
+        except (OSError, ValueError):
+            srv = {}
+        if srv.get("isLoggedIn"):
+            self.out_since = 0.0
+            if self.state.get("state") != "sharing" or _now() - self.state.get("at", 0) > 60:
+                try:
+                    shares = self.api("shares") or {}
+                except (OSError, ValueError):
+                    shares = {}
+                local = shares.get("local") if isinstance(shares, dict) else None
+                local = local if isinstance(local, list) else []
+                files = sum(s.get("files", 0) or 0 for s in local if isinstance(s, dict))
+                folders = sum(s.get("directories", 0) or 0 for s in local if isinstance(s, dict))
+                if self.state.get("state") != "sharing":
+                    self.fails = 0
+                    note(self.dir, {"login": "ok"}, "share")
+                self._set("sharing", files=files, folders=folders)
+            return
+        # Signed out. slskd tries again by itself (waiting longer each time, up to 5 minutes); not signed in after
+        # NO_ANSWER, it is stopped and this waits 2, 4, 8... minutes. A server that never answers the sign-in is
+        # what a blocked account sees; one that can't be reached is the internet or Soulseek being down.
+        if not self.out_since:
+            self.out_since = _now()
+            self._set("starting")
+        if _now() - self.out_since > NO_ANSWER:
+            self.fails += 1
+            note(self.dir, {"login": "down" if DOWN.search(self.tail) else "noanswer"}, "share")
+            self._backoff(min(60 * 2 ** self.fails, 3600))
+            return self.stop("waiting", until=int(self.not_before))
+
+    def step(self):
+        """One turn of the loop."""
+        with self.lock:
+            pause = busy(self.dir) or self.held
+            if not self.want() or pause:
+                if self.running():
+                    self.stop("paused" if pause else "off")
+                    self.not_before = max(self.not_before, _now() + 10)
+                elif self.state.get("state") not in ("paused" if pause else "off", "refused"):
+                    self._set("paused" if pause else "off")
+                return
+            if self.running():
+                return self.check()
+            if self.proc is not None:  # it ended by itself
+                self.fails += 1
+                self._backoff(min(60 * 2 ** self.fails, 3600))
+                return self.stop("waiting", until=int(self.not_before))
+            if _now() >= self.not_before:
+                self.not_before = _now() + GAP  # (whatever start() finds: no sign-in, no slskd, a refused one)
+                self.start()
+
+    def run(self):
+        while not self.done.is_set():
+            try:
+                self.step()
+            except Exception as e:  # never lets the page's thread die; said in the state instead
+                try:
+                    self._set("error", problem=repr(e)[:200])
+                except Exception:
+                    pass
+                self._backoff(300)
+            self.done.wait(self.tick)
+        self.stop("off")
+
+    def hold(self):
+        """app.py's sign-in check (one test search, signed in as the name being saved): sharing stops first."""
+        with self.lock:
+            self.held += 1
+            if self.running():
+                self.stop("paused")
+
+    def release(self, changed=False):
+        with self.lock:
+            self.held = max(0, self.held - 1)
+            if changed:  # a new sign-in: tried again at once, whatever happened to the old one
+                self.refused, self.fails = None, 0
+                self.not_before = _now() + 5
+
+
+def counts(dir):
+    """What soulseek.sh tells the server you share while slskd is paused for its search (the last counts slskd
+    had), else nothing: "files folders"."""
+    got = _load(os.path.join(dir, STATE), {}).get("shared")
+    f, d = got if isinstance(got, list) and len(got) == 2 else (0, 0)
+    return f"{f} {d}" if isinstance(f, int) and isinstance(d, int) and f > 0 else ""
+
+
+def status(dir, on):
+    """The page's one line about sharing and the account."""
+    st = _load(os.path.join(dir, STATE), {})
+    return {"on": bool(on), "state": st.get("state", "off") if on else "off", "files": st.get("files", 0),
+            **account(dir)}
+
+
+if __name__ == "__main__":
+    # soulseek.sh: `slskshare.py record <dir> <log>...` after a run; `counts <dir>` before one.
+    if len(sys.argv) >= 3 and sys.argv[1] == "record":
+        record(sys.argv[2], sys.argv[3:])
+    elif len(sys.argv) == 3 and sys.argv[1] == "counts":
+        print(counts(sys.argv[2]))
+    else:
+        sys.exit("usage: slskshare.py record <dir> <log>... | counts <dir>")

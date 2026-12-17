@@ -376,7 +376,7 @@
       <li><b>SoundCloud</b>: the artist's original file</li>
       <li><b>Free download links</b> in the description or behind the track's Free Download button</li>
       <li><b>The Downloads folder on your Mac</b>: anything you bought</li>
-      <li class="dl-only"><b>Soulseek</b>: download only, never shares your files</li>
+      <li class="dl-only"><b>Soulseek</b>: shares your music folder only while The Crate is open (you can turn it off)</li>
     </ol>
     <p class="dl-only">Not found? You get shop links. Spotify and Apple Music only stream, so those use steps 3 and 4.</p>
 
@@ -497,11 +497,18 @@
         <button class="q" data-help="hSlsk" aria-expanded="false" aria-label="How Soulseek is used">?</button></div>
       <div class="help" id="hSlsk" hidden>
         <p>Every sync looks here for the songs SoundCloud won't give, lossless or 320 kbps only.</p>
-        <p><b>Never:</b> shares your files. It only downloads.</p>
+        <p><b>Shares</b> your music folder (songs only, 2 people at a time) while The Crate is open, so people share back. Never your USB or other folders.</p>
         <p>Your password stays in your Mac's Keychain. <b>Change</b> signs in as someone else.</p>
       </div>
       <div id="slskOk" hidden><span class="dot ok"></span>Signed in as <b id="slskName"></b>
         <button class="ghost" id="slskChange" style="margin-left:10px;padding:7px 14px;font-size:14px">Change</button></div>
+      <div id="slskShareBox" hidden>
+        <label class="note"><input type="checkbox" id="slskShare"> Share my music while The Crate is open<span id="slskShareState"></span></label>
+        <div class="note" id="slskSeen" hidden>Keep The Crate open so others can download from you; it keeps your Soulseek account in good standing.
+          <button class="ghost" id="slskSeenOk" style="margin-left:6px;padding:5px 12px;font-size:13px">Got it</button></div>
+        <div class="note" id="slskAway" hidden><span class="dot warn"></span><span id="slskAwayText"></span>
+          <button class="ghost" id="slskAwayOn" style="margin-left:6px;padding:5px 12px;font-size:13px">Share your music while The Crate is open</button></div>
+      </div>
       <div id="slskForm"><div class="note" id="slskStatus" style="margin:0 0 10px"></div>
       <div class="row"><input id="slskUser" placeholder="Soulseek name" spellcheck="false" autocapitalize="off" autocomplete="off">
         <input id="slskPass" type="password" placeholder="Password" autocomplete="new-password">
@@ -711,7 +718,7 @@ function steps(s) {
     signin && { done: s.scLogin === 'ok', title: `Sign in to SoundCloud in ${bn}`,
       how: s.scLogin === 'checking' ? CHECKING : 'Originals need you signed in.',
       btn: 'Sign in to SoundCloud', link: true },
-    !NODL && { done: s.soulseekReady && !s.soulseekBad, title: 'Sign in to Soulseek (recommended)',
+    !NODL && { done: s.soulseekReady && !s.soulseekBad && !s.soulseekBlocked, title: 'Sign in to Soulseek (recommended)',
       how: 'Finds what the services won\'t give. Free.',
       btn: 'Go to Soulseek', go: to('slskUser') },
     { done: s.safety.virusScan, title: 'Virus scanner',
@@ -1316,7 +1323,7 @@ function paintSetup(s) {
     : 'Copies when plugged in.', !cp && res && !res.ok);
 
   // Signed in and working: just the green status. Otherwise the reason and the sign-in boxes.
-  const slskGood = s.soulseekReady && !s.soulseekBad;
+  const slskGood = s.soulseekReady && !s.soulseekBad && !s.soulseekBlocked;
   $('slskOk').hidden = !slskGood || slskEdit;
   $('slskForm').hidden = slskGood && !slskEdit;
   $('slskName').textContent = s.soulseekUser || 'your account';
@@ -1325,8 +1332,19 @@ function paintSetup(s) {
     s.syncTime ? 'Auto sync ' + s.syncTime : 'Auto sync'].filter(Boolean).join(' · ');
   $('slskStatus').replaceChildren(el('span', { className: 'dot warn' }), document.createTextNode(
     s.soulseekBad ? 'Soulseek turned down the saved sign-in. Sign in again.'
+      : s.soulseekBlocked ? 'Soulseek can\'t sign in: your account may be blocked. Sign in with a new name.'
       : slskGood ? 'Signed in as ' + (s.soulseekUser || 'your account') + '. Sign in below to switch accounts.' : 'Not signed in yet.'));
   if (slskGood && slskEdit) $('slskStatus').firstChild.className = 'dot ok';
+  // Sharing while The Crate is open (slskshare.py): the switch, its one-time notice, and people who turned you away.
+  const sh = s.soulseekShare || {};
+  $('slskShareBox').hidden = !slskGood || slskEdit;
+  $('slskShare').checked = !!sh.on;
+  $('slskShareState').textContent = !sh.on ? '' : ({ sharing: ' · sharing ' + (sh.files || 0).toLocaleString() + ' songs',
+    paused: ' · paused while Soulseek searches', starting: ' · starting', waiting: ' · trying again soon',
+    kicked: ' · paused: another app signed in with your name', missing: ' · getting ready' })[sh.state] || '';
+  $('slskSeen').hidden = !sh.on || !!sh.seen;
+  $('slskAway').hidden = !sh.turnedAway || !!sh.on;
+  $('slskAwayText').textContent = 'Soulseek: ' + (sh.turnedAway || 0) + ' people turned you away for not sharing.';
   $('foot').textContent = [s.lastRun && 'Last sync ' + s.lastRun, s.lastUsb && 'USB ' + s.lastUsb,
     NODL ? '' : s.soulseekReady ? s.lastSoulseek && 'Soulseek ' + s.lastSoulseek.replace(/^\S+ \S+\s+/, '')
       : 'Soulseek not set up yet (sign in above)',
@@ -1544,6 +1562,11 @@ $('slskSave').onclick = () => {
     .catch(e => say('slskNote', e.message, true)).finally(() => { $('slskSave').disabled = false; });
 };
 $('slskPass').onkeydown = e => { if (e.key === 'Enter') $('slskSave').click(); };
+const slskShareSet = body => call('/api/dj/options', body).then(tick)
+  .catch(e => { $('slskShareState').textContent = ' · ' + e.message; });
+$('slskShare').onchange = e => slskShareSet({ share: e.target.checked });
+$('slskSeenOk').onclick = () => slskShareSet({ shareSeen: true });
+$('slskAwayOn').onclick = () => slskShareSet({ share: true });
 $('url').onkeydown = e => { if (e.key === 'Enter') $('saveUrl').click(); };
 $('connect').onclick = () => {
   busy = true; $('connect').disabled = true; say('profNote', 'Reading your playlists. If your Mac asks, choose Always Allow.');

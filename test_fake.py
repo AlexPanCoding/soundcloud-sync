@@ -162,7 +162,7 @@ STUB_SECURITY = '#!/bin/sh\ncase "$*" in *-w*) echo pass ;; *) echo \'    "acct"
 
 class Passes(unittest.TestCase):
     """soulseek.sh run in a temp folder with stand-ins for sockseek, the Keychain and the Python steps."""
-    def run_sh(self, fast_setting=None):
+    def run_sh(self, fast_setting=None, searches=False, env_more=None):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         shutil.copy(os.path.join(HERE, "soulseek.sh"), d)
@@ -170,7 +170,10 @@ class Passes(unittest.TestCase):
         open(os.path.join(d, "safety.py"), "w").write("")
         bin_ = os.path.join(d, "bin")
         os.makedirs(bin_)
-        for name, text in (("sockseek", STUB_SOCKSEEK), ("security", STUB_SECURITY)):
+        sock = STUB_SOCKSEEK.replace('echo "Job List: "', 'date +%s >>"$(dirname "$0")/sockseek-times"\n'
+                                     'echo "[info] [jobs] [1] SongJob: searching: A - B"\necho "Job List: "'
+                                     ) if searches else STUB_SOCKSEEK
+        for name, text in (("sockseek", sock), ("security", STUB_SECURITY)):
             p = os.path.join(bin_, name)
             with open(p, "w") as f:
                 f.write(text)
@@ -181,6 +184,8 @@ class Passes(unittest.TestCase):
         env = {**os.environ, "SLSK": os.path.join(d, "music"), "SOCKSEEK": os.path.join(bin_, "sockseek"),
                "PATH": bin_ + ":" + os.environ["PATH"]}
         env.pop("SLSK_FAST", None)
+        env.update(env_more or {})
+        self.dir = d
         # (its exit status isn't read by sync.sh, and is 1 when the last grep finds no problem)
         subprocess.run(["zsh", os.path.join(d, "soulseek.sh")], env=env, capture_output=True, timeout=60)
         calls = open(os.path.join(bin_, "sockseek-args")).read().splitlines()
@@ -198,6 +203,17 @@ class Passes(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("--format mp3 --min-bitrate 320 --strict-conditions", calls[0])
         self.assertEqual(logs, ["soulseek-pass.log"])
+
+    def test_searches_stay_under_soulseeks_limit_across_passes(self):
+        # Soulseek bars a name that searches too fast (~30 min): 34 searches per window, and a pass that searched
+        # makes the next one wait out the window (SLSK_WINDOW, 220 s for real).
+        calls, _ = self.run_sh(searches=True, env_more={"SLSK_WINDOW": "3"})
+        self.assertEqual(len(calls), 2)
+        for c in calls:
+            self.assertIn("--searches-per-time 34 --searches-renew-time 3 --concurrent-searches 2", c)
+        t = [int(x) for x in open(os.path.join(self.dir, "bin", "sockseek-times")).read().split()]
+        self.assertGreaterEqual(t[1] - t[0], 2)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".soulseek-busy")))  # sharing may start again
 
 
 if __name__ == "__main__":

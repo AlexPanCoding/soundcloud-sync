@@ -43,7 +43,7 @@
       { dl: 1, target: () => q('#sync'), title: 'Sync Now', text: 'Gets new songs right away.\nThen updates your USB and your DJ apps\nThe first sync takes a while' },
       { target: () => q('#q'), title: 'Your tracks', app: 'Search all your songs here.\n{⋯} beside a song: everything you can do with it', text: 'Search all your songs here.\nLeft: songs already on your Mac\nRight: songs still to get, with free links and shops\n{⋯} beside a song: everything you can do with it\n{✨ Have Claude download them}: gets the free ones' },
       { dl: 1, target: field('#scplUsb'), open: () => q('#moreSetup'), title: 'More: USB to SoundCloud', text: 'Turns the folders on a USB into private SoundCloud playlists.\nIt never uploads your files or changes the USB' },
-      { dl: 1, target: field('#slskUser'), open: () => q('#moreSetup'), title: 'Soulseek', text: 'Finds the songs SoundCloud won\'t let you download.\nOnly lossless, or a real 320 kbps MP3; fakes are thrown back\nSign in once; it only downloads' },
+      { dl: 1, target: field('#slskUser'), open: () => q('#moreSetup'), title: 'Soulseek', text: 'Finds the songs SoundCloud won\'t let you download.\nOnly lossless, or a real 320 kbps MP3; fakes are thrown back\nSign in once; it shares your music back while The Crate is open' },
       { dl: 1, target: field('#syncTime'), open: () => q('#moreSetup'), title: 'Daily sync', text: 'Pick when it syncs each day.\nLeave your Mac on then; if it\'s asleep, it syncs when it wakes' },
       { target: () => q('#djOpen'), title: 'Next: the Library Manager', next: 'Show me',
         text: 'The other half of the tour.\nYour songs get tempo, key and genres\nThen they go onto your DJ apps and USB' },
