@@ -6,35 +6,68 @@
   const CSS = `
   #crateWait { position: fixed; inset: 0; z-index: 2147483647; display: grid; place-items: center; background: #0c0c12;
     color: #f0eef8; font: 16px/1.5 -apple-system, "Helvetica Neue", sans-serif; }
+  #crateWait > div { text-align: center; animation: cwFade .5s ease-out both; }
+  #crateWait svg { display: block; width: 64px; height: 64px; margin: 0 auto 18px; }
   #crateWait b { display: block; font-size: 28px; font-weight: 800; letter-spacing: -.03em; line-height: 1; text-align: center; }
   #crateWait i { display: block; width: 120px; height: 4px; margin: 16px auto 0; border-radius: 6px;
     background: linear-gradient(90deg, #282834 0 35%, #3a3a48 50%, #282834 65% 100%) 0 0 / 300% 100%;
     animation: cwSlide 1.3s ease-in-out infinite; }
+  #crateWait p { height: 20px; margin: 14px 0 0; font-size: 13px; line-height: 20px; color: #9a98a8; transition: opacity .4s; }
+  #crateWait p:empty { opacity: 0; }
   @media (prefers-color-scheme: light) {
     #crateWait { background: #f6f5f9; color: #15151d; }
     #crateWait i { background-image: linear-gradient(90deg, #e2e0ea 0 35%, #c9c6d6 50%, #e2e0ea 65% 100%); }
+    #crateWait p { color: #6b6878; }
   }
   @keyframes cwSlide { from { background-position: 100% 0; } to { background-position: 0 0; } }
-  @media (prefers-reduced-motion: reduce) { #crateWait i { animation: none; } }`;
+  @keyframes cwFade { from { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { #crateWait i, #crateWait > div { animation: none; } #crateWait p { transition: none; } }`;
+  // The app's red icon (icon.svg), here whole: the screen also shows when The Crate is away and can't serve it.
+  const LOGO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-hidden="true">'
+    + '<rect width="512" height="512" rx="114" fill="#c8102e"/>'
+    + '<circle cx="256" cy="232" r="150" fill="#101018"/>'
+    + '<circle cx="256" cy="232" r="118" fill="none" stroke="#2b2b3a" stroke-width="5"/>'
+    + '<circle cx="256" cy="232" r="92" fill="none" stroke="#2b2b3a" stroke-width="5"/>'
+    + '<circle cx="256" cy="232" r="52" fill="#f3efff"/>'
+    + '<circle cx="256" cy="232" r="10" fill="#101018"/>'
+    + '<path d="M86 286h340a14 14 0 0 1 14 14v106a30 30 0 0 1-30 30H102a30 30 0 0 1-30-30V300a14 14 0 0 1 14-14z" fill="#f3efff"/>'
+    + '<rect x="112" y="322" width="288" height="26" rx="13" fill="#8e0b20"/>'
+    + '<rect x="112" y="374" width="288" height="26" rx="13" fill="#8e0b20"/>'
+    + '</svg>';
+  const SLOW = 3000, SLOWER = 15000;  // no words for a quick start; past SLOW what it's doing; past SLOWER, sorry
   let boot = W.crateBoot || null, waiting = false, probing = false;  // the run that served this page (app.booted)
+  let since = 0, doing = '', reached = null, hint = null;  // the screen's line: from /api/ready, never made up
+
+  function say() {  // the one line under the logo, only once the wait is long enough to need it
+    if (!hint) return;
+    const t = Date.now() - since;
+    hint.textContent = t < SLOW ? '' : t >= SLOWER ? 'Taking a bit longer than usual. Please wait.'
+      : doing || (reached === false ? 'Waiting for The Crate to start…' : 'Starting The Crate…');
+  }
 
   function screen() {  // the loading screen, over whatever the page shows
     if (document.getElementById('crateWait')) return;
     const style = document.createElement('style'); style.textContent = CSS;
     const d = document.createElement('div'); d.id = 'crateWait'; d.setAttribute('role', 'status');
     d.setAttribute('aria-label', 'The Crate is loading');
+    const logo = document.createElement('div'); logo.innerHTML = LOGO;
     const name = document.createElement('b'); name.textContent = 'The Crate';
-    const box = document.createElement('div'); box.append(name, document.createElement('i'));
+    hint = document.createElement('p'); hint.setAttribute('aria-live', 'polite');
+    const box = document.createElement('div'); box.append(logo.firstChild || logo, name, document.createElement('i'), hint);
     d.append(box);
     (document.head || document.documentElement).append(style);
     (document.body || document.documentElement).append(d);
+    since = Date.now(); say();
   }
 
   async function ready() {  // true once The Crate answers that it's ready; false while it's away or still starting
     try {
       const r = await real('/api/ready', { cache: 'no-store' });
-      return r.ok && (await r.json()).ready === true;
-    } catch (e) { return false; }
+      const j = r.ok ? await r.json() : {};
+      reached = r.ok; doing = typeof j.doing === 'string' ? j.doing : '';
+      return j.ready === true;
+    } catch (e) { reached = false; doing = ''; return false; }
+    finally { say(); }
   }
 
   function wait() {  // the screen, then a reload as soon as The Crate is ready (no button, no error)
@@ -51,6 +84,7 @@
       reload();
     };
     setTimeout(again, n.length >= 3 ? 30000 : 400);
+    setTimeout(say, SLOW); setTimeout(say, SLOWER);  // (the line also follows each answer above)
   }
   W.crateWait = wait;
   W.crateReload = () => location.reload();
