@@ -1690,6 +1690,10 @@ def older(job, is_open=running, before=None):
 
 def write(job, master=None, is_open=running):
     """Both of the USB's rekordbox libraries: the newer one first, then the older one brought in step with it."""
+    import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
+    if job.get("usb") and not usbroles.guard(job.get("dir") or os.path.dirname(os.path.abspath(__file__)), job["usb"],
+                                             "The rekordbox export"):
+        return ""
     try:
         got = crate_lists(job)
     except Exception:  # (an unreadable newer library is one()'s to say)
@@ -1706,7 +1710,9 @@ def write(job, master=None, is_open=running):
 if __name__ == "__main__":
     if sys.argv[1:] == ["mend"]:  # (app.usb_mend: what was said, and how many songs were left for the next run)
         job = json.load(sys.stdin)
-        said = mend_now(job)
+        import usbroles  # (only your main USB, by its id: checked here too, just before anything on it changes)
+        here = job.get("dir") or os.path.dirname(os.path.abspath(__file__))
+        said = mend_now(job) if usbroles.guard(here, job.get("usb") or "", "The analysis mend", role="main") else ""
         print(json.dumps({"said": said, "later": len(job.get("later") or [])}))
     elif sys.argv[1:] == ["--genres"]:
         json.dump(genres_there(json.load(sys.stdin)), sys.stdout, ensure_ascii=False)
