@@ -3252,6 +3252,7 @@ def dj_post(path, body):
 BOOT = "%d-%d" % (os.getpid(), time.time() * 1000)  # this run: an open page that sees another one reloads itself
 READY_MAX = 20
 _ready = threading.Event()
+_doing = [""]  # what get_ready is on now, in the loading screen's words (/api/ready, shown once it takes a while)
 LOADING = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The Crate</title><link rel="icon" type="image/svg+xml" href="/icon.svg"><meta name="color-scheme" content="dark light">
@@ -3301,17 +3302,20 @@ def get_ready():
     try:
         steps = []  # the two quick starters first (each only sets off a timer or a process), then the slow reads
         if os.path.exists(dj.PY) and not os.path.exists(os.path.join(DIR, tempo.NOTE)):
-            steps.append(lambda: dj_run(5))  # the tempos have never been settled here (tempo.py): done once now
+            steps.append(("Preparing your decks…", lambda: dj_run(5)))  # the tempos never settled here (tempo.py)
         if os.path.exists(AGAIN):  # a file thrown back just before the page restarted still gets its search
-            steps.append(lambda: search_again(new=False))
-        steps += [lambda: (_qfill(folder_songs(song_folders())), _qsave()), state, dj_state]
-        for step in steps:
+            steps.append(("Reading your library…", lambda: search_again(new=False)))
+        steps += [("Reading your library…", lambda: (_qfill(folder_songs(song_folders())), _qsave())),
+                  ("Reading your library…", state), ("Preparing your decks…", dj_state)]
+        for doing, step in steps:
+            _doing[0] = doing
             try:
                 step()
             except Exception as e:
                 print(f"start-up step failed: {e!r}", file=sys.stderr)
     finally:
         timer.cancel()
+        _doing[0] = ""
         _ready.set()
 
 
@@ -3347,7 +3351,7 @@ class Handler(BaseHTTPRequestHandler):
         """While The Crate gets ready, its pages are the loading screen, which reloads itself when it's done. The
         screen itself, its service worker and whether it's ready are always answered."""
         if self.path == "/api/ready":
-            return self.send(200, {"ready": _ready.is_set(), "boot": BOOT})
+            return self.send(200, {"ready": _ready.is_set(), "boot": BOOT, **({"doing": _doing[0]} if _doing[0] else {})})
         if self.path == "/loading" or (self.page() in ("/", "/dj") and not _ready.is_set()):
             return self.send(200, loading_page(), "text/html; charset=utf-8")
         if self.path == "/alive.js":
