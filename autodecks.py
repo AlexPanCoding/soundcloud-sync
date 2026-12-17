@@ -195,21 +195,41 @@ def rb():
         return False
 
 
+def standing(dir, rec):
+    """The latest failure that can still be put right: Main's, the run's, and each USB you still keep up to date. A
+    kept stick forgotten, switched off or made Main since never has its own good run again: its old failure is
+    let go (Main's own is "main")."""
+    fails = rec.get("fails")
+    if not isinstance(fails, dict):
+        return rec.get("fail") if isinstance(rec.get("fail"), dict) else None
+    try:
+        import usbroles
+        roles = usbroles.load(dir)
+        if roles.get("bad"):
+            raise ValueError("bad")
+        keep = {i for i, t in roles["sticks"].items() if isinstance(t, dict) and t.get("role") == "keep"}
+    except Exception:  # (the roles can't be read: every failure stays shown, never one hidden)
+        return rec.get("fail") if isinstance(rec.get("fail"), dict) else None
+    left = [f for who, f in fails.items() if isinstance(f, dict) and (who in ("main", "run", "keep") or who in keep)]
+    return max(left, key=lambda f: f.get("at") or 0) if left else None
+
+
 def status(dir, main_in, main="", new_songs=0):
     """The page's one line, and the alert when an update failed: {"say", "busy", "fail"}."""
     rec = load(dir)
     n = int(rec.get("n") or 0)
     if rec.get("running") and time.time() - float(rec["running"].get("at") or 0) < 3600:
         return {"say": "Updating your decks…", "busy": True, "fail": ""}
-    fail = (rec.get("fail") or {}).get("why", "")
+    fail = (standing(dir, rec) or {}).get("why", "")
     if fail:
         return {"say": "", "busy": False, "fail": "Couldn't update your decks: " + fail.rstrip(".") + "."}
-    if n and not main_in:
-        what = f"{n} change{'s' if n != 1 else ''}"
-        if new_songs:
-            what += f" and {new_songs} new song{'s' if new_songs != 1 else ''}"
-        return {"say": f"{what} go on {('“' + main + '”') if main else 'your USB'} next time you plug it in",
-                "busy": False, "fail": ""}
+    # new_songs: songs not copied to Main yet (a count, or True when only that some are waiting): they wait for it
+    # even with no edit waiting (a sync while Main is out marks none)
+    songs = ("new songs" if new_songs is True else f"{new_songs} new song{'s' if new_songs != 1 else ''}") if new_songs else ""
+    if (n or songs) and not main_in:
+        what = " and ".join(w for w in (f"{n} change{'s' if n != 1 else ''}" if n else "", songs) if w)
+        return {"say": f"{what[:1].upper() + what[1:]} go on {('“' + main + '”') if main else 'your USB'} next time "
+                       "you plug it in", "busy": False, "fail": ""}
     if n:
         return {"say": "Updating your decks in a moment", "busy": False, "fail": ""}
     if rec.get("rb"):

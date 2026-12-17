@@ -422,8 +422,12 @@ def named(dir, usb):
     i = usb_ask.mark(usb)
     if i and got["ids"].get(i):
         return got["ids"][i]
-    if not i or got["names"].get(key(here)):  # (with no id yet when it took over: its name till then)
-        return got["names"].get(key(here)) or here
+    if got["names"].get(key(here)):  # (with no id yet when it took over: its name till then)
+        return got["names"][key(here)]
+    if not i and not any(key(v) == key(here) for v in got["ids"].values()):
+        return here
+    # (a stick with no id yet whose name another USB's backups carry, by that one's id: not that one, so never its
+    # history (a new stick under Main's name, kept up to date while Main is out). It starts its own, below.)
     # allowed before its backups knew its id: a name it had when you allowed it (or before The Crate followed it to
     # a new one: usb_ask.follow), when only that name has its backups
     rec = usb_ask.load(dir).get(i) or {}
@@ -790,7 +794,8 @@ def run(dir, usb, src, keep="", fail=None):
             was = note(dir, name).get("now") or here  # (what it was called at its last backup)
             got = _run(dir, usb, src, name, keep, [] if fail is None else fail)
             if os.path.isdir(home(dir, name)):  # (known from now on by its id, and by the name it has now)
-                if i and names(dir)["ids"].get(i) != name or key(here) in names(dir)["names"]:
+                if i and names(dir)["ids"].get(i) != name or key(here) in names(dir)["names"] or \
+                        not i and key(name) != key(here):  # (one with no id yet, apart: kept apart till it has one)
                     carry(dir, name, i, here)
                 note(dir, name, now=here)
                 if key(here) != key(was):
@@ -1546,6 +1551,8 @@ def restore(dir, usb, src, name, day, uid=""):
                     os.makedirs(os.path.dirname(b), exist_ok=True)
                     if own and row[2] == "song":  # straight from your own cloud onto the USB, checked before it counts
                         if owncloud.get(dir, a, b + ".crate-tmp") or not ok(rel, row, b + ".crate-tmp"):
+                            if not still():  # (another stick in under its name: nothing on it is touched)
+                                return moved
                             if os.path.exists(b + ".crate-tmp"):
                                 os.remove(b + ".crate-tmp")
                             done["away"] += 1
@@ -1553,8 +1560,8 @@ def restore(dir, usb, src, name, day, uid=""):
                     else:
                         copy(a, b + ".crate-tmp", row[1])
                     if not still():  # (a download onto it can take minutes too)
-                        if os.path.exists(b + ".crate-tmp"):
-                            os.remove(b + ".crate-tmp")
+                        # nothing is removed by its path now: under it is another stick, whose own file it may be
+                        # (the half copy stays on the stick it went onto, where the next repair writes over it)
                         return moved
                     if os.path.lexists(b) and (not held(rel, b) or rel in bad):
                         # what is there could not be read into that backup (or changed since): it is not written

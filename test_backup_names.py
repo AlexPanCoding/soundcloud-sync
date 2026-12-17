@@ -124,6 +124,23 @@ class Names(unittest.TestCase):
         self.assertEqual(backup.named(self.dir, other), "Lexar 2")
         self.assertEqual(backup.named(self.dir, dj), "Lexar")
 
+    def test_a_new_stick_under_mains_name_with_no_id_yet_starts_its_own(self):
+        self.allow(self.usb, "a" * 32)
+        backup.run(self.dir, self.usb, self.src)  # (Main: its backups known by its id)
+        os.rename(self.usb, os.path.join(self.vol, "away"))  # Main out
+        other = os.path.join(self.vol, "Lexar")  # a new stick under its name, kept up to date: no id on it yet
+        self.put(other, "PIONEER/rekordbox/export.pdb", b"n" * 100)
+        self.assertEqual(backup.named(self.dir, other), "Lexar 2")
+        backup.run(self.dir, other, self.src)
+        self.assertEqual(len(backup.snaps(self.dir, "Lexar")), 1)  # Main's history is Main's alone
+        self.assertEqual(len(backup.snaps(self.dir, "Lexar 2")), 1)
+        self.assertEqual(backup.named(self.dir, other), "Lexar 2")  # (the next run too)
+        self.allow(other, "e" * 32)  # once it has its id, it carries on its own backups
+        self.assertEqual(backup.named(self.dir, other), "Lexar 2")
+        backup.run(self.dir, other, self.src)
+        self.assertEqual(backup.names(self.dir)["ids"], {"a" * 32: "Lexar", "e" * 32: "Lexar 2"})
+        self.assertEqual(backup.named(self.dir, os.path.join(self.vol, "away")), "Lexar")
+
     def test_a_pass_left_with_the_old_path_is_taken_over(self):
         m = os.path.join(self.dir, ".backup-songs-" + backup.safe("Lexar"))
         dj = self.rename("DJ")

@@ -765,7 +765,9 @@ def usb_result(lines):
             at = time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M"))
             if m.group(3) is not None:
                 n, usb, total, mid = int(m.group(4)), m.group(3), m.group(5), bool(m.group(6))
-                ejected = any("ejected" in l for l in lines[i + 1:])
+                # (that very USB's eject: a USB you keep up to date says its own, "USB "<name>" (kept up to date): ejected")
+                ejected = any(re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d  ejected \"(.*)\"", l) and l.endswith(f'ejected "{usb}"')
+                              for l in lines[i + 1:])
                 tracks = lambda k: f"{k} new track{'s' if k != 1 else ''}"
                 if mid:  # a sync is still getting tracks: the page copies the next ones over by itself
                     text = (f"{tracks(n)} copied so far" if n else "Up to date so far") + (f" ({total} on {usb})" if total else "") + \
@@ -2090,7 +2092,8 @@ def dj_state():
             "rekordboxSoon": _rb["file"],
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
             "sticks": roles["sticks"], "newUsb": [dict(x, line=usbroles.new_line(x, roles["main"])) for x in roles["new"]],
-            "decks": autodecks.status(DIR, plugged, next((x["label"] for x in roles["sticks"] if x["role"] == "main" and x["clash"]), usb)),
+            "decks": autodecks.status(DIR, plugged, next((x["label"] for x in roles["sticks"] if x["role"] == "main" and x["clash"]), usb),
+                                      new_songs=bool(usb) and newer("safety-ok.tsv", ".usb-done")),  # (as usbBehind)
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
                     "aiff": progress(".aiff-progress"), "details": progress(".details-progress"),
                     "mp3": mp3.load(DIR)["on"], "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,

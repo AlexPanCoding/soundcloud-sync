@@ -238,7 +238,7 @@ elif { [ "$NEW" -gt 0 ] || [ -e "$DIR/.usb-mid" ] || [ -n "$HELD" ]; } && [ -z "
     exit 0
   fi
   if [ -e "$DIR/usb-eject.txt" ] && { [ -n "$KEEP" ] || [ ! -e "$DIR/.usb-again" ]; }; then  # (a copy waits: .usb-again)
-    sync; diskutil eject "$DEST" >/dev/null 2>&1 && { MSG="$MSG Safe to unplug."; echo "$(date '+%F %R')  ejected \"$NAME\"" >> "$DIR/usb.log"; }
+    sync; diskutil eject "$DEST" >/dev/null 2>&1 && { MSG="$MSG Safe to unplug."; echo "$(date '+%F %R')  $([ -n "$KEEP" ] && echo "USB \"$NAME\" (kept up to date): ejected" || echo "ejected \"$NAME\"")" >> "$DIR/usb.log"; }  # (a kept one's own line: app.usb_result reads Main's alone)
   fi
   osascript -e "display notification \"$MSG\" with title \"The Crate\" sound name \"Glass\"" 2>/dev/null
 fi

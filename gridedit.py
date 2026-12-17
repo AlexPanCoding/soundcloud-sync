@@ -425,6 +425,12 @@ def _secs(dat):
     return 0.0
 
 
+def label(job, usb):
+    """What this USB's grid baselines are kept under (dj.label): its lasting tag, so Main mounted as "Lexar 1" one
+    day still finds its own; the mount name when none is given."""
+    return str(job.get("label") or "") or os.path.basename(usb.rstrip("/"))
+
+
 def usb_place(job, songs, problems, is_open):
     """The USB's rekordbox library: each song's analysis files in USBANLZ, and exportLibrary.db's BPM."""
     import cues, layout, place, rekordbox_usb
@@ -451,10 +457,10 @@ def usb_place(job, songs, problems, is_open):
 
     def write(grids, backups):
         from sqlalchemy import text
-        label = os.path.basename(usb.rstrip("/"))
+        named = os.path.basename(usb.rstrip("/"))  # (its backup file, by the name it has now)
         dats = {rel: usb + have[rel]["anlz"] for rel in grids}
         cues.anlz_backup(usb, [f for d in dats.values() for f in _parts(d)], backups, "grid")
-        saved = rekordbox_usb.backup(db_file, backups, label)
+        saved = rekordbox_usb.backup(db_file, backups, named)
         made, seen = rekordbox_usb.copies(job)
         was_c = [dict(made), dict(seen)]
         mk = rekordbox_usb.marks(job)
@@ -480,7 +486,7 @@ def usb_place(job, songs, problems, is_open):
         finally:
             rekordbox_usb.keep_marks(job, mk, was_m)
             rekordbox_usb.keep_copies(job, made, seen, was_c)
-    return Place("usb@" + os.path.basename(usb.rstrip("/")), held, write, not is_open()), lib
+    return Place("usb@" + label(job, usb), held, write, not is_open()), lib
 
 
 def engine_off(rel, lead, clock):
@@ -560,7 +566,7 @@ def engine_place(job, songs, problems, clock):
             os.remove(os.path.join(os.path.dirname(db), "._m.db"))
         except OSError:
             pass
-    p = Place("engine@" + os.path.basename(usb.rstrip("/")), held, write, off=offs)
+    p = Place("engine@" + label(job, usb), held, write, off=offs)
     p.ours = ours
     return p
 
@@ -603,7 +609,7 @@ def serato_place(job, songs, problems):
             problems.append(f"Serato: no spare room in the tag for the beat grid of {', '.join(sorted(full)[:5])}")
         for rel in full + later:
             grids.pop(rel, None)
-    return Place("serato@" + os.path.basename(usb.rstrip("/")), held, write, off={r: o * 1000 for r, o in off.items()})
+    return Place("serato@" + label(job, usb), held, write, off={r: o * 1000 for r, o in off.items()})
 
 
 def clocks(dir, src, rels, dats):
