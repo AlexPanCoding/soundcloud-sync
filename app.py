@@ -4119,6 +4119,15 @@ def watch_downloads():
             with open(os.path.join(DIR, "usb.log"), "a") as f:
                 f.write(f"{time.strftime('%F %R')}  USB rename check FAILED: {e!r}\n")
         usb_follow()
+        try:  # (what a USB rebuild he never confirmed held on this Mac: to the Trash once stale)
+            import rebuild
+            for p in rebuild.tidy(DIR):
+                with open(os.path.join(DIR, "usb.log"), "a") as f:
+                    f.write(f"{time.strftime('%F %R')}  USB rebuild: what a check held, never used, is in the Trash"
+                            f" ({os.path.basename(p)})\n")
+        except Exception as e:  # never stop this watch; the error goes to usb.log
+            with open(os.path.join(DIR, "usb.log"), "a") as f:
+                f.write(f"{time.strftime('%F %R')}  USB rebuild tidy FAILED: {e!r}\n")
         try:
             usb_weekly()
         except Exception as e:  # never stop this watch; the error goes to usb.log

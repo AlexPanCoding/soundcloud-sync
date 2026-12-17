@@ -15,20 +15,29 @@ his press of the one confirm button on the page, never by itself.
   go      Only from that confirm (the state "ready", or "starting" as the page leaves it, for that very disk), one
           at a time (.rebuild.lock), with the USB copy and the deck runs held off (.rebuilding, .backup.lock,
           .dj.lock): the check again, every file read afresh; the disk's ids read again right before the erase;
-          erased in the format it had (exFAT or FAT32) under its own volume name, so every deck knows it again; the
-          disk that comes back must be the same one; every file put back from what's held, each written through
-          (F_FULLFSYNC) and its sha256 read back; then usb.sh, the plug-in copy and full check. A file that won't go
-          back is said, and what's held is kept so nothing is lost.
-          Cut short once the erase was due (a crash, the USB pulled, the Mac off): HOLD/going.json says so. The next
-          check or go never makes the plan again and never lets go of what's held: its confirm only puts everything
-          back, and only onto that same disk.
-  The state for the page: rebuild.json {"stage", "usb", "songs", "why", "disk", "resume"}.
+          only a removable drive (macOS: not Internal, and Removable or Ejectable) is erased, in the format it had
+          (exFAT or FAT32) under its own volume name, so every deck knows it again; the disk that comes back (found
+          by its device, not its name: macOS may mount it as "NAME 1") must be the same one, empty, with a new volume
+          id: that proof is written to HOLD/going.json before anything goes back. Every file put back from what's
+          held, each written through (F_FULLFSYNC) and its sha256 read back; then usb.sh, the plug-in copy and full
+          check. A file that won't go back is said, and what's held is kept so nothing is lost.
+          Cut short once the erase was due (a crash, the USB pulled, the Mac off, an erase macOS refused):
+          HOLD/going.json says so, and nothing else writes to that USB meanwhile (usb_ask.ready, usb.sh). The next
+          check or go never makes the plan again; it judges the stick afresh (resume): with the erase proven, the
+          confirm puts everything back onto that same disk; with no proof, a stick just as it was made safe was never
+          erased (going.json is cleared and he is told so), an empty one gets everything back only when its own ids
+          (DiskUUID or USB serial) say it is that very disk, and one changed since gets a fresh backup and is never
+          overwritten: only what it lacks goes back, and only once it was erased.
+  A disk is the same only by an id both sides have (one only one side has never matches, and one neither has proves
+  nothing): its DiskUUID, USB serial or volume id. A stick with none of them is never written by a resume on its own.
+  What a check held for a rebuild he never confirmed goes to the Trash once stale (tidy: a week, or checked clean).
+  The state for the page: rebuild.json {"stage", "usb", "songs", "why", "disk", "resume", "missing"}.
 
   rebuild.py check DIR USB SRC
   rebuild.py go DIR USB SRC
 
 Standard library only."""
-import contextlib, fcntl, hashlib, json, os, plistlib, shutil, subprocess, sys, time
+import contextlib, fcntl, hashlib, json, os, plistlib, re, shutil, subprocess, sys, time
 
 import backup, decklock, selfcheck, usb_ask, usb_tidy, usbsafe
 
@@ -38,13 +47,19 @@ LOCK = ".rebuild.lock"
 HOLD = "usb-rebuild"
 GOING = "going.json"
 DISKUTIL = "/usr/sbin/diskutil"
+IOREG = "/usr/sbin/ioreg"  # (only read: the USB serial number)
+TRASH = os.path.expanduser("~/.Trash")
+HOLD_DAYS = 7
 INDEXES = (".spotlight-v100", ".fseventsd", ".temporaryitems", ".documentrevisions-v100")  # macOS's own, made again
 FORMATS = {"exfat": "ExFAT", "msdos": "MS-DOS FAT32"}
 MOUNT_WAIT = 120
 COPY_WAIT = 60
 STALE = 120
-DISK = ("DiskUUID", "TotalSize", "MediaName")  # the disk itself: the same after an erase and a plug-in
+DISK = ("DiskUUID", "Serial", "TotalSize", "MediaName")  # the disk itself: the same after an erase and a plug-in
 VOLUME = DISK + ("DeviceIdentifier", "VolumeUUID")  # and the volume on it as it is plugged in now: new after an erase
+OWN = ("DiskUUID", "Serial")  # the disk's own ids, kept through an erase (an MBR stick has no DiskUUID, and not every
+STRONG = OWN + ("VolumeUUID",)  # stick says its serial); with the volume's: what can tell one stick from its twin
+SYSTEM = (".trashes",)  # (with usb_ask.SYSTEM: a drive's own, not his)
 CUT = ("It was cut short. Everything on it is kept on this Mac: press Rebuild this USB again to put it all back, "
        "or use a new USB.")
 
@@ -58,6 +73,36 @@ def RUN(cmd, **kw):
 
 class Refused(Exception):
     pass
+
+
+def serial(whole):
+    """The USB serial number of the stick that whole disk (disk9) is on, from the I/O registry (only read), or None:
+    not every stick has one, and a disk image has none. Only the nearest USB device above it counts, never a hub's."""
+    if not whole:
+        return None
+    try:
+        r = RUN([IOREG, "-r", "-c", "IOUSBHostDevice", "-l", "-a"], capture_output=True, timeout=60)
+        devs = plistlib.loads(r.stdout) if not r.returncode and r.stdout else []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+    def find(node, got):
+        if not isinstance(node, dict):
+            return None
+        if "idVendor" in node or "USB Serial Number" in node:  # (a USB device: its own serial, or none)
+            got = str(node.get("USB Serial Number") or node.get("kUSBSerialNumberString") or "").strip() or None
+        if node.get("BSD Name") == whole:
+            return got or ""
+        for c in node.get("IORegistryEntryChildren") or ():
+            hit = find(c, got)
+            if hit is not None:
+                return hit
+        return None
+    for d in devs if isinstance(devs, list) else ():
+        hit = find(d, None)
+        if hit is not None:
+            return hit or None
+    return None
 
 
 def say(dir, **state):
@@ -137,14 +182,22 @@ def info(usb):
     if not kind:
         raise Refused(f"it is formatted {d.get('FilesystemName') or 'in a way'} The Crate doesn't rebuild "
                       "(only exFAT and FAT32)")
+    dev = d.get("DeviceIdentifier") or ""
+    ids = {k: d.get(k) for k in VOLUME if k != "Serial"} | {
+        "Serial": serial(d.get("ParentWholeDisk") or re.sub(r"s\d+$", "", dev))}
+    removable = any(d.get(k) for k in ("Removable", "RemovableMedia", "Ejectable", "RemovableMediaOrExternalDevice"))
     return {"format": kind, "volume": d.get("VolumeName") or os.path.basename(os.path.normpath(usb)),
-            "device": d.get("DeviceIdentifier"), "disk": {k: d.get(k) for k in VOLUME}}
+            "device": d.get("DeviceIdentifier"), "disk": ids, "mount": d.get("MountPoint") or "",
+            "external": d.get("Internal") is False and removable}
 
 
-def same(a, b, keys):
-    """The same disk by these ids (a disk macOS gives no size or device for is never the same)."""
+def same(a, b, keys, strong=STRONG):
+    """The same disk by these ids: each the same on both (one only one side has never is), and at least one of
+    `strong` there and the same on both (ids missing on both prove nothing). A disk macOS gives no size or device for
+    is never the same."""
     a, b = a or {}, b or {}
-    return bool(a.get("TotalSize") and a.get("DeviceIdentifier")) and all(a.get(k) == b.get(k) for k in keys)
+    return bool(a.get("TotalSize") and a.get("DeviceIdentifier")) and all(a.get(k) == b.get(k) for k in keys) \
+        and any(a.get(k) and a.get(k) == b.get(k) for k in strong)
 
 
 def held_at(dir, plan):
@@ -161,14 +214,88 @@ def _write(p, data):
 
 
 def going(dir):
-    """The plan of a rebuild cut short once its erase was due (HOLD/going.json), or None."""
+    """The plan of a rebuild cut short once its erase was due (HOLD/going.json), or None; with "erased": the proof
+    the erase went through (written once the stick came back empty with a new volume id), and "after": its ids then."""
     try:
         with open(os.path.join(dir, HOLD, GOING)) as f:
-            held = json.load(f)["held"]
-        with open(os.path.join(dir, HOLD, backup.safe(held), "plan.json")) as f:
-            return json.load(f)
-    except (OSError, ValueError, KeyError, TypeError):
+            g = json.load(f)
+        with open(os.path.join(dir, HOLD, backup.safe(g["held"]), "plan.json")) as f:
+            return json.load(f) | {"erased": g.get("erased") is True, "after": g.get("disk") or {}}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def trash(p):
+    """p moved to the Trash (never deleted: it can still be taken back from there). Where it went, or None."""
+    if not os.path.isdir(p):
+        return None
+    os.makedirs(TRASH, exist_ok=True)
+    base = to = os.path.join(TRASH, f"The Crate USB hold {os.path.basename(p)} {time.strftime('%Y-%m-%d %H.%M.%S')}")
+    n = 1
+    while os.path.lexists(to):
+        n += 1
+        to = f"{base} {n}"
+    shutil.move(p, to)
+    return to
+
+
+def let_go(dir, plan):
+    """The rebuild is over without what's held being needed: going.json cleared, what's held to the Trash."""
+    with contextlib.suppress(OSError):
+        os.remove(os.path.join(dir, HOLD, GOING))
+    with contextlib.suppress(OSError):
+        trash(held_at(dir, plan))
+
+
+def tidy(dir, now=None):
+    """What a check held on this Mac for a rebuild he never confirmed goes to the Trash once it is clearly stale: a
+    week old, or the USB was plugged in and its full check (health.json) found nothing wrong on it since. Never while
+    a check or rebuild runs, never what a rebuild cut short holds (going.json). Returns where they went."""
+    now = now or time.time()
+    top = os.path.join(dir, HOLD)
+    if not os.path.isdir(top):
+        return []
+    with alone(dir) as got:
+        if not got or alive(dir):
+            return []
+        cut = None
+        if os.path.exists(os.path.join(top, GOING)):
+            try:
+                with open(os.path.join(top, GOING)) as f:
+                    cut = backup.safe(json.load(f)["held"])
+            except (OSError, ValueError, KeyError, TypeError):
+                return []  # (can't tell which it holds: all of it stays)
+        try:
+            with open(os.path.join(dir, "health.json")) as f:
+                h = json.load(f)
+            checked = float(h.get("at") or 0)
+            clean = not any(isinstance(i, dict) and i.get("part") == "usb" for i in h.get("items") or ())
+        except (OSError, ValueError, TypeError, AttributeError):
+            checked, clean = 0, False
+        out = []
+        for name in sorted(os.listdir(top)):
+            p = os.path.join(top, name)
+            if name == cut or not os.path.isdir(p):
+                continue
+            plan = os.path.join(p, "plan.json")
+            made = os.path.getmtime(plan if os.path.exists(plan) else p)
+            if now - made > HOLD_DAYS * 86400 or clean and checked > made:
+                with contextlib.suppress(OSError):
+                    out.append(trash(p))
+        return out
+
+
+def now_on(usb, plan):
+    """What is on the stick now against what was made safe: "same" (every file as it was, byte for byte: it was
+    never erased), "empty" (nothing of his on it), or "changed". Raises OSError when it can't be read."""
+    here = every(usb, INDEXES)
+    skip = SYSTEM + usb_ask.SYSTEM
+    if not any(r.split("/")[0].lower() not in skip for r in here):
+        return "empty"
+    files = plan["files"]
+    if set(here) != set(files) or any(here[r][0] != files[r][0] for r in here):
+        return "changed"
+    return "same" if all(sha(os.path.join(usb, r)) == files[r][2] for r in sorted(here)) else "changed"
 
 
 def clone(a, b):
@@ -202,6 +329,8 @@ def secure(dir, usb, src):
     if open_:
         raise Refused(f"{' and '.join(open_)} is open: close it first")
     disk = info(usb)
+    if not disk["external"]:
+        raise Refused("macOS doesn't say it is a removable drive (only a USB stick is rebuilt)")
     fail = []
     note = backup.run(dir, usb, src, fail=fail)
     if fail:
@@ -280,6 +409,56 @@ def alone(dir):
         yield True
 
 
+def resume(dir, usb, cut, src=None):
+    """What his confirm may do after a rebuild was cut short, judged afresh from the stick (found by the device the
+    plan names when it isn't mounted under its name). Returns (mode, d or why, where it is mounted):
+    "all": every file goes back (the erase is proven and it is that very disk, or it is empty and its own ids,
+    DiskUUID or USB serial, say so); "missing": only the files it lacks, nothing on it overwritten (erased, its own
+    ids say it is that disk, and something was put on it since); "kept": it was never erased (just as it was made
+    safe, or changed since under the same volume id): nothing goes back and going.json is cleared; "refused".
+    A stick changed since gets a fresh backup of its deck data first (src: the check's music folder)."""
+    plug = (f'the rebuild of "{cut["shown"]}" was cut short and everything on it is kept on this Mac: plug that USB '
+            "in to put it all back")
+    at, d = usb, None
+    with contextlib.suppress(Refused):
+        if os.path.isdir(usb):
+            d = info(usb)
+        else:
+            for dev in dict.fromkeys(x for x in (cut["after"].get("DeviceIdentifier"), cut.get("device")) if x):
+                d = info(dev)
+                at = d["mount"]
+                if at and os.path.isdir(at):
+                    break
+                d = None
+    if not d:
+        return "refused", plug, usb
+    if cut["erased"]:
+        return ("all", d, at) if same(d["disk"], cut["after"], DISK, STRONG) else ("refused", plug, at)
+    try:
+        now = now_on(at, cut)
+    except OSError as e:
+        return "refused", f"it can't be read ({e.strerror or e}): everything it had is kept on this Mac", at
+    never = "the rebuild stopped before the erase, so nothing on it was erased or changed"
+    if now == "same":
+        return "kept", never, at
+    if now == "changed":
+        if src is not None:
+            fail = []
+            note = backup.run(dir, at, src, fail=fail)
+            if fail or note is not None and not note.get("ok"):
+                return "refused", ("its deck data changed since and couldn't be backed up afresh "
+                                   f"({(fail or [note.get('why') or 'damaged'])[0]}): everything it had is kept on "
+                                   "this Mac"), at
+        if same(d["disk"], cut["disk"], DISK + ("VolumeUUID",), ("VolumeUUID",)):
+            return "kept", (f"{never} by the rebuild: what changed on it since stays as it is, and its deck data "
+                            "was backed up afresh"), at
+    if not same(d["disk"], cut["disk"], DISK, OWN):
+        return "refused", (f'the rebuild of "{cut["shown"]}" was cut short and everything on it is kept on this Mac, '
+                           "but nothing proves this USB is that very one (macOS gives it no id of its own), so nothing "
+                           "is put on it by itself: plug in the USB that was being rebuilt, or use a new USB"), at
+    return ("all" if now == "empty" else "missing"), d, at
+
+
 def check(dir, usb, src):
     """Makes it all safe and readies the confirm button; nothing on the USB is changed. After a rebuild cut short,
     readies the confirm that only puts everything back (resume), onto that same disk."""
@@ -289,15 +468,14 @@ def check(dir, usb, src):
             return None
         cut = going(dir)
         if cut:
-            try:
-                d = info(usb) if os.path.isdir(usb) else None
-            except Refused:
-                d = None
-            if not d or not same(d["disk"], cut["disk"], DISK):
-                say(dir, stage="refused", usb=shown, why=f'the rebuild of "{cut["shown"]}" was cut short and '
-                    "everything on it is kept on this Mac: plug that USB in to put it all back")
+            mode, d, _ = resume(dir, usb, cut, src)
+            if mode == "kept":
+                let_go(dir, cut)
+            if mode in ("kept", "refused"):
+                say(dir, stage="refused", usb=shown, why=d)
                 return None
-            say(dir, stage="ready", usb=shown, songs=cut["songs"], files=len(cut["files"]), disk=d["disk"], resume=True)
+            say(dir, stage="ready", usb=shown, songs=cut["songs"], files=len(cut["files"]), disk=d["disk"], resume=True,
+                missing=mode == "missing")
             return cut
         say(dir, stage="securing", usb=shown)
         try:
@@ -310,29 +488,55 @@ def check(dir, usb, src):
 
 
 def erase(plan):
-    """Erased in the format and under the volume name it had; returns once that same disk is mounted again where it
-    was. Raises OSError otherwise."""
+    """Erased in the format and under the volume name it had. Returns the disk tool's word on what came back once it
+    is mounted again (found by its device: its "mount" may be "NAME 1"), and only once that is the same disk (its own
+    ids, or with none the same device in this very run), empty, under a new volume id: the proof it was erased.
+    Raises OSError otherwise."""
     r = RUN([DISKUTIL, "eraseVolume", plan["format"], plan["volume"], plan["device"]], capture_output=True, timeout=900)
     if r.returncode:
         raise OSError(f"macOS couldn't erase it ({(r.stderr or b'').decode(errors='replace').strip()[-200:]})")
     for _ in range(MOUNT_WAIT):
-        if os.path.isdir(plan["usb"]) and os.access(plan["usb"], os.W_OK):
+        try:
+            back = info(plan["device"])
+        except Refused:
+            back = None
+        if back and back["mount"] and os.path.isdir(back["mount"]) and os.access(back["mount"], os.W_OK):
             break
         RUN([DISKUTIL, "mount", plan["device"]], capture_output=True, timeout=60)
         time.sleep(1)
     else:
         raise OSError("it didn't come back after the erase")
-    try:
-        back = info(plan["usb"])
-    except Refused as e:
-        raise OSError(f"what came back after the erase can't be read ({e})")
-    if not same(back["disk"], plan["disk"], DISK + ("DeviceIdentifier",)):
+    strong = OWN if any(plan["disk"].get(k) for k in OWN) else ("DeviceIdentifier",)
+    if not same(back["disk"], plan["disk"], DISK + ("DeviceIdentifier",), strong):
         raise OSError(f'another disk came up as "{plan["shown"]}" after the erase: nothing was put on it')
+    vol = back["disk"].get("VolumeUUID")
+    try:
+        empty = now_on(back["mount"], plan) == "empty"
+    except OSError:
+        empty = False
+    if not empty or vol and vol == plan["disk"].get("VolumeUUID"):
+        raise OSError("macOS said it erased it, but it isn't empty under a new volume id: nothing was put on it")
+    return back
 
 
-def put_back(dir, plan):
+def stopped(dir, plan, shown, why):
+    """The erase didn't go through, or what came back isn't proven erased: nothing is put back. A stick just as it
+    was made safe was never erased: going.json is cleared and he is told so. Else what's held stays for the confirm
+    (check judges the stick afresh: resume)."""
+    try:
+        if os.path.isdir(plan["usb"]) and now_on(plan["usb"], plan) == "same":
+            let_go(dir, plan)
+            say(dir, stage="refused", usb=shown, why=f"{why}: nothing on it was erased or changed")
+            return False, False
+    except OSError:
+        pass
+    say(dir, stage="failed", usb=shown, why=f"{why}. {CUT}")
+    return False, False
+
+
+def put_back(dir, plan, missing=False):
     """Every file back on the USB from what's held, written through and its sha256 read back; its folders too.
-    Returns those that wouldn't go."""
+    missing: only the files it lacks (nothing on it is overwritten). Returns those that wouldn't go."""
     hold = os.path.join(held_at(dir, plan), "files")
     for rel in plan.get("dirs") or ():
         with contextlib.suppress(OSError):
@@ -340,6 +544,8 @@ def put_back(dir, plan):
     bad = []
     for rel, (size, mtime, digest, _) in sorted(plan["files"].items()):
         a, b = os.path.join(hold, rel), os.path.join(plan["usb"], rel)
+        if missing and os.path.lexists(b):
+            continue
         for _ in range(2):
             try:
                 os.makedirs(os.path.dirname(b), exist_ok=True)
@@ -378,8 +584,9 @@ def go(dir, usb, src, sh=None):
             return False
         st = _state(dir)
         if st.get("stage") not in ("ready", "starting") or st.get("usb") != shown:
-            say(dir, stage="refused", usb=shown, why="check it again first: it isn't the USB that was made safe")
-            return False
+            if st.get("stage") not in ("checking", "securing", "erasing", "restoring"):  # (a press after it is
+                say(dir, stage="refused", usb=shown, why="check it again first: it isn't the USB that was made safe")
+            return False  # done keeps its "checking")
         with open(os.path.join(dir, MARK), "w") as f:
             f.write(str(os.getpid()))
         try:
@@ -410,17 +617,26 @@ def _go(dir, usb, src, shown, st):
         open_ = sorted(usb_tidy.decks_open())
         if open_:
             return refused(f"{' and '.join(open_)} is open: close it first")
-        try:
-            if not os.path.isdir(usb):
-                raise Refused(f'"{shown}" isn\'t plugged in')
-            now = info(usb)
-        except Refused as e:
-            return refused(str(e))
-        if not same(now["disk"], st.get("disk"), DISK if cut else VOLUME):
-            return refused("check it again first: it isn't the disk that was made safe")
-        if cut:
-            plan = cut | {"usb": usb}
+        missing = False
+        if cut:  # (judged afresh: what check saw may be out of date)
+            mode, d, at = resume(dir, usb, cut)
+            if mode == "kept":
+                let_go(dir, cut)
+            if mode in ("kept", "refused"):
+                return refused(d)
+            if not same(d["disk"], st.get("disk"), DISK + ("VolumeUUID",)) or (mode == "missing") != bool(
+                    st.get("missing")):
+                return refused("check it again first: it isn't the disk that was made safe")
+            plan, missing = cut | {"usb": at}, mode == "missing"
         else:
+            try:
+                if not os.path.isdir(usb):
+                    raise Refused(f'"{shown}" isn\'t plugged in')
+                now = info(usb)
+            except Refused as e:
+                return refused(str(e))
+            if not same(now["disk"], st.get("disk"), VOLUME):
+                return refused("check it again first: it isn't the disk that was made safe")
             if not usb_ask.ready(dir, usb):
                 return refused("The Crate isn't allowed to change this USB")
             say(dir, stage="securing", usb=shown)
@@ -428,23 +644,29 @@ def _go(dir, usb, src, shown, st):
                 plan = secure(dir, usb, src)
             except Refused as e:
                 return refused(str(e))
-            _write(os.path.join(dir, HOLD, GOING), {"held": plan["held"]})  # (from here a cut short only puts back)
+            # (from here a cut short is judged by resume: nothing goes back without proof of the erase)
+            _write(os.path.join(dir, HOLD, GOING), {"held": plan["held"], "erased": False})
             try:
-                last = info(usb)  # (the last word before the erase: still that very disk)
+                last = info(usb)  # (the last word before the erase: still that very disk, and a removable one)
             except Refused as e:
                 last = {"disk": {}, "why": str(e)}
-            if not same(last["disk"], plan["disk"], VOLUME):
+            if not same(last["disk"], plan["disk"], VOLUME) or not last.get("external"):
                 with contextlib.suppress(OSError):
                     os.remove(os.path.join(dir, HOLD, GOING))
-                return refused(last.get("why") or "another disk is plugged in now: check it again first")
+                return refused(last.get("why") or ("another disk is plugged in now: check it again first"
+                                                   if not same(last["disk"], plan["disk"], VOLUME) else
+                                                   "macOS doesn't say it is a removable drive (only a USB stick is "
+                                                   "rebuilt)"))
             say(dir, stage="erasing", usb=shown, songs=plan["songs"])
             try:
-                erase(plan)
+                back = erase(plan)
             except OSError as e:
-                say(dir, stage="failed", usb=shown, why=f"{e}. {CUT}")
-                return False, False
+                return stopped(dir, plan, shown, str(e))
+            _write(os.path.join(dir, HOLD, GOING), {"held": plan["held"], "erased": True, "disk": back["disk"]})
+            plan = plan | {"usb": back["mount"]}
         say(dir, stage="restoring", usb=shown, songs=plan["songs"])
-        bad = put_back(dir, plan)
+        bad = put_back(dir, plan, missing)
+    usb = plan["usb"]
     stamp = selfcheck.mount_id(usb) or str(int(time.time()))
     with open(os.path.join(dir, selfcheck.PLUG), "w") as f:
         f.write(stamp)
@@ -454,9 +676,12 @@ def _go(dir, usb, src, shown, st):
             why=f"{len(bad)} files wouldn't go back on it ({', '.join(bad[:3])}{'…' if len(bad) > 3 else ''}): "
                 "they are kept on this Mac: press Rebuild this USB to put them back again, or use a new USB.")
         return False, True
-    with contextlib.suppress(OSError):
-        os.remove(os.path.join(dir, HOLD, GOING))
-    shutil.rmtree(held_at(dir, plan), ignore_errors=True)
+    if missing:  # (what it had then stays to be taken back from the Trash: nothing on it was overwritten)
+        let_go(dir, plan)
+    else:  # (every file back, each read back byte for byte)
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(dir, HOLD, GOING))
+        shutil.rmtree(held_at(dir, plan), ignore_errors=True)
     say(dir, stage="checking", usb=shown, songs=plan["songs"])
     return True, True
 

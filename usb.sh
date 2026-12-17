@@ -19,6 +19,13 @@ DEST="${VOLUMES:-/Volumes}/$NAME"
 # While a rebuild erases this USB and puts everything back (rebuild.py), nothing else touches it: it runs this copy
 # and the check itself once it is done.
 kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
+# A rebuild of it cut short once its erase was due (usb_ask.rebuilding): nothing is written to it until the page's
+# rebuild puts everything back (or finds it was never erased).
+if python3 "$DIR/usb_ask.py" rebuilding "$DIR" "$DEST"; then
+  tail -1 "$DIR/usb.log" 2>/dev/null | grep -q "its rebuild was cut short" || \
+    echo "$(date '+%F %R')  USB \"$NAME\": its rebuild was cut short, so nothing is copied to it: finish it on the page" >> "$DIR/usb.log"
+  exit 0
+fi
 # This plug-in's mark: the check counts newly damaged songs per plug-in (selfcheck.py); the app clears it once the
 # USB is gone. It is this mount of it (.usb-in: selfcheck.mount_id), so out and in again between two runs is a new one.
 python3 "$DIR/selfcheck.py" plug "$DIR" "$DEST" 2>>"$DIR/usb.log" || true
