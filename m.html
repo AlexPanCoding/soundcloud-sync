@@ -223,6 +223,7 @@ async function loadSongs() {
   const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
   for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
   taken = await kv('taken', {});
+  sizes.clear(); for (const s of songs) if (s.z > 0) sizes.set(s.f, s.z);
   if (!lists) lists = (await kv('lists', null) || {}).lists || null;  // the kept ones first: no flash between two menus
   fillFilter(); render();
   loadLists();
@@ -329,6 +330,10 @@ const knowsNet = () => !!navigator.connection;
 const onWifi = () => { const c = navigator.connection; return !c || (!c.saveData && c.type !== 'cellular'); };
 const keptBytes = () => Object.values(taken).reduce((a, b) => a + b, 0);
 const avgSize = () => { const v = Object.values(taken); return v.length ? keptBytes() / v.length : AVG; };
+const sizes = new Map();  // (each song's sound copy in bytes, as the library says: z; the kept ones' average otherwise)
+const sizeOf = f => sizes.get(f) || avgSize();
+// a home-screen app keeps what it saves; in Safari, iOS clears a site's storage after 7 days without a visit
+const homeApp = () => navigator.standalone === true || (typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches);
 // {used, cap} in bytes: what this page holds and what it may hold (used + a song over cap: no more)
 function budget(e, kept) {
   if (e && e.quota > 0 && Number.isFinite(e.usage)) return {used: e.usage, cap: Math.max(0, Math.min(e.quota * SHARE, e.quota - FLOOR))};
@@ -383,7 +388,7 @@ async function fill() {
     for (const [f, rank] of at) {
       if (!filling || !isOn || document.hidden || !onWifi()) break;
       if (f in taken || now - (missed[f] || 0) < RETRY) continue;  // (no sound copy yet a while ago: tried again later)
-      if (!(await room(avgSize(), rank))) { fillWhy = 'full'; break; }
+      if (!(await room(sizeOf(f), rank))) { fillWhy = 'full'; break; }
       try {
         const had = await get('packs', f);  // (one pack a song: one kept with its waveform is used as it is)
         if (!had || !had.wave) await savePack(await api('/m/api/pack?f=' + enc(f), null, PACK_WAIT));
@@ -415,14 +420,15 @@ async function storeLine() {  // "X of Y songs on this phone", and what the savi
   $('#later').hidden = on !== null;
   if (keeping) return;
   if (on === null && songs.length) {
-    const {cap} = await space(), gb = Math.max(0.1, Math.min(songs.length * avgSize(), cap) / 1024 ** 3);
+    const {cap} = await space(), gb = Math.max(0.1, Math.min(songs.reduce((a, s) => a + sizeOf(s.f), 0), cap) / 1024 ** 3);
     $('#store').textContent = `Save your songs to this phone? About ${gb.toFixed(1)} GB.`;
     $('#take').textContent = 'Save'; $('#take').hidden = false;
     return;
   }
   const why = !on ? '' : filling ? 'saving more' : fillWhy === 'full' ? "this phone's share of space is used" :
     fillWhy || (!isOn ? '' : !onWifi() ? 'more on Wi-Fi' : '');
-  $('#store').textContent = songs.length ? `${n} of ${songs.length} songs on this phone` + (why ? ' · ' + why : '') : 'Nothing on this phone yet';
+  $('#store').textContent = !songs.length ? 'Nothing on this phone yet' : on && !homeApp() ? 'Add to Home Screen to keep songs offline.'
+    : `${n} of ${songs.length} songs on this phone` + (why ? ' · ' + why : '');
   $('#take').textContent = on ? 'Pause' : 'Save'; $('#take').hidden = !songs.length || (on && n === songs.length);
 }
 $('#take').onclick = async () => {

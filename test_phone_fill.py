@@ -19,7 +19,7 @@ const caches = {open: async () => ({put: async (u, r) => { cache.set(u, r); }, d
 const AUDIO = 'crate-audio', enc = encodeURIComponent, aacUrl = f => '/m/aac?f=' + enc(f), PACK_WAIT = 1;
 const api = async p => { gets.pack++; const f = decodeURIComponent(p.split('f=')[1]); if (hooks.pack) hooks.pack(f); return {f, wave: [1]}; };
 const savePack = async p => { store.packs[p.f] = p; };
-const fetch = async u => { gets.aac++; return new Response(new Uint8Array(SIZE)); };
+const fetch = async u => { gets.aac++; return new Response(new Uint8Array(sizes.get(decodeURIComponent(u.split('f=')[1])) || SIZE)); };
 const navigator = {connection: {type: 'wifi'}, storage: {estimate: async () => { if (!est) throw new Error('no'); return est(); }}};
 const document = {hidden: false};
 const $ = id => (els[id] = els[id] || {});
@@ -28,7 +28,8 @@ let songs = [], lists = null, taken = {}, cur = null, isOn = true, keeping = fal
 const used = () => Object.values(taken).reduce((a, b) => a + b, 0);
 function reset(names, kept) {
   store = {kv: {}, packs: {}, edits: []}; cache = new Map(); hooks = {}; gets = {pack: 0, aac: 0};  // (els kept: the page's buttons)
-  songs = names.map(f => ({f})); taken = {}; cur = null; navigator.connection = {type: 'wifi'};
+  songs = names.map(f => ({f})); taken = {}; cur = null; navigator.connection = {type: 'wifi'}; navigator.standalone = true;
+  sizes.clear();
   for (const f of kept || []) { taken[f] = SIZE; cache.set(aacUrl(f), 1); }
   store.kv.taken = clone(taken);
 }
@@ -45,6 +46,11 @@ SCENARIOS = r"""
   // the browser won't say: 300 MB at most
   reset('abcdefghij'.split('')); est = null;
   await fill(); out.blind = {kept: Object.keys(taken).length, bytes: used(), why: fillWhy, gets: clone(gets)};
+  // the library's sizes plan the saving (not a guess): 200 + 40 + 50 MB fit 300 MB, each fetched once
+  reset(['a', 'b', 'c']); est = null; sizes.set('a', 200 * MB); sizes.set('b', 40 * MB); sizes.set('c', 50 * MB);
+  await fill(); out.sized = {kept: Object.keys(taken).sort(), bytes: used(), gets: clone(gets)};
+  reset(['a', 'b', 'c']); est = null; sizes.set('a', 200 * MB); sizes.set('b', 40 * MB); sizes.set('c', 70 * MB);
+  await fill(); out.sizedFull = {kept: Object.keys(taken).sort(), why: fillWhy, gets: clone(gets)};
   // made to go: c and d (ranked last) could make way for b, until d is opened and c edited mid-way
   for (const change of [false, true]) {
     reset(['a', 'b', 'c', 'd'], ['c', 'd']); store.kv.played = {a: 1};
@@ -63,6 +69,8 @@ SCENARIOS = r"""
   reset(['a', 'b']); navigator.connection = undefined;
   await els['#later'].onclick(); await fill(); await storeLine();
   out.notNow = {kept: Object.keys(taken).length, asked: store.kv.fill, btn: els['#take'].textContent, later: els['#later'].hidden};
+  reset(['a']); navigator.standalone = false; await put('kv', true, 'fill'); await storeLine();
+  out.safari = els['#store'].textContent;  // (in Safari, not on the Home Screen: iOS may clear it after 7 days)
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e && e.stack || e); process.exit(1); });
 """
@@ -101,6 +109,17 @@ class PhoneFill(unittest.TestCase):
         self.assertEqual(b["kept"], 7)
         self.assertLessEqual(b["bytes"], 300 * MB)
         self.assertEqual(b["gets"], {"pack": 7, "aac": 7})  # one pack and one sound a song, none for songs not saved
+
+    def test_the_librarys_sizes_plan_it_with_one_get_a_song(self):
+        self.assertEqual(self.out["sized"]["kept"], ["a", "b", "c"])
+        self.assertEqual(self.out["sized"]["bytes"], 290 * MB)
+        self.assertEqual(self.out["sized"]["gets"], {"pack": 3, "aac": 3})
+        self.assertEqual(self.out["sizedFull"]["kept"], ["a", "b"])  # c (70 MB) would pass 300 MB: never fetched
+        self.assertEqual(self.out["sizedFull"]["gets"], {"pack": 2, "aac": 2})
+        self.assertEqual(self.out["sizedFull"]["why"], "full")
+
+    def test_in_safari_it_says_add_to_home_screen(self):
+        self.assertEqual(self.out["safari"], "Add to Home Screen to keep songs offline.")
 
     def test_a_song_open_or_edited_mid_way_never_goes(self):
         self.assertEqual(self.out["free"]["kept"], ["a", "b", "c"])  # d (ranked last) made way for b

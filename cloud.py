@@ -467,7 +467,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                                 tmp, out = got
                                 try:
                                     with open(out, "rb") as f:
-                                        m["aac"] = _upload(dir, have, f.read(), "aac")
+                                        data = f.read()
+                                    m["aac"], m["z"] = _upload(dir, have, data, "aac"), len(data)
                                 finally:
                                     shutil.rmtree(tmp, ignore_errors=True)
                     except CloudError as e:
@@ -481,9 +482,11 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                         else:
                             full = True  # (the songs' details still go up: only their audio waits for room)
                     if audio and "aac" not in m and prev.get("aac") in have and not m.get("big"):
-                        m.update(aac=prev["aac"], stale=True)  # (the sound already up stays until there's room for the new)
+                        m.update(aac=prev["aac"], z=prev.get("z"), stale=True)  # (the sound already up stays until there's room for the new)
                     media[rel] = m
                 item = {**body, "hash": h, "aac": m.get("aac"), "wave": m.get("wave"), "cover": m.get("cover")}
+                if m.get("aac") and m.get("z"):  # (the sound copy's size: the phone plans its saving by it)
+                    item["meta"] = {**body["meta"], "z": m["z"]}
                 try:
                     when = phone.mac_times(dir, rel)  # (when the Mac really changed each slot: the cloud dates them so)
                     item["times"] = {k: when(k) for k in body["cues"] if when(k)}
