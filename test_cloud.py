@@ -8,8 +8,7 @@ import cloud, cueedit, phone
 from test_phone import A, B, keyed, pads
 
 
-LIMIT = ("You've reached this month's limit. The app's administrator is covering your costs for now. "
-         "To extend it, email admin@example.com.")
+LIMIT = "You've reached this month's limit. The app's administrator is covering your costs for now."
 
 
 class Fake:

@@ -32,13 +32,13 @@ INVITES = ""        # addresses that may make an account with Google, Apple or e
 MAX_GB = "200"      # each account's space: small sound copies, waveforms, covers and its playlists (a 128 GB USB fits)
 MAX_SONGS = "20000" # each account's songs
 PER_USER_USD = "5"  # each account's estimated R2 cost a month (src/limits.js cost); past it the account is limited
-                    # until the 1st, with the administrator's address (ADMIN_EMAIL); ./deploy.sh extend raises one
+                    # until the 1st, with its Ask for more button; ./deploy.sh extend raises one
 ACCOUNT_USD = "10"  # the whole Cloudflare account's R2 bill a month, at most 10: every account's files together stay
-                    # under what it buys (532 GB for $10), operations inside R2's free amounts; the cron's watch
-                    # pauses uploads for everyone at 90%. Worst month $9.99 (DEPLOY.md). A var lowers, never raises.
+                    # under what it buys (531 GB for $10), operations inside R2's free amounts; the cron's watch
+                    # pauses uploads for everyone at 90%. Worst month $9.97 (DEPLOY.md). A var lowers, never raises.
 # TOTAL_GB (unset: what ACCOUNT_USD buys): lower to hold less; "0": songs' sound stays on each Mac and iCloud, only
 # waveforms and playlists come up (5 GB in all, 1 GB an account): R2 stays free, $0.
-# ADMIN_EMAIL: the address on the limit message and its button. deploy.sh fills it from admin.txt (gitignored: this
+# ADMIN_EMAIL: the administrator, who sees the Ask for more requests. deploy.sh fills it from admin.txt (gitignored: this
 # repo is public), never written here.
 # The R2 budget (src/limits.js, under R2's free 1M Class A and 10M Class B a month; vars can only lower them):
 # OPS_A_MONTH = "800000", OPS_B_MONTH = "8000000" every account together (songs off: 300000 and 3000000);

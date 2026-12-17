@@ -215,7 +215,14 @@ export async function blob(req, env, user) {
   if (!L.audio && kind !== 'wave') return fail(413, 'Songs stay on your own Mac and iCloud.');
   let had = await env.DB.prepare('SELECT pending, size, created FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first();
   if (had && had.pending && had.created < now() - 86400) {  // (a put cut short a day ago: its place let go, and sent again)
-    const d = await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ? AND pending = ?').bind(user.id, sha, had.pending).run();
+    // (taken over with a token of this request's own, so its file, if R2 kept one, goes while the row still holds the
+    // place: no other put of it can start meanwhile, and R2 never keeps a file nobody counts)
+    const mine = 1 + crypto.getRandomValues(new Uint32Array(1))[0] % 2_000_000_000;
+    const took = await env.DB.prepare('UPDATE blobs SET pending = ? WHERE user_id = ? AND sha = ? AND pending = ?')
+      .bind(mine, user.id, sha, had.pending).run();
+    if (took.meta.changes !== 1) return fail(409, 'That file is still on its way.');
+    await r2(env, user.id).delete(`u/${user.id}/${sha}`);  // (DeleteObject is free at R2: never refused)
+    const d = await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ? AND pending = ?').bind(user.id, sha, mine).run();
     if (d.meta.changes === 1) await env.DB.prepare('UPDATE users SET bytes_used = max(0, bytes_used - ?) WHERE id = ?').bind(had.size, user.id).run();
     had = null;
   }

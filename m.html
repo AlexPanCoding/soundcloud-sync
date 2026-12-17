@@ -228,15 +228,15 @@ async function loadSongs() {
   fillFilter(); render();
   loadLists();
 }
-// the cloud: this month's cost against the account's limit, said only at 80% and at the limit, with its one button:
-// Ask for more (the request kept in the cloud for the administrator, one a day). The administrator's phone shows the
-// requests, each with Give $5 more.
+// the cloud: this month's cost against the account's limit, said only at 80% and at the limit, always with its one
+// button: Ask for more (the request kept in the cloud for the administrator, one a day; asked again, the cloud says it's
+// sent and the note closes). The administrator's phone shows the requests, each with Give $5 more.
 const money = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
 async function costNote(me) {
   me = me || await api('/api/me').catch(() => ({}));
-  const c = me.cost, more = c && !c.asked ? 'Ask for more' : '';
-  if (c && c.limited) toast(c.text, more, askMore, true);
-  else if (c && c.warn) toast(`You've used ${money(c.usd)} of your ${money(c.cap)} this month.`, more, askMore);
+  const c = me.cost;
+  if (c && c.limited) toast(c.text, 'Ask for more', askMore, true);
+  else if (c && c.warn) toast(`You've used ${money(c.usd)} of your ${money(c.cap)} this month.`, 'Ask for more', askMore);
   asks(me.asks);
 }
 async function askMore() {
@@ -598,11 +598,11 @@ $('#notes').onclick = async e => {
 };
 
 let toastTimer = 0;
-function toast(text, btn, fn, keep) {  // (keep: stays until its button)
+function toast(text, btn, fn, keep) {  // (keep: stays until its button; never without one)
   $('#toastText').textContent = text; $('#toastBtn').hidden = !btn; $('#toastBtn').textContent = btn || '';
   $('#toastBtn').onclick = () => { $('#toast').classList.remove('on'); fn && fn(); };
   $('#toast').classList.add('on'); clearTimeout(toastTimer);
-  if (!keep) toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
+  if (!keep || !btn) toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
 }
 
 // ---- waveforms: rekordbox's 3Band look (waveform.py bands(), as cueeditor.js draws it) -----------------------------
