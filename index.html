@@ -609,7 +609,7 @@ function paintAsk(u) {
   if (key === askWas) return;  // unchanged: leave the buttons be (a tap mid-redraw would be lost)
   askWas = key; box.hidden = !u || u.state === 'ok'; box.textContent = '';
   if (box.hidden) return;
-  const answer = yes => call('/api/usb/ok', { yes }).catch(e => say('usbNote', e.message, true));
+  const answer = yes => call('/api/usb/ok', { yes, id: u && u.id }).catch(e => say('usbNote', e.message, true));
   if (u.state === 'no') {
     const go = el('button', { textContent: 'Allow' }); go.onclick = () => answer(true);
     return box.append(el('span', { className: 'badge', textContent: 'Paused' }), el('h2', { textContent: '"' + u.name + '" is left alone' }),
@@ -1280,7 +1280,7 @@ function paintSetup(s) {
   b.replaceChildren(...(s.running ? [el('span', { className: 'spin' }), 'Syncing'] : ['Sync Now']));
 
   $('usbWord').replaceChildren(el('i', { className: 'dot ' + (s.usbPlugged ? 'ok' : s.usb ? 'warn' : '') }),
-    !s.usb ? 'No USB chosen' : s.usbPlugged ? s.usb : s.usb + ' (unplugged)');
+    !s.usb ? 'No USB chosen' : s.usbPlugged ? s.usbLabel || s.usb : (s.usbLabel || s.usb) + ' (unplugged)');
 
   const sel = $('usb'), names = [...new Set([s.usb, ...s.volumes].filter(Boolean))];
   if (document.activeElement !== sel) {
@@ -1304,8 +1304,9 @@ function paintSetup(s) {
     : done ? (mid ? 'Syncing' : 'Done') : '';
   $('eject').checked = s.usbEject;
   if (document.activeElement !== $('syncTime') && !$('syncTime').dataset.dirty) $('syncTime').value = s.syncTime;
-  say('usbNote', cp ? (cp.stage === 'copying' && cp.total ? 'Copying ' + cp.done + ' of ' + cp.total + ' new tracks to ' + s.usb + '. Keep it plugged in.'
-      : cp.stage === 'copying' ? 'Updating ' + s.usb + '…' : cp.stage === 'checking-usb' ? 'Checking every song on ' + s.usb + ' and fixing what it can…' : 'Getting ready: checking the files before they go on ' + s.usb + '…')
+  const cu = (cp && cp.usb) || s.usb;  // (a USB you keep up to date is copied under its own name)
+  say('usbNote', cp ? (cp.stage === 'copying' && cp.total ? 'Copying ' + cp.done + ' of ' + cp.total + ' new tracks to ' + cu + '. Keep it plugged in.'
+      : cp.stage === 'copying' ? 'Updating ' + cu + '…' : cp.stage === 'checking-usb' ? 'Checking every song on ' + cu + ' and fixing what it can…' : 'Getting ready: checking the files before they go on ' + cu + '…')
     : s.usbAsk && s.usbAsk.state === 'ask' ? 'Waiting for your OK at the top of the page. Nothing on ' + s.usb + ' is changed yet.'
     : s.usbAsk && s.usbAsk.state === 'no' ? 'Paused: you said not now, so ' + s.usb + ' is left alone.'
     : res && !res.ok ? res.text

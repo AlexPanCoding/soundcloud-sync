@@ -90,6 +90,9 @@ def write(usb, songs, lists, app=None):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
     crates, and a crate of The Crate's he deleted all stay as he left them."""
+    import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
+    if not usbroles.guard(app or os.path.dirname(os.path.abspath(__file__)), usb, "Serato"):
+        return ""
     music = place.web(usb)  # The Crate's folder on this USB (place.py)
     path = lambda rel: music + "/" + unicodedata.normalize("NFC", rel).replace(os.sep, "/")
     at = {s["rel"]: s.get("at") or s["rel"] for s in songs}  # the folder each sits in on this USB (layout.py)
@@ -369,19 +372,21 @@ def add_cues(path, new, same_size=False, replace=False):
               **({"padding": room} if same_size else {}))
 
 
-def carry(old, new):
-    """Everything Serato keeps in the old copy's tag (cues, loops, grid, overview: its GEOB frames) put in the new
-    copy's in their place, the rest of the new one's tag as it is: a copy swapped in for an older one on the USB
-    keeps what was set in Serato. Returns how many were carried (0: the old copy holds none)."""
+def carry(old, new, only=None):
+    """What Serato keeps in the old copy's tag (cues, loops, grid, overview: its GEOB frames) put in the new copy's
+    in their place, the rest of the new one's tag as it is: a copy swapped in for an older one on the USB keeps what
+    was set in Serato. only: the names of the frames to carry ("Serato Markers2", ...); the new copy's other Serato
+    frames stay as they are (usb_tidy.carry picks each frame's side). None: every one of the old copy's, and the new
+    one's own Serato frames taken out. Returns how many were carried (0: none to carry)."""
     a = _id3(old)
     b = _id3(new) if a is not None else None
     if a is None or b is None:
         raise ValueError("Serato keeps nothing in this kind of file")
-    frames = [f for f in a.getall("GEOB") if f.desc.startswith("Serato")]
+    frames = [f for f in a.getall("GEOB") if f.desc.startswith("Serato") and (only is None or f.desc in only)]
     if not frames:
         return 0
     for f in b.getall("GEOB"):
-        if f.desc.startswith("Serato"):
+        if f.desc.startswith("Serato") and (only is None or f.desc in only):
             b.delall("GEOB:" + f.desc)
     for f in frames:
         b.add(f)
@@ -389,5 +394,5 @@ def carry(old, new):
     return len(frames)
 
 
-if __name__ == "__main__" and sys.argv[1:2] == ["carry"] and len(sys.argv) == 4:
-    carry(sys.argv[2], sys.argv[3])
+if __name__ == "__main__" and sys.argv[1:2] == ["carry"] and len(sys.argv) >= 4:
+    carry(sys.argv[2], sys.argv[3], set(sys.argv[4:]) if len(sys.argv) > 4 else None)  # (the frames' names after them)
