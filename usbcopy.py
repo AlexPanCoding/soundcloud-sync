@@ -234,16 +234,43 @@ def put(d, dest, p, rel, data=None, mac=None, sig=None):
     return True
 
 
+def _id3_chunk(f, big, n):
+    """Where the ID3 tag in a WAV's or AIFF's "id3 " chunk starts (its chunks walked from the 12-byte header, as
+    usb_tidy._serato and mutagen do); None: it has no such chunk."""
+    import struct
+    at = 12
+    while at + 8 <= n:
+        f.seek(at)
+        c = f.read(8)
+        if len(c) < 8:
+            break
+        size = struct.unpack(">I" if big else "<I", c[4:])[0]
+        if c[:4].lower() == b"id3 ":
+            return at + 8
+        at += 8 + size + (size & 1)
+    return None
+
+
 def frames(p):
-    """The Serato frames (GEOB "Serato ...") in an MP3's ID3 tag, as their bytes, sorted; None when it can't tell
-    (not an MP3 with an ID3v2.3/2.4 tag, or unreadable). An MP3 with no tag at all (its sound straight from the start)
-    has none: []."""
+    """The Serato frames (GEOB "Serato ...") in an MP3's ID3 tag, or the ID3 chunk of a WAV or AIFF (where Serato
+    keeps them in those: serato._id3), as their bytes, sorted; None when it can't tell (not one of those with an
+    ID3v2.3/2.4 tag, or unreadable). An MP3 with no tag at all (its sound straight from the start), or a WAV or AIFF
+    with no ID3 chunk, has none: []."""
     import struct
     try:
         with open(p, "rb") as f:
-            head = f.read(10)
-            if len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0:
-                return []  # (an MPEG frame first: no ID3v2 tag, no Serato frames)
+            head = f.read(12)
+            if head[:4] in (b"RIFF", b"FORM") and head[8:12] in (b"WAVE", b"AIFF", b"AIFC"):
+                at = _id3_chunk(f, head[:4] == b"FORM", os.fstat(f.fileno()).st_size)
+                if at is None:
+                    return []  # (no ID3 chunk: no Serato frames)
+                f.seek(at)
+                head = f.read(10)
+            else:
+                head = head[:10]
+                if len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0:
+                    return []  # (an MPEG frame first: no ID3v2 tag, no Serato frames)
+                f.seek(10)
             if len(head) < 10 or head[:3] != b"ID3" or head[3] not in (3, 4):
                 return None
             z = head[6:10]
@@ -337,21 +364,31 @@ def serato_sum(p):
     return None if f is None else hashlib.sha256(b"".join(len(x).to_bytes(4, "big") + x for x in f)).hexdigest()[:16]
 
 
-def swapping(d, dest, p, digest, src=None, rel=None):
+def signed(src):
+    """What the Mac's file src is now, as a copy record keeps it (put(sig=)): {"mac": [size, time], "mf": its Serato
+    frames' sum, "mfs": each one's}; None when it can't be read."""
+    n = stat(src) if src else (-1, 0)
+    if n[0] < 0:
+        return None
+    e = {"mac": list(n)}
+    f = serato_sum(src)
+    if f is not None:
+        e["mf"] = f
+    f = serato_sums(src)
+    if f is not None:
+        e["mfs"] = f
+    return e
+
+
+def swapping(d, dest, p, digest, src=None, rel=None, sig=None):
     """A swap's new copy, whole and checked, is about to be renamed over the file at p: its sha256 noted first, with
     what the Mac's file (src) was then and the song it is (rel), so a rename cut half way (on FAT and exFAT the old
-    name goes before the new one comes) is put right as that copy, from that Mac file (mend(), pending())."""
+    name goes before the new one comes) is put right as that copy, from that Mac file (mend(), pending()). sig: what
+    the Mac's file was when the copy was made from it (signed()), instead of reading src again."""
     if not d or not digest:
         return
     e = {"sha": digest}
-    if src and stat(src)[0] >= 0:
-        e["mac"] = list(stat(src))
-        f = serato_sum(src)
-        if f is not None:
-            e["mf"] = f
-        f = serato_sums(src)
-        if f is not None:
-            e["mfs"] = f
+    e.update(sig or signed(src) or {})
     if rel:
         e["rel"] = nfc(rel)
     with held(d):
@@ -506,10 +543,10 @@ def named(rel):
 
 
 def same_song(a, b):
-    """Two places (named()) that are one song: the same, or one the tail of the other (a place noted from inside a
-    folder of the music folder, soulseek.py's). Folders that differ are two songs, never one by its file name alone."""
-    n = min(len(a), len(b))
-    return n > 0 and a[-n:] == b[-n:]
+    """Two places (named(), each from the music folder itself: soulseek.py's folder is it) that are one song: the very
+    same, every folder too. A shorter place is never the tail of a longer one ("Intro.mp3" is not "Sets/B/Intro.mp3"),
+    nor are folders that differ one song by its file name alone."""
+    return len(a) > 0 and a == b
 
 
 def retired(d, p, names, sums=None):

@@ -126,6 +126,25 @@ def checked(d, src):
             and r.lower().endswith(AUDIO) and r not in held and size(os.path.join(src, r)) > 0]
 
 
+def approved(d, src):
+    """checked(), each only while it is still the very file the safety check passed: the size and time (to the
+    second) safety.py noted for it. A song replaced at the same place since waits for the next safety check."""
+    try:
+        with open(os.path.join(d, CHECKED), errors="replace") as f:
+            sigs = {c[0]: (c[1], c[2]) for c in (l.rstrip("\n").split("\t") for l in f) if len(c) >= 3}
+    except OSError:
+        return set()
+    out = set()
+    for r in checked(d, src):
+        try:
+            st = os.lstat(os.path.join(src, r))
+        except OSError:
+            continue
+        if sigs.get(r) == (str(st.st_size), str(int(st.st_mtime))):
+            out.add(r)
+    return out
+
+
 SIGNS = {"\\": "＼", ":": "：", "*": "＊", "?": "？", '"': "＂", "<": "＜", ">": "＞", "|": "｜"}
 LOOK = str.maketrans(SIGNS)  # a sign a USB can't hold, and the look-alike usbsafe.py gives it: one name
 
@@ -136,12 +155,13 @@ def same(a, b):
         unicodedata.normalize("NFC", b).lower().translate(LOOK)
 
 
-def older(d, dest, mine, p, changed=False, data=None):
+def older(d, dest, mine, p, changed=False, data=None, sums=None):
     """Is the USB's copy p an older file than the library's (mine), even at the very same size? By the copy record
     (usbcopy.py): the Mac's file changed since this copy was made from it. With no record of that (a copy from
     before it was kept): another size, or the Mac's file is the newer and its bytes differ (a copy whose Serato tag
     The Crate wrote keeps its size and is the newer: seratoswap.py). changed: its tags were filled in on the Mac.
-    None: it can't tell now (a file that can't be read): nothing swapped, nothing noted, looked at again next run."""
+    None: it can't tell now (a file that can't be read): nothing swapped, nothing noted, looked at again next run.
+    sums: usbcopy.retired_sums(d), read once by a caller that asks for many files."""
     (a, at), (b, bt) = usbcopy.stat(mine), usbcopy.stat(p)
     if a < 0 or b < 0:
         return False
@@ -153,7 +173,7 @@ def older(d, dest, mine, p, changed=False, data=None):
             # (the Mac's file is the one this was copied from, both times the Mac's to the second; unless this copy's
             # bytes are a file The Crate swapped out for this song on the Mac (usbcopy.retire): a swap at the very
             # same size that kept the old file's time, a copy2 from another stick)
-            return bool(d) and usbcopy.retired(d, p, {e["rel"]}) and alike(mine, p) is False
+            return bool(d) and usbcopy.retired(d, p, {e["rel"]}, sums) and alike(mine, p) is False
         if a != b:
             return True
         same_bytes = alike(mine, p)
@@ -164,7 +184,10 @@ def older(d, dest, mine, p, changed=False, data=None):
     if a != b:
         return True
     if not (changed or at > bt + usbcopy.SLACK):
-        return False
+        # (a record from before "mac" was kept: a swap at the very same size that kept the old file's time is still
+        # seen by this copy's bytes being the file The Crate swapped out for this song, as above)
+        return bool(d and e and usbcopy.matches(e, p)) and usbcopy.retired(d, p, {e["rel"]}, sums) and \
+            alike(mine, p) is False
     same_bytes = alike(mine, p)
     if same_bytes:  # (the same bytes: noted, so it isn't read through again every run)
         if e and usbcopy.matches(e, p):
@@ -276,7 +299,7 @@ def serato_in(p):
         return True
 
 
-frames = usbcopy.frames  # (the Serato frames in an MP3's ID3 tag, sorted; None when it can't tell)
+frames = usbcopy.frames  # (the Serato frames in an MP3's ID3 tag or a WAV's or AIFF's ID3 chunk, sorted; None: can't tell)
 
 
 def _serato(f, n):
@@ -494,22 +517,29 @@ def put_in(dest, src_file, p, d=None, rel=None, keep=True):
     if apps:
         raise Open(apps)
 
-    def fresh():
+    def fresh():  # (returns what the Mac's file was, as copied: the record and the swap's note say that one)
+        was = usbcopy.signed(src_file)
         shutil.copy2(src_file, tmp)
         sync(tmp)
-        if size(tmp) != size(src_file) or usbcopy.sha(tmp) != usbcopy.sha(src_file):
+        h = usbcopy.sha(tmp)
+        if not was or size(tmp) != size(src_file) or not h or h != usbcopy.sha(src_file) or \
+                usbcopy.signed(src_file) != was:
             raise OSError("the copy written to the USB isn't the Mac's file")
+        return was
     try:
-        fresh()
+        sig = fresh()
         rec = usbcopy.entry(usbcopy.load(d), dest).get("files", {}).get(usbcopy.inside(dest, p)) if d else None
         c = carry(p, tmp, rec if rec and usbcopy.matches(rec, p) else None, d, rel)
         if c is False and keep:
             raise Kept("Serato's cues and grid in it couldn't be carried over")
         if c is False:  # (his press: without them; a transfer cut part way may have left the copy half written)
-            fresh()
+            sig = fresh()
         elif c:
             sync(tmp)
-        usbcopy.swapping(d, dest, p, usbcopy.sha(tmp), src_file, rel)  # (a rename cut half way is put right: mend)
+        digest = usbcopy.sha(tmp)
+        if not digest:  # (the new copy can't be read back now: never renamed in, nor without its note for mend)
+            raise OSError("the new copy on the USB couldn't be read back")
+        usbcopy.swapping(d, dest, p, digest, src_file, rel, sig)  # (a rename cut half way is put right: mend)
         kept = keep_old(dest, p)
         if not kept:
             raise OSError("the old copy couldn't be kept in the USB's Trash")
@@ -537,7 +567,7 @@ def put_in(dest, src_file, p, d=None, rel=None, keep=True):
         except OSError:
             pass
     if rel:
-        usbcopy.put(d, dest, p, rel, mac=src_file)
+        usbcopy.put(d, dest, p, rel, sig=sig)  # (the Mac's file as it was copied, never as it is by now)
     return kept
 
 
@@ -656,7 +686,7 @@ def doubles(src, dest, rels, changed=(), d=None, left=None):
         due = False
         if size(p) >= 0 and size(mine) >= 0:
             if ours(p):
-                due = older(d, dest, mine, p, rel in changed, data)
+                due = older(d, dest, mine, p, rel in changed, data, sums)
             elif proven(d, dest, p, rel, data, sums, moves):
                 due = alike(mine, p)
                 due = None if due is None else not due
