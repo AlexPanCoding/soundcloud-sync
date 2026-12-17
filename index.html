@@ -1337,7 +1337,7 @@ function paintSetup(s) {
   if (slskGood && slskEdit) $('slskStatus').firstChild.className = 'dot ok';
   // Sharing while The Crate is open (slskshare.py): the switch, its one-time notice, and people who turned you away.
   const sh = s.soulseekShare || {};
-  $('slskShareBox').hidden = !slskGood || slskEdit;
+  $('slskShareBox').hidden = !s.soulseekReady && !sh.on;  // (off always reachable, sign-in trouble or not)
   $('slskShare').checked = !!sh.on;
   $('slskShareState').textContent = !sh.on ? '' : ({ sharing: ' · sharing ' + (sh.files || 0).toLocaleString() + ' songs',
     paused: ' · paused while Soulseek searches', starting: ' · starting', waiting: ' · trying again soon',

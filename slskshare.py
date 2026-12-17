@@ -94,6 +94,28 @@ KICK = re.compile(r"Kicked from server|KickedFromServer|Relogged", re.I)
 SIGNED_IN = re.compile(r"SongJob: (?:succeeded|downloading):|download attempt failed:")
 
 
+
+def managed(binary):
+    """True for the slskd soulseek-share.sh installed (its pinned version, checksum checked): ~/.local/bin/slskd
+    links to ~/.local/share/slskd-<version>/slskd. Any other program at that path is never given the sign-in.
+    (Another binary than SLSKD: a test's stand-in.)"""
+    if binary != SLSKD:
+        return True
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "soulseek-share.sh")) as f:
+            ver = re.search(r'^SLSKD_VER="?([\w.]+)"?', f.read(), re.M).group(1)
+    except (OSError, AttributeError):
+        return False
+    want = os.path.expanduser(f"~/.local/share/slskd-{ver}/slskd")
+    return os.path.islink(binary) and os.readlink(binary) == want and os.access(want, os.X_OK)
+
+def auth_text(text):
+    """The log's lines that could be about the sign-in: none about a song, a search, a transfer or a file, whose
+    names can say anything ("Wrong Password.mp3" found, or uploaded) and so never read as a refusal or a kick."""
+    about = re.compile(r"SongJob|search|download|transfer|upload|result|enqueue|\.(?:" + AUDIO + r")\b", re.I)
+    return "\n".join(line for line in text.splitlines() if not about.search(line))
+
+
 def turned_away(reason):
     """True for the answers a Soulseek program gives someone it won't serve: Nicotine+ says "Banned" (with an
     optional note), SoulseekQt and slskd say "File not shared." (SLSKPROTOCOL.md, "Upload Denied")."""
@@ -116,8 +138,8 @@ def read_run(text):
             reasons[r] = reasons.get(r, 0) + 1
             if turned_away(r) and peer:
                 away.add(peer)
-    signed_in = bool(SIGNED_IN.search(text))
-    login = ("refused" if REFUSED.search(text) else "kicked" if KICK.search(text) else "ok" if signed_in
+    signed_in, auth = bool(SIGNED_IN.search(text)), auth_text(text)
+    login = ("refused" if REFUSED.search(auth) else "kicked" if KICK.search(auth) else "ok" if signed_in
              else "offline" if OFFLINE.search(text) else "noanswer" if NO_REPLY.search(text)
              else "ok" if "Logging in as" in text else "")
     return {"refused": reasons, "turnedAway": len(away), "login": login}
@@ -300,6 +322,28 @@ def unclaim(dir, pid):
         pass
 
 
+
+SEARCHED = ".soulseek-searched"  # when Soulseek was last searched (soulseek.sh): searches keep WINDOW apart
+WINDOW = 220  # Soulseek allows 34 searches every 220 seconds per name
+
+
+def search_wait(dir):
+    """Seconds until Soulseek can be searched again (0: now), as soulseek.sh waits."""
+    try:
+        with open(os.path.join(dir, SEARCHED)) as f:
+            left = int(f.read().strip() or 0) + WINDOW - int(_now())
+    except (OSError, ValueError):
+        return 0
+    return left if 0 < left <= WINDOW else 0
+
+
+def searched(dir):
+    try:
+        with open(os.path.join(dir, SEARCHED), "w") as f:
+            f.write(f"{int(_now())}\n")
+    except OSError:
+        pass
+
 def usable(user, pw):
     """A sign-in the settings files can hold as typed: no quote, backslash or line break (sockseek's settings file
     and the Keychain command take it on one line)."""
@@ -428,6 +472,7 @@ class Sharer:
         self.installed_at = 0.0
         self.need_install = False
         self.counted = 0.0  # when today's uploads were last counted
+        self.unknown = 0.0  # since when they couldn't be (0: they could)
         st = _load(os.path.join(dir, STATE), {})
         last = st.get("shared")  # the counts slskd last shared (counts())
         self.shared = last if isinstance(last, list) and len(last) == 2 else None
@@ -441,8 +486,6 @@ class Sharer:
         self.started = num("started")
         if self.not_before > _now() + 2 * 3600:  # (a clock that went back: never a wait longer than any real one)
             self.not_before = _now() + GAP
-        # A slskd an earlier run left (killed before its watcher ran) stops now, even if The Crate stays closed.
-        self._clear_stale()
 
     # -- what the page sees
     def _set(self, state, **kw):
@@ -467,8 +510,10 @@ class Sharer:
         return hashlib.pbkdf2_hmac("sha256", (user + "\0" + pw).encode(), self.salt.encode(), 100_000).hex()
 
     # -- start and stop
-    def _clear_stale(self):
-        """A slskd an earlier run of The Crate left (it was killed before its watcher ran) is ended first."""
+    def clear_stale(self):
+        """A slskd an earlier run of The Crate left (it was killed before its watcher ran) is ended: by app.py's
+        main() once the port is its own (so never from a test or a second copy that only imported it), even if The
+        Crate stays closed, and before each start."""
         try:
             with open(os.path.join(self.dir, PIDF)) as f:
                 pid = int(f.read().strip())
@@ -500,7 +545,7 @@ class Sharer:
         with self.lock:
             if self.proc and self.proc.poll() is None:
                 return True
-            if not os.access(self.binary, os.X_OK):
+            if not os.access(self.binary, os.X_OK) or not managed(self.binary):
                 if _now() - self.installed_at > 3600:  # (soulseek-share.sh: pinned, checksum checked)
                     self.installed_at = _now()
                     self.need_install = True  # run() gets it, outside the lock
@@ -520,7 +565,7 @@ class Sharer:
                 return False
             self.refused = None
             self.who_now = who
-            self._clear_stale()
+            self.clear_stale()
             os.makedirs(self.home, mode=0o700, exist_ok=True)
             os.chmod(self.home, 0o700)
             conf = os.path.join(self.home, "slskd.yml")
@@ -606,6 +651,17 @@ class Sharer:
         except OSError:
             return ""
 
+    def _uploads_unknown(self):
+        """Today's uploads couldn't be counted: sharing pauses after a minute of that (never past the daily cap
+        unseen), and tries again later."""
+        self.unknown = self.unknown or _now()
+        if _now() - self.unknown < 60:
+            return False
+        self.unknown = 0.0
+        self._backoff(15 * 60)
+        self.stop("waiting", until=int(self.not_before))
+        return True
+
     def _backoff(self, wait):
         self.not_before = max(self.not_before, _now() + max(wait, GAP))
 
@@ -613,6 +669,7 @@ class Sharer:
         """One look at a running slskd: signed in and sharing, or a refusal (stopped, and waits)."""
         text = self._new_log()
         self.tail = (self.tail + text)[-20000:]
+        text = auth_text(text)  # (an upload's file name says nothing about the sign-in)
         if REFUSED.search(text):
             self.refused = self.who_now
             note(self.dir, {"login": "refused"}, "share")
@@ -629,7 +686,13 @@ class Sharer:
             self.out_since = 0.0
             if _now() - self.counted >= 30:
                 self.counted = _now()
-                if self.count_uploads() >= self.daily:
+                sent = self.count_uploads()
+                if sent is None:
+                    if self._uploads_unknown():
+                        return None
+                else:
+                    self.unknown = 0.0
+                if sent is not None and sent >= self.daily:
                     return self.stop("capped", until=int(_tomorrow()))
             if self.state.get("state") != "sharing" or _now() - self.state.get("at", 0) > 60:
                 try:
@@ -660,16 +723,19 @@ class Sharer:
 
     def count_uploads(self):
         """Bytes uploaded today (SENT, kept across restarts), with what slskd says it sent since the last look. Each
-        upload counts once, by its id, however often it is listed again (also after midnight)."""
+        upload counts once, by its id, however often it is listed again (also after midnight). None: slskd didn't
+        say (no answer, or not its list), so today's uploads aren't known."""
         path, day = os.path.join(self.dir, SENT), _day()
         got = _load(path, {})
         ids = got.get("ids") if isinstance(got.get("ids"), dict) else {}
         today = got.get("today", 0) if got.get("day") == day and isinstance(got.get("today"), int) else 0
         try:
-            users = self.api("transfers/uploads") or []
+            users = self.api("transfers/uploads")
         except (OSError, ValueError):
-            users = []
-        for u in users if isinstance(users, list) else []:
+            users = None
+        if not isinstance(users, list):
+            return None
+        for u in users:
             for d in (u.get("directories") or []) if isinstance(u, dict) else []:
                 for f in (d.get("files") or []) if isinstance(d, dict) else []:
                     if not isinstance(f, dict) or not isinstance(f.get("id"), str):
