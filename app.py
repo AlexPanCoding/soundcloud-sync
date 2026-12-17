@@ -2039,6 +2039,12 @@ def dj_state():
             s["twin"] = pairs[s["file"]]
         if s["file"] in back:
             s["merged"] = back[s["file"]]
+    kept = [r for r in gridedit.history(DIR) if r.get("why") == "older"]
+    olds = {k.get("rel") for k in kept}
+    for s in songs:  # an old rekordbox row's beat grid, kept when the row was folded into the song (its ⋯ menu)
+        r = gridedit.older(DIR, s["file"], kept) if s["file"] in olds else None
+        if r:
+            s["older"] = {"from": os.path.basename(r.get("from") or ""), "use": bool(r.get("bpm"))}
     off = naming.status(DIR, OUT, lib)  # a title and artist that look mixed up, or that The Crate put right
     for s in songs:
         if s["file"] in off:
@@ -2484,17 +2490,22 @@ def grid_save(body):
             return "There's nothing to undo." if body.get("undo") else "This song's grid is the one it came with."
         dj_change("grid", 8)
         return None
+    was = None
+    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    if g and g.get("bpm"):
+        p = cueedit.grid(g, 0)
+        was = gridedit.from_page(p["bpm"], p["t0"], p["b0"]) if p else None
+    if body.get("older"):  # (the grid of an old rekordbox row folded into this song: gridedit.keep_older)
+        if gridedit.use_older(DIR, rel, was) is None:
+            return "There's no older beat grid for this song."
+        dj_run(8)
+        return None
     try:
         bpm, t0, b0 = float(body["bpm"]), float(body["t0"]), int(body.get("b0") or 1)
         if not (20 <= bpm <= 400 and 0 <= t0 < 36000 and 1 <= b0 <= 4):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return "That grid didn't come through. Load the song again."
-    was = None
-    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
-    if g and g.get("bpm"):
-        p = cueedit.grid(g, 0)
-        was = gridedit.from_page(p["bpm"], p["t0"], p["b0"]) if p else None
     try:
         gridedit.put(DIR, rel, *gridedit.from_page(bpm, t0, b0, shift), was=was)
     except ValueError as e:

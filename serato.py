@@ -86,7 +86,54 @@ def library(usb, old=False):
 GONE = "gone:"  # a crate line whose file The Crate took off the USB: it goes
 
 
-def write(usb, songs, lists, app=None):
+def settles(usb, app, src, f):
+    """Would write() settle a crate line to f, a file gone from The Crate's folder on this USB (point it at its song,
+    or let it go)? By write()'s own proofs, read only (a song: its file in the music folder src): the place The
+    Crate wrote that song at before, its records of every step from that place, a spare copy it took off for a song
+    that stays, a file it took off with no song of that name left on the USB. health.py: any other line is his."""
+    import dj, ledger, usbcopy
+    if not app:
+        return False
+    crate = place.folder(usb)
+    here = unicodedata.normalize("NFC", os.path.relpath(f, crate))
+    if here.startswith(".."):
+        return False
+    song = lambda r: bool(r) and not r.startswith("path:") and os.path.isfile(os.path.join(src, r))
+    line = unicodedata.normalize("NFC", os.path.relpath(f, usb)).replace(os.sep, "/")
+    led = os.path.join(app, "")
+    lib = ledger.one(led, ledger.find(led, library(usb), library(usb, old=True)))
+    paths = lib.get("paths", {}) if isinstance(lib, dict) else {}
+    full = dj.moves(app, src)
+    # (write() holds the line of a song whose file isn't on the USB now: settled only once its copy is there)
+    on_usb = lambda r: bool(usbcopy.where(app, crate, r)) or os.path.isfile(os.path.join(crate, r))
+
+    def follow(r, moved=False):  # the song r is, or "" (moved: only by a record of a step from r, never a name alone)
+        r, hops = unicodedata.normalize("NFC", r or ""), 0
+        while r and (not song(r) or (moved and not hops)) and r in full and hops < 20:
+            r, hops = full[r], hops + 1
+        return r if song(r) and (hops > 0 or not moved) else ""
+    # (in write()'s own order; a song found whose file isn't on the USB yet: its line waits as it is, not settled)
+    for p in (paths.get(line), paths.get("/" + line)):
+        if follow(p):
+            return on_usb(follow(p))
+    if usbcopy.took(app, crate, here):
+        import twins
+        keep = twins.stay(twins.handed(app), here)
+        if song(keep):
+            return on_usb(keep)
+        keep = follow(usbcopy.took_for(app, crate, here))
+        if keep:
+            return on_usb(keep)
+        name = os.path.basename(here).lower()
+        for at, _, files in os.walk(crate):  # (a song of that name on the USB: the line stays, his)
+            if any(n.lower() == name for n in files):
+                return False
+        return True
+    keep = follow(here, moved=True)
+    return bool(keep) and on_usb(keep)
+
+
+def write(usb, songs, lists, app=None, src=None):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
     crates, and a crate of The Crate's he deleted all stay as he left them."""
@@ -106,8 +153,9 @@ def write(usb, songs, lists, app=None):
     # a crate's songs by the song (rel), so a song moved between folders on the USB stays the same song;
     # a path no song of the library sits at is kept as it is
     # A line at a place The Crate itself moved the song from (a layout switch, a move on the Mac followed here, a
-    # FLAC made an AIFF, a name made USB-safe) is that song still: by the places it wrote before (the ledger's
-    # "paths"), else, its file gone, by a file name only one song of the library has.
+    # FLAC made an AIFF, a name made USB-safe) is that song still, by proof only: the places it wrote before (the
+    # ledger's "paths"), its own records of every step from that very place (dj.py), a spare copy it took off for
+    # a song that stays (usbcopy.took_for). Never by a file name alone: two songs may share one ("01 Intro.mp3").
     import ledger
     serato_dir = os.path.join(usb, "_Serato_")
     led = os.path.join(app or serato_dir, "")
@@ -115,7 +163,20 @@ def write(usb, songs, lists, app=None):
     was = ledger.find(led, name, *olds) if app else name
     lib = ledger.one(led, was) if app else {}
     rel_of = {path(at[r]): r for r in at}
-    wrote_at = {p: r for p, r in lib.get("paths", {}).items() if r in at}
+    went = []
+
+    nf = {unicodedata.normalize("NFC", r): r for r in at}  # (a song's name however its file spells it)
+
+    def follow(r, moved=False):  # the song a place is, along The Crate's records of what it moved or renamed
+        if not went:             # (dj.py), or ""; moved: only by a record of a step from r (a name alone: "")
+            import dj
+            went.append(dj.moves(app, src) if app else {})
+        r, hops = unicodedata.normalize("NFC", r or ""), 0
+        while r and (r not in nf or (moved and not hops)) and r in went[0] and hops < 20:
+            r, hops = went[0][r], hops + 1
+        return nf[r] if r in nf and (hops or not moved) else ""
+    # (a place it wrote a song at before: that song, or where the records say it went since)
+    wrote_at = {p: follow(r) for p, r in lib.get("paths", {}).items() if follow(r)}
     by_name = {}
     for r in at:
         by_name.setdefault(os.path.basename(at[r]).lower(), []).append(r)
@@ -130,8 +191,8 @@ def write(usb, songs, lists, app=None):
             return rel_of[p]
         if os.path.exists(os.path.join(usb, p.lstrip("/"))):
             return "path:" + p  # (a file of his, or one no song of the library is)
-        if p in wrote_at:
-            return wrote_at[p]
+        if p in wrote_at:  # (its song not on the USB now: the line waits as it is, never at a file not there)
+            return wrote_at[p] if wrote_at[p] in there else "path:" + p
         if not p.lstrip("/").startswith(roots):  # (a line to a file outside The Crate's folder is his, gone or not)
             return "path:" + p
         here = p.lstrip("/")[len(roots[0]):] if p.lstrip("/").startswith(roots[0]) else ""
@@ -139,12 +200,16 @@ def write(usb, songs, lists, app=None):
             keep = twins.stay(handed(), here)  # USB (a song you threw back), as Engine DJ and rekordbox do: one of
             if keep in at:  # the same song twice passes its places to the copy that stays (a line waits for it
                 return keep if keep in there else "path:" + p  # while it isn't on the USB yet);
-            one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])  # a spare copy taken off while the song stays
-            if len(one) == 1 and one[0] in there:  # under its name elsewhere (layout, tidy, health) is that song;
-                return one[0]
+            keep = follow(usbcopy.took_for(app, place.folder(usb), here))  # a spare copy taken off for a song that
+            if keep:  # stays (tidy: the same song twice, or as another kind of file) is that song;
+                return keep if keep in there else "path:" + p
+            if any(r in there for r in by_name.get(p.rsplit("/", 1)[-1].lower(), [])):
+                return "path:" + p  # (a song of that name is on the USB, unproven: his line stays as it is)
             return GONE  # any other goes
-        one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])
-        return one[0] if len(one) == 1 else "path:" + p
+        # A file The Crate moved, renamed or made another kind of file (dj.py's records, from this very place): the
+        # song where it is now, its line not twice. Any other stays as it is (Health shows it as his to settle).
+        k = follow(here, moved=True)
+        return k if k in there else "path:" + p
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:
         mine = sorted(f for f in os.listdir(folder) if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%")))
@@ -190,7 +255,8 @@ def write(usb, songs, lists, app=None):
         os.replace(file + ".tmp", file)
         wrote += 1
     if app:
-        lib["paths"] = {**{p: r for p, r in lib.get("paths", {}).items() if r in at},
+        # (a place written before whose song the records still find, its line maybe waiting for it: kept)
+        lib["paths"] = {**{p: r for p, r in lib.get("paths", {}).items() if r in at or p in wrote_at},
                         **{path(at[r]): r for _, rs in lists_now for r in rs if not r.startswith("path:") and r in at}}
         if library(usb) != name:  # (the library was made just now: its record goes under its own name)
             name = library(usb)

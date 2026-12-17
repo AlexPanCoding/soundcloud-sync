@@ -736,7 +736,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
 
     # 3. every deck library passes its check, and 4. every row points to a file that's there
     pointed = set()  # (every file a deck library on the USB lists: a second copy of one of these stays)
-    libs, rows_of, blind = [], {}, False  # (blind: a library on the USB couldn't be read: no second copy is moved)
+    libs, rows_of, blind, serato_ours, serato_his = [], {}, False, set(), set()  # (blind: a library on the USB couldn't be read: no second copy is moved)
     if usb:
         lib = os.path.join(usb, "PIONEER", "rekordbox", "exportLibrary.db")
         if os.path.isfile(lib):
@@ -766,6 +766,11 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             if os.path.isfile(f):
                 bad, rows = serato_file(f, usb)
                 libs.append(("Serato on the USB", f, bad))
+                b = os.path.basename(f)
+                if b == FOLDER + ".crate" or (b.startswith(FOLDER + "%%") and b.endswith(".crate")):
+                    serato_ours.update(nfc(r) for r in rows)  # (the crates the deck run's Serato step writes)
+                else:  # (Serato's own list, or a crate of his: never written by it, whatever The Crate's say)
+                    serato_his.update(nfc(r) for r in rows)
                 rows_of.setdefault("Serato on the USB", []).extend((r, "") for r in rows)
     bad, rows = master(master_db or MASTER)
     if rows or bad:
@@ -785,7 +790,24 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             gone_for_good = {nfc(r["path"]) for r in json.load(f) if isinstance(r, dict) and r.get("path")}
     except (OSError, ValueError, TypeError):
         gone_for_good = set()
+    try:  # an old row kept beside its song (rekordbox.py: something of his a join would lose)
+        with open(os.path.join(dir, "rekordbox-facts.json")) as f:
+            both = {nfc(p): why for p, why in (json.load(f).get("apart") or {}).items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        both = {}
+    try:  # a song he threw back that is to get again: its row waits for it (rekordbox.py)
+        import dj
+        again = {nfc(p) for p in dj.coming(dir)}
+    except Exception:
+        again = set()
     ours = nfc(os.path.join(src, ""))
+
+    def serato_settles(f):  # (would the deck run's Serato step settle this line? serato.settles)
+        try:
+            import serato
+            return serato.settles(usb, dir, src, f)
+        except Exception:
+            return False
     mine_row = lambda f: bool(crate and nfc(f).startswith(nfc(os.path.join(crate, ""))))
     for name, rows in rows_of.items():
         seen, listed = set(), {s for s, _ in rows}
@@ -800,10 +822,26 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 if not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and f in gone_for_good:
                     rep.bad("Library rows", f"{name} lists a song you threw back or deleted", f, "yours",
                             "Its row leaves rekordbox on this Mac (backed up first); the song stays gone.", "clear")
+                elif not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and nfc(f) in again:
+                    rep.bad("Library rows", f"{name} keeps the row of a song you threw back and asked for again",
+                            f, "yours", "Its cues, playlists and plays go to the new copy once it comes in.", "wait")
+                elif not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and nfc(f) in both:
+                    rep.bad("Library rows", f"{name} keeps an old row beside its song: {both[nfc(f)]}", f, "yours",
+                            "rekordbox opens: put what you want of it on the song's row, then remove the old row "
+                            "(File, Display All Missing Files).", "rbopen")
                 elif not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and \
                         f.startswith(ours):
                     rep.bad("Library rows", f"{name} lists the song where it was before it moved or became another "
                                             f"kind of file", f, "fixable")
+                elif not os.path.exists(f) and kind == "song" and name == "Serato on the USB" and mine_row(f) and \
+                        (nfc(f) in serato_his or nfc(f) not in serato_ours or not serato_settles(f)):
+                    # (a line the deck run's Serato step leaves: in a crate of his or Serato's own list, which it
+                    # never writes, or one no proof ties to one song)
+                    rep.bad("Library rows", f"{name} lists a song that isn't there", f, "yours",
+                            "Which song it was isn't known for sure, so The Crate leaves it: in Serato, find the "
+                            "file again or remove the line." if nfc(f) not in serato_his else
+                            "A line in a crate of yours (or Serato's own list), which The Crate doesn't write: in "
+                            "Serato, find the file again or remove the line.", "")
                 elif not os.path.exists(f) and kind == "song" and other_row(f, listed):
                     mac_rb = name == "rekordbox on this Mac"
                     rep.bad("Library rows", f"{name} still lists the song as it was before it became "

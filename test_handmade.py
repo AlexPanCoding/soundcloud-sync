@@ -595,7 +595,7 @@ class SeratoHand(Base):
         self.put("From Soulseek/b.mp3", 2, self.crate)  # a second copy, in an older folder
         self.set("Warm up", ["a.mp3", "From Soulseek/b.mp3"])  # he put that one in a crate of his
         spare = os.path.join(self.crate, "From Soulseek", "b.mp3")
-        usbcopy.trashed(self.dir, self.crate, spare)  # The Crate took the spare off; b.mp3 itself stays
+        usbcopy.trashed(self.dir, self.crate, spare, "b.mp3")  # The Crate took the spare off; b.mp3 itself stays
         os.rename(spare, os.path.join(self.tmp, "b-spare.mp3"))
         self.write(["a.mp3", "b.mp3", "c.mp3"])
         with open(os.path.join(self.sub, "The Crate%%Warm up.crate"), "rb") as fh:
@@ -650,12 +650,46 @@ class SeratoHand(Base):
             self.assertEqual(self.se.tracks(fh.read()), ["SoundCloud Sync/EDM/b.mp3", "SoundCloud Sync/EDM/a.mp3"])
         self.assertEqual(self.listed("Techno"), ["c.mp3"])
         self.assertEqual(self.se.write(self.usb, songs, lists, self.dir), "")
-        # a line left at a place with no file, whose name only one song has: that song (no record of the place)
+        # a line left at a place with no file and no record of it, though only one song has its name: never
+        # re-pointed by a name alone (another album's "01 Intro.mp3"), it stays as he left it
         with open(f, "wb") as fh:
             fh.write(self.se.crate(["SoundCloud Sync/Old/b.mp3", "SoundCloud Sync/EDM/a.mp3"]))
         self.se.write(self.usb, songs, lists, self.dir)
         with open(f, "rb") as fh:
-            self.assertEqual(self.se.tracks(fh.read()), ["SoundCloud Sync/EDM/b.mp3", "SoundCloud Sync/EDM/a.mp3"])
+            self.assertEqual(self.se.tracks(fh.read()), ["SoundCloud Sync/Old/b.mp3", "SoundCloud Sync/EDM/a.mp3"])
+
+    def test_a_line_it_wrote_follows_its_song_moved_on_the_mac_since(self):
+        """The ledger proves which song a line was; the song then moved on the Mac (and on the USB): its line
+        goes with it, though the old place isn't the song's own name."""
+        rels = ["a.mp3", "b.mp3"]
+        lists = [["JL", rels], ["House", rels]]
+        os.makedirs(os.path.join(self.crate, "EDM"))
+        for r in rels:  # (filed into a folder of the layout on the USB)
+            os.rename(os.path.join(self.crate, r), os.path.join(self.crate, "EDM", r))
+        self.se.write(self.usb, [dict(song(r, "House"), at="EDM/" + r) for r in rels], lists, self.dir, self.src)
+        os.makedirs(os.path.join(self.src, "Set"))
+        os.rename(os.path.join(self.src, "a.mp3"), os.path.join(self.src, "Set", "a.mp3"))
+        with open(os.path.join(self.dir, usb_tidy.MOVES), "a") as fh:
+            fh.write("a.mp3\tSet/a.mp3\n")
+        os.makedirs(os.path.join(self.crate, "Set"))
+        os.rename(os.path.join(self.crate, "EDM", "a.mp3"), os.path.join(self.crate, "Set", "a.mp3"))
+        now = [dict(song("Set/a.mp3", "House"), at="Set/a.mp3"), dict(song("b.mp3", "House"), at="EDM/b.mp3")]
+        self.se.write(self.usb, now, [["JL", ["Set/a.mp3", "b.mp3"]], ["House", ["Set/a.mp3", "b.mp3"]]],
+                      self.dir, self.src)
+        with open(os.path.join(self.sub, "The Crate%%JL.crate"), "rb") as fh:
+            self.assertEqual(self.se.tracks(fh.read()), ["SoundCloud Sync/Set/a.mp3", "SoundCloud Sync/EDM/b.mp3"])
+
+    def test_a_line_follows_a_soulseek_move_kept_with_full_paths(self):
+        self.write(["a.mp3", "b.mp3"])
+        f = os.path.join(self.sub, "The Crate%%JL.crate")
+        with open(f, "wb") as fh:  # (his line, at the place Soulseek's folder had the song before it was flattened)
+            fh.write(self.se.crate(["SoundCloud Sync/From Soulseek/a.mp3", "SoundCloud Sync/b.mp3"]))
+        with open(os.path.join(self.dir, "soulseek-moved.tsv"), "a") as fh:
+            fh.write(f"{self.src}/From Soulseek/a.mp3\t{self.src}/a.mp3\n")
+        lists = [["JL", ["a.mp3", "b.mp3"]], ["House", ["a.mp3", "b.mp3"]], ["Techno", []]]
+        self.se.write(self.usb, [song(r, self.g[r]) for r in ("a.mp3", "b.mp3")], lists, self.dir, self.src)
+        with open(f, "rb") as fh:
+            self.assertEqual(self.se.tracks(fh.read()), ["SoundCloud Sync/a.mp3", "SoundCloud Sync/b.mp3"])
 
     def test_a_library_made_anew_gets_the_crates_again(self):
         self.write(["a.mp3", "b.mp3"])
@@ -977,18 +1011,20 @@ class RekordboxMacHand(Base):
         self.assertEqual(self.banked(), {"d.mp3"})
         self.assertIsNone(self.db.get_content(FolderPath=gone).first())
 
-    def test_a_leftover_row_of_a_file_that_became_another_is_never_held(self):
+    def test_a_leftover_row_of_a_file_that_became_another_is_joined_like_any_old_row(self):
+        # (shown.left, not twins: never just forgotten; a place in a hot cue bank list holds that file's own cue
+        # points, so that row stays beside its song, as any old row does: Health shows it as his)
         self.write(["a.mp3", "b.mp3", "c.mp3"])
         self.put("d.mp3", 9, where=self.src)
         self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
         self.bank("b.mp3")
         gone, keep = os.path.join(self.src, "b.mp3"), os.path.join(self.src, "d.mp3")
         shutil.move(gone, os.path.join(self.tmp, "b-in-the-trash.mp3"))
-        job = dict(self.twins_job(["a.mp3", "c.mp3", "d.mp3"], gone, keep), twins=[])  # (shown.left, not twins)
+        job = dict(self.twins_job(["a.mp3", "c.mp3", "d.mp3"], gone, keep), twins=[])
         self.rb.sync(self.db, job, self.models, lambda: 0, self.file)
         self.db.session.expire_all()
-        self.assertIsNone(self.db.get_content(FolderPath=gone).first())
-        self.assertEqual(self.banked(), {"d.mp3"})
+        self.assertIsNotNone(self.db.get_content(FolderPath=gone).first())
+        self.assertEqual(self.banked(), {"b.mp3"})
 
     def test_a_copy_with_his_own_grid_keeps_its_row(self):
         import numpy as np, anlz
@@ -1081,6 +1117,33 @@ class FinderMoveHand(Base):
             fh.write(f"{link}\tX - x\t{p}\n")  # (the records follow his move)
         self.assertEqual(liked.file_away(self.dir, self.src, say=lambda *a: None), 0)
         self.assertTrue(os.path.isfile(p))
+
+
+    def test_an_older_grid_goes_with_its_song_and_is_offered_only_on_the_same_clock(self):
+        """Use it follows a song he moved or renamed (and a FLAC made an AIFF: both lossless, the same clock); one
+        made an MP3 keeps the grid but not the offer (the MP3's lead moves the clock); a new file at the old name
+        never inherits it."""
+        import dj, gridedit
+        for rel in ("m.mp3", "f.flac", "w.wav"):
+            self.put(rel, 3, where=self.src)
+        cache = {r: {"size": 1, "mtime": 1, "length": 10.0, "bpm": 120.0} for r in ("m.mp3", "f.flac", "w.wav")}
+        with open(os.path.join(self.dir, dj.CACHE), "w") as fh:
+            json.dump(cache, fh)
+        gridedit.keep_older(self.dir, [{"why": "older", "rel": r, "bpm": 124.0, "ms": 100.0, "row": str(i)}
+                                       for i, r in enumerate(("m.mp3", "f.flac", "w.wav"))])
+        os.makedirs(os.path.join(self.src, "Set"))
+        os.rename(os.path.join(self.src, "m.mp3"), os.path.join(self.src, "Set", "m.mp3"))
+        os.rename(os.path.join(self.src, "f.flac"), os.path.join(self.src, "f.aiff"))
+        os.rename(os.path.join(self.src, "w.wav"), os.path.join(self.src, "w.mp3"))
+        with open(os.path.join(self.dir, "dj-converted.tsv"), "w") as fh:
+            fh.write("f.flac\tf.aiff\nw.wav\tw.mp3\n")
+        dj.follow(self.dir, self.src)
+        self.put("m.mp3", 5, where=self.src)  # (another song, later, at the old name)
+        self.assertIsNotNone(gridedit.older(self.dir, "Set/m.mp3"))
+        self.assertIsNone(gridedit.older(self.dir, "m.mp3"))
+        self.assertIsNotNone(gridedit.older(self.dir, "f.aiff"))
+        self.assertIsNone(gridedit.older(self.dir, "w.mp3"))
+        self.assertEqual(len([r for r in gridedit.history(self.dir) if r.get("why") == "older"]), 3)  # (all kept)
 
 
 class LedgerFile(Base):
@@ -1202,6 +1265,29 @@ class UsbCopyHand(Base):
         self.assertTrue(os.path.isfile(os.path.join(self.crate, "c.flac")))
         self.assertEqual(os.path.getsize(b), os.path.getsize(mac))
         self.assertEqual((swapped, off, stuck), (1, 0, 0))
+
+    def test_a_spare_copy_is_marked_as_a_songs_only_when_its_record_says_so(self):
+        """Same stem, another kind of file: taken off as a double, but the song it was copied for is the record's,
+        never the name's (a copy made for "Live/a.flac" isn't a.mp3's; one for a FLAC since made an MP3 is)."""
+        import dj
+        for r, was in (("a.flac", "Live/a.flac"), ("b.flac", "b.flac")):
+            p = os.path.join(self.crate, r)
+            with open(p, "wb") as fh:
+                fh.write(b"fLaC" + b"\x00" * 50)
+            usbcopy.put(self.dir, self.crate, p, was)
+        with open(os.path.join(self.dir, "dj-converted.tsv"), "a") as fh:
+            fh.write("b.flac\tb.mp3\n")
+        swapped, off, stuck = usb_tidy.doubles(self.src, self.crate, self.rels, d=self.dir)
+        self.assertEqual((off, stuck), (2, 0))
+        self.assertEqual(usbcopy.took_for(self.dir, self.crate, "a.flac"), "")
+        self.assertEqual(usbcopy.took_for(self.dir, self.crate, "b.flac"), "b.mp3")
+        self.assertEqual(dj.moves(self.dir, self.src), {"b.flac": "b.mp3"})
+
+    def test_moves_kept_with_full_paths_are_read_inside_the_music_folder(self):
+        import dj
+        with open(os.path.join(self.dir, "soulseek-moved.tsv"), "w") as fh:
+            fh.write(f"{self.src}/From Soulseek/a.mp3\t{self.src}/a.mp3\n/elsewhere/x.mp3\t{self.src}/x.mp3\n")
+        self.assertEqual(dj.moves(self.dir, self.src), {"From Soulseek/a.mp3": "a.mp3"})
 
     def test_arrange_leaves_his_move_and_his_copy(self):
         os.makedirs(os.path.join(self.crate, "Mine"))
