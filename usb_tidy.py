@@ -78,10 +78,11 @@ def bins(dest):
     return os.path.join(root, ".Trashes", str(os.getuid())), os.path.join(root, "Thrown back by The Crate")
 
 
-def trash(dest, p, d=None):
+def trash(dest, p, d=None, rel=None):
     """Into the USB's own Trash (what Finder shows as the Trash while the USB is in), or a folder of its own on the
     USB when that can't be made. Returns where it went, or "" when it couldn't be moved. d: the app folder, where
-    usbcopy.py notes that The Crate took it off (so a deck's row for it may go too)."""
+    usbcopy.py notes that The Crate took it off (so a deck's row for it may go too); rel: the song it was a spare copy
+    of, which stays (a deck's row for it goes to that song)."""
     name, ext = os.path.splitext(os.path.basename(p))
     for folder in bins(dest):
         try:
@@ -94,7 +95,7 @@ def trash(dest, p, d=None):
             shutil.move(p, to)
             if os.path.isfile(shadow(p)):
                 shutil.move(shadow(p), shadow(to))
-            usbcopy.trashed(d, dest, p)
+            usbcopy.trashed(d, dest, p, rel)
             return to
         except OSError:
             continue
@@ -190,7 +191,7 @@ def doubles(src, dest, rels, changed=(), d=None):
                 if ext.lower() in AUDIO and same(other, stem) and not same(f, name) and \
                         size(os.path.join(src, at, f)) < 0 and size(os.path.join(dest, at, f)) >= 0 and \
                         ours(os.path.join(dest, at, f)):
-                    if trash(dest, os.path.join(dest, at, f), d):
+                    if trash(dest, os.path.join(dest, at, f), d, rel):
                         off += 1
                     else:
                         stuck += 1
@@ -198,7 +199,7 @@ def doubles(src, dest, rels, changed=(), d=None):
         for at, f in list(stems.get(layout.cf(stem), [])):  # the same, in the layout's folders
             if not same(f, name) and layout.cf(f) not in names and size(os.path.join(dest, at, f)) >= 0 and \
                     ours(os.path.join(dest, at, f)):
-                if trash(dest, os.path.join(dest, at, f), d):
+                if trash(dest, os.path.join(dest, at, f), d, rel):
                     off += 1
                 else:
                     stuck += 1
@@ -238,7 +239,7 @@ def tidy(d, src, dest):
                     rename(shadow(pa), shadow(pb))
                 usbcopy.moved(d, dest, pa, pb, b)
                 moved += 1
-            elif size(pb) == size(pa) and not trash(dest, pa, d):  # there twice: one is enough
+            elif size(pb) == size(pa) and not trash(dest, pa, d, b):  # there twice: one is enough
                 stuck += 1
         except OSError:
             stuck += 1

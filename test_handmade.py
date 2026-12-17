@@ -595,7 +595,7 @@ class SeratoHand(Base):
         self.put("From Soulseek/b.mp3", 2, self.crate)  # a second copy, in an older folder
         self.set("Warm up", ["a.mp3", "From Soulseek/b.mp3"])  # he put that one in a crate of his
         spare = os.path.join(self.crate, "From Soulseek", "b.mp3")
-        usbcopy.trashed(self.dir, self.crate, spare)  # The Crate took the spare off; b.mp3 itself stays
+        usbcopy.trashed(self.dir, self.crate, spare, "b.mp3")  # The Crate took the spare off; b.mp3 itself stays
         os.rename(spare, os.path.join(self.tmp, "b-spare.mp3"))
         self.write(["a.mp3", "b.mp3", "c.mp3"])
         with open(os.path.join(self.sub, "The Crate%%Warm up.crate"), "rb") as fh:
@@ -650,12 +650,13 @@ class SeratoHand(Base):
             self.assertEqual(self.se.tracks(fh.read()), ["SoundCloud Sync/EDM/b.mp3", "SoundCloud Sync/EDM/a.mp3"])
         self.assertEqual(self.listed("Techno"), ["c.mp3"])
         self.assertEqual(self.se.write(self.usb, songs, lists, self.dir), "")
-        # a line left at a place with no file, whose name only one song has: that song (no record of the place)
+        # a line left at a place with no file and no record of it, though only one song has its name: never
+        # re-pointed by a name alone (another album's "01 Intro.mp3"), it stays as he left it
         with open(f, "wb") as fh:
             fh.write(self.se.crate(["SoundCloud Sync/Old/b.mp3", "SoundCloud Sync/EDM/a.mp3"]))
         self.se.write(self.usb, songs, lists, self.dir)
         with open(f, "rb") as fh:
-            self.assertEqual(self.se.tracks(fh.read()), ["SoundCloud Sync/EDM/b.mp3", "SoundCloud Sync/EDM/a.mp3"])
+            self.assertEqual(self.se.tracks(fh.read()), ["SoundCloud Sync/Old/b.mp3", "SoundCloud Sync/EDM/a.mp3"])
 
     def test_a_library_made_anew_gets_the_crates_again(self):
         self.write(["a.mp3", "b.mp3"])

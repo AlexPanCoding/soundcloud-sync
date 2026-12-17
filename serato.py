@@ -83,6 +83,44 @@ def library(usb, old=False):
 GONE = "gone:"  # a crate line whose file The Crate took off the USB: it goes
 
 
+def settles(usb, app, src, f):
+    """Would write() settle a crate line to f, a file gone from The Crate's folder on this USB (point it at its song,
+    or let it go)? By write()'s own proofs, read only (a song: its file in the music folder src): the place The
+    Crate wrote that song at before, its records of every step from that place, a spare copy it took off for a song
+    that stays, a file it took off with no song of that name left on the USB. health.py: any other line is his."""
+    import dj, ledger, usbcopy
+    if not app:
+        return False
+    crate = place.folder(usb)
+    here = unicodedata.normalize("NFC", os.path.relpath(f, crate))
+    if here.startswith(".."):
+        return False
+    song = lambda r: bool(r) and not r.startswith("path:") and os.path.isfile(os.path.join(src, r))
+    line = unicodedata.normalize("NFC", os.path.relpath(f, usb)).replace(os.sep, "/")
+    led = os.path.join(app, "")
+    lib = ledger.one(led, ledger.find(led, library(usb), library(usb, old=True)))
+    paths = lib.get("paths", {}) if isinstance(lib, dict) else {}
+    if song(paths.get(line)) or song(paths.get("/" + line)):
+        return True
+    full = {unicodedata.normalize("NFC", a): unicodedata.normalize("NFC", b) for a, b in dj.renamed(app, "").items()}
+
+    def follow(r):
+        hops = 0
+        while r and not song(r) and r in full and hops < 20:
+            r, hops = full[r], hops + 1
+        return song(r)
+    if usbcopy.took(app, crate, here):
+        import twins
+        if song(twins.stay(twins.handed(app), here)) or follow(usbcopy.took_for(app, crate, here)):
+            return True
+        name = os.path.basename(here).lower()
+        for at, _, files in os.walk(crate):  # (a song of that name on the USB: the line stays, his)
+            if any(n.lower() == name for n in files):
+                return False
+        return True
+    return follow(here)
+
+
 def write(usb, songs, lists, app=None):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
@@ -100,8 +138,9 @@ def write(usb, songs, lists, app=None):
     # a crate's songs by the song (rel), so a song moved between folders on the USB stays the same song;
     # a path no song of the library sits at is kept as it is
     # A line at a place The Crate itself moved the song from (a layout switch, a move on the Mac followed here, a
-    # FLAC made an AIFF, a name made USB-safe) is that song still: by the places it wrote before (the ledger's
-    # "paths"), else, its file gone, by a file name only one song of the library has.
+    # FLAC made an AIFF, a name made USB-safe) is that song still, by proof only: the places it wrote before (the
+    # ledger's "paths"), its own records of every step from that very place (dj.py), a spare copy it took off for
+    # a song that stays (usbcopy.took_for). Never by a file name alone: two songs may share one ("01 Intro.mp3").
     import ledger
     serato_dir = os.path.join(usb, "_Serato_")
     led = os.path.join(app or serato_dir, "")
@@ -119,16 +158,15 @@ def write(usb, songs, lists, app=None):
     handed = lambda: stays[0] if stays else stays.append(twins.handed(app)) or stays[0]
     went = []
 
-    def moves():  # The Crate's records of what it moved or renamed (dj.py): ({old place: new}, {old name: new}, the
-        if not went:  # names lower case, only a name that went to one new name)
+    def follow(r):  # the song a place is, along The Crate's records of what it moved or renamed (dj.py), or ""
+        if not went:
             import dj
-            full = {unicodedata.normalize("NFC", a): unicodedata.normalize("NFC", b)
-                    for a, b in (dj.renamed(app, "") if app else {}).items()}
-            names = {}
-            for a, b in full.items():
-                names.setdefault(os.path.basename(a).lower(), set()).add(os.path.basename(b).lower())
-            went.append((full, {a: min(b) for a, b in names.items() if len(b) == 1 and a not in b}))
-        return went[0]
+            went.append({unicodedata.normalize("NFC", a): unicodedata.normalize("NFC", b)
+                         for a, b in (dj.renamed(app, "") if app else {}).items()})
+        hops = 0
+        while r and r not in at and r in went[0] and hops < 20:
+            r, hops = went[0][r], hops + 1
+        return r if r in at else ""
 
     def key(p):
         p = unicodedata.normalize("NFC", p)
@@ -145,34 +183,15 @@ def write(usb, songs, lists, app=None):
             keep = twins.stay(handed(), here)  # USB (a song you threw back), as Engine DJ and rekordbox do: one of
             if keep in at:  # the same song twice passes its places to the copy that stays (a line waits for it
                 return keep if keep in there else "path:" + p  # while it isn't on the USB yet);
-            one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])  # a spare copy taken off while the song stays
-            if len(one) == 1 and one[0] in there:  # under its name elsewhere (layout, tidy, health) is that song;
-                return one[0]
+            keep = follow(usbcopy.took_for(app, place.folder(usb), here))  # a spare copy taken off for a song that
+            if keep:  # stays (tidy: the same song twice, or as another kind of file) is that song;
+                return keep if keep in there else "path:" + p
+            if any(r in there for r in by_name.get(p.rsplit("/", 1)[-1].lower(), [])):
+                return "path:" + p  # (a song of that name is on the USB, unproven: his line stays as it is)
             return GONE  # any other goes
-        # A file The Crate moved, renamed or made another kind of file (dj.py's records): the song where it is now,
-        # its line not twice; by its place, else by its name if one song has it, else by a name that went to one new
-        # name only. One no song of the library is, its file gone from The Crate's folder, goes: its cues were in the
-        # file (Serato keeps them there), so nothing of his leaves with the line.
-        full, names = moves()
-        r, hops = here, 0
-        while r in full and hops < 20:
-            r, hops = full[r], hops + 1
-            if r in at:
-                return r
-        one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])
-        if len(one) == 1:
-            return one[0]
-        if len(one) > 1:  # (a name more than one song has: which one isn't known, so the line stays as it is)
-            return "path:" + p
-        n, hops = p.rsplit("/", 1)[-1].lower(), 0
-        while n in names and hops < 20:
-            n, hops = names[n], hops + 1
-            one = by_name.get(n, [])
-            if len(one) == 1:
-                return one[0]
-            if len(one) > 1:
-                return "path:" + p
-        return GONE
+        # A file The Crate moved, renamed or made another kind of file (dj.py's records, from this very place): the
+        # song where it is now, its line not twice. Any other stays as it is (Health shows it as his to settle).
+        return follow(here) or "path:" + p
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:
         mine = sorted(f for f in os.listdir(folder) if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%")))

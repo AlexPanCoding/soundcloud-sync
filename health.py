@@ -709,6 +709,13 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     except Exception:
         again = set()
     ours = nfc(os.path.join(src, ""))
+
+    def serato_settles(f):  # (would the deck run's Serato step settle this line? serato.settles)
+        try:
+            import serato
+            return serato.settles(usb, dir, src, f)
+        except Exception:
+            return False
     mine_row = lambda f: bool(crate and nfc(f).startswith(nfc(os.path.join(crate, ""))))
     for name, rows in rows_of.items():
         seen, listed = set(), {s for s, _ in rows}
@@ -745,7 +752,12 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                             None if mac_rb or mine_row(f) else "")
                 elif not os.path.exists(f):
                     what = f"{name} lists a{'n analysis file' if kind == 'analysis' else ' song'} that isn't there"
-                    if mine_row(f):  # (The Crate's own row: its next deck run takes it out, as for a song that left)
+                    if mine_row(f) and kind == "song" and name == "Serato on the USB" and \
+                            not serato_settles(f):  # (a line no proof ties to one song: the deck run leaves it)
+                        rep.bad("Library rows", what, f, "yours",
+                                "Which song it was isn't known for sure, so The Crate leaves it: in Serato, find the "
+                                "file again or remove the line.", "")
+                    elif mine_row(f):  # (The Crate's own row: its next deck run takes it out, as for a song that left)
                         rep.bad("Library rows", what, f, "fixable")
                     elif kind == "song" and name == "rekordbox on this Mac":
                         # (a row of his outside the music folder: The Crate never takes it out; rekordbox's own

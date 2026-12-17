@@ -450,6 +450,105 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual(self.db.get_content(ID=other.ID).FolderPath, os.path.join(self.tmp, "elsewhere", "his own.mp3"))
         self.assertEqual(dj.dead_rows(self.dir), [])
 
+    def test_an_old_grid_a_hair_off_the_songs_is_kept_not_dropped(self):
+        """Within twins.near (0.05 BPM) but not the same grid (gridedit.same: 0.005 BPM, 2 ms): kept for Use it."""
+        import gridedit
+        self.put("h.mp3", 11, where=self.src)
+        self.write(["h.mp3"])
+        live = self.db.get_content(ID=self.cid("h.mp3"))
+        self.grid(live, 0.3, bpm=120.0)
+        dead = self.old_row("h.flac")
+        self.grid(dead, 0.3, bpm=120.04)
+        said = self.write(["h.mp3"], {os.path.join(self.src, "h.flac"): os.path.join(self.src, "h.mp3")},
+                          dir=self.dir)
+        self.assertIsNone(self.db.get_content(ID=dead.ID))
+        self.assertIn("1 older beat grid kept", said)
+        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertEqual((e["rel"], round(e["bpm"], 2)), ("h.mp3", 120.04))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, e["kept"], "ANLZ0000.DAT")))
+
+    def test_a_grid_history_that_cant_be_written_stops_the_join(self):
+        import gridedit
+        from unittest import mock
+        with mock.patch.object(gridedit, "keep_older", side_effect=OSError(28, "No space left on device")), \
+                self.assertRaises(OSError):
+            self._old_and_new("k")
+        self.db.session.expire_all()
+        dead = self.db.query(self.models.DjmdContent).filter(
+            self.models.DjmdContent.FolderPath == os.path.join(self.src, "k.flac")).one()  # still there, whole
+        self.assertEqual(self.cues_of(dead.ID), [(1, 2000, "Mine")])
+        self.assertEqual(self.cues_of(self.cid("k.mp3")), [])
+        self.assertFalse([r for r in gridedit.history(self.dir) if r.get("why") == "older"])
+
+    def test_a_join_whose_grid_history_isnt_settled_is_settled_next_time(self):
+        import gridedit
+        from unittest import mock
+        real = gridedit.settle_older
+        def flaky(dir, keep, token=None):
+            if token is not None:
+                raise OSError(28, "No space left on device")
+            return real(dir, keep, token)
+        with mock.patch.object(gridedit, "settle_older", side_effect=flaky):
+            dead, live, said = self._old_and_new("k")
+        self.assertIsNone(self.db.get_content(ID=dead.ID))  # joined
+        self.assertIn("PROBLEM", said)
+        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertTrue(e.get("pending"))  # written before the join went in, not settled yet
+        self.assertIsNone(gridedit.older(self.dir, "k.mp3"))
+        # a pending one whose row is still there (its join never went in) goes
+        gridedit.keep_older(self.dir, [{"rel": "a.mp3", "why": "older", "bpm": 120.0, "ms": 1.0, "from": "x",
+                                        "row": str(self.cid("a.mp3")), "pending": "gone"}])
+        self.write(["a.mp3", "b.mp3", "k.mp3"], dir=self.dir)
+        rows = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertEqual([(r["rel"], r.get("pending")) for r in rows], [("k.mp3", None)])
+        self.assertTrue(gridedit.older(self.dir, "k.mp3"))
+
+    def _mp3_back_to_lossless(self, steps):
+        """x.mp3 (LAME, 48 ms lead) made lossless again (mp3.py: its MP3 to the Trash): its row joins x.aiff's."""
+        self.put("x.aiff", 11, where=self.src)
+        self.write(["x.aiff"])
+        live = self.db.get_content(ID=self.cid("x.aiff"))
+        self.grid(live, 0.5)
+        dead = self.old_row("x.mp3")
+        self.grid(dead, 0.3)
+        self.cue(dead, 2, 30048, "Vocal")  # (the sound at 30.000 s, on an MP3 rekordbox plays 48 ms late)
+        old = os.path.join(self.src, "x.mp3")
+        said = self.write(["x.aiff"], {old: os.path.join(self.src, "x.aiff")}, dir=self.dir, steps=steps)
+        return dead, live, said
+
+    def test_an_mp3_row_joined_to_its_lossless_song_lands_on_the_same_sound(self):
+        import gridedit
+        trash = os.path.join(self.tmp, "Trash")
+        os.makedirs(trash)
+        os.replace(self.lame("x-was.mp3"), os.path.join(trash, "x.mp3"))
+        dead, live, said = self._mp3_back_to_lossless(
+            {os.path.join(self.src, "x.mp3"): ["converted", None, os.path.join(trash, "x.mp3")]})
+        self.assertIsNone(self.db.get_content(ID=dead.ID))
+        self.assertEqual(self.cues_of(live.ID), [(2, 30000, "Vocal")])
+        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertEqual(round(e["ms"]), 331 - 48)  # its grid on the AIFF's clock too
+        self.assertEqual(e["lag"], -48)
+
+    def test_an_mp3_row_whose_lead_cant_be_known_stays_beside_its_song(self):
+        dead, live, said = self._mp3_back_to_lossless({})  # (its MP3 nowhere to read)
+        self.assertIn("1 old row left beside its song", said)
+        self.assertEqual(self.cues_of(dead.ID), [(2, 30048, "Vocal")])
+        self.assertEqual(self.cues_of(live.ID), [])
+
+    def test_a_row_joined_through_a_swap_moves_by_the_shift_measured(self):
+        """dj-replaced.tsv: a damaged file swapped for a good copy whose sound starts 1.5 s later (swap.py)."""
+        self.put("y good.wav", 11, where=self.src)
+        self.write(["y good.wav"])
+        live = self.cid("y good.wav")
+        dead = self.old_row("y.wav")
+        self.cue(dead, 2, 30000, "Vocal")
+        old, new = os.path.join(self.src, "y.wav"), os.path.join(self.src, "y good.wav")
+        with open(os.path.join(self.dir, "dj-replaced.tsv"), "w") as f:
+            f.write("y.wav\ty good.wav\t1500.0\t2026-12-17\n")
+        self.assertEqual(dj.steps(self.dir, self.src)[old], ["replaced", 1500.0, ""])
+        self.write(["y good.wav"], dj.renamed(self.dir, self.src), steps=dj.steps(self.dir, self.src))
+        self.assertEqual(self.cues_of(live), [(2, 31500, "Vocal")])
+
     def test_the_records_are_read_as_full_paths(self):
         for name, line in (("dj-moved.tsv", "a.flac\tb/a.flac\n"), ("dj-converted.tsv", "b/a.flac\tb/a.mp3\t/T\t2026\n"),
                            ("soulseek-moved.tsv", f"{self.src}/From Soulseek/z.flac\t{self.src}/z.flac\n")):

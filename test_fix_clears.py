@@ -72,8 +72,9 @@ class FixClears(dead_rows.DeadRows):
 
     def test_a_serato_line_to_a_file_the_crate_renamed_goes_to_the_song(self):
         rel, old = "EDM/Dr. Fresch - Frostbite.mp3", "EDM/Dr. Fresch & Capochino - Frostbite.mp3"
-        self.put(rel, 3, where=self.crate)
-        self.put("EDM/b.mp3", 4, where=self.crate)
+        for where in (self.crate, self.src):
+            self.put(rel, 3, where=where)
+            self.put("EDM/b.mp3", 4, where=where)
         folder = os.path.join(self.usb, "_Serato_", "Subcrates")
         os.makedirs(folder)
         web = serato.place.web(self.usb)
@@ -82,7 +83,7 @@ class FixClears(dead_rows.DeadRows):
             with open(os.path.join(folder, f), "wb") as fh:
                 fh.write(serato.crate(lines))
         with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
-            f.write(f"{os.path.basename(old)}\t{os.path.basename(rel)}\n")
+            f.write(f"{old}\t{rel}\n")  # (its very place: the proof)
         gone = os.path.join(self.usb, web, old)
         self.assertEqual(self.check()[gone][0], "fixable")
         songs = [{"rel": rel}, {"rel": "EDM/b.mp3"}]
@@ -114,17 +115,56 @@ class FixClears(dead_rows.DeadRows):
         got = self._serato(["EDM/x.mp3", "House/x.mp3"], "Old/x.mp3", "Old/x.mp3\tHouse/x.mp3\n")
         self.assertEqual(got, ["House/x.mp3", "EDM/x.mp3"])
 
-    def test_a_serato_line_to_a_file_gone_from_the_crates_folder_goes(self):
-        self.put("x.mp3", 3, where=self.crate)
+    def test_a_serato_line_no_proof_ties_to_a_song_stays_and_is_his(self):
+        """A gone line is re-pointed or let go only with proof (The Crate's own records from that very place, or its
+        own taking-off): a name alone is no proof ("01 Intro.mp3" is on many albums), so the line stays as he left
+        it, and Health calls it his, never "fixable"."""
+        for where in (self.crate, self.src):
+            self.put("EDM/01 Intro.mp3", 3, where=where)
+            self.put("House/Intro.mp3", 4, where=where)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        lines = [f"{web}/Old Album/01 Intro.mp3", f"{web}/Other/01 Intro.mp3", f"{web}/nobody.mp3",
+                 f"{web}/EDM/01 Intro.mp3", f"{web}/House/Intro.mp3"]
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate(lines))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:  # (another album's intro renamed: not this)
+            f.write("Some Album/01 Intro.mp3\tHouse/Intro.mp3\n")
+        gone = [os.path.join(self.usb, web, r) for r in ("Old Album/01 Intro.mp3", "Other/01 Intro.mp3", "nobody.mp3")]
+        for _ in range(2):
+            got = self.check()
+            self.assertEqual([got[g] for g in gone], [("yours", "")] * 3)
+            serato.write(self.usb, [{"rel": "EDM/01 Intro.mp3"}, {"rel": "House/Intro.mp3"}], [], self.dir)
+            with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+                self.assertEqual(serato.tracks(fh.read()), lines)  # never re-pointed nor dropped
+
+    def test_a_serato_line_to_a_copy_the_crate_took_off_goes_only_with_proof(self):
+        import usbcopy
+        for where in (self.crate, self.src):
+            self.put("x.mp3", 3, where=where)
+        for f in ("Old/x.mp3", "Spare/x.mp3", "gone.mp3"):
+            self.put(f, 2, where=self.crate)
         folder = os.path.join(self.usb, "_Serato_", "Subcrates")
         os.makedirs(folder)
         web = serato.place.web(self.usb)
         with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
-            fh.write(serato.crate([f"{web}/x.mp3", f"{web}/nobody.mp3"]))
-        gone = os.path.join(self.usb, web, "nobody.mp3")
-        self.assertEqual(self.check()[gone][0], "fixable")
+            fh.write(serato.crate([f"{web}/{r}" for r in ("Old/x.mp3", "Spare/x.mp3", "gone.mp3", "x.mp3")]))
+        usbcopy.trashed(self.dir, self.crate, os.path.join(self.crate, "Old/x.mp3"))  # (why: not written)
+        usbcopy.trashed(self.dir, self.crate, os.path.join(self.crate, "Spare/x.mp3"), "x.mp3")  # a spare of x.mp3
+        usbcopy.trashed(self.dir, self.crate, os.path.join(self.crate, "gone.mp3"))  # a song he threw back
+        for f in ("Old/x.mp3", "Spare/x.mp3", "gone.mp3"):
+            os.rename(os.path.join(self.crate, f), os.path.join(self.tmp, f.replace("/", "-")))
+        got = self.check()
+        self.assertEqual(got[os.path.join(self.usb, web, "Old/x.mp3")], ("yours", ""))
+        self.assertEqual(got[os.path.join(self.usb, web, "Spare/x.mp3")][0], "fixable")
+        self.assertEqual(got[os.path.join(self.usb, web, "gone.mp3")][0], "fixable")
         serato.write(self.usb, [{"rel": "x.mp3"}], [], self.dir)
-        self.assertNotIn(gone, self.check())
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            self.assertEqual(serato.tracks(fh.read()), [f"{web}/Old/x.mp3", f"{web}/x.mp3"])
+        got = self.check()
+        self.assertNotIn(os.path.join(self.usb, web, "Spare/x.mp3"), got)
+        self.assertNotIn(os.path.join(self.usb, web, "gone.mp3"), got)
 
     def test_his_edits_from_an_old_row_reach_every_deck_library(self):
         """His cues off an old row reach every USB library; its older beat grid, once he presses Use it, reaches the

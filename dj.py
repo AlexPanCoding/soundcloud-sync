@@ -943,6 +943,32 @@ def renamed(dir, src):
     return out
 
 
+def steps(dir, src):
+    """What each step in renamed() was, {where it was: [how, shift, where the old file went]}: "moved" (the same
+    file), "converted" (another kind of file made from it; its old file went to the Trash or iCloud: where, as
+    written), "replaced" (a copy swapped in for a damaged one: the shift swap.py measured, ms on rekordbox's clock, or
+    None when it couldn't be measured). rekordbox.py moves an old row's cues by them (lag())."""
+    how = {"soulseek-moved.tsv": "moved", "dj-moved.tsv": "moved", "dj-converted.tsv": "converted",
+           "dj-replaced.tsv": "replaced"}
+    out = {}
+    for name in RECORDS:
+        for line in read(dir, name).splitlines():
+            r = (line.split("\t") + ["", ""])
+            old, new = r[0], r[1]
+            if not (old and new and old != new):
+                continue
+            shift, went = None, ""
+            if how[name] == "replaced":
+                try:
+                    shift = float(r[2]) if r[2].strip() else None
+                except ValueError:
+                    shift = None
+            elif how[name] == "converted":
+                went = r[2] if os.path.isabs(r[2]) else ""
+            out[os.path.join(src, old)] = [how[name], shift, went]
+    return out
+
+
 def coming(dir):
     """Files thrown back on the page ("Wrong or bad file") whose song is on the to-get list again: their old
     rekordbox rows wait for it rather than being listed for Clear. Full paths (usb-thrown.tsv: path, bytes;
@@ -1017,7 +1043,7 @@ def rekordbox(dir, src, songs, lists, leftover=()):
             hand.setdefault(l[0], l[1])
     leftover = [l[0] if isinstance(l, (list, tuple)) else l for l in leftover]
     job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked + list(leftover),
-           "handover": hand, "renamed": renamed(dir, src), "dead": os.path.join(dir, DEAD), "coming": coming(dir),
+           "handover": hand, "renamed": renamed(dir, src), "steps": steps(dir, src), "dead": os.path.join(dir, DEAD), "coming": coming(dir),
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
            "dir": dir, "facts": os.path.join(dir, twins.FACTS), "sure": twins.sure(dir, src),
            "twins": [g for g in hand if g in twinned]}

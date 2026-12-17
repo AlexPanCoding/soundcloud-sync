@@ -79,11 +79,27 @@ def keep_older(dir, rows):
         _keep(dir, history(dir) + list(rows))
 
 
+def settle_older(dir, keep, token=None):
+    """Older grids written before their join was in (rekordbox.py: "pending"), the join's token's or all: keep(row)
+    True, they stand (no longer pending); False, they go (the join didn't happen)."""
+    with _lock(dir):
+        rows, out, changed = history(dir), [], False
+        for r in rows:
+            if r.get("pending") and (token is None or r["pending"] == token):
+                changed = True
+                if not keep(r):
+                    continue
+                r = {k: v for k, v in r.items() if k != "pending"}
+            out.append(r)
+        if changed:
+            _keep(dir, out)
+
+
 def older(dir, rel, rows=None):
-    """The song's last older grid (keep_older) not the one it plays now, or None."""
+    """The song's last older grid (keep_older) not the one it plays now, or None (one whose join isn't in yet: none)."""
     now = load(dir).get(rel)
     for r in reversed(history(dir) if rows is None else rows):
-        if r.get("rel") == rel and r.get("why") == "older" and (r.get("bpm") or r.get("vary")):
+        if r.get("rel") == rel and r.get("why") == "older" and not r.get("pending") and (r.get("bpm") or r.get("vary")):
             if isinstance(now, dict) and r.get("bpm") and same((now["bpm"], now["ms"]), (r["bpm"], r["ms"])):
                 return None
             return r
