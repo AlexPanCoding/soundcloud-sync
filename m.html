@@ -82,7 +82,7 @@
 </head>
 <body>
 <section id="list">
-  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><span id="net">…</span></header>
+  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><span id="net">…</span><button id="help" aria-label="Help">?</button></header>
   <div class="bar" style="padding-top:0">
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:46%"></select>
@@ -120,6 +120,9 @@
 </section>
 
 <div id="toast"><span class="grow" id="toastText"></span><button id="toastBtn"></button></div>
+<dialog id="helpBox"><p>Your songs are already on this phone. No need to plug in your USB.</p>
+  <p>Cue edits made here, even with no signal, go to your Mac and your USB by themselves.</p>
+  <p>Add to Home Screen to keep songs offline.</p><button id="helpOk">OK</button></dialog>
 <dialog id="menu"><div class="dim" id="menuTitle" style="padding:6px 8px"></div>
   <div class="nudge"><button data-a="-1" aria-label="One beat earlier">◀ 1 beat</button><button data-a="+1" aria-label="One beat later">1 beat ▶</button></div>
   <button data-a="here">Move to playhead</button><button data-a="name">Rename</button>
@@ -632,15 +635,18 @@ async function takePacks(packs) {
     if (cur && cur.s.f === f && !(await editsFor(f)).length) { cur.cues = cues; cur.pads = clone(cues.pads); cur.mem = clone(cues.mem || []); drawPads(); draw(); }
   }
 }
+const USBLINE = 'Your songs are already on this phone. No need to plug in your USB.';
+$('#help').onclick = () => $('#helpBox').showModal(); $('#helpOk').onclick = () => $('#helpBox').close();
 async function notes() {
-  const ns = await kv('notices', []);
-  $('#notes').innerHTML = ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
+  const ns = await kv('notices', []), hint = !(await kv('usbHint', false));  // (said once, at the first run)
+  $('#notes').innerHTML = (hint ? `<div class="note"><span class="grow">${USBLINE}</span><button data-hint>OK</button></div>` : '') + ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
       ? `Cues on “${esc(n.t)}” couldn't reach ${HOME} (song gone?).`
       : `${n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too: kept the ${n.mine ? "phone's" : "Mac's"} (newer).`}</span>
       ${n.bad ? '' : `<button data-swap="${i}">Swap</button>`}<button data-x="${i}" aria-label="Dismiss">✕</button></div>`).join('');
 }
 $('#notes').onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.hint !== undefined) { await put('kv', true, 'usbHint'); return notes(); }
   const ns = await kv('notices', []), i = +(b.dataset.swap ?? b.dataset.x), n = ns[i]; if (!n) return;
   if (b.dataset.swap !== undefined) {
     try { const u = await api('/m/api/swap', {id: n.id, key: n.key}); await takePacks(u.packs); toast('Swapped.'); }
