@@ -254,8 +254,10 @@ def engine_apply(qc, lp, rate, want, off=0.0):
             color = v.get("color") or ENGINE_DEFAULT[i]
             cues[i] = [v.get("name") or f"Cue {i + 1}", eng_pos(v["ms"], rate, off), b"\xff" + bytes(rgb(color))]
             continue
-        at = [j for j, l in enumerate(loops) if l[3] and l[4] and eng_ms(l[1], rate, off) == v["ms"]]
-        at = at or [j for j, l in enumerate(loops) if not (l[3] and l[4])]
+        # (two loops that start together: the one engine_cues shows, the last whole one, is the one changed)
+        same = [j for j, l in enumerate(loops) if l[3] and l[4] and eng_ms(l[1], rate, off) == v["ms"]]
+        at = [j for j in same if loops[j][2] > loops[j][1]][-1:] or same[:1] or \
+            [j for j, l in enumerate(loops) if not (l[3] and l[4])]
         if not at:
             full.append(key)
             continue
@@ -2419,6 +2421,18 @@ def line(brought, sent, waiting, problems, held=0):
     return ", ".join(parts + problems[:1])
 
 
+def apart_form(dir, rel, key, v, songs):
+    """A cue on rekordbox's clock as Engine holds it on an MP3 kept apart: on Engine's own clock, the way The Crate
+    puts cues there (smart_clock), in Engine's form; None when Engine can't hold it."""
+    v = clean(v)
+    if v is None:
+        return None
+    # (the very lead The Crate placed it by, smart_place: the smart cues' note, never the grid's, or Undo misses it)
+    to = smart_clock("engine", rel, (songs.get(rel) or {}).get("lead", 0))
+    v = dict(v, ms=to(v["ms"] / 1000), **({"end": to(v["end"] / 1000)} if "end" in v else {}))
+    return project("engine", key, v, "")
+
+
 def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
     """Puts back what the last run replaced, in each place (where nothing newer was set there since). Cues that
     were only added stay, but for a song that run worked out again (a redo, "redone"): the cues the redo added come
@@ -2437,10 +2451,27 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
     try:
         writes, left = {}, []
         lost = {}  # an edit that lost to a newer one in a library: Undo puts it in wherever the newer one still is
+        known = []  # (the smart cues' notes, read once: each MP3's lead, for Engine's cues kept apart)
         for c in last["changes"]:
             if c.get("lost") and c["old"] is not None:
                 lost[(c["rel"], c["key"])] = c["old"]
                 for p in places:
+                    if p.kind == "engine" and p.cues(c["rel"]) is None and c["rel"] in getattr(p, "mp3", {}):
+                        if not known:  # (Engine's cues kept apart, on its own clock: there too)
+                            import smartedit
+                            known.append(smartedit.load(dir)["songs"])
+                        new, old = (apart_form(dir, c["rel"], c["key"], c[k], known[0]) for k in ("new", "old"))
+                        # (a memory cue there is known by its time on Engine's clock, the way smart_fill put it)
+                        key = f"mem:{new['ms']}" if c["key"].startswith("mem:") and new is not None else c["key"]
+                        have = p.mp3[c["rel"]].get("cues") or {}
+                        # (a loop is found there by its start: Undo of one that moved would put it on another)
+                        if new is not None and old is not None and have.get(key) == new and \
+                                (not key.startswith("mem:") or old["ms"] == new["ms"]):
+                            if p.writable:
+                                writes.setdefault(p.name, {}).setdefault(c["rel"], {})[key] = old
+                            else:
+                                left.append(c)
+                        continue
                     if p.cues(c["rel"]) is None or project(p.kind, c["key"], c["new"], c["rel"]) is None:
                         continue
                     if p.cues(c["rel"]).get(c["key"]) == project(p.kind, c["key"], c["new"], c["rel"]):
