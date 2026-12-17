@@ -853,8 +853,10 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 elif not os.path.exists(f) and kind == "song" and name == "Serato on the USB" and mine_row(f) and \
                         (nfc(f) in serato_his or nfc(f) not in serato_ours or not serato_settles(f)):
                     # (a line the deck run's Serato step leaves: in a crate of his or Serato's own list, which it
-                    # never writes, or one no proof ties to one song)
-                    serato_left.add(nfc(f))
+                    # never writes, or one no proof ties to one song. The Crate's own crates count it as left only
+                    # when its line there stays too: serato_only_left)
+                    if nfc(f) not in serato_ours or not serato_settles(f):
+                        serato_left.add(nfc(f))
                     rep.bad("Library rows", f"{name} lists a song that isn't there", f, "yours",
                             "Which song it was isn't known for sure, so The Crate leaves it: in Serato, find the "
                             "file again or remove the line." if nfc(f) not in serato_his else
