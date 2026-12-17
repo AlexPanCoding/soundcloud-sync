@@ -147,10 +147,11 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   # the Mac's copy, has its waveform, grid and cues, and the lists are right in rekordbox, Engine DJ and Serato. A
   # damaged USB copy of the very recording the Mac has is swapped for it by itself (selfcheck.py); the rest is
   # listed on the page, each with its one button. It waits for a check already going, within the hour (UNTIL).
+  # --full: every file on the USB read afresh, never a kept result (flash goes bad under the same size and time).
   if [ -z "$MID" ] && [ -z "$HELD" ] && [ -x "$PY" ]; then
     echo "$$ checking-usb $TOTAL" >"$STATE"
     HW=$((UNTIL - $(date +%s))); [ "$HW" -lt 60 ] && HW=60
-    VOLUMES="${VOLUMES:-/Volumes}" "$PY" "$DIR/health.py" "$DIR" "$SRC" --wait "$HW" >/dev/null 2>>"$DIR/dj.log"; HC=$?
+    VOLUMES="${VOLUMES:-/Volumes}" "$PY" "$DIR/health.py" "$DIR" "$SRC" --wait "$HW" --full >/dev/null 2>>"$DIR/dj.log"; HC=$?
     if [ "$HC" = 75 ]; then  # (another check held it past the whole wait: no eject under it)
       HELD=1
       echo "$(date '+%F %R')  USB \"$NAME\": its check waits for another one still going; not ejected" >> "$DIR/usb.log"

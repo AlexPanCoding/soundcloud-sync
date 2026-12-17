@@ -44,6 +44,7 @@ ACTS = {"run": "Put it right", "quit": "Quit rekordbox to put it right", "goahea
         "mac": "Put the Mac's good copy there", "repair": "Put back the last good backup", "again": "Check again",
         "rbrestore": "Open rekordbox to restore its library", "shop": "Find it to buy",
         "rebuild": "Rebuild this USB", "newusb": "Use a new USB"}
+STANDALONE = ("rebuild", "newusb")  # (acts only ever by their own button, never in Put it right all)
 # ("shop": no copy that plays anywhere and nowhere known to get one: the song's search on Bandcamp, lossless.)
 
 
@@ -138,10 +139,13 @@ class Cache:
     time and inode do (a USB file is played through again after RECHECK: flash goes bad without its time changing).
     Only a good result is kept (and only a good one is believed: an older check kept its failures): a file that
     failed is looked at again next run (the USB pulled mid-check, a slow
-    moment), and one that changed or went while it was read counts as not looked at."""
+    moment), and one that changed or went while it was read counts as not looked at. fresh: a folder (the USBs') whose
+    files are all read afresh this run, whatever is kept (the full USB check: flash goes bad under the same size,
+    time and inode); what it finds is still kept for the runs after."""
 
-    def __init__(self, dir):
+    def __init__(self, dir, fresh=None):
         self.path = os.path.join(dir, "health-cache.json")
+        self.fresh = fresh.rstrip("/") + "/" if fresh else None
         try:
             with open(self.path) as f:
                 self.d = json.load(f)
@@ -157,7 +161,7 @@ class Cache:
         k, now = [st.st_size, st.st_mtime_ns, st.st_ino], int(time.time())
         with self.lock:
             e = self.d.get(path)
-            if e and same(e.get("k"), k) and what in e and keep(e[what]) and not (path.startswith("/Volumes/") and
+            if e and same(e.get("k"), k) and what in e and not (self.fresh and path.startswith(self.fresh)) and keep(e[what]) and not (path.startswith("/Volumes/") and
                                                                now - e.setdefault("t", now) > RECHECK):
                 return e[what]
         try:
@@ -478,12 +482,12 @@ def free(exclusive=False):
 
 
 def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=None, hold=free,
-        workers=max(2, (os.cpu_count() or 4) // 2)):
+        workers=max(2, (os.cpu_count() or 4) // 2), full=False):
     """hold: what each write step holds while it writes (once(): the deck runs' lock, shared), never the long
     reads; it yields False when the step is left out (another run held the library too long). Whether rekordbox
     is open is asked again before each write step (a run can take an hour)."""
     import cues, place, usb_ask, usb_tidy
-    rep, cache, tool = Report(), Cache(dir), ffmpeg()
+    rep, cache, tool = Report(), Cache(dir, volumes if full else None), ffmpeg()  # (full: every USB file read afresh)
     WHERE.clear()
     usb_name = (read(dir, "usb.txt") or "").strip()
     usb = os.path.join(volumes, usb_name) if usb_name and os.path.isdir(os.path.join(volumes, usb_name)) else ""
@@ -1037,7 +1041,9 @@ def gig(items, usb, name):
     on = [i for i in items if i["fix"] != "fixed" and (i["where"] == usb or i["where"].startswith(usb + "/"))]
     fixed = sum(1 for i in items if i["fix"] == "fixed" and i["where"].startswith(usb + "/"))
     n = len(on)
-    return {"usb": name, "ready": not n, "left": n, "fixed": fixed,
+    # (what Put it right can do: never Rebuild this USB or Use a new USB, each only ever by its own button)
+    fix = sum(1 for i in on if i.get("act") not in (None, "", "wait", "goahead") + STANDALONE)
+    return {"usb": name, "ready": not n, "left": n, "fixed": fixed, "fix": fix,
             "say": f"{name} is gig ready: every song plays, has its waveform and is in the right playlists in every "
                    f"deck library" if not n else
                    f"{name} isn't gig ready yet: {n:,} {'thing' if n == 1 else 'things'} to put right"}
@@ -1440,9 +1446,9 @@ def log(dir, text):
         f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
 
 
-def once(dir, src, read_only=False, wait=0, volumes=None):
+def once(dir, src, read_only=False, wait=0, volumes=None, full=False):
     """One check at a time: a run asked for while one is going is left (the next run looks again), or with wait
-    (seconds: usb.sh's plug-in check) waits for it that long at most, then runs."""
+    (seconds: usb.sh's plug-in check) waits for it that long at most, then runs. full: usb.sh's full check (run())."""
     volumes = volumes or os.environ.get("VOLUMES") or "/Volumes"
     until = time.time() + wait
     with open(os.path.join(dir, ".health.lock"), "a") as lock:
@@ -1455,9 +1461,9 @@ def once(dir, src, read_only=False, wait=0, volumes=None):
                     return None
                 time.sleep(min(5, max(0.1, until - time.time())))
         if read_only:
-            return run(dir, src, volumes, read_only=True)
+            return run(dir, src, volumes, read_only=True, full=full)
         busy = []
-        return run(dir, src, volumes, hold=lambda exclusive=False: held(dir, exclusive, busy))
+        return run(dir, src, volumes, hold=lambda exclusive=False: held(dir, exclusive, busy), full=full)
 
 
 @contextlib.contextmanager
@@ -1477,7 +1483,7 @@ def held(dir, exclusive=False, busy=None):
 
 if __name__ == "__main__":
     wait = float(sys.argv[sys.argv.index("--wait") + 1]) if "--wait" in sys.argv[:-1] else 0
-    got = once(sys.argv[1], sys.argv[2].rstrip("/"), "--read-only" in sys.argv, wait)
+    got = once(sys.argv[1], sys.argv[2].rstrip("/"), "--read-only" in sys.argv, wait, full="--full" in sys.argv)
     print(json.dumps(got and {"counts": got["counts"], "parts": got["parts"], "readOnly": got["readOnly"]}))
     if got is None and wait:
         sys.exit(75)  # (another check held it past the whole wait: usb.sh doesn't eject under it)

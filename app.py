@@ -1653,7 +1653,8 @@ def health_state():
     return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts", "gig", "songs", "fixedSongs", "damaged",
                                   "prompt")} | \
         {"items": left[:30], "more": max(0, n - min(len(left), 30)), "labels": labels_now(health.ACTS),
-         "rebuild": rebuild.state(DIR) or None, "rebuilding": rebuilding()}
+         "rebuild": rebuild.state(DIR) or None, "rebuilding": rebuilding(),
+         "cut": os.path.exists(os.path.join(DIR, usb_ask.REBUILD_HOLD, usb_ask.REBUILD_GOING))}  # (a rebuild cut short)
 
 
 def labels_now(acts):
@@ -1984,14 +1985,15 @@ HEALTH_SAYS = {"Songs on this Mac": ("song on this Mac doesn't play through", "s
 def health_plain():
     """The health check's banner (health.json): what is wrong in plain words, the song by name when there is one,
     and its one button (health_fix). None when nothing is left to press (a fix under way, a note only, or only the
-    USB's Go ahead, which has its own card at the top)."""
+    USB's Go ahead, which has its own card at the top, or Rebuild this USB and Use a new USB, each with its own
+    button)."""
     try:
         with open(os.path.join(DIR, "health.json")) as f:
             h = json.load(f)
     except (OSError, ValueError):
         return None
     press = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
-             and i["act"] not in ("wait", "goahead")]
+             and i["act"] not in ("wait", "goahead", "rebuild", "newusb")]  # (those: only by their own button)
     if not press:
         return None
     by = {}
