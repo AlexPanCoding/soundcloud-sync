@@ -613,7 +613,7 @@ def share_now():
 
 
 # slskd while The Crate is open (slskshare.py); started in main(). soulseek-share.sh gets it when it's missing.
-SHARE = slskshare.Sharer(DIR, SLSK, share_now, install=lambda: tools(("soulseek-share.sh",)))
+SHARE = slskshare.Sharer(DIR, SLSK, share_now, install=lambda: tools(("soulseek-share.sh",)), on=share_on)
 
 
 def sync_phase():

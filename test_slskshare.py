@@ -138,6 +138,9 @@ class Settings(unittest.TestCase):
         c = slskshare.config(m, "/Users/x/crate/.slskd")
         self.assertEqual(c["shares"]["directories"], [m])
         self.assertEqual(c["transfers"]["upload"]["slots"], 2)
+        # slskd's own daily limit (its MiB, per person in 0.26.2) as a second stop: never more than the day's cap
+        mb = c["transfers"]["upload"]["limits"]["daily"]["megabytes"]
+        self.assertTrue(0 < mb * 2**20 <= slskshare.limit(slskshare.DAILY))
         self.assertTrue(c["transfers"]["upload"]["speed_limit"] > 0)
         self.assertFalse(c["remote_configuration"])
         self.assertFalse(c["remote_file_management"])
@@ -180,6 +183,14 @@ class Settings(unittest.TestCase):
         self.assertNotIn('"$DIR/.soulseek-busy"', sh)  # (taken and removed only through claim and unclaim)
         self.assertIn('slskshare.py" pause "$DIR" $$', sh)
         self.assertLess(sh.index("slskshare.py\" pause"), sh.index('OUT="$("$SOCKSEEK"'))
+
+
+def holder(test, name="soulseek.sh"):
+    """A live process that ps shows as `name` (one that may hold BUSY), ended after the test."""
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", name])
+    test.addCleanup(p.wait)
+    test.addCleanup(p.kill)
+    return p
 
 
 KEYCHAIN = slskshare.keychain  # (the real one: Sharing's setUp puts a stand-in in its place)
@@ -578,7 +589,11 @@ class Sharing(unittest.TestCase):
 
     def test_the_daily_cap_leaves_room_for_the_last_look(self):
         """What goes out between two counts and the stop never takes it past 5 GB."""
-        self.assertGreaterEqual(slskshare.MARGIN, slskshare.SPEED * 1024 * (30 + 60 + 10))
+        # a count under the cap, 30 s to the next, slskd's API hanging until NO_ANSWER gives up (each question 5 s),
+        # and 10 s (+5 s after a kill) to stop: all of it at SPEED fits in MARGIN
+        self.assertGreaterEqual(slskshare.MARGIN, slskshare.SPEED * 1024 * (30 + slskshare.NO_ANSWER + 5 + 10 + 5))
+        self.assertGreaterEqual(slskshare.WORST, slskshare.COUNT_EVERY + slskshare.NO_ANSWER + slskshare.API_WAIT
+                                + slskshare.STOP_WAIT)
         self.assertEqual(slskshare.limit(slskshare.DAILY), slskshare.DAILY - slskshare.MARGIN)
         self.logged_in = True
         self.sh.step()
@@ -587,6 +602,76 @@ class Sharing(unittest.TestCase):
         self.sh.step()
         self.assertFalse(self.sh.running())
         self.assertEqual(self.sh.state["state"], "capped")
+
+    def test_a_song_thrown_away_frees_its_room_even_with_slskd_stopped(self):
+        """A link is a song's second name: while it is there, throwing the song away frees nothing. The share
+        folder is tidied whether slskd runs or not, and what is held meanwhile counts as free room."""
+        on = [True]
+        sh = self.sharer(on=lambda: on[0])
+        self.song("gone.mp3", b"x" * 10000)
+        self.song("kept.mp3")
+        self.approve("gone.mp3", "kept.mp3")
+        sh.step()
+        self.assertTrue(sh.running())
+        self.assertEqual(sh._link(os.path.realpath(self.music)), 2)
+        self.want = False  # slskd stopped (The Crate's page closed, offline, paused, capped), sharing still on
+        sh.step()
+        self.assertFalse(sh.running())
+        os.remove(os.path.join(self.music, "gone.mp3"))
+        self.assertGreater(slskshare.held(self.dir), 0)
+        import liked
+        with mock.patch.object(liked.shutil, "disk_usage", lambda p: mock.Mock(free=10**9)):
+            self.assertEqual(liked.free_gb(self.dir, self.dir), (10**9 + slskshare.held(self.dir)) / 1e9)
+            self.assertEqual(liked.free_gb(self.dir), 1.0)
+        sh.pruned = 0  # (PRUNE_EVERY later)
+        sh.step()
+        self.assertEqual({os.path.relpath(os.path.join(r, f), sh.share) for r, _, fs in os.walk(sh.share)
+                          for f in fs}, {"kept.mp3"})
+        self.assertEqual(slskshare.held(self.dir), 0)
+        self.song("new.mp3")
+        self.approve("new.mp3")
+        sh.step()  # (the list changed: looked at at once, but no link made while slskd is stopped)
+        self.assertFalse(os.path.exists(os.path.join(sh.share, "new.mp3")))
+
+    def test_turning_sharing_off_empties_the_share_folder(self):
+        on = [True]
+        sh = self.sharer(on=lambda: on[0])
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        sh.step()
+        self.assertTrue(os.path.exists(os.path.join(sh.share, "a.mp3")))
+        on[0] = self.want = False
+        sh.step()
+        self.assertFalse(sh.running())
+        self.assertEqual([f for _, _, fs in os.walk(sh.share) for f in fs], [])
+        self.assertTrue(os.path.exists(os.path.join(self.music, "a.mp3")))  # (the song itself stays)
+        import app, inspect
+        self.assertIn("on=share_on", inspect.getsource(app))
+
+    def test_a_note_left_under_a_number_now_another_programs_is_cleared(self):
+        """After a restart, BUSY's number can belong to any program: sharing would stay paused for ever."""
+        other = holder(self, "something-else")
+        with open(os.path.join(self.dir, slskshare.BUSY), "w") as f:
+            f.write(str(other.pid))
+        time.sleep(0.2)
+        self.assertEqual(slskshare.busy(self.dir), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, slskshare.BUSY)))
+        for name in ("/Users/x/crate/soulseek.sh", "soulseek-login.sh", "/Users/x/crate/app.py"):
+            search = holder(self, name)
+            time.sleep(0.2)
+            self.assertTrue(slskshare.claim(self.dir, search.pid))
+            self.assertEqual(slskshare.busy(self.dir), search.pid, name)
+            slskshare.unclaim(self.dir, search.pid)
+
+    def test_every_share_state_has_words_on_the_page(self):
+        with open(os.path.join(HERE, "index.html")) as f:
+            page = f.read()
+        row = page[page.index("$('slskShareState').textContent = !sh.on"):]
+        row = row[:row.index("[sh.state]")]
+        for state in ("sharing", "paused", "starting", "waiting", "offline", "capped", "kicked", "missing", "error",
+                      "refused", "off"):
+            self.assertIn(state + ":", row)
+        self.assertIn(">Turn on sharing</button>", page)
 
     def test_slskd_not_answering_itself_never_counts_against_the_account(self):
         answer = self.answer
@@ -632,9 +717,8 @@ class Sharing(unittest.TestCase):
         self.assertLessEqual(slskshare.SPEED * 1024, 10**6)
 
     def test_only_one_signed_in_at_a_time_and_each_clears_only_its_own_note(self):
-        other = subprocess.Popen(["sleep", "30"])
-        self.addCleanup(other.wait)
-        self.addCleanup(other.kill)
+        other = holder(self)
+        time.sleep(0.2)
         self.assertTrue(slskshare.claim(self.dir, other.pid))
         self.assertFalse(slskshare.claim(self.dir, os.getpid()))  # a search holds it: no sign-in check now
         slskshare.unclaim(self.dir, os.getpid())  # (not this one's: left alone)
@@ -875,8 +959,10 @@ class AppSide(unittest.TestCase):
     def check(self, out, timeout=False, busy=None, searched=None):
         """soulseek_login with a stand-in sockseek and Keychain; what sockseek was given, and what came back.
         busy: the process id of a search already signed in (its note, BUSY)."""
-        app, seen = self.app, {}
+        app, seen, real = self.app, {}, subprocess.run
         def run(args, **kw):
+            if args[0] == "ps":  # (slskshare.busy() asking what holds BUSY)
+                return real(args, **kw)
             if args[0] == app.SOCKSEEK:
                 seen["args"] = list(args)
                 conf = args[args.index("--config") + 1]
@@ -943,9 +1029,8 @@ class AppSide(unittest.TestCase):
 
     def test_no_sign_in_check_while_a_search_is_signed_in(self):
         """soulseek.sh (or soulseek-login.sh) holds BUSY: a second sign-in as the same name would end its session."""
-        search = subprocess.Popen(["sleep", "30"])
-        self.addCleanup(search.wait)
-        self.addCleanup(search.kill)
+        search = holder(self)
+        time.sleep(0.2)
         said, seen = self.check("Results: 3\n", busy=search.pid)
         self.assertEqual(said, "Soulseek is searching right now. Try again once it's done.")
         self.assertNotIn("args", seen)  # sockseek never ran

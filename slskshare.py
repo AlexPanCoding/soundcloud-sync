@@ -44,9 +44,21 @@ HOME = ".slskd"  # slskd's own folder (settings, logs, its empty download folder
 SLOTS = 2  # people downloading from you at once
 SPEED = 976  # KiB/s for all of them together (1 MB/s): a DJ's internet stays free for everything else
 DAILY = 5 * 10**9  # bytes uploaded a day at most; then sharing waits for the next day
-# What can still go out at SPEED before the cap is seen and slskd has stopped: 30 s between counts, a minute of
-# counts that fail, 10 s to stop. Sharing stops that much before DAILY (2% of it), so DAILY is never passed.
-MARGIN = SPEED * 1024 * 100
+TICK = 3.0  # seconds between two turns of the loop
+COUNT_EVERY = 30  # seconds between two counts of today's uploads
+API_WAIT = 5  # seconds a question to slskd's web API (or reachable()) waits for an answer
+STOP_WAIT = 15  # stop(): up to 10 s for slskd to end, then it is killed (and waited for, 5 s at most)
+PRUNE_EVERY = 30  # seconds between two looks at the share folder, whether slskd runs or not (and at once when
+# the safety check's list changes): a song gone from the music folder loses its link, so its room is freed
+GAP = 60  # seconds between two sign-ins, whatever happens
+KICKED = 30 * 60  # another program signed in as this name
+NO_ANSWER = 2 * 60  # not signed in by then (slskd keeps trying), or slskd itself not answering: stopped, tried later
+# The most that can still go out at SPEED after the last count that was under the cap: COUNT_EVERY until the next
+# one; slskd's web API then hanging (each question API_WAIT) or the sign-in lost, for NO_ANSWER; the turn that sees
+# it (TICK, its question, and reachable()); and the stop. About 3 minutes (183 MB, under 4% of DAILY): sharing stops
+# that much before DAILY, so DAILY is never passed. slskd's own daily limit (config()) is a second stop, per person.
+WORST = COUNT_EVERY + API_WAIT + NO_ANSWER + TICK + 2 * API_WAIT + STOP_WAIT
+MARGIN = SPEED * 1024 * WORST
 
 
 def limit(daily):
@@ -60,10 +72,6 @@ AUDIO = "mp3|flac|wav|aiff?|m4a|ogg|opus|alac|aac"
 FILTERS = [r"[\\/]\.", r"\.incomplete$", "Icon\r$"]
 TURNED_AWAY = 3  # people refusing you in one run before the page says so
 RUNS = 20  # runs kept in ACCOUNT
-
-GAP = 60  # seconds between two sign-ins, whatever happens
-KICKED = 30 * 60  # another program signed in as this name
-NO_ANSWER = 2 * 60  # not signed in by then (slskd keeps trying): stopped, noted, and tried again later
 
 
 def _now():
@@ -171,7 +179,7 @@ def read_run(text):
     return {"refused": reasons, "turnedAway": len(away), "login": login}
 
 
-def reachable(server=SERVER, timeout=5):
+def reachable(server=SERVER, timeout=API_WAIT):
     """True when Soulseek's server can be reached: its name looks up and it takes a connection. A blocked account
     still gets that far (the server just never answers its sign-in); no internet doesn't."""
     try:
@@ -281,16 +289,19 @@ def approved(dir, music):
     return out
 
 
-def links(dir, music, root):
+def links(dir, music, root, make=True):
     """root (The Crate's own folder, LINKS) made to hold a hard link to each approved() song and nothing else: the
     same file, so no room is taken and the song is never changed, and what slskd shares. A song that is no longer
-    approved (thrown back, quarantined, changed, gone) loses its link here, so it stops being shared at once. A song
-    on another disk can't be linked and isn't shared. The number of songs shared."""
+    approved (thrown back, quarantined, changed, gone) loses its link here, so it stops being shared at once, and
+    its room is freed when it is thrown away. A song on another disk can't be linked and isn't shared. make=False:
+    links only removed, none made (slskd isn't running). The number of songs shared."""
     real_root, real_music = os.path.realpath(root), os.path.realpath(music)
     if (real_root == real_music or real_root.startswith(real_music + os.sep)
             or real_music.startswith(real_root + os.sep)):
         raise ValueError("the share folder must be apart from the music folder")
     want = {rel: st for rel, st in approved(dir, music)}
+    if not make and not os.path.isdir(root):
+        return 0
     os.makedirs(root, mode=0o700, exist_ok=True)
     for r, dirs, files in os.walk(root, topdown=False):
         for fn in files + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
@@ -308,7 +319,7 @@ def links(dir, music, root):
             except OSError:
                 pass
     n = 0
-    for rel, st in want.items():
+    for rel, st in want.items() if make else ():
         dst = os.path.join(root, rel)
         try:
             have = os.lstat(dst)
@@ -330,14 +341,50 @@ def links(dir, music, root):
     return n
 
 
-def config(music, home):
+def unshare(root):
+    """Everything in the share folder removed (sharing turned off): only links, so the songs stay where they are and
+    a song thrown away later frees its room."""
+    for r, dirs, files in os.walk(root, topdown=False):
+        for fn in files + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
+            try:
+                os.unlink(os.path.join(r, fn))
+            except OSError:
+                pass
+        for d in dirs:
+            try:
+                os.rmdir(os.path.join(r, d))
+            except OSError:
+                pass
+
+
+def held(dir, dev=None):
+    """Bytes on the disk that only the share folder holds (its link is a song's last: the song itself is gone), on
+    disk `dev` only when given. That room is free in all but name: the next look at the share folder frees it
+    (Sharer, every PRUNE_EVERY), and what counts free room (liked.py) counts it as free."""
+    n = 0
+    for r, _, files in os.walk(os.path.join(dir, LINKS)):
+        for fn in files:
+            try:
+                st = os.lstat(os.path.join(r, fn))
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and (dev is None or st.st_dev == dev):
+                n += st.st_blocks * 512
+    return n
+
+
+def config(music, home, daily=DAILY):
     """slskd's settings (JSON is YAML too). Nothing secret: the sign-in and keys go in its environment."""
     return {
         "headless": True, "remote_configuration": False, "remote_file_management": False,
         "flags": {"no_version_check": True, "no_config_watch": True},
         "directories": {"incomplete": os.path.join(home, "incomplete"), "downloads": os.path.join(home, "downloads")},
         "shares": {"directories": [music], "filters": filters(music), "cache": {"storage_mode": "memory", "retention": 720}},
-        "transfers": {"upload": {"slots": SLOTS, "speed_limit": SPEED}, "download": {"slots": 1}},
+        # slskd's own daily limit (its MiB, per person: slskd 0.26.2 has no total one) stops anyone taking more
+        # than the day's cap even if The Crate's count of uploads hangs.
+        "transfers": {"upload": {"slots": SLOTS, "speed_limit": SPEED,
+                                 "limits": {"daily": {"megabytes": max(1, limit(daily) // 2**20)}}},
+                      "download": {"slots": 1}},
         "retention": {"logs": 7},
         "soulseek": {"description": "Shared from The Crate.", "distributed_network": {"disable_children": True}},
     }
@@ -376,16 +423,32 @@ def _is_slskd(pid):
     return "slskd" in cmd
 
 
+# What signs in as this name and so writes BUSY: soulseek.sh, soulseek-login.sh, app.py (its sign-in check).
+HOLDERS = re.compile(r"(?:^|[/\s])(?:soulseek\.sh|soulseek-login\.sh|app\.py|slskd)(?:\s|$)")
+
+
+def _ours(pid):
+    """pid is one of HOLDERS (or this very process), not another program that got its number after it ended (a
+    restart of the Mac): a note it left would keep sharing paused for ever. ps failing is no answer: trusted."""
+    if pid == os.getpid():
+        return True
+    try:
+        r = subprocess.run(["ps", "-p", str(pid), "-o", "args="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return bool(HOLDERS.search(r.stdout.strip())) if r.returncode in (0, 1) else True
+
+
 def busy(dir):
     """soulseek.sh's process id while it searches (it is signed in then), else 0. A note left by one that died
-    is cleared."""
+    (or whose number is now another program's) is cleared."""
     path = os.path.join(dir, BUSY)
     try:
         with open(path) as f:
             pid = int(f.read().strip() or 0)
     except (OSError, ValueError):
         return 0
-    if pid and _alive(pid):
+    if pid and _alive(pid) and _ours(pid):
         return pid
     try:
         os.remove(path)
@@ -559,8 +622,10 @@ class Sharer:
     Crate open: app.py); install() gets slskd when it is missing (never while holding the lock: it can take
     minutes). run() is the loop (a daemon thread); stop() ends it all."""
 
-    def __init__(self, dir, music, want, install=lambda: None, binary=None, server=None, tick=3.0, daily=DAILY):
+    def __init__(self, dir, music, want, install=lambda: None, binary=None, server=None, tick=TICK, daily=DAILY,
+                 on=None):
         self.dir, self.music, self.want, self.install = dir, music, want, install
+        self.on = on or want  # sharing turned on (the page's setting): off, the share folder is emptied
         self.binary = binary or SLSKD
         self.server = server  # (address, port) of a test server, else Soulseek's own
         self.tick, self.daily = tick, daily
@@ -585,7 +650,8 @@ class Sharer:
         self.unknown = 0.0  # since when they couldn't be (0: they could)
         self.api_down = 0.0  # since when slskd itself hasn't answered (0: it has)
         self.share = os.path.join(dir, LINKS, os.path.basename(os.path.normpath(music)) or "Music")
-        self.linked = None  # safety-ok.tsv as links() last saw it
+        self.linked = None  # safety-ok.tsv as links() last saw it ("off": the share folder emptied)
+        self.pruned = 0.0  # when the share folder was last looked at
         st = _load(os.path.join(dir, STATE), {})
         last = st.get("shared")  # the counts slskd last shared (counts())
         self.shared = last if isinstance(last, list) and len(last) == 2 else None
@@ -683,7 +749,7 @@ class Sharer:
             os.chmod(self.home, 0o700)
             conf = os.path.join(self.home, "slskd.yml")
             self._link(music)
-            _dump(conf, config(self.share, self.home))
+            _dump(conf, config(self.share, self.home, self.daily))
             self.key, self.port = secrets.token_hex(24), _free_port()
             env = {"PATH": "/usr/bin:/bin", "HOME": os.path.expanduser("~"),
                    "SLSKD_APP_DIR": self.home, "SLSKD_CONFIG": conf, "SLSKD_HEADLESS": "true",
@@ -730,14 +796,15 @@ class Sharer:
              'kill -TERM "$2" 2>/dev/null', "crate-share-watch", str(os.getpid()), str(self.proc.pid)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
-    def _link(self, music):
-        """links() for the share, noted so check() does it again when the safety check's list changes."""
+    def _link(self, music, make=True):
+        """links() for the share, noted so _tidy() does it again when the safety check's list changes."""
         try:
             st = os.stat(os.path.join(self.dir, "safety-ok.tsv"))
             self.linked = (st.st_mtime_ns, st.st_size)
         except OSError:
             self.linked = (0, 0)
-        return links(self.dir, music, self.share)
+        self.pruned = _now()
+        return links(self.dir, music, self.share, make)
 
     def stop(self, state="off", **kw):
         with self.lock:
@@ -745,7 +812,7 @@ class Sharer:
             if p and p.poll() is None:
                 p.terminate()
                 try:
-                    p.wait(10)
+                    p.wait(STOP_WAIT - 5)
                 except subprocess.TimeoutExpired:
                     p.kill()
                     p.wait(5)
@@ -768,7 +835,7 @@ class Sharer:
     # -- watching it
     def api(self, path):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/v0/{path}", headers={"X-API-Key": self.key})
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=API_WAIT) as r:
             return json.loads(r.read() or b"null")
 
     def _new_log(self):
@@ -823,10 +890,9 @@ class Sharer:
                 return self.stop("waiting", until=int(self.not_before))
             return None
         self.api_down = 0.0
-        self._relink()
         if srv.get("isLoggedIn"):
             self.out_since = 0.0
-            if _now() - self.counted >= 30:
+            if _now() - self.counted >= COUNT_EVERY:
                 self.counted = _now()
                 sent = self.count_uploads()
                 if sent is None:
@@ -863,15 +929,24 @@ class Sharer:
             self._backoff(min(60 * 2 ** self.fails, 3600))
             return self.stop("offline" if off else "waiting", until=int(self.not_before))
 
-    def _relink(self):
-        """The safety check's list changed (a song added, thrown back or quarantined): the share follows at once."""
+    def _tidy(self):
+        """The share folder, at every turn whether slskd runs or not: emptied when sharing is turned off (or the
+        music folder is gone or on a USB); else, when the safety check's list changed (a song added, thrown back
+        or quarantined) and every PRUNE_EVERY, it follows the list and the music folder (a song thrown away loses
+        its link, so its room is freed). Links are made only while slskd runs."""
+        music = os.path.realpath(self.music)
+        if not self.on() or not os.path.isdir(music) or music.startswith("/Volumes/"):
+            if self.linked != "off":
+                unshare(os.path.join(self.dir, LINKS))
+                self.linked = "off"
+            return
         try:
             st = os.stat(os.path.join(self.dir, "safety-ok.tsv"))
             now = (st.st_mtime_ns, st.st_size)
         except OSError:
             now = (0, 0)
-        if now != self.linked:
-            self._link(os.path.realpath(self.music))
+        if now != self.linked or _now() - self.pruned >= PRUNE_EVERY:
+            self._link(music, make=self.running())
 
     def count_uploads(self):
         """Bytes uploaded today (SENT, kept across restarts), with what slskd says it sent since the last look. Each
@@ -908,7 +983,14 @@ class Sharer:
         return today
 
     def step(self):
-        """One turn of the loop."""
+        """One turn of the loop, and the share folder tidied after it (_tidy())."""
+        with self.lock:
+            try:
+                return self._step()
+            finally:
+                self._tidy()
+
+    def _step(self):
         with self.lock:
             pause = busy(self.dir) or self.held
             if self.want() and not pause and sent_today(self.dir) >= limit(self.daily):
