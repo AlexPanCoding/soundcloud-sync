@@ -1236,7 +1236,9 @@ def adopt(dir, songs, there):
         was = json.load(open(os.path.join(dir, WRITTEN)))
     except (OSError, ValueError):
         return 0
-    table = genres.table_of(genres.load(dir))
+    g = genres.load(dir)
+    named, worded = genres.table_of(g, words=False), genres.table_of(g)
+    match = lambda x: genres.match(x, named) or genres.match(x, worded)  # a genre you typed is that genre, then words
     picks, said = {}, []
     names = {"rekordbox": "rekordbox", "rekordbox-usb": "rekordbox on the USB", "engine": "Engine DJ"}
     was = was if isinstance(was, dict) else {}
@@ -1254,8 +1256,8 @@ def adopt(dir, songs, there):
                 continue
             if genres.norm(new) == genres.norm(s.get("tag_genre")):
                 continue
-            parts = [genres.match(p, table) for p in re.split(r"[;/,|]", new)]
-            mine = [genres.match(new, table)] if genres.match(new, table) else [p for p in parts if p][:3] or [new]
+            parts = [match(p) for p in re.split(r"[;/,|]", new)]
+            mine = [match(new)] if match(new) else [p for p in parts if p][:3] or [new]
             if s["genres"][:1] == mine[:1]:
                 continue  # it already says what the page says, written another way
             picks[s["key"]] = list(dict.fromkeys(mine))

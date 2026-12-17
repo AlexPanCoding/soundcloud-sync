@@ -1833,7 +1833,8 @@ function draw() {
       if (!shown.length) ot.append(el('small', { className: 'none', textContent: 'No song matches.' }));
     }
     const one = tunes.filter(t => tickedSongs.has(t.id));
-    const picked = all ? [every] : u.lists.filter(l => ticked.has(l.id));
+    const picked = all ? [every, ...u.lists.filter(l => l.kind !== 'playlist' && l !== every && ticked.has(l.id))]  // (a folder you ticked: its songs too)
+      : u.lists.filter(l => ticked.has(l.id));
     const n = picked.reduce((a, l) => a + l.count, 0) + one.length, mb = picked.reduce((a, l) => a + l.mb, 0) + Math.round(one.reduce((a, t) => a + t.mb, 0));
     const copy = el('button', { textContent: 'Copy to my library', disabled: !picked.length && !one.length });
     copy.onclick = async () => {
@@ -2080,8 +2081,8 @@ function drawOpts() {
     const b = el('button', { textContent: t }); b.setAttribute('aria-pressed', o.helper === v);
     b.onclick = () => { if (o.helper !== v) setOpt({ helper: v }, t + ' does it from now on.'); };
     hp.append(b); });
-  line('Helper', 'Who gets free downloads and makes SoundCloud playlists for you in Chrome.', hp);
   if (!NODL) {  // (a paid edition: no Soulseek, no free-download gates)
+  line('Helper', 'Who gets free downloads and makes SoundCloud playlists for you in Chrome.', hp);
   const dl = el('select', {}, el('option', { value: '', textContent: 'Best', selected: !o.fast }), el('option', { value: '1', textContent: 'Fast', selected: !!o.fast }));
   dl.setAttribute('aria-label', 'Downloads from Soulseek');
   dl.style.flexShrink = '0';  // (its words are longer than the select: it was squeezed to "Be")

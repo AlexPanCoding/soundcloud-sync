@@ -510,6 +510,9 @@ class SmartOptions(unittest.TestCase):
         self.assertIn("call('/api/dj/options', { helper: w })", page)
         self.assertNotIn("localStorage.setItem('crateAgent'", page)
         self.assertNotIn("'or Codex'", page)
+        load = page.index("  paintSetup(s); last = s; draw(); paintStart(s); paintHelper(); scplLine(s);")
+        self.assertIn("adoptOldPick(s);", page[load:page.index("\n}", load)])  # whichever tab is open
+        self.assertNotIn("(adoptOldPick(s),", page)  # (not only with the Free links button)
         self.assertIn("line('Helper',", open(os.path.join(HERE, "dj.html"), encoding="utf-8").read())
 
     def test_look_is_checked_before_it_is_saved(self):

@@ -33,6 +33,9 @@ class Songs(unittest.TestCase):
                 f.write(b"ID3" + rel.encode() + b"\0" * 3000)
         self.env = mock.patch.dict(os.environ, {"VOLUMES": self.vols})
         self.env.start()
+        spare = mock.patch.object(friend, "SPARE", 0)  # (3 KB songs: not this Mac's free space)
+        spare.start()
+        self.addCleanup(spare.stop)
 
     def tearDown(self):
         self.env.stop()
@@ -121,7 +124,8 @@ class Page(unittest.TestCase):
     def test_the_page_sends_song_ids(self):
         page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8").read()
         self.assertIn("lists: [...picked.map(l => l.id), ...one.map(t => t.id)]", page)
-        self.assertIn("if (!await post('/api/dj/copy', body))", page)  # the ticks stay when it is refused
+        self.assertIn("if (!await post('/api/dj/copy', body))", page)
+        self.assertIn("const picked = all ? [every, ...u.lists.filter(l => l.kind !== 'playlist' && l !== every && ticked.has(l.id))]", page)  # the ticks stay when it is refused
         self.assertIn("'Select all'", page)
 
 

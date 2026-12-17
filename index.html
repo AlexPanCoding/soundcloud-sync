@@ -690,6 +690,7 @@ function render(s) {
         : 'Apple Music playlists: up to 300 songs each.')
       : '', false, true);
   paintSetup(s); last = s; draw(); paintStart(s); paintHelper(); scplLine(s);
+  adoptOldPick(s);  // (an old browser pick saved once, whichever tab is open)
 }
 
 // The Get started list: each step a friend needs once, ticked from what the app can see, with a button that opens
@@ -1213,10 +1214,10 @@ function draw() {
       // Its label names the helper that does it (the one installed, or the one picked); with both and none picked
       // yet, the guide asks once.
       ...(freeAll.length && askComment && oneClick(s) ? [commentAsk()]
-      : freeAll.length ? [(adoptOldPick(s), el('div', { className: 'agents' }, oneClick(s)
+      : freeAll.length ? [el('div', { className: 'agents' }, oneClick(s)
         ? el('button', { className: 'ghost', onclick: e => startClaude(e.target) }, '✨ Have ', agentName('claude'), ' download them')
         : el('button', { className: 'ghost', onclick: () => openHelper('free') }, '✨ Have ',
-          ...(chosen(s) ? [agentName(chosen(s))] : [agentName('claude'), ' or ', agentName('codex')]), ' download them')))] : []),
+          ...(chosen(s) ? [agentName(chosen(s))] : [agentName('claude'), ' or ', agentName('codex')]), ' download them'))] : []),
       ...(freeMsg ? [line('need', freeMsg)] : [])]));
   const BY = { claude: 'Claude', codex: 'Codex', you: 'you' };
   // ⋯ on a song still to get: "Don't get this song" by its link (ignore.py); its Undo: the toast, the Skipped tab, Options on /dj.
