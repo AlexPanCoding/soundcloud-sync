@@ -24,13 +24,16 @@ rm -f "$DIR/.soulseek-again"
 SUSER="$(security find-generic-password -s "$SERVICE" 2>/dev/null | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p')"
 SPASS="$(security find-generic-password -s "$SERVICE" -w 2>/dev/null)"
 [ -z "$SUSER" ] || [ -z "$SPASS" ] && { say "Soulseek skipped: not set up yet (run soulseek-login.sh)"; exit 0; }
+case "$SUSER$SPASS" in *'"'*|*'\'*|*$'\n'*|*$'\r'*|*$'\t'*)  # (its settings file holds the sign-in on one line)
+  say "Soulseek skipped: the saved sign-in has a quote or line break (run soulseek-login.sh again)"; exit 0;; esac
 
 mkdir -p "$SLSK"
 # One sign-in per name: sharing (slskd, run by The Crate while it's open) stops while this run is signed in, and
 # starts again once it ends. The counts it last shared are told to the server meanwhile (--shared-files), so people
 # who only serve those who share still serve you.
-echo $$ >"$DIR/.soulseek-busy"
-trap 'rm -f "$DIR/.soulseek-busy"' EXIT
+# (.soulseek-busy: taken once a sign-in check signed in as the same name has ended, removed only if this run took it)
+python3 "$DIR/slskshare.py" claim "$DIR" $$ 180 || { say "Soulseek skipped: a Soulseek sign-in check is running; the next sync tries again"; exit 0; }
+trap 'python3 "$DIR/slskshare.py" unclaim "$DIR" $$ 2>/dev/null' EXIT
 SHARED=(${=$(python3 "$DIR/slskshare.py" counts "$DIR" 2>/dev/null)})
 SHARE_ARGS=(); [ ${#SHARED} -eq 2 ] && SHARE_ARGS=(--shared-files "${SHARED[1]}" --shared-folders "${SHARED[2]}")
 # Waits until slskd has ended (up to 30 s, then ends it): see slskshare.pause.
@@ -50,7 +53,7 @@ prep() { python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"; pyt
 # would show in the list of running programs). --no-skip-existing: soulseek.py's list (soulseek.tsv: got once,
 # never again) alone decides what to search.
 CONF="$(mktemp "$DIR/.sockseek-XXXXXX")" || { say "Soulseek FAILED: could not write its settings"; exit 1; }
-trap 'rm -f "$CONF" "$DIR/.soulseek-busy"' EXIT
+trap 'rm -f "$CONF"; python3 "$DIR/slskshare.py" unclaim "$DIR" $$ 2>/dev/null' EXIT
 printf 'username = %s\npassword = %s\n' "$SUSER" "$SPASS" >"$CONF"
 # A sync's Soulseek turn ends after SLSK_HOURS (3 to start): a long list (a Liked Songs batch) otherwise held the
 # rekordbox update, the USB copy and the next sync back for a day. What it didn't reach waits for the next sync;

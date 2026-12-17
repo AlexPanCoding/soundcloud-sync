@@ -166,6 +166,7 @@ class Passes(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         shutil.copy(os.path.join(HERE, "soulseek.sh"), d)
+        shutil.copy(os.path.join(HERE, "slskshare.py"), d)  # (its BUSY note: claim and unclaim)
         open(os.path.join(d, "soulseek.py"), "w").write(STUB_PY)
         open(os.path.join(d, "safety.py"), "w").write("")
         bin_ = os.path.join(d, "bin")

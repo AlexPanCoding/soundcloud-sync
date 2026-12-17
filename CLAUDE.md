@@ -35,10 +35,10 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   also between passes and runs (`.soulseek-searched`; Soulseek bars a name that searches faster, ~30 min).
 - **Sharing while The Crate is open (`slskshare.py`, slskd from `soulseek-share.sh`: pinned, checksum checked):**
   sockseek can't share, and people on Soulseek turn away those who share nothing, so app.py runs slskd sharing only
-  the music folder's songs (never /Volumes, hidden files, other files or folders; 2 uploads at a time, 1 MB/s, 5 GB a
+  the music folder's songs (never /Volumes, hidden files, other files or folders; 2 uploads at a time, 1 MB/s (976 KiB/s), 5 GB a
   day in `soulseek-sent.json`), on by default (`dj` option `share`) but never before its one-time banner is seen
   (`shareSeen`: friends who get it in an update too). app.py itself runs all day (launchd), so "open" is
-  `slskshare.Open`: the menu-bar app running, or a page's heartbeat (`alive.js` -> `/api/open`) in the last 10 min;
+  `slskshare.Open`: the menu-bar app running, or a page's heartbeat (`alive.js` -> `/api/alive`) in the last 10 min;
   Quit counts as closed. It stops when The Crate does (a watcher kills it if app.py dies) and while `soulseek.sh`,
   `soulseek-login.sh` or the page's sign-in check runs (`slskshare.py pause`, `.soulseek-busy`; one sign-in per
   name). How Soulseek treats the account goes in `soulseek-account.json`: people who turned the downloads away, a
