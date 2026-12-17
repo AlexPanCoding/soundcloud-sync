@@ -10,8 +10,10 @@ playlist of every genre it has. Where a genre comes from, best first:
 Anything none of these settle goes to "No genre yet" on the page, one click to fix.
 
 genres.json (yours, git-ignored): {"list": [the genres you use], "songs": {song: [genres you picked]},
-"also": {genre: [the names it had before you renamed it, or the genres you deleted into it]}}. A renamed genre
-keeps catching what its old name caught ("Drum & Bass" renamed "DnB" still takes a song tagged "jungle").
+"also": {genre: [the names it had before you renamed it, or the genres you deleted into it]},
+"words": {genre: [words you typed that mean it]}}. A renamed genre keeps catching what its old name caught
+("Drum & Bass" renamed "DnB" still takes a song tagged "jungle"). Your words come before every built-in name: a
+genre "Bassline" with the words "bass house, bassline" takes songs tagged "bass house" from Bass House.
 A song is known by its SoundCloud link when it has one (so your pick survives the Soulseek copy being replaced by
 the artist's own file), else by its file name."""
 import json, os, re, unicodedata
@@ -68,7 +70,9 @@ def load(dir):
     also = {str(k): [str(x) for x in v] for k, v in (g.get("also") or {}).items() if isinstance(v, list)} \
         if isinstance(g.get("also"), dict) else {}
     was = {str(k): str(v) for k, v in g["was"].items()} if isinstance(g.get("was"), dict) else {}
-    return {"list": list(dict.fromkeys(names)), "songs": songs, "also": also, "was": was}
+    words = {str(k): [str(x) for x in v] for k, v in (g.get("words") or {}).items() if isinstance(v, list)} \
+        if isinstance(g.get("words"), dict) else {}
+    return {"list": list(dict.fromkeys(names)), "songs": songs, "also": also, "was": was, "words": words}
 
 
 def save(dir, g):
@@ -78,9 +82,10 @@ def save(dir, g):
     os.replace(p + ".tmp", p)
 
 
-def lookup(names, also=None):
+def lookup(names, also=None, words=None):
     """Every way of writing a genre -> the name on your list. Your own genres match by their own name, and a
-    renamed one by its old names too (also: {name: [old names]})."""
+    renamed one by its old names too (also: {name: [old names]}). The words you typed for a genre (words:
+    {name: [words]}) win over everything else: you said that word means that genre."""
     table = {}
     for name in names:
         table[norm(name)] = name
@@ -89,12 +94,48 @@ def lookup(names, also=None):
             table.setdefault(norm(old), name)
             for other in ALSO_N.get(norm(old), "").split():
                 table.setdefault(other, name)
+    yours = table[YOURS] = {}  # (even a word too broad to go by otherwise, like "bass": you said what it means)
+    for name in names:
+        for w in (words or {}).get(name, []):
+            if norm(w):
+                table[norm(w)] = table[wkey(w)] = yours[norm(w)] = yours[wkey(w)] = name
     return table
 
 
-def table_of(g):
-    """lookup() for your list as saved (genres.json), renamed genres' old names included."""
-    return lookup(g["list"], g.get("also"))
+YOURS = "\0yours"  # lookup()'s own words, in its table
+MAX_WORDS, MAX_TEXT = 20, 400  # words for one genre: as many as the page lets you type
+
+
+def wkey(w):
+    """One key for every spelling of a typed word ("bass house", "bass-house", "basshouse")."""
+    return norm(w).replace("-", "")
+
+
+def table_of(g, words=True):
+    """lookup() for your list as saved (genres.json), renamed genres' old names and (words) your own words included."""
+    return lookup(g["list"], g.get("also"), g.get("words") if words else None)
+
+
+def set_words(g, name, text):
+    """The words that mean a genre, typed comma-separated ("bass house, bassline"); empty clears them. A word
+    means one genre: it leaves any other genre that had it. Returns an error to show (nothing changed), or None."""
+    was = next((x for x in g["list"] if norm(x) == norm(name)), None)
+    if not was:
+        return f"{name} isn't on your list."
+    if not isinstance(text, str) or len(text) > MAX_TEXT:
+        return "Type words, separated by commas."
+    words = list(dict.fromkeys(" ".join(w.split()) for w in text.split(",") if w.strip()))
+    if len(words) > MAX_WORDS or any(len(w) > 40 or not w.isprintable() for w in words):
+        return "Up to 20 words, each under 40 letters."
+    ns, mine = {wkey(w) for w in words}, g.setdefault("words", {})
+    mine.pop(was, None)
+    for k in list(mine):
+        mine[k] = [w for w in mine[k] if wkey(w) not in ns]
+        if not mine[k]:
+            mine.pop(k)
+    if words:
+        mine[was] = words
+    return None
 
 
 def find(g, name):
@@ -116,6 +157,14 @@ def rename(g, old, new):
     if into == was:
         return None
     merge = into in g["list"]
+    words = g.setdefault("words", {})
+    seen, carried = set(), []
+    for w in [*words.get(into, []), *words.get(was, [])] if merge else words.get(was, []):
+        if wkey(w) not in seen:  # (one word in two spellings: once)
+            seen.add(wkey(w))
+            carried.append(w)
+    if len(carried) > MAX_WORDS or len(", ".join(carried)) > MAX_TEXT:  # (still editable after: set_words' limits)
+        return f"Together they'd have too many words. Take some off {was} first."
     first = g.setdefault("was", {}).pop(was, was)  # the starting genre it was first (its tempo range: tempo.OCTAVE)
     if not merge and first != into:
         g["was"][into] = first
@@ -125,6 +174,9 @@ def rename(g, old, new):
         if into not in g["list"]:
             g["list"].insert(at, into)
     g["songs"] = {k: list(dict.fromkeys(into if x == was else x for x in v)) for k, v in g["songs"].items()}
+    words.pop(was, None)
+    if carried:
+        words[into] = carried
     old_names = [was, *g["also"].pop(was, [])]
     g["also"][into] = [x for x in dict.fromkeys([*g["also"].get(into, []), *old_names]) if norm(x) != norm(into)]
     if not g["also"][into]:
@@ -146,6 +198,7 @@ def remove(g, name):
     for x in same:
         g["also"].pop(x, None)
         g.get("was", {}).pop(x, None)
+        g.get("words", {}).pop(x, None)
 
 
 def bulk(g, now, keys, name, how):
@@ -173,6 +226,9 @@ def bulk(g, now, keys, name, how):
 def match(raw, table):
     """The genre on your list a raw label means, or None."""
     n = norm(raw)
+    yours = table.get(YOURS) or {}
+    if yours.get(n) or yours.get(n.replace("-", "")):  # the words you typed, in any spelling, before anything built in
+        return yours.get(n) or yours.get(n.replace("-", ""))
     if not n or n in BROAD:
         return None
     return table.get(n) or table.get(n.replace("-", "")) or table.get(n.replace("&", "and"))

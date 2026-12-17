@@ -295,7 +295,7 @@ class HandedOn(Base):
     def test_one_that_got_the_lock_after_all_runs_and_leaves_no_note(self):
         import decklock, dj
         ran = []
-        with mock.patch.object(decklock, "start") as start, mock.patch.object(dj, "once", lambda *a: ran.append(1)), \
+        with mock.patch.object(decklock, "start") as start, mock.patch.object(dj, "once", lambda *a, **k: ran.append(1)), \
                 mock.patch.object(decklock, "_take", side_effect=[False, False, True]):
             self.assertIsNone(dj.run(self.dir, "/music", "/Vols", wait=True))
         self.assertEqual(ran, [1])
@@ -368,6 +368,25 @@ class PlugInBackup(Base):
         self.assertIn("keep it plugged in", held)
         self.assertNotIn("Glass", held)
         self.assertIn('[ "$DJ" = 75 ]', sh)
+        # (the whole wait is an hour at most: each backup's own wait cut to what is left of it, the deadline passed on)
+        self.assertIn('CRATE_LOCK_WAIT=$LOCKWAIT CRATE_LOCK_UNTIL=$UNTIL python3 "$DIR/backup.py" run', sh)
+        self.assertIn('[ "$(date +%s)" -ge "$UNTIL" ]', branch)
+        self.assertIn("CRATE_USB_UNTIL=$UNTIL", branch)
+        # (one deadline for both locks the backup waits for, none started once it is over, no retry past it)
+        self.assertIn('CRATE_LOCK_UNTIL=$UNTIL python3 "$DIR/backup.py" run', sh)
+        self.assertLess(sh.index('if [ "$LEFT" -lt 1 ]; then'), at)
+        self.assertIn('[ "${RETRY%.*}" -gt "$LEFT" ] && RETRY=$LEFT', branch)
+
+    def test_one_deadline_for_every_wait(self):
+        held = self.stuck()
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import decklock, os; t = time.time()\n"
+                "assert 'CRATE_LOCK_UNTIL' not in os.environ\n"
+                "try:\n  decklock.acquire(sys.argv[2], True)\nexcept decklock.Busy:\n  print(round(time.time() - t))")
+        env = dict(os.environ, CRATE_LOCK_WAIT="30", CRATE_LOCK_UNTIL=str(time.time() + 1))
+        r = subprocess.run([sys.executable, "-c", code, HERE, self.lock], env=env, capture_output=True, text=True,
+                           timeout=20)
+        self.assertEqual(r.stdout.strip(), "1", r.stderr)  # (cut to the deadline, not its own 30 s)
+        held.close()
 
 
 if __name__ == "__main__":

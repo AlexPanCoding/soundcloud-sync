@@ -55,6 +55,17 @@
   .alert { margin-top: var(--stack); padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
   .alert button { margin: 0; padding: 8px 16px; font-size: 15px; }
   .alert[hidden] { display: none; }
+  .runAt { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
+  .runAt small { color: var(--dim); font-size: 12px; }
+  .runAt small.bad { color: var(--bad); }
+  .optHd { font-size: 13px; color: var(--dim); margin: 18px 0 0; }
+  .alert details { flex: 1 1 260px; }
+  .alert summary { cursor: pointer; }
+  .songs { margin: 8px 0 0; padding: 0; list-style: none; color: var(--text); font-size: 14px; }
+  .songs li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
+  .songs li small { color: var(--dim); }
+  .songs button { padding: 3px 10px; font-size: 13px; }
+  .alert .warnLine { flex-basis: 100%; font-size: 13px; color: var(--dim); }
   /* Set-up that is still to do: a card of its own, never small print. */
   .setup { border: 1px solid var(--hot); border-radius: 16px; background: linear-gradient(180deg, #1f0f15, var(--panel)); padding: 22px 24px 24px; margin-bottom: 20px; }
   .setup[hidden] { display: none; }
@@ -153,8 +164,8 @@
   .addrow[hidden] { display: none; }
   .addrow input { flex: 1; }
   .addrow button { padding: 10px 20px; }
-  #editRow { max-width: 640px; flex-wrap: wrap; }
-  #editRow input { min-width: 180px; }
+  #editRow, #addRow { max-width: 640px; flex-wrap: wrap; }
+  #editRow input, #addRow input { min-width: 180px; }
   .addrow select { max-width: 220px; }
   .pills button.editing { outline: 2px solid var(--hot); outline-offset: 2px; }
   .doit .bulk { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -195,6 +206,9 @@
   .other label input { width: 18px; height: 18px; accent-color: var(--hot); flex: none; padding: 0; }
   .other label span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .other label small { color: var(--dim); font-size: 14px; white-space: nowrap; }
+  .other .songpick { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 0; border-top: 1px solid var(--line); }
+  .other .songpick input { flex: 1 1 220px; min-width: 0; }
+  .other .songpick small, .other .none { color: var(--dim); font-size: 14px; }
   .other label small i { font-style: normal; color: var(--warn); }
   .other .foot { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; padding: 14px 0; border-top: 1px solid var(--line); }
   .other .foot small { color: var(--dim); font-size: 14px; flex: 1 1 260px; }
@@ -544,7 +558,7 @@
     </div>
     <div class="acts">
       <a class="ghost lib" href="/">&larr; The Crate</a>
-      <button class="go" id="run">Update decks now</button>
+      <span class="runAt"><button class="go" id="run">Update now</button><small id="decksSay">rekordbox · Engine · Serato</small></span>
     </div>
   </header>
   <div class="ceTabs" role="tablist" aria-label="Library Manager">
@@ -578,7 +592,7 @@
     </ol>
 
     <h3>When it runs</h3>
-    <p>By itself: after every sync, when you plug in your USB, and when you change a genre here. Or press <b class="ui go">Update decks now</b>.</p>
+    <p>By itself: a minute after any change here, after every sync, and when you plug in your main USB. Or press <b class="ui go">Update now</b>.</p>
 
     <h3>Genres</h3>
     <p>Each genre is a playlist on your decks. A song's genre comes from the file, from SoundCloud, or from its sound. Your own pick here always wins.</p>
@@ -619,7 +633,7 @@
     </ol>
 
     <h3>Backup and repair</h3>
-    <p>Each time you plug in your USB, its deck libraries (cues, grids, playlists, history) and any song only it has are backed up to your iCloud Drive, or this Mac when iCloud is off. Lost or broken USB? Plug in a new one and press <b class="ui">Repair this USB</b>: every song, playlist and cue comes back. Erasing a USB is never done for you.</p>
+    <p>Each time you plug in your USB, its deck libraries (cues, grids, playlists, history) and any song only it has are backed up to your iCloud Drive, or this Mac when iCloud is off. Lost USB? Plug in a new one and press <b class="ui">New USB</b>: every song, playlist and cue comes back. Damaged songs? <b class="ui go">Update now</b> checks and fixes them. Erasing a USB is never done for you.</p>
 
     <h3>Your USB is asked first</h3>
     <p>A USB that already has things on it is not touched until you press <b class="ui go">Go ahead</b>. After that, songs go only into The Crate's own folder and playlists into its own <b>The Crate</b> folder. Your files, folders and playlists are never moved, renamed or deleted. You can stop any time.</p>
@@ -641,6 +655,7 @@
   </dialog>
 
   <div class="alert" id="alert" hidden></div>
+  <div class="alert" id="usbAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -653,7 +668,7 @@
   <summary class="hd"><b>Your decks</b>
     <button class="q" data-help="hDecks" aria-expanded="false" aria-label="How your decks are updated">?</button></summary>
   <div class="help" id="hDecks" hidden>
-    <p><b>Update decks now</b> sends new songs, genres, tempo and key to your USB and rekordbox right away. rekordbox is written only while it's closed; it catches up when you close it.</p>
+    <p>Your decks update by themselves a minute after each change: new songs, cues, genres, tempo and key go to your main USB, rekordbox, Engine and Serato. Not plugged in: they go on it the next time it is. <b>Update now</b> does it right away, then checks every song and fixes what it can. rekordbox is written only while it's closed; it catches up when you close it.</p>
     <p><b>Cues</b> you set on the Prime 4, in rekordbox or on a club's decks reach the others. Newest wins, none is deleted, and <b>Undo</b> puts the last change back.</p>
     <p><b>Never:</b> moves or deletes your own playlists, folders or files.</p>
     <p><b>Undo:</b> every library is copied to <b>dj-backups</b> first.</p>
@@ -715,17 +730,20 @@
     <p><b>EDM (all)</b> and <b>Other (all)</b> are playlists too: every EDM song in one, the rest in the other.</p>
     <p>The amber ones are to-do lists: songs with no genre, no cover, still a FLAC, and so on.</p>
     <p id="hLiked" hidden></p>
-    <p><b>Edit genres</b>, then tap one to rename or delete it. Deleting a genre never deletes a song, and a change reaches your decks in a few seconds.</p>
+    <p><b>Edit genres</b>, then tap one to rename, merge or delete it, or give it words that mean it ("bass house, bassline"): songs tagged those words go to it. Deleting a genre never deletes a song, and a change reaches your decks and USB folders in a few seconds. A genre you picked for a song always wins.</p>
     <p>Tick songs below to add them to a genre, or move them into one.</p>
   </div>
   <div class="pills" id="pills" aria-hidden="true"><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>
   <div class="addrow" id="addRow" hidden>
     <input id="addName" maxlength="40" placeholder="A new genre, like Melodic Bass" aria-label="New genre name">
+    <input id="addWords" maxlength="400" placeholder="Words that mean it: bass house, bassline" aria-label="Words that mean it, separated by commas">
     <button id="addGo">Add</button>
   </div>
   <div class="addrow" id="editRow" hidden>
     <input id="editName" maxlength="40" aria-label="Genre name">
     <button id="editGo">Rename</button>
+    <input id="editWords" maxlength="400" placeholder="Words that mean it: bass house, bassline" aria-label="Words that mean it, separated by commas">
+    <button class="ghost" id="editWordsGo">Save words</button>
     <select id="editTo" aria-label="Where its songs go when it is deleted"></select>
     <button class="ghost" id="editDel">Delete</button>
   </div>
@@ -814,6 +832,8 @@ let shown = 80;               // how many rows are drawn (more on "Show more")
 let saving = 0;
 let usbs = null, usbKey = null;  // what each other plugged-in USB offers to copy (asked only when what's plugged in changes)
 let openUsb = '', ticked = new Set(), allLists = false;  // the USB opened to copy from, and what is ticked on it
+let tickedSongs = new Map(), songFind = '', songMore = 0;  // single songs ticked on it ({id: {mb, all}}), the search over them, and how many shown
+let tunes = null, tunesKey = '', selAll = null;  // the page of its songs shown (asked for, never all of them), and what Select all ticked
 let copying = false;          // a copy was running at the last look
 let playing = '';             // the file in the player
 let wave = null;              // its waveform (/wave), once it is in
@@ -836,7 +856,9 @@ const crateName = () => (S && S.place && S.place.name) || 'SoundCloud Sync';  //
 let picks = new Set();        // the songs ticked in the list (their files)
 let look = new Set();         // songs whose "which one is it?" candidates are open
 let inList = [];              // the songs in the list right now (what "Select all" ticks)
-let fixUsb = location.hash === '#repair', fixPick = '';  // "Repair this USB" is open, and the backup picked in it ("USB name\nbackup")
+let ranAt = 0;  // when Update now was pressed: its result shows once the check after it is in
+let fixUsb = location.hash === '#repair', fixPick = '', fixFrom = '';  // "New USB" is open, and the backup picked in it ("USB name\nbackup")
+// (fixFrom: Use a new USB: the worn-out stick whose backup goes on a new one, never back onto that same stick)
 let jobs = { aiff: false, details: false, naming: false };  // which of the list's jobs was running at the last look
 let checking = new Map();     // songs whose name is being checked or written right now: what the row says meanwhile
 // The to-do lists among the pills: each shows only while it has songs.
@@ -849,6 +871,69 @@ const TODO = [[' low', 'Below gig quality', s => s.low, 'Every song is gig quali
   [' tempo', 'Check tempo', s => !!s.check, 'Every tempo looks right.']];
 
 let saidAt = 0;
+// The USB's own prompt, once per plug-in at most (health.py: what it couldn't put right by itself), and Rebuild
+// this USB (rebuild.py) as it goes: plain words, the songs on a click, one button each
+// each problem's own one button (health.ACTS, sent as H.labels): it does the fix, never "go and look"
+// ("goahead": the USB's own Go ahead, as on its card; "shop": its Bandcamp search opens, and the row is marked done;
+// "newusb": New USB opens, for the new stick)
+const newUsb = () => { fixUsb = true; fixPick = ''; fixFrom = S.usb; $('moreUsb').open = true; draw(); $('backup').scrollIntoView({ block: 'center' }); };
+const fixOne = i => i.act === 'goahead' ? post('/api/dj/usb-ok', { yes: true }).then(ok => ok && say('Go ahead given: The Crate brings this USB up to date now.'))
+  : i.act === 'newusb' ? newUsb()
+  : (i.act === 'shop' && window.open('https://bandcamp.com/search?q=' + encodeURIComponent(i.name || ''), '_blank', 'noopener'),
+    post('/api/dj/health-fix', { where: i.where }).then(ok => ok && say(i.act === 'get' || i.act === 'bad' ? 'Looking for a good copy. Your file stays until it is in.'
+    : i.act === 'swap' ? 'Swapping it in on the next run. Check its cues once.' : i.act === 'shop' ? 'Opened its search on Bandcamp.'
+    : i.act === 'rebuild' ? 'Checking the USB first: nothing on it is changed yet.' : 'On its way.')));
+const fixBtn = (i, labels, c) => i.act && i.act !== 'wait' && (labels || {})[i.act]
+  ? el('button', { className: c || '', textContent: labels[i.act], onclick: () => fixOne(i) }) : '';
+const songList = (rows, labels) => el('ul', { className: 'songs' }, ...rows.map(r => el('li', { title: r.where },
+  el('span', {}, r.name, ' ', el('small', { textContent: r.what })), labels ? fixBtn(r, labels, 'ghost mini') : '')));
+const hurtN = n => num(n) + ' damaged song' + (n === 1 ? '' : 's');
+function usbAlert(H) {
+  const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
+  const tag = (S.sticks || []).find(x => x.in && x.name === n && x.badge), name = n ? '"' + n + '"' + (tag ? ' (' + tag.label.split(' · ').slice(1).join(' · ') + ')' : '') : 'your USB';
+  const btn = (t, f, c) => el('button', { className: c || '', textContent: t, onclick: f });
+  const rebuild = () => post('/api/dj/rebuild', {}).then(ok => ok && say('Making everything on ' + name + ' safe on this Mac first.'));
+  const live = R && (H.rebuilding || R.stage === 'securing' || R.stage === 'ready' || R.stage === 'refused' || R.stage === 'failed'
+    || R.stage === 'starting' || R.stage === 'done' || (R.stage === 'checking' && R.at > (H.at || 0))) && (H.cut || Date.now() / 1000 - (R.at || 0) < 86400);
+  // (a rebuild cut short, H.cut: its going.json holds copies off the USB, so its way back stays on show, however old)
+  let kids = null;
+  if (H && H.cut && !live) {
+    kids = [el('span', { textContent: 'The rebuild of ' + name + ' was cut short. Everything it had is kept on this Mac.' }),
+      btn('Rebuild this USB', rebuild)];  // (one button: the way back for what's held)
+  } else if (live) {
+    const spin = t => [el('span', {}, el('span', { className: 'spin' }), ' ', t)];
+    kids = R.stage === 'securing' ? spin('Making everything on ' + name + ' safe on this Mac first.')
+      : R.stage === 'erasing' || R.stage === 'restoring' ? spin('Rebuilding ' + name + '. Keep it plugged in.')
+      : R.stage === 'checking' ? spin('Rebuilt ' + name + '. Checking it now.')
+      : R.stage === 'refused' ? [el('span', { textContent: 'Can\'t rebuild ' + name + ': ' + R.why + '.' }), btn('Try again', rebuild)]
+      : R.stage === 'failed' ? [el('span', { textContent: R.why }), btn('Rebuild this USB', rebuild)]
+      : R.stage === 'starting' ? spin('Starting the rebuild of ' + name + '.')
+      : R.stage === 'done' ? [el('span', { textContent: R.why })]
+      : R.resume ? [btn('Put everything back on ' + name + ' (' + num(R.songs) + ' songs)', () => post('/api/dj/rebuild', { go: true, usb: R.usb, songs: R.songs })
+          .then(ok => ok && say('Putting everything back on ' + name + '. Keep it plugged in.'))),
+        el('span', { className: 'warnLine', textContent: 'Everything it had is safe on this Mac: it goes back on, then it is checked.' })]
+      : [btn('Erase and rebuild ' + name + ' (' + num(R.songs) + ' songs)', () => post('/api/dj/rebuild', { go: true, usb: R.usb, songs: R.songs })
+          .then(ok => ok && say('Rebuilding ' + name + '. Keep it plugged in.'))),
+        el('span', { className: 'warnLine', textContent: 'This erases the USB and puts everything back. There\'s no undo.' })];
+  } else if (P) {
+    const left = H.damaged || [];
+    const said = P.worn ? 'This USB\'s memory is wearing out. Use a new USB.' : left.length ? 'Your USB has ' + hurtN(left.length) + '.'
+      : 'Damaged songs keep turning up on this USB.';
+    kids = [left.length ? el('details', {}, el('summary', { textContent: said }), songList(left, H.labels)) : el('span', { textContent: said }),
+      P.worn ? btn('Use a new USB', newUsb) : P.rebuild ? btn('Rebuild this USB', rebuild) : btn('Update now', () => $('run').click())];
+  }
+  const N = !kids && (S.newUsb || [])[0];  // a USB with no role yet: never written until you say (usbroles.py)
+  if (N) {
+    const role = (r, t) => post('/api/dj/usb-role', { id: N.id, role: r }).then(ok => ok && say(t));
+    kids = [el('span', { textContent: N.line }), btn('Use as main', () => role('main', 'Your main USB is "' + N.name + '" now.')),
+      btn('Also keep up to date', () => role('keep', '"' + N.name + '" is kept up to date too.'), 'ghost'),
+      btn('Ignore', () => role('off', '"' + N.name + '" is left alone.'), 'ghost')];
+  }
+  // (redrawn whenever what it shows changes: the USB, its damaged songs and their buttons, not only how many)
+  const key = JSON.stringify([live && R, P, H && H.cut, H && H.usb, ((H && H.damaged) || []).map(d => [d.where, d.act, d.name]), N && N.id]);
+  a.hidden = !kids;
+  if (kids && a.dataset.k !== key) a.dataset.k = key, a.replaceChildren(...kids);
+}
 function say(text, bad) { saidAt = Date.now(); const n = $('note'); n.textContent = text || ''; n.className = 'note' + (bad ? ' bad' : ''); }
 // Every press that starts something gets a spinner on its own button while it runs (the label stays), then a ✓ with
 // the line that says what happened, or the reason in red; never nothing. (pressed: what was just pressed)
@@ -940,6 +1025,16 @@ async function post(path, body) {
   end(); saving--; draw(); return false;
 }
 
+async function songsOf(usb, outside, n, ids) {  // songs on another USB, n of them from the top (friend.songs)
+  try {
+    const r = await fetch('/api/dj/usbs/songs?' + new URLSearchParams({ usb, q: songFind, outside: outside ? 1 : 0, n, ids: ids ? 1 : 0 }));
+    return r.ok ? await r.json() : null;
+  } catch (e) { return null; }
+}
+async function lookSongs(usb, outside, key) {
+  const r = await songsOf(usb, outside, 100 + songMore, false);
+  if (r && key === tunesKey) { tunes = { ...r, key }; draw(); }
+}
 async function lookUsbs() {
   try { const r = await fetch('/api/dj/usbs'); if (r.ok) { usbs = await r.json(); draw(); } } catch (e) { /* asked again at the next change */ }
 }
@@ -1568,14 +1663,22 @@ function draw() {
     dn.textContent = [S.rbOpen ? 'rekordbox waits until it\'s closed' : '', S.usb && !S.usbIn ? 'USB not plugged in' : ''].filter(Boolean).join(' · ');
   }
   $('run').disabled = S.busy;
+  const K = S.decks || {}, main = (S.sticks || []).find(x => x.role === 'main');
+  $('decksSay').textContent = K.fail ? 'Couldn\'t update your decks' : K.say || 'rekordbox · Engine · Serato';
+  $('decksSay').className = K.fail ? 'bad' : '';
+  if (main) $('decksSay').title = main.label;
   // One short plain line (app.plain: a song by its name, never a path or the log's own words) and one button that
   // opens the card where it's put right. The log line itself is on hover.
   const a = $('alert'), pl = plainOf(S.problem);
-  a.hidden = !S.problem;
-  const key = (S.problem || '') + (S.pressed ? ' pressed' : '');
-  if (a.dataset.p !== key) a.dataset.p = key, a.title = S.problem ? S.problem.replace(/^\S+ \S+\s+/, '') : '',
+  a.hidden = !S.problem && !K.fail;
+  const key = (K.fail ? 'decks ' + K.fail : S.problem || '') + (S.pressed ? ' pressed' : '');
+  if (K.fail) {  // the automatic update didn't go through: its one line and Try again
+    if (a.dataset.p !== key) a.dataset.p = key, a.title = '', a.replaceChildren(el('span', { textContent: K.fail }),
+      el('button', { textContent: 'Try again', onclick: () => $('run').click() }));
+  } else if (a.dataset.p !== key) a.dataset.p = key, a.title = S.problem ? S.problem.replace(/^\S+ \S+\s+/, '') : '',
     a.replaceChildren(el('span', { textContent: S.pressed ? 'Putting it right: ' + pl.say.charAt(0).toLowerCase() + pl.say.slice(1) : pl.say }),
       S.pressed ? '' : el('button', { textContent: pl.label || 'Put it right', onclick: () => fixProblem(S.problem) }));
+  usbAlert(S.health);
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');
@@ -1588,7 +1691,7 @@ function draw() {
       // a problem on a deck's row: its own one button, the same as the banner's (app.problem_fix)
       l && /PROBLEM/.test(l) && plainOf(l).label ? el('span', {}, '  ', el('button', { className: 'ghost mini', textContent: plainOf(l).label, onclick: () => fixProblem(l) })) : ''),
     el('time', { textContent: l ? when(l) : '' })); dk.append(r); return r; };
-  const stick = S.usb ? 'on "' + S.usb + '"' : 'on your USB';
+  const stick = S.usb ? 'on "' + S.usb + '"' + (main && main.name === S.usb ? ' · ' + main.label.split(' · ').slice(1).join(' · ') : '') : 'on your USB';
   const away = !S.usb ? 'No USB chosen yet' : !S.usbIn ? 'Not plugged in' : '';
   if (!S.analyser) deck('Tempo and key', 'on this Mac', '', 'Not set up yet: the next sync does it', ' warn').dataset.setup = 1;
   deck('Engine DJ', stick, away ? '' : S.engine ? S.lastEngine : '', away || (S.engine ? 'Ready' : 'No library yet: plug it into the deck once'));
@@ -1648,25 +1751,28 @@ function draw() {
     hc.append(el('h2', {}, 'Health check', el('small', { textContent: num(c.checked || 0) + ' checked, ' + (left ? num(left) + ' to look at' : 'all whole') + (c.fixed ? ', ' + num(c.fixed) + ' put right' : '') }), ask('health', 'How the health check works')),
       notes2('health', ['After each run, every song is played through to the end, and every analysis file and deck library on this Mac and your USB is read the way the decks read it.',
         'What The Crate can put right it does: a broken analysis file of its own songs (cues kept), a song copy that no longer plays when the other copy does, a second copy no deck lists. The old file goes to the Trash first.',
-        'It never erases or formats anything, and writes nothing while rekordbox is open (analysis files aside, the way the minute mend does).']));
-    // gig ready (health.gig): the USB alone, as the decks read it; its one button is the banner's Put it right
+        'It never erases or formats anything by itself: only Rebuild this USB does, after its own confirm, with everything made safe on this Mac first. It writes nothing while rekordbox is open (analysis files aside, the way the minute mend does).']));
+    // gig ready (health.gig): the USB alone, as the decks read it; its one button is the banner's Put it right, and
+    // only while there is something it can do (G.fix: never Rebuild this USB or Use a new USB, each with its own)
     const G = H.gig;
     if (G) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (G.ready ? ' ok' : ' warn') }),
-      el('div', {}, G.say, G.ready ? '' : el('div', { className: 'fix' }, el('button', { textContent: 'Put it right',
+      el('div', {}, G.say, G.ready || G.fix === 0 ? '' : el('div', { className: 'fix' }, el('button', { textContent: 'Put it right',
         onclick: () => post('/api/dj/health-fix', {}).then(ok => ok && say('On its way.')) })))));
+    const fixed = H.fixedSongs || [], dmg = H.damaged || [];
+    if (fixed.length) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot ok' }),
+      el('details', {}, el('summary', { textContent: 'Fixed ' + hurtN(fixed.length) }), songList(fixed))));
+    if (dmg.length && !H.prompt) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot warn' }),
+      el('details', {}, el('summary', { textContent: 'Your USB has ' + hurtN(dmg.length) + '.' }), songList(dmg, H.labels))));
+    if (ranAt && H.at >= ranAt && !S.usbCopy && !H.usb) { say('Checked this Mac: the USB isn\'t plugged in.'); ranAt = 0; }
+    if (ranAt && H.at >= ranAt && !S.usbCopy && H.usb && H.usb === (S.usb || '').trim()) { say(left ? 'USB synced and checked. Still to fix: ' + num(left) + '.' : 'USB synced and checked: ' + num(H.songs || c.checked || 0) + ' songs'); ranAt = 0; }
     hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (left ? ' warn' : ' ok') }),
-      el('div', {}, left ? 'Some things need a look' : 'Everything plays and reads', el('small', { textContent: 'Last looked ' + when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + (H.readOnly ? ' (look only: ' + H.readOnly + ')' : '') }))));
-    // each problem with its own one button (health.ACTS, sent as H.labels): it does the fix, never "go and look";
-    // "wait" is a fix under way, no act a note only (his own file or row The Crate never changes)
-    // ("goahead": the USB's own Go ahead, as on its card; "shop": its Bandcamp search opens, and the row is marked done)
-    const fixOne = i => i.act === 'goahead' ? post('/api/dj/usb-ok', { yes: true }).then(ok => ok && say('Go ahead given: The Crate brings this USB up to date now.'))
-      : (i.act === 'shop' && window.open('https://bandcamp.com/search?q=' + encodeURIComponent(i.name || ''), '_blank', 'noopener'),
-        post('/api/dj/health-fix', { where: i.where }).then(ok => ok && say(i.act === 'get' || i.act === 'bad' ? 'Looking for a good copy. Your file stays until it is in.'
-        : i.act === 'swap' ? 'Swapping it in on the next run. Check its cues once.' : i.act === 'shop' ? 'Opened its search on Bandcamp.' : 'On its way.')));
+      el('div', {}, left ? 'Some things need a look' : H.usb ? 'USB synced and checked: ' + num(H.songs || c.checked || 0) + ' songs' : 'Everything plays and reads', el('small', { textContent: 'Last looked ' + when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + (H.readOnly ? ' (look only: ' + H.readOnly + ')' : '') }))));
+    // each problem with its own one button (fixOne above); "wait" is a fix under way, no act a note only (his own
+    // file or row The Crate never changes)
     (H.items || []).slice(0, 8).forEach(i => hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (i.fix === 'fixable' ? '' : ' warn') }),
       el('div', { title: i.where }, (i.name || i.where.split('/').pop().replace(/\.[a-z0-9]{2,4}$/i, '')) + ': ' + i.what.replace(/\s*\(\[[^\]]*\][^)]*\)/g, ''),
         el('small', { textContent: i.act === 'wait' ? (i.do || 'On its way.') : i.do || '' }),
-        i.act && i.act !== 'wait' && (H.labels || {})[i.act] ? el('div', { className: 'fix' }, el('button', { textContent: H.labels[i.act], onclick: () => fixOne(i) })) : ''))));
+        fixBtn(i, H.labels) ? el('div', { className: 'fix' }, fixBtn(i, H.labels)) : ''))));
     const more = (H.items || []).length - 8 + (H.more || 0);
     if (more > 0) hc.append(el('small', { textContent: 'And ' + num(more) + ' more: Put it right in the banner takes care of them too.' }));
   }
@@ -1709,16 +1815,18 @@ function draw() {
   bk.hidden = !S.usb; bk.textContent = '';
   bk.append(el('h2', {}, 'Backup & repair', el('small', { textContent: '' }), ask('backup', 'How backup and repair work')),
     notes2('backup', ['Each time you plug in your USB, its rekordbox, Engine DJ and Serato libraries (cues, grids, playlists, history) and any song only it has are copied ' + (B.place === 'off' ? 'nowhere while backup is off (Back up now still makes one, on this Mac)' : placeIs) + '. That only reads the USB.',
-      'Lost or broken USB? Plug in a new one and press Repair: every song, playlist and cue comes back. What is on it now is backed up first.',
+      'Lost or broken USB? Plug in a new one and press New USB: every song, playlist and cue comes back. What is on it now is backed up first.',
       'A USB that will not open at all has to be erased first, in Disk Utility: that step is yours.',
       'Options picks where: iCloud Drive (spares this Mac\'s room), this Mac, or your own cloud (OneDrive, Dropbox or pCloud).']));
-  fixUsb = fixUsb && good.length > 0 && (!!doing || S.usbIn);  // (also when opened from the alert's Repair)
+  fixUsb = fixUsb && good.length > 0 && (!!doing || S.usbIn || !!fixFrom);  // (also when opened from the alert's Use a new USB)
   if (doing) bkRow(el('span', { className: 'spin' }), doing.what === 'restore' ? 'Putting the backup back on ' + stickName : 'Backing up ' + stickName,
     el('small', { textContent: doing.what === 'restore' ? 'Keep the USB plugged in until it is done.' : doing.of ? num(doing.done) + ' of ' + num(doing.of) + ' files' : 'Reading what is on it.' }));
   const new1 = mine && mine.snaps[0], hurt = mine && (mine.repair || (new1 && !new1.ok && mine.fine !== new1.id ? { why: new1.why } : null));
   if (hurt && !doing) {
-    const back = good.find(g => g.mine && g.day === hurt.day) || good[0];
-    const sm = el('small', {}, back ? 'Repair puts back the backup from ' + at(back.when) + '.  ' : 'There is no good backup of it yet.  ');
+    const back = good.find(g => g.mine && g.day === hurt.day) || good.find(g => g.mine);  // (only its own: never another USB's)
+    const sm = el('small', {}, back ? 'Its last good backup is from ' + at(back.when) + '.  ' : 'There is no good backup of it yet.  ');
+    if (back) sm.append(el('button', { className: 'ghost mini', textContent: 'Put back the last good backup', disabled: !S.usbIn,
+      onclick: async () => { if (await post('/api/dj/backup', { restore: { name: back.name, day: back.day } })) say('Putting the backup back on ' + stickName + '. Keep it plugged in.'); } }), '  ');
     sm.append(link('It\'s fine', () => post('/api/dj/backup', { fine: mine.name })));
     bkRow(el('span', { className: 'dot warn' }), stickName + ' looks damaged: ' + (hurt.why || 'its library could not be read') + '.', sm);
   }
@@ -1748,12 +1856,16 @@ function draw() {
     up.out ? mb(up.out) + ' that macOS kept out of iCloud: being put right' : '', B.free != null && (up.why === 'full' || B.free < 10e9) ? 'iCloud has ' + size(Math.round(B.free / 1e6)) + ' free' : '',
     up.why === 'full' ? 'your iCloud is full: make room there and they carry on' : up.left && !S.usbIn ? 'plug the USB in and they carry on'
       : up.why === 'room' ? 'more go once these are up, so this Mac keeps its room' : up.why === 'unread' ? 'some could not be read: tried again at the next backup' : up.left && !mine.going ? 'they carry on at the next backup' : ''].filter(Boolean).join(' · ') }));
-  const now = el('button', { className: 'ghost mini', textContent: 'Back up now', disabled: !S.usbIn || !!doing }), fixB = el('button', { className: 'ghost mini', textContent: 'Repair this USB', disabled: !S.usbIn || !!doing });
+  const now = el('button', { className: 'ghost mini', textContent: 'Back up now', disabled: !S.usbIn || !!doing }), fixB = el('button', { className: 'ghost mini', textContent: 'New USB', disabled: !S.usbIn || !!doing });
   now.onclick = async () => { if (await post('/api/dj/backup', { now: true })) say('Backing up ' + stickName + '.'); };
-  fixB.onclick = () => { fixUsb = true; fixPick = ''; draw(); };
+  fixB.onclick = () => { fixUsb = true; fixPick = ''; fixFrom = ''; draw(); };
   if (!fixUsb) bk.append(el('div', { className: 'acts' }, now, good.length ? fixB : ''));
-  else {
-    const first = hurt && hurt.day ? good.find(g => g.mine && g.day === hurt.day) : null, key = g => g.name + '\n' + g.day;
+  else if (fixFrom && (fixFrom === S.usb || !S.usbIn)) {  // (the worn-out stick is still the one chosen: nothing to put back onto yet)
+    const no = el('button', { className: 'ghost mini', textContent: 'Cancel' });
+    no.onclick = () => { fixUsb = false; fixFrom = ''; draw(); };
+    bk.append(el('div', { className: 'acts' }, 'Plug in the new USB and choose it as your USB: then the backup of "' + fixFrom + '" goes on it.', no));
+  } else {
+    const first = fixFrom ? good.find(g => g.name === fixFrom) : hurt && hurt.day ? good.find(g => g.mine && g.day === hurt.day) : null, key = g => g.name + '\n' + g.day;
     if (!good.some(g => key(g) === fixPick)) fixPick = key(first || good[0]);
     const sel = el('select', {}, ...good.map(g => el('option', { value: key(g), textContent: at(g.when) + (g.mine ? '' : ' ("' + g.name + '")') + ' · ' + g.libs.concat(g.songs ? [g.songs.toLocaleString() + (g.songs === 1 ? ' song' : ' songs')] : []).join(', '), selected: key(g) === fixPick })));
     sel.setAttribute('aria-label', 'Which backup'); sel.onchange = () => { fixPick = sel.value; draw(); };
@@ -1761,8 +1873,8 @@ function draw() {
     // already kept are never uploaded again
     const pick = good.find(g => key(g) === fixPick), takes = pick && !pick.mine && (!mine || mine.snaps.length <= 1);
     const yes = el('button', { className: 'mini', textContent: 'Put it back' }), no = el('button', { className: 'ghost mini', textContent: 'Cancel' });
-    yes.onclick = async () => { const [name, day] = fixPick.split('\n'); fixUsb = false; if (await post('/api/dj/backup', { restore: { name, day } })) say('Putting the backup back on ' + stickName + '. Keep it plugged in.'); else draw(); };
-    no.onclick = () => { fixUsb = false; draw(); };
+    yes.onclick = async () => { const [name, day] = fixPick.split('\n'); fixUsb = false; fixFrom = ''; if (await post('/api/dj/backup', { restore: { name, day } })) say('Putting the backup back on ' + stickName + '. Keep it plugged in.'); else draw(); };
+    no.onclick = () => { fixUsb = false; fixFrom = ''; draw(); };
     bk.append(el('div', { className: 'acts' }, 'Put back the backup from', sel, 'onto ' + stickName + '?', yes, no),
       el('small', { textContent: 'What is on the USB now is backed up first. Nothing else on it is touched.'
         + (takes ? ' It then takes over from "' + pick.name + '": its backups carry on, and nothing is uploaded again.' : '') }));
@@ -1774,9 +1886,10 @@ function draw() {
   if (plugged !== usbKey || (copying && !S.copy)) { usbKey = plugged; if (plugged) lookUsbs(); else usbs = null; }
   copying = !!S.copy;
   const ot = $('other'), offered = ((usbs || {}).usbs || []).filter(u => (S.others || []).includes(u.usb));
+  const finding = document.activeElement && document.activeElement.id === 'songFind' ? document.activeElement.selectionStart : null;
   ot.hidden = !offered.length && !S.copy && !S.lastFriend; ot.textContent = '';
   if (offered.length) ot.append(el('div', { className: 'hd' }, el('b', { textContent: 'Copy from another USB' }), ask('other', 'How copying from another USB works')),
-    notes2('other', ['Tick playlists or folders: they land in your library.', 'Copied songs get everything your own songs get: safety check, tempo, key, genres, every deck.',
+    notes2('other', ['Tick playlists, folders or single songs: they land in your library.', 'Copied songs get everything your own songs get: safety check, tempo, key, genres, every deck.',
       'A song you already have isn\'t copied twice. Hot cues set in rekordbox come along.', 'The other USB is only read, never changed.']));
   if (S.copy) {
     ot.append(el('div', { className: 'head' }, el('b', {}, el('span', { className: 'spin' }), 'Copying songs from "' + S.copy.usb + '"',
@@ -1790,13 +1903,13 @@ function draw() {
     const lists = u.lists.filter(l => l.kind !== 'all'), songsOn = every ? every.count : lists.reduce((n, l) => n + l.count, 0);
     const go = el('button', { className: 'ghost', textContent: isOpen ? 'Close' : 'Copy songs', disabled: !!S.copy });
     go.setAttribute('aria-expanded', isOpen);
-    go.onclick = () => { openUsb = isOpen ? '' : u.usb; ticked.clear(); allLists = false; draw(); };
+    go.onclick = () => { openUsb = isOpen ? '' : u.usb; ticked.clear(); tickedSongs.clear(); songFind = ''; songMore = 0; tunes = selAll = null; tunesKey = ''; allLists = false; draw(); };
     ot.append(el('div', { className: 'head' }, el('b', {}, u.own ? num(songsOn) + ' songs on "' + u.usb + '" aren\'t in your library' : '"' + u.usb + '": ' + num(songsOn) + ' songs',
       el('small', { textContent: (lists.length ? num(lists.length) + (u.rekordbox ? ' playlist' : ' folder') + (lists.length === 1 ? '' : 's') : '')
         + (u.older ? '. It has only the older rekordbox list, which can\'t be read here: its folders are shown instead.' : '') })), go));
     if (!isOpen) return;
     const tick = l => {
-      const box = el('input', { type: 'checkbox', checked: ticked.has(l.id) || (l.kind !== 'all' && every && ticked.has(every.id)), disabled: l.kind !== 'all' && !!every && ticked.has(every.id) });
+      const box = el('input', { type: 'checkbox', checked: ticked.has(l.id) || (l.kind === 'playlist' && every && ticked.has(every.id)), disabled: l.kind === 'playlist' && !!every && ticked.has(every.id) });
       box.onchange = () => { box.checked ? ticked.add(l.id) : ticked.delete(l.id); draw(); };
       const facts = el('small', {}, num(l.count) + (l.count === 1 ? ' song' : ' songs') + ' · ' + size(l.mb));
       if (l.low) facts.append(' · ', el('i', { textContent: num(l.low) + ' below gig quality' }));
@@ -1804,16 +1917,53 @@ function draw() {
     };
     if (every) ot.append(tick(every));
     lists.slice(0, allLists ? lists.length : 12).forEach(l => ot.append(tick(l)));
-    const picked = every && ticked.has(every.id) ? [every] : u.lists.filter(l => ticked.has(l.id));
-    const n = picked.reduce((a, l) => a + l.count, 0), mb = picked.reduce((a, l) => a + l.mb, 0);
-    const copy = el('button', { textContent: 'Copy to my library', disabled: !picked.length });
-    copy.onclick = () => { const body = { usb: u.usb, lists: picked.map(l => l.id) }; openUsb = ''; ticked.clear(); say('Copying. New songs show up here as they are checked.'); post('/api/dj/copy', body); };
+    // single songs: search, tick, "Select all" of the ones the search finds; only the songs shown are asked for
+    // (friend.songs), never all of them; with "Everything on it" ticked, only the ones outside it (loose songs
+    // beside a rekordbox library)
+    const all = every && ticked.has(every.id), many = all ? u.outside : u.songs, find = songFind.trim().toLowerCase();
+    const key = [u.usb, u.songs, find, all ? 1 : 0, songMore].join('\n'), selKey = [u.usb, find, all ? 1 : 0].join('\n');
+    if (many && key !== tunesKey) { tunesKey = key; lookSongs(u.usb, all, key); }
+    const page = tunes && tunes.key === key ? tunes : null;
+    if (many) {
+      const q = el('input', { id: 'songFind', type: 'search', value: songFind, placeholder: 'Search its ' + num(many) + ' songs' });
+      q.setAttribute('aria-label', 'Search the songs on this USB');
+      q.oninput = () => { songFind = q.value; songMore = 0; draw(); };
+      const allShown = !!selAll && selAll.key === selKey;
+      const sel = link(allShown ? 'Clear' : 'Select all' + (find && page ? ' ' + num(page.total) : ''), async () => {
+        if (allShown) { selAll.ids.forEach(([id]) => tickedSongs.delete(id)); selAll = null; return draw(); }
+        const r = await songsOf(u.usb, all, 0, true);
+        if (!r) return say('The songs on "' + u.usb + '" couldn\'t be read. Try again.', true);
+        r.ids.forEach(([id, mb, a]) => tickedSongs.set(id, { mb, all: a })); selAll = { key: selKey, ids: r.ids }; draw();
+      });
+      sel.className = 'more';
+      ot.append(el('div', { className: 'songpick' }, q, sel, el('small', { textContent: num(tickedSongs.size) + ' ticked' })));
+      (page ? page.songs : []).forEach(t => {
+        const box = el('input', { type: 'checkbox', checked: tickedSongs.has(t.id) });
+        box.onchange = () => { box.checked ? tickedSongs.set(t.id, { mb: t.mb, all: !!t.all }) : tickedSongs.delete(t.id); draw(); };
+        ot.append(el('label', {}, box, el('span', { textContent: t.name }), el('small', { textContent: size(t.mb) })));
+      });
+      if (page && page.total > page.songs.length) { const m = link('Show ' + num(Math.min(100, page.total - page.songs.length)) + ' more', () => { songMore += 100; draw(); }); m.className = 'more'; ot.append(m); }
+      if (page && !page.total) ot.append(el('small', { className: 'none', textContent: 'No song matches.' }));
+    }
+    const one = [...tickedSongs].filter(([, t]) => !(all && t.all));
+    const picked = all ? [every, ...u.lists.filter(l => l.kind !== 'playlist' && l !== every && ticked.has(l.id))]  // (a folder you ticked: its songs too)
+      : u.lists.filter(l => ticked.has(l.id));
+    const n = picked.reduce((a, l) => a + l.count, 0) + one.length, mb = picked.reduce((a, l) => a + l.mb, 0) + Math.round(one.reduce((a, [, t]) => a + t.mb, 0));
+    const copy = el('button', { textContent: 'Copy to my library', disabled: !picked.length && !one.length });
+    copy.onclick = async () => {
+      const body = { usb: u.usb, lists: [...picked.map(l => l.id), ...one.map(([id]) => id)] };
+      if (body.lists.length > 10000) return say('Up to 10,000 songs at a time: tick a playlist or folder for more.');
+      copy.disabled = true;  // the ticks stay until the copy has started, so a refused one keeps them
+      if (!await post('/api/dj/copy', body)) { copy.disabled = false; return; }
+      openUsb = ''; ticked.clear(); tickedSongs.clear(); selAll = null; say('Copying. New songs show up here as they are checked.'); draw();
+    };
     const foot = el('div', { className: 'foot' });
     if (lists.length > 12 && !allLists) { const m = link('Show all ' + num(lists.length), () => { allLists = true; draw(); }); m.className = 'more'; foot.append(m); }
-    foot.append(el('small', { textContent: !picked.length ? 'Tick what you want. Songs you already have aren\'t copied twice, and the other USB is never changed.'
-      : (picked.length > 1 ? 'Up to ' : '') + num(n) + ' songs, ' + size(mb) + '. ' + (mb > usbs.freeMb ? 'This Mac has ' + size(usbs.freeMb) + ' free: it copies what fits.' : 'Free on this Mac: ' + size(usbs.freeMb) + '.') }), copy);
+    foot.append(el('small', { textContent: !n ? 'Tick what you want. Songs you already have aren\'t copied twice, and the other USB is never changed.'
+      : (picked.length + (one.length ? 1 : 0) > 1 ? 'Up to ' : '') + num(n) + ' songs, ' + size(mb) + '. ' + (mb > usbs.freeMb ? 'This Mac has ' + size(usbs.freeMb) + ' free: it copies what fits.' : 'Free on this Mac: ' + size(usbs.freeMb) + '.') }), copy);
     ot.append(foot);
   });
+  if (finding !== null && $('songFind')) { $('songFind').focus(); $('songFind').setSelectionRange(finding, finding); }
 
   // the pills
   const p = $('pills'); p.textContent = '';
@@ -1827,14 +1977,16 @@ function draw() {
     if (!tidy) return p.append(pill(g, n, g));
     const b = el('button', { className: editing === g ? 'editing' : '' }, g, el('em', { textContent: n }));
     b.setAttribute('aria-label', 'Rename or delete ' + g);
-    b.onclick = () => { editing = editing === g ? '' : g; $('editName').value = g; draw(); if (editing) $('editName').focus(); };
+    b.onclick = () => { editing = editing === g ? '' : g; $('editName').value = g; $('editWords').value = ((S.words || {})[g] || []).join(', '); draw(); if (editing) $('editName').focus(); };
     p.append(b);
   });
   if (editing && ![...S.list, ...extra].includes(editing)) editing = '';
   const er = $('editRow'); er.hidden = !tidy || !editing;
   if (editing) {
     const to = $('editTo'), n = songs.filter(s => s.genres.includes(editing)).length;
-    fillSelect(to, [['', n ? 'Its songs: no genre' : 'No songs in it'], ...[...S.list, ...extra].filter(g => g !== editing).map(g => [g, 'Its songs to ' + g])], to.value);
+    const into = [...S.list, ...extra].filter(g => g !== editing);  // "Other" is always offered (made when picked)
+    if (!into.some(g => g.toLowerCase() === 'other') && editing.toLowerCase() !== 'other') into.unshift('Other');
+    fillSelect(to, [['', n ? 'Its songs: no genre' : 'No songs in it'], ...into.map(g => [g, 'Its songs to ' + g])], to.value);
     to.disabled = !n;
   }
   const add = el('button', { className: 'more', textContent: '+ Add genre' });
@@ -1963,6 +2115,23 @@ function lookEditor() {
 }
 const typing = box => { const a = document.activeElement; return !!a && a.tagName === 'INPUT' && box.contains(a); };
 async function setOpt(body, done, path) { if (await post(path || '/api/dj/options', body)) say(done); }
+// Your USBs (usbroles.py): Main gets every update; Backup ones are kept up to date too; Off ones are never written.
+const ROLE_SAY = { main: 'Main', keep: 'Keep up to date', off: 'Leave alone' };
+function usbOpts(box, line) {
+  const all = S.sticks || [];
+  if (!all.length) return;
+  box.append(el('h3', { className: 'optHd', textContent: 'Your USBs' }));
+  for (const x of all) {
+    const pick = el('select', { className: 'mini' }, ...Object.entries(ROLE_SAY).map(([v, t]) => el('option', { value: v, textContent: t })));
+    pick.value = x.role || 'off'; pick.setAttribute('aria-label', 'What ' + x.name + ' is for');
+    pick.onchange = () => setOpt({ id: x.id, role: pick.value }, '"' + x.name + '": ' + ROLE_SAY[pick.value].toLowerCase() + '.', '/api/dj/usb-role');
+    const forget = x.role === 'main' ? '' : el('button', { className: 'x', textContent: '×', title: 'Forget this USB' });
+    if (forget) { forget.setAttribute('aria-label', 'Forget ' + x.name);
+      forget.onclick = () => setOpt({ id: x.id, role: 'forget' }, '"' + x.name + '" is forgotten.', '/api/dj/usb-role'); }
+    line(x.label, [x.in ? 'Plugged in' : '', x.gb, x.seen || ''].filter(Boolean).join(' · '),
+      el('span', { style: 'display:flex;gap:6px;flex-shrink:0' }, pick, forget));
+  }
+}
 function drawOpts() {
   const box = $('optList'), f = S.fix || {}, o = S.options || {}; box.textContent = '';
   const line = (name, what, btn) => box.append(el('div', { className: 'opt' }, el('div', {}, el('b', { textContent: name }), el('small', { textContent: what })), btn));
@@ -1976,6 +2145,7 @@ function drawOpts() {
     b.onclick = () => { $('opts').close(); const d = $(to).closest('details'); if (d) d.open = true; $(to).scrollIntoView({ block: 'start' }); };
     line(name, what, b);
   };
+  usbOpts(box, line);
   sw('320 MP3s on this Mac and USB', 'A quarter of the room. Each lossless original is kept in iCloud Drive; Undo is on the song.', f.mp3,
     () => setOpt({ on: !f.mp3 }, f.mp3 ? 'Your lossless songs stay as they are.' : 'Making 320 MP3s. The originals go to iCloud Drive.', '/api/dj/mp3'));
   sw('Convert new FLACs to AIFF', 'The same sound, in a file every club deck plays. Undo is on each song.', f.auto,
@@ -2036,7 +2206,14 @@ function drawOpts() {
   line('Cloud', C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
     (C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '. Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your cues on the phone with this Mac off. Off until you connect.'), cl);
+  // Claude or Codex: which one does the clicking on The Crate's page (index.html asks once when both are installed)
+  const hp = el('span', { className: 'seg' }); hp.setAttribute('role', 'group'); hp.setAttribute('aria-label', 'Helper');
+  [['claude', 'Claude'], ['codex', 'Codex']].forEach(([v, t]) => {
+    const b = el('button', { textContent: t }); b.setAttribute('aria-pressed', o.helper === v);
+    b.onclick = () => { if (o.helper !== v) setOpt({ helper: v }, t + ' does it from now on.'); };
+    hp.append(b); });
   if (!NODL) {  // (a paid edition: no Soulseek, no free-download gates)
+  line('Helper', 'Who gets free downloads and makes SoundCloud playlists for you in Chrome.', hp);
   const dl = el('select', {}, el('option', { value: '', textContent: 'Best', selected: !o.fast }), el('option', { value: '1', textContent: 'Fast', selected: !!o.fast }));
   dl.setAttribute('aria-label', 'Downloads from Soulseek');
   dl.style.flexShrink = '0';  // (its words are longer than the select: it was squeezed to "Be")
@@ -2128,7 +2305,7 @@ function drawOpts() {
 // A USB that already has things on it: nothing on it is changed until you say so here (usb_ask.py).
 function drawAsk() {
   const u = S.usbAsk, box = $('usbAsk'), ok = $('usbOk');
-  const answer = yes => post('/api/dj/usb-ok', { yes });
+  const answer = yes => post('/api/dj/usb-ok', { yes, id: u && u.id });
   box.hidden = !u || u.state === 'ok'; box.textContent = '';
   ok.hidden = !u || u.state !== 'ok' || !u.content; ok.textContent = '';
   if (!ok.hidden) ok.append('"' + u.name + (u.how ? '" already had The Crate\'s songs on it, so it wasn\'t asked about. '
@@ -2168,12 +2345,21 @@ $('optsClose').onclick = () => $('opts').close();
 $('opts').onclick = e => { if (e.target === $('opts')) $('opts').close(); };
 $('faqClose').onclick = () => $('faq').close();
 $('faq').onclick = e => { if (e.target === $('faq')) $('faq').close(); };
-$('run').onclick = () => { say('Updating your decks now.'); post('/api/dj/run', {}); };
-function addGenre() {
-  const name = $('addName').value.trim(); if (!name) return;
-  $('addName').value = ''; $('addRow').hidden = true;
-  post('/api/dj/list', { add: name });
+$('run').onclick = () => { ranAt = Date.now() / 1000; say('Updating your decks and checking your USB.'); post('/api/dj/run', {}); };  // (ranAt: its result shows once the check after it is in)
+async function addGenre() {
+  const name = $('addName').value.trim(), words = $('addWords').value.trim(); if (!name) return;
+  if (await post('/api/dj/list', { add: name, words })) {
+    $('addName').value = $('addWords').value = ''; $('addRow').hidden = true;
+    if (words) say('Songs tagged ' + words + ' go to "' + name + '" from the next update. Your own picks stay.');
+  }
 }
+async function saveWords() {
+  const g = editing, words = $('editWords').value.trim(); if (!g) return;
+  if (await post('/api/dj/list', { genre: g, words }))
+    say(words ? 'Songs tagged ' + words + ' go to "' + g + '" from the next update. Your own picks stay.' : 'No words for "' + g + '" now.');
+}
+$('editWordsGo').onclick = saveWords;
+$('editWords').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); saveWords(); } };
 $('addGo').onclick = addGenre;
 async function renameGenre() {
   const g = editing, name = $('editName').value.trim();
@@ -2182,7 +2368,7 @@ async function renameGenre() {
   if (into && !await askFirst({ title: 'Put "' + g + '" into "' + into + '"?', text: '"' + into + '" is already a genre. Every "' + g + '" song goes into it and "' + g + '" is deleted. No song is deleted.', yes: 'Put together' })) return;
   if (await post('/api/dj/list', { rename: g, to: name })) {
     if (view === g) view = into || name;
-    editing = into || name; $('editName').value = editing; draw();
+    editing = into || name; $('editName').value = editing; $('editWords').value = ((S.words || {})[editing] || []).join(', '); draw();
     say(into ? '"' + g + '" is now part of "' + into + '".' : 'Renamed to "' + name + '". Your decks follow in a few seconds.');
   }
 }
@@ -2222,7 +2408,7 @@ $('pRb').onclick = async () => {
   if (await post('/api/dj/rekordbox', { file: s.file })) say('rekordbox is opening. If the song isn\'t loaded there, paste its name into rekordbox\'s search: it\'s copied.');
 };
 $('recKey').onkeydown = e => { if (e.key === 'Enter') saveKey(); };
-$('addName').onkeydown = e => { if (e.key === 'Enter') addGenre(); };
+$('addName').onkeydown = $('addWords').onkeydown = e => { if (e.key === 'Enter') addGenre(); };
 document.addEventListener('visibilitychange', load);
 load().then(() => { if (fixUsb) $('backup').scrollIntoView({ block: 'center' }); history.replaceState(null, '', location.pathname); }); setInterval(load, 4000);
 </script>

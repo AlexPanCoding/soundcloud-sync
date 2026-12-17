@@ -1178,6 +1178,10 @@ class UsbCopyHand(Base):
         for n, r in enumerate(self.rels, 1):
             self.put(r, n)
         usbcopy.note(self.dir, self.src, self.crate, self.rels)  # usb.sh copied them
+        for x in (mock.patch.object(usb_tidy, "decks_open", set),  # (no DJ app open; the Mac's files play through)
+                  mock.patch.object(usb_tidy, "sound", lambda d, mine: True)):
+            x.start()
+            self.addCleanup(x.stop)
 
     def test_a_song_he_deleted_is_not_copied_again(self):
         os.rename(os.path.join(self.crate, "b.mp3"), os.path.join(self.tmp, "b.mp3"))  # he took it off the USB

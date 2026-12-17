@@ -161,5 +161,130 @@ class Page(unittest.TestCase):
         self.assertNotIn("Dubstep", names)
 
 
+    def test_add_a_genre_with_words_that_mean_it(self):
+        """A new genre and the words typed for it: songs tagged those words go to it, ahead of the built-in names
+        (Bass House catches "bass house" on its own), into its deck playlist and its USB folder. A song's own pick
+        still wins."""
+        self.assertIsNone(app.dj_post("/api/dj/list", {"add": "Bassline", "words": "bass house,  bassline , "}))
+        g = genres.load(self.dir)
+        self.assertEqual(g["words"], {"Bassline": ["bass house", "bassline"]})
+        g["list"].append("Bass House")
+        song = {"key": "x", "sc_genre": "Bass House", "rel": "x.mp3", "playlist": "", "mtime": 1, "index": 0}
+        self.assertEqual(genres.decide(song, g), (["Bassline"], "SoundCloud"))
+        self.assertEqual(genres.decide({"key": "y", "sc_tags": ["basshouse"]}, g)[0], ["Bassline"])
+        self.assertEqual(genres.decide({"key": "z", "title": "Wobble (Bassline Mix)"}, g)[0], ["Bassline"])
+        song["genres"] = genres.decide(song, g)[0]
+        self.assertIn("Bassline", [n for n, _ in dj.playlists([song], g)])
+        cfg = dict(layout.load(self.dir), mode="genre")
+        self.assertEqual(layout.folder(song["genres"], cfg), os.path.join(layout.EDM, "Bassline"))
+        g["songs"]["x"] = ["House"]  # his pick for that song
+        self.assertEqual(genres.decide(song, g), (["House"], "your pick"))
+
+    def test_words_for_a_genre_change_clear_and_move(self):
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "briddim, tearout"}))
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Dubstep", "words": "tearout"}))  # a word means one genre
+        g = genres.load(self.dir)
+        self.assertEqual(g["words"], {"Riddim": ["briddim"], "Dubstep": ["tearout"]})
+        self.assertEqual(genres.match("briddim", genres.table_of(g)), "Riddim")  # (built in: Dubstep)
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": ""}))
+        self.assertEqual(genres.load(self.dir)["words"], {"Dubstep": ["tearout"]})
+        self.assertTrue(app.dj_post("/api/dj/list", {"genre": "Jazz", "words": "swing"}))
+        self.assertTrue(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": ",".join("w%d" % i for i in range(21))}))
+        self.assertTrue(app.dj_post("/api/dj/list", {"add": "Bad", "words": "x" * 41}))
+        self.assertNotIn("Bad", genres.load(self.dir)["list"])  # nothing saved when its words are refused
+
+    def test_a_word_too_broad_to_go_by_counts_once_you_give_it_and_spellings_are_one_word(self):
+        """"bass" alone sorts nothing, until you say it means a genre. "tear out" and "tearout" are one word:
+        the last genre given it has it, whatever the order on your list."""
+        g = genres.load(self.dir)
+        self.assertIsNone(genres.match("bass", genres.table_of(g)))
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "bass"}))
+        self.assertEqual(genres.match("Bass", genres.table_of(genres.load(self.dir))), "Riddim")
+        self.assertIsNone(genres.match("dance", genres.table_of(genres.load(self.dir))))
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "House", "words": "tear out"}))
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "bass, tearout"}))
+        g = genres.load(self.dir)
+        self.assertEqual(g["words"], {"Riddim": ["bass", "tearout"]})
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "bass, tearout, bassmusic"}))
+        g = genres.load(self.dir)
+        self.assertEqual(genres.match("bass music", genres.table_of(g)), "Riddim")  # (too broad, but yours)
+        for spelling in ("tearout", "Tear Out", "tear-out"):
+            self.assertEqual(genres.match(spelling, genres.table_of(g)), "Riddim", spelling)
+
+    def test_words_follow_a_rename_and_a_merge_and_go_with_a_delete(self):
+        app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "briddim"})
+        app.dj_post("/api/dj/list", {"genre": "Dubstep", "words": "tearout"})
+        app.dj_post("/api/dj/list", {"rename": "Riddim", "to": "Heavy"})
+        self.assertEqual(genres.load(self.dir)["words"]["Heavy"], ["briddim"])
+        app.dj_post("/api/dj/list", {"rename": "Heavy", "to": "dubstep"})  # merged
+        g = genres.load(self.dir)
+        self.assertEqual(g["words"], {"Dubstep": ["tearout", "briddim"]})
+        app.dj_post("/api/dj/list", {"remove": "Dubstep"})
+        self.assertEqual(genres.load(self.dir)["words"], {})
+
+    def test_your_word_wins_in_every_spelling_over_a_built_in_name(self):
+        """A word you gave a genre means it however it is written, even when the other spelling is a known genre."""
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "basshouse"}))
+        table = genres.table_of(genres.load(self.dir))
+        for spelling in ("basshouse", "bass house", "Bass-House"):
+            self.assertEqual(genres.match(spelling, table), "Riddim", spelling)
+
+    def test_a_merge_that_would_hold_too_many_words_changes_nothing(self):
+        app.dj_post("/api/dj/list", {"genre": "Riddim", "words": ", ".join(f"riddimword{i}" for i in range(11))})
+        app.dj_post("/api/dj/list", {"genre": "Dubstep", "words": ", ".join(f"dubword{i}" for i in range(11))})
+        before = genres.load(self.dir)
+        self.assertEqual(app.dj_post("/api/dj/list", {"rename": "Riddim", "to": "Dubstep"}),
+                         "Together they'd have too many words. Take some off Riddim first.")
+        self.assertEqual(genres.load(self.dir), before)
+        app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "riddimword0, dubword0"})  # (dubword0 moves over)
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "Riddim", "to": "Dubstep"}))
+        words = genres.load(self.dir)["words"]["Dubstep"]
+        self.assertEqual(len(words), 12)
+        self.assertIsNone(genres.set_words(genres.load(self.dir), "Dubstep", ", ".join(words)))  # still editable
+
+    def test_a_genre_typed_on_a_deck_is_that_genre_not_one_a_word_points_to(self):
+        """Bassline has the word "bass house"; a song changed to Bass House in rekordbox stays Bass House."""
+        import json
+        g = genres.load(self.dir)
+        g["list"] += ["Bass House", "Bassline"]
+        genres.save(self.dir, g)
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Bassline", "words": "bass house, wobblez"}))
+        song = {"rel": "a.mp3", "key": "k1", "genres": ["Dubstep"], "tag_genre": "", "artist": "A", "title": "T"}
+        with open(os.path.join(self.dir, dj.WRITTEN), "w") as f:
+            json.dump({"rekordbox": {"a.mp3": "Dubstep"}}, f)
+        self.assertEqual(dj.adopt(self.dir, [song], {"rekordbox": {"a.mp3": "Bass House"}}), 1)
+        self.assertEqual(genres.load(self.dir)["songs"]["k1"], ["Bass House"])
+        self.assertEqual(dj.adopt(self.dir, [song], {"rekordbox": {"a.mp3": "Wobblez"}}), 1)  # (typed: kept as typed)
+        self.assertEqual(genres.load(self.dir)["songs"]["k1"], ["Wobblez"])
+
+    def test_a_genre_typed_on_a_deck_wins_over_a_word_even_when_it_isnt_on_the_list(self):
+        """Bassline has the word "bass house" and Bass House isn't on the list: a Bassline song typed "Bass House"
+        in rekordbox becomes Bass House (a new genre), never skipped as unchanged and written back over."""
+        import json
+        g = genres.load(self.dir)
+        g["list"] = [x for x in g["list"] if genres.norm(x) != "bass-house"] + ["Bassline"]
+        genres.save(self.dir, g)
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Bassline", "words": "bass house"}))
+        song = {"rel": "a.mp3", "key": "k1", "genres": ["Bassline"], "tag_genre": "", "artist": "A", "title": "T"}
+        with open(os.path.join(self.dir, dj.WRITTEN), "w") as f:
+            json.dump({"rekordbox": {"a.mp3": "Bassline"}}, f)
+        self.assertEqual(dj.adopt(self.dir, [song], {"rekordbox": {"a.mp3": "Bass House"}}), 1)
+        g = genres.load(self.dir)
+        self.assertEqual(g["songs"]["k1"], ["Bass House"])
+        self.assertIn("Bass House", g["list"])
+
+    def test_delete_into_other(self):
+        """"Its songs to Other": a genre named Other is made for them, filed with the not-EDM songs."""
+        app.dj_post("/api/dj/genres", {"key": "a", "genres": ["Dubstep"]})
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "Dubstep", "to": "Other"}))
+        g = genres.load(self.dir)
+        self.assertEqual(g["songs"]["a"], ["Other"])
+        self.assertNotIn("Dubstep", g["list"])
+        self.assertFalse(layout.edm(["Other"], layout.load(self.dir)))
+        app.dj_post("/api/dj/genres", {"key": "c", "genres": ["Riddim"]})
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "Riddim", "to": "other"}))  # Other there: merged
+        self.assertEqual(genres.load(self.dir)["songs"]["c"], ["Other"])
+
+
 if __name__ == "__main__":
     unittest.main()

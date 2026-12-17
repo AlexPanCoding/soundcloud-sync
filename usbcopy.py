@@ -4,11 +4,13 @@ is never undone: a song he deleted is not copied back, a file he moved or rename
 his own is never swapped or taken off.
 
 usb-copied.json: {the stick (stick()): {"files": {place in The Crate's folder: {"rel": the song in the music folder, "size",
-"mtime"}}, "trashed": {place: when The Crate took it off}, "off": {rel: when he took it off by hand}}}
+"mtime", "mac": [size, time] of the Mac's file it was copied from}}, "trashed": {place: when The Crate took it off}, "off": {rel: when he took it off by hand}}}
 
 A file counts as The Crate's own only while it is at the place on record with the same size and time (rsync -a and
 a move keep the time). A file never on record counts as The Crate's only when it sits where The Crate copies a song
-(seed()) and has the very size and time of the Mac's file: anything else is his.
+(seed()) and has the very size and time of the Mac's file, or when its bytes are a file The Crate itself swapped out
+on the Mac (retire(), crate-retired.tsv: the sha256 of each song file it swapped for a good or a better copy, taken
+just before it went to the Trash). Anything else is his.
 
     usbcopy.py keep DIR SRC CRATE <list    # usb.sh: the "./rel" lines still to copy, without the songs he took off
     usbcopy.py note DIR SRC CRATE <copied  # usb.sh: after the copy, the files it just put there
@@ -19,6 +21,7 @@ follow) write it, and one must never put back an older copy over the other's.
 Standard library only."""
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import sys
@@ -29,6 +32,8 @@ import unicodedata
 
 FILE = "usb-copied.json"
 LOCK = ".usb-copied.lock"
+RETIRED = "crate-retired.tsv"  # sha256, size, the song (its place in the music folder), day: retire()
+HALF = ".crate-"  # a swap's new copy, written beside the song on the USB before it is renamed over it (usb_tidy)
 SLACK = 2  # seconds: FAT32 keeps a file's time to 2 s
 
 
@@ -182,14 +187,19 @@ def known(d, dest, p, data=None):
     return inside(dest, p) in entry(data, dest).get("files", {})
 
 
-def put(d, dest, p, rel, data=None):
-    """p (inside dest) is The Crate's copy of the song rel, as it is now."""
+def put(d, dest, p, rel, data=None, mac=None, sig=None):
+    """p (inside dest) is The Crate's copy of the song rel, as it is now. mac: the Mac's file it was copied from, so
+    a later swap of that file on the Mac (a good copy for a damaged one, a better copy) is known (usb_tidy.older).
+    sig: instead of mac, what the Mac's file was when the copy was made ({"mac": [size, time], "mf": its Serato
+    frames}: a swap put right after an unplug, swapping()), so a Mac file changed again since is still seen as newer.
+    Serato's frames in both copies are noted too, as a whole ("uf", "mf") and each by its name ("ufs", "mfs"), so a
+    later swap knows which side changed each one."""
     if not d:
         return
     if data is None:
         with held(d):
             data = load(d)
-            if put(d, dest, p, rel, data):
+            if put(d, dest, p, rel, data, mac, sig):
                 save(d, data)
         return
     s = stick(data, dest)
@@ -198,10 +208,280 @@ def put(d, dest, p, rel, data=None):
         return False
     at = inside(dest, p)
     s["files"][at] = {"rel": nfc(rel), "size": size, "mtime": mtime}
+    if sig and sig.get("mac"):
+        s["files"][at]["mac"] = list(sig["mac"])
+        if sig.get("mf") is not None:
+            s["files"][at]["mf"] = sig["mf"]
+        if sig.get("mfs") is not None:
+            s["files"][at]["mfs"] = dict(sig["mfs"])
+    elif mac and stat(mac)[0] >= 0:
+        s["files"][at]["mac"] = list(stat(mac))
+        f = serato_sum(mac)
+        if f is not None:
+            s["files"][at]["mf"] = f
+        f = serato_sums(mac)
+        if f is not None:
+            s["files"][at]["mfs"] = f
+    u = serato_sum(p) if "mf" in s["files"][at] else None
+    if u is not None:
+        s["files"][at]["uf"] = u
+    u = serato_sums(p) if "mfs" in s["files"][at] else None
+    if u is not None:
+        s["files"][at]["ufs"] = u
     s["trashed"].pop(at, None)
     s.get("for", {}).pop(at, None)
     s["off"].pop(nfc(rel), None)
+    (s.get("swap") or {}).pop(at, None)
     return True
+
+
+def _id3_chunk(f, big, n):
+    """Where the ID3 tag in a WAV's or AIFF's "id3 " chunk starts (its chunks walked from the 12-byte header, as
+    usb_tidy._serato and mutagen do); None: it has no such chunk."""
+    import struct
+    at = 12
+    while at + 8 <= n:
+        f.seek(at)
+        c = f.read(8)
+        if len(c) < 8:
+            break
+        size = struct.unpack(">I" if big else "<I", c[4:])[0]
+        if c[:4].lower() == b"id3 ":
+            return at + 8
+        at += 8 + size + (size & 1)
+    return None
+
+
+def frames(p):
+    """The Serato frames (GEOB "Serato ...") in an MP3's ID3 tag, or the ID3 chunk of a WAV or AIFF (where Serato
+    keeps them in those: serato._id3), as their bytes, sorted; None when it can't tell (not one of those with an
+    ID3v2.3/2.4 tag, or unreadable). An MP3 with no tag at all (its sound straight from the start), or a WAV or AIFF
+    with no ID3 chunk, has none: []."""
+    import struct
+    try:
+        with open(p, "rb") as f:
+            head = f.read(12)
+            if head[:4] in (b"RIFF", b"FORM") and head[8:12] in (b"WAVE", b"AIFF", b"AIFC"):
+                at = _id3_chunk(f, head[:4] == b"FORM", os.fstat(f.fileno()).st_size)
+                if at is None:
+                    return []  # (no ID3 chunk: no Serato frames)
+                f.seek(at)
+                head = f.read(10)
+            else:
+                head = head[:10]
+                if len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0:
+                    return []  # (an MPEG frame first: no ID3v2 tag, no Serato frames)
+                f.seek(10)
+            if len(head) < 10 or head[:3] != b"ID3" or head[3] not in (3, 4):
+                return None
+            z = head[6:10]
+            tag = f.read((z[0] << 21) | (z[1] << 14) | (z[2] << 7) | z[3])
+    except OSError:
+        return None
+    v4, at, out = head[3] == 4, 0, []
+    try:
+        if head[5] & 0x40:  # (an extended header first)
+            n = struct.unpack(">I", tag[:4])[0]
+            at = ((n >> 24 & 127) << 21 | (n >> 16 & 127) << 14 | (n >> 8 & 127) << 7 | n & 127) if v4 else n + 4
+        while at + 10 <= len(tag) and tag[at:at + 1] != b"\x00":
+            n = struct.unpack(">I", tag[at + 4:at + 8])[0]
+            if v4:
+                n = (n >> 24 & 127) << 21 | (n >> 16 & 127) << 14 | (n >> 8 & 127) << 7 | n & 127
+            body = tag[at + 10:at + 10 + n]
+            if tag[at:at + 4] == b"GEOB" and any(w in body[:400] for w in SERATO_WORDS):
+                out.append(body)
+            at += 10 + n
+    except struct.error:
+        return None
+    return sorted(out)
+
+
+SERATO_WORDS = tuple("Serato".encode(e) for e in ("latin-1", "utf-16-le", "utf-16-be"))  # (a frame's description:
+# ID3 keeps it in Latin-1, UTF-8 or UTF-16 either way round)
+
+
+def _text(body, enc, at):
+    """One encoded, ended string in an ID3 frame's body from at: (its bytes, where the next starts)."""
+    if enc in (1, 2):  # (UTF-16: ended by two zero bytes on a character's boundary)
+        i = at
+        while True:
+            j = body.index(b"\x00\x00", i)
+            if (j - at) % 2 == 0:
+                return body[at:j], j + 2
+            i = j + 1
+    j = body.index(b"\x00", at)
+    return body[at:j], j + 1
+
+
+def desc(body):
+    """A GEOB frame's description ("Serato Markers2"), or None when its body can't be read."""
+    try:
+        enc = body[0]
+        at = body.index(b"\x00", 1) + 1  # (its MIME type, always Latin-1)
+        _, at = _text(body, enc, at)  # (its file name)
+        d, _ = _text(body, enc, at)
+        return d.decode({0: "latin-1", 1: "utf-16", 2: "utf-16-be", 3: "utf-8"}[enc])
+    except (IndexError, ValueError, KeyError, UnicodeDecodeError):
+        return None
+
+
+def geob_data(body):
+    """A GEOB frame's own bytes, after its MIME type, file name and description (a tag saved again may write those
+    in another text encoding); None when its body can't be read."""
+    try:
+        enc = body[0]
+        at = body.index(b"\x00", 1) + 1
+        _, at = _text(body, enc, at)
+        _, at = _text(body, enc, at)
+        return body[at:]
+    except (IndexError, ValueError, KeyError):
+        return None
+
+
+def serato_frames(p):
+    """Serato's frames in p's tag, each by its own name: {"Serato Markers2": its bytes, ...}; None when it can't tell.
+    Each frame is told apart, so a swap takes each from the side that changed it (usb_tidy.carry)."""
+    f = frames(p)
+    if f is None:
+        return None
+    out = {}
+    for body in f:
+        k = desc(body)
+        if k is None:
+            return None
+        out.setdefault(k, body)
+    return out
+
+
+def serato_sums(p):
+    """A short sum of each of Serato's frames in p's tag, by its name ({} for none; None when it can't tell)."""
+    f = serato_frames(p)
+    return None if f is None else {k: hashlib.sha256(v).hexdigest()[:16] for k, v in f.items()}
+
+
+def serato_sum(p):
+    """A short sum of the Serato frames in p's tag ("" for none; None when it can't tell): which side changed them."""
+    f = frames(p)
+    return None if f is None else hashlib.sha256(b"".join(len(x).to_bytes(4, "big") + x for x in f)).hexdigest()[:16]
+
+
+def signed(src):
+    """What the Mac's file src is now, as a copy record keeps it (put(sig=)): {"mac": [size, time], "mf": its Serato
+    frames' sum, "mfs": each one's}; None when it can't be read."""
+    n = stat(src) if src else (-1, 0)
+    if n[0] < 0:
+        return None
+    e = {"mac": list(n)}
+    f = serato_sum(src)
+    if f is not None:
+        e["mf"] = f
+    f = serato_sums(src)
+    if f is not None:
+        e["mfs"] = f
+    return e
+
+
+def swapping(d, dest, p, digest, src=None, rel=None, sig=None):
+    """A swap's new copy, whole and checked, is about to be renamed over the file at p: its sha256 noted first, with
+    what the Mac's file (src) was then and the song it is (rel), so a rename cut half way (on FAT and exFAT the old
+    name goes before the new one comes) is put right as that copy, from that Mac file (mend(), pending()). sig: what
+    the Mac's file was when the copy was made from it (signed()), instead of reading src again."""
+    if not d or not digest:
+        return
+    e = {"sha": digest}
+    e.update(sig or signed(src) or {})
+    if rel:
+        e["rel"] = nfc(rel)
+    with held(d):
+        data = load(d)
+        stick(data, dest).setdefault("swap", {})[inside(dest, p)] = e
+        save(d, data)
+
+
+def mend(d, src, dest, half, data=None):
+    """A swap's new copy (HALF + the song's name) whose song is gone from beside it: the rename over it was cut half
+    way (an unplug on FAT or exFAT, where the old name is taken away before the new one is made). When its bytes
+    are the copy the swap checked (swapping()) or the Mac's own file, it is renamed into the song's place and noted
+    as The Crate's; else it is left as it is (never deleted: it may be all that is left of the song). True: put back.
+    data: the record, already held and loaded by the caller (it saves it)."""
+    folder, name = os.path.split(half)
+    p = os.path.join(folder, name[len(HALF):])
+    if not d or not name.startswith(HALF) or len(name) == len(HALF) or os.path.lexists(p) or not os.path.isfile(half):
+        return False
+    with held(d):
+        own = data is None
+        data = load(d) if own else data
+        s = stick(data, dest)
+        at = inside(dest, p)
+        j = (s.get("swap") or {}).get(at)
+        j = {"sha": j} if isinstance(j, str) else (j or {})  # (a note from before it kept more than the sha256)
+        rel = j.get("rel") or (s["files"].get(at) or {}).get("rel") or nfc(name[len(HALF):])
+        mac = os.path.join(src, rel) if src else ""
+        h = sha(half)
+        noted = bool(h) and h == j.get("sha")
+        if not h or not (noted or mac and stat(mac)[0] == stat(half)[0] and sha(mac) == h):
+            return False
+        try:
+            os.rename(half, p)
+        except OSError:
+            return False
+        if noted and j.get("mac"):  # (the copy is of the Mac's file as it was then: a newer one since still follows)
+            put(d, dest, p, rel, data, sig=j)
+        else:
+            put(d, dest, p, rel, data, mac=mac if mac and os.path.isfile(mac) else None)
+        if own:
+            save(d, data)
+    return True
+
+
+def unswap(d, dest, p):
+    """A swap stopped before its rename (swapping() noted it): its note goes, the file at p as it was."""
+    if not d:
+        return
+    with held(d):
+        data = load(d)
+        if (stick(data, dest).get("swap") or {}).pop(inside(dest, p), None) is not None:
+            save(d, data)
+
+
+def pending(d, src, dest, data=None):
+    """Every swap whose rename was cut half way, wherever on the USB it was (a layout folder, a copy with no record
+    of its own): put back from the swap notes (mend()), before anything decides what is missing. A swap cut after
+    its rename but before its record (put()): the file at p is the noted copy, so it is recorded as that copy, made
+    from the Mac's file as it was then (never left as an old record a newer Mac file wouldn't follow). Returns how
+    many."""
+    if not d:
+        return 0
+    n = 0
+    with held(d):
+        own = data is None
+        data = load(d) if own else data
+        swaps = stick(data, dest).get("swap") or {}
+        for at in list(swaps):
+            p = os.path.join(dest, at)
+            half = os.path.join(os.path.dirname(p), HALF + os.path.basename(p))
+            if not os.path.lexists(p):
+                if os.path.isfile(half) and mend(d, src, dest, half, data):
+                    n += 1
+                continue
+            j = swaps[at]
+            j = {"sha": j} if isinstance(j, str) else (j or {})
+            if os.path.lexists(half):
+                continue  # (a swap may be under way: its rename not made yet)
+            if j.get("sha") and sha(p) == j["sha"]:
+                s = stick(data, dest)
+                rel = j.get("rel") or (s["files"].get(at) or {}).get("rel") or nfc(os.path.basename(p))
+                if j.get("mac"):
+                    put(d, dest, p, rel, data, sig=j)
+                else:
+                    put(d, dest, p, rel, data, mac=os.path.join(src, rel) if src else None)
+                n += 1
+            else:
+                swaps.pop(at, None)  # (stopped before its rename: the old song still there)
+                n += 1
+        if own and n:
+            save(d, data)
+    return n
 
 
 def moved(d, dest, a, b, rel=None):
@@ -224,6 +504,78 @@ def moved(d, dest, a, b, rel=None):
         e.update(size=size, mtime=mtime) if size >= 0 else None
         s["files"][inside(dest, b)] = e
         save(d, data)
+
+
+def sha(p):
+    """The file's sha256 ("" when it can't be read)."""
+    h = hashlib.sha256()
+    try:
+        with open(p, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+    except OSError:
+        return ""
+    return h.hexdigest()
+
+
+def retire(d, path, rel):
+    """The Mac's song file at path (rel in the music folder) is about to be swapped out for another copy (a good copy
+    for one that doesn't play through, a better copy): its bytes noted, so the USB's copy of it, with no record of
+    its own (copied before the record was kept, or moved since), is known as The Crate's and follows (retired()).
+    Never stops the swap: a note that can't be written (a full Mac, a locked file) is said on stderr, False."""
+    if not d:
+        return False
+    try:
+        n, h = stat(path)[0], sha(path)
+        if n < 0 or not h:
+            return False
+        with held(d):
+            with open(os.path.join(d, RETIRED), "a") as f:
+                f.write(f"{h}\t{n}\t{nfc(rel)}\t{time.strftime('%Y-%m-%d')}\n")
+        return True
+    except (OSError, ValueError) as e:
+        print(f"{time.strftime('%F %R')}  USB: {os.path.basename(path)}'s swap couldn't be noted ({e!r}); its old "
+              "copy on a USB stays as it is", file=sys.stderr)
+        return False
+
+
+def named(rel):
+    """How a song's file is told apart by its place: each folder and the file name, NFC, any case."""
+    return tuple(x.casefold() for x in nfc(rel).replace("\\", "/").split("/") if x not in ("", "."))
+
+
+def same_song(a, b):
+    """Two places (named(), each from the music folder itself: soulseek.py's folder is it) that are one song: the very
+    same, every folder too. A shorter place is never the tail of a longer one ("Intro.mp3" is not "Sets/B/Intro.mp3"),
+    nor are folders that differ one song by its file name alone."""
+    return len(a) > 0 and a == b
+
+
+def retired(d, p, names, sums=None):
+    """Are the file's bytes one The Crate swapped out on the Mac (retire()) for a song of one of these places (named():
+    the song it would be replaced with, and the places it had before a move)? A match against another song's old
+    bytes (another file of the same name in another folder included) is no proof. Only a file of a size on that list
+    is read. sums: retired_sums(d), read once by a caller that asks for many files."""
+    sums = retired_sums(d) if sums is None else sums
+    n = stat(p)[0]
+    if n not in sums:
+        return False
+    whose = sums[n].get(sha(p))
+    return bool(whose) and any(same_song(w, named(x)) for w in whose for x in names)
+
+
+def retired_sums(d):
+    """{size: {sha256: {named(song's place)}}} from crate-retired.tsv."""
+    out = {}
+    try:
+        with open(os.path.join(d, RETIRED), errors="replace") as f:
+            for line in f:
+                h, n, rel, *_ = line.rstrip("\n").split("\t") + ["", ""]
+                if len(h) == 64 and n.isdigit() and rel:
+                    out.setdefault(int(n), {}).setdefault(h, set()).add(named(rel))
+    except (OSError, TypeError):
+        pass
+    return out
 
 
 def trashed(d, dest, p, rel=None):
@@ -275,7 +627,7 @@ def _seed(d, dest, src, places):
         size, mtime = stat(p)
         msize, mmtime = stat(os.path.join(src, rel))
         if size >= 0 and size == msize and abs(mtime - mmtime) <= SLACK:
-            s["files"][at] = {"rel": nfc(rel), "size": size, "mtime": mtime}
+            s["files"][at] = {"rel": nfc(rel), "size": size, "mtime": mtime, "mac": [msize, mmtime]}
             n += 1
     if n:
         save(d, data)
@@ -325,6 +677,7 @@ def keep(d, src, dest, rels):
 
 def _keep(d, src, dest, rels):
     data = load(d)
+    pending(d, src, dest, data)  # (a swap's rename cut half way, anywhere on the USB: put back before what's missing)
     s = stick(data, dest)
     by_rel = {}
     for at, e in s["files"].items():
@@ -339,6 +692,10 @@ def _keep(d, src, dest, rels):
         if not ats:
             out.append(rel)
             continue
+        for a in ats:  # (a swap's rename cut half way: its checked new copy put back in the song's place first)
+            q = os.path.join(dest, a)
+            if not os.path.lexists(q):
+                mend(d, src, dest, os.path.join(os.path.dirname(q), HALF + os.path.basename(q)), data)
         if any(matches(s["files"][a], os.path.join(dest, a)) for a in ats):
             continue  # still there (in a folder where() doesn't look)
         if loose is None:  # every file in The Crate's folder that is not on record: where a moved one could be
@@ -471,11 +828,15 @@ def _follow(d, src):
 
 
 def note(d, src, dest, rels):
-    """usb.sh: the files rsync just copied (rels as they sit in the music folder and here)."""
+    """usb.sh: the files rsync just copied (rels as they sit in the music folder and here). The Mac's file is noted
+    as the one copied only while it still is (rsync -a gives the copy its size and time; FAT keeps times to 2
+    seconds): one changed during the batch is noted without it, so its newer file still follows."""
     with held(d):
         data = load(d)
         for rel in rels:
-            put(d, dest, os.path.join(dest, rel), rel, data)
+            p, mac = os.path.join(dest, rel), os.path.join(src, rel)
+            (a, at), (b, bt) = stat(p), stat(mac)
+            put(d, dest, p, rel, data, mac if a >= 0 and a == b and abs(at - bt) <= 2 else None)
         save(d, data)
 
 

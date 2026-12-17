@@ -54,19 +54,28 @@ class Base(unittest.TestCase):
         t = os.path.join(self.home, ".Trash")
         return os.listdir(t) if os.path.isdir(t) else []
 
+    def main(self):
+        """The stick is your main USB (usbroles.py: known by its id, here its folder's path)."""
+        import usbroles
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Stick")
+        usbroles.migrate(self.dir)
+
     def on_stick(self):
         return [os.path.relpath(os.path.join(r, f), self.stick) for r, _, fs in os.walk(self.stick) for f in fs]
 
 
 class FromUsb(Base):
     def test_one_song_off_the_usb_kept_on_the_mac(self):
+        import autodecks
+        self.main()
         p = self.put("A.mp3")
         u = self.put("A.mp3", at=self.usb)
         self.assertIsNone(app.song_do({"file": "A.mp3", "do": "usb"}))
         self.assertTrue(os.path.isfile(p))  # stays on the Mac
         self.assertEqual(ignore.load(self.dir), [])  # and may still be got
         self.assertEqual(removed.off_usb(self.dir), {"A.mp3"})
-        self.assertEqual(self.runs, [0])
+        self.assertEqual(self.runs, [autodecks.QUIET])  # (the decks, a quiet minute later: autodecks.py)
         # the next USB copy: its copy goes to the USB's own Trash, never deleted
         self.assertEqual(usb_tidy.tidy(self.dir, self.music, self.usb)[0], 1)
         self.assertFalse(os.path.exists(u))
@@ -258,6 +267,7 @@ class TwinThrownBack(Base):
 
     def test_the_kept_twins_copy_stays(self):
         import usbcopy
+        self.main()
         data = b"ID3" + b"\0" * 2000
         self.put("X.mp3", data)  # the twin that stays, at the top of the music folder
         gone = self.put("Spotify Liked Songs/X.mp3", data, at=self.usb)  # the twin that went (to the Mac's Trash)
@@ -272,6 +282,7 @@ class TwinThrownBack(Base):
             self.assertFalse(usbcopy.took(self.dir, self.usb, os.path.relpath(p, self.usb)))
 
     def test_without_a_twin_the_flat_copy_goes(self):
+        self.main()
         data = b"ID3" + b"\0" * 2000
         flat = self.put("Y.mp3", data, at=self.usb)
         self.throw("Spotify Liked Songs/Y.mp3", len(data))
