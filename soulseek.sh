@@ -18,7 +18,8 @@ LOG="$DIR/soulseek.log"
 say() { echo "$(date '+%F %R')  $1" | tee -a "$LOG"; }
 # The page's note that a file was thrown back and its track wants looking for (soulseek-now.sh): this run does that.
 # One thrown back while this run is going leaves the note again, and the page starts another run after this one.
-rm -f "$DIR/.soulseek-again"
+# A "Search now" run (SLSK_ONLY, soulseek-now.sh) is for one song: the note stays for the run after it.
+[ -z "$SLSK_ONLY" ] && rm -f "$DIR/.soulseek-again"
 
 [ -x "$SOCKSEEK" ] || { say "Soulseek skipped: sockseek isn't installed (run install.sh)"; exit 0; }
 SUSER="$(security find-generic-password -s "$SERVICE" 2>/dev/null | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p')"
@@ -69,7 +70,8 @@ SEARCHED="$DIR/.soulseek-searched"
 get() {
   rm -f "$TIMEUP"
   local left=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + WINDOW - $(date +%s) ))
-  (( left > 0 && left <= WINDOW )) && sleep $left
+  # (the page shows the wait: "Waiting to search… (Soulseek limit)", searchname.status)
+  (( left > 0 && left <= WINDOW )) && { echo $(( $(date +%s) + left )) >"$DIR/.soulseek-waiting"; sleep $left; rm -f "$DIR/.soulseek-waiting"; }
   # Never the same wrong file twice: the people whose file you threw back aren't asked again, and the ones whose
   # file the check threw back come last (soulseek-wrong.tsv, kept by soulseek.py).
   local BAN=(${(f)"$(python3 "$DIR/soulseek.py" banned "$DIR" "$SLSK" 2>>"$LOG")"})

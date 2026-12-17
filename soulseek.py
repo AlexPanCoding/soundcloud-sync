@@ -61,6 +61,7 @@ EDITS = set("slowed reverb reverbed sped speed nightcore daycore super ultra cho
             "tiktok".split())
 VERSION = re.compile(r"[(\[][^)\]]*\b(?:remix|flip|edit|bootleg|vip|rework|mashup|refix)\b[^)\]]*[)\]]", re.I)
 PREFIX = re.compile(r"^\s*(?:premiere|free download|free dl|out now)\s*[:|\-]\s*", re.I)
+NAMES = "soulseek-names.tsv"  # a song's search name you gave it (searchname.py): link, artist, title, when
 ALSO = "soulseek-also.tsv"  # the other ways each missed track was searched (also()): link, artist, title, added
 KIND = r"remix|flip|edit|bootleg|vip|rework|mashup|refix"
 CATALOGUE = re.compile(r"\s*[(\[]\s*[A-Za-z]{0,6}\d{2,}[A-Za-z]?\s*[)\]]")  # "(JADŪ282)", "[ABC001]"
@@ -94,11 +95,22 @@ def split(name):
     return uploader.strip(), title
 
 
+def load_names(d):
+    """link -> (artist, title, when) for songs searched under a name you gave them (searchname.py)."""
+    out = {}
+    for p in rows_of(d, NAMES, 4):
+        try:
+            out[p[0]] = (p[1], p[2], float(p[3]))
+        except ValueError:
+            pass
+    return out
+
+
 def to_get(d):
     """The tracks to look for: the to-get list, then the songs you asked a better copy of on the Library Manager
     page (better.tsv, written by app.py; its rows have the same first six columns, and dj.py takes one off once
-    its better copy is in)."""
-    rows, skip = [], ignore.Ignored(d)  # "Don't get this song" (ignore.py): never looked for
+    its better copy is in). A song you gave a search name ("Search with a different name") is searched by it."""
+    rows, skip, named = [], ignore.Ignored(d), load_names(d)  # "Don't get this song" (ignore.py): never looked for
     for file in ("to-buy.tsv", BETTER):
         try:
             with open(os.path.join(d, file)) as f:
@@ -108,6 +120,8 @@ def to_get(d):
                         # Spotify and Apple Music rows carry the artist and title apart (playlists.py): taken as
                         # they are, first artist only (the one in file names), without a " - Remastered 2011" tail.
                         at = (artist.split(", ")[0], REMASTER.sub("", title)) if artist and title else split(name)
+                        if link in named:
+                            at = named[link][:2]
                         rows.append((link, name, *at, "" if CUT.search(name) else secs))
         except OSError:
             pass
@@ -440,22 +454,28 @@ def prepare(d, slsk):
             kept.append([link, name, path])
         save_got(d, kept)
     have = {k[0] for k in kept}
+    import searchname
+    # "Search now" (searchname.py): this run is for those songs alone, each searched every way at once
+    only, named = searchname.only(d), load_names(d)
     miss, now, thrown = load_missed(d), time.time(), strikes(d)
     tried = {r[:3]: r[3] for r in alsos(d)}
     own = {(artist.lower(), title.lower()) for _, _, artist, title, _ in rows}
     seen, out, later, alts = set(), [], 0, []
     for link, name, artist, title, secs in rows:
         key = (artist.lower(), title.lower())
-        if link in have or not title or key in seen:
+        if link in have or not title or key in seen or (only is not None and link not in only):
             continue
         seen.add(key)
         # a track Soulseek had nothing for, or only wrong files, is also searched other ways (also()), at once
-        # the first time; "fresh" until the passes of the sync that added them are counted (missed())
-        ways = [w for w in also(artist, title) if (w[0].lower(), w[1].lower()) not in own] \
-            if (link in miss or link in thrown) and secs else []
+        # the first time; "fresh" until the passes of the sync that added them are counted (missed()). One you
+        # gave a name is searched every way that name can be written (searchname.ways).
+        other = searchname.ways(artist, title, searchname.uploader(name), secs)[1:] if link in named \
+            else also(artist, title) if secs else []
+        ways = [w for w in other if (w[0].lower(), w[1].lower()) not in own] \
+            if link in miss or link in thrown or (only and link in named) else []
         last = miss[link][2] if link in miss else 0
         fresh = any((link, *w) not in tried or tried[(link, *w)] > last for w in ways)
-        if resting(thrown.get(link), now) or not (fresh or due(miss.get(link), query(artist, title), now)):
+        if only is None and (resting(thrown.get(link), now) or not (fresh or due(miss.get(link), query(artist, title), now))):
             later += 1
             continue
         out.append((artist, title, secs))
@@ -1181,6 +1201,7 @@ def record(d, slsk):
         got = load_got(d)
         have = {g[0] for g in got}
         src, secs, wrong, came = sources(d), lengths(d), load_wrong(d), load_from(d)
+        names = load_names(d)
         fine = okmark.paths(d)  # marked OK on the page while this sync was still on it: kept as it is
         other = {}
         for r in alsos(d):
@@ -1223,6 +1244,9 @@ def record(d, slsk):
                 if why and throw_back(d, p, link, "check", why, at, usb=True):  # (harmless if it never reached the USB)
                     print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
                     continue
+                if p != own and link in names:  # found under another spelling of the name you gave it: named it
+                    import searchname
+                    p = searchname.name_file(p, artist, title)
                 got.append([link, name, p])
                 have.add(link)
                 held.add(os.path.realpath(p))

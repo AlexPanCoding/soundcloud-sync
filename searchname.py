@@ -1,0 +1,225 @@
+"""A song Soulseek hasn't found yet, searched under a name you give it (the ⋯ menu's "Search with a different name").
+
+The name is kept (soulseek.NAMES: link, artist, title, when) and every later pass searches it in place of the guess
+from the playlist's name (soulseek.to_get). Nothing on the Mac is renamed: a file found for it is named after it.
+"Search now" runs Soulseek for those songs alone (soulseek-now.sh with QUEUE), trying the name's other spellings
+too (ways()), within the same search limits, quality rules and file checks as every pass. status() is what the
+song's row shows while that runs and after."""
+import json
+import os
+import re
+import time
+import unicodedata
+
+import soulseek
+
+QUEUE = ".soulseek-only"  # links asked for now, waiting for their run (soulseek-now.sh moves it to RUNNING)
+RUNNING = ".soulseek-only.now"  # the links the run going now is for
+WAITING = ".soulseek-waiting"  # when the run's next search may start (Soulseek's search limit, soulseek.sh)
+ASKED = "soulseek-asked.json"  # link -> when Search now was pressed: its result shows for KEEP seconds
+KEEP = 3600
+MAX = 10  # names tried per song: within sockseek's 34 searches every 220 seconds, both passes together
+SPLIT = re.compile(r"\s+(?:&|and|x|vs\.?|b2b|with|feat\.?|ft\.?|featuring)\s+|\s*[,&]\s*", re.I)
+
+
+def guess(name):
+    """(artist, song) for the form, from the playlist's name for it: the SoundCloud uploader is dropped when the title
+    names the artist ("budigod - Eric Reprid - KPOP" -> ("Eric Reprid", "KPOP")); promo tags go."""
+    artist, title = soulseek.split(name)
+    return soulseek.tidy(artist), soulseek.tidy(title)
+
+
+def uploader(name):
+    """The SoundCloud uploader in "Uploader - Artist - Title" ("" when the name has no " - ")."""
+    up, _, rest = re.sub(r"\s+[–—]\s+", " - ", name or "").partition(" - ")
+    return up.strip() if rest else ""
+
+
+def _plain(s):
+    """No accents, no punctuation: "Beyoncé - Déjà Vu!" -> "Beyonce - Deja Vu"."""
+    s = unicodedata.normalize("NFKD", s or "")
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s&]|_", " ", s)).strip()
+
+
+def spellings(s):
+    """The same word written joined, hyphenated or spaced: KPOP / K-POP / K Pop, Hip-Hop / HipHop / Hip Hop."""
+    out = []
+    for m in re.finditer(r"\b([A-Za-z]+)-([A-Za-z]+)\b", s):  # K-POP -> KPOP, K POP
+        out += [s[:m.start()] + m.group(1) + m.group(2) + s[m.end():], s[:m.start()] + m.group(1) + " " + m.group(2) + s[m.end():]]
+    for m in re.finditer(r"\b([A-Za-z]) ([A-Za-z]{2,})\b", s):  # K Pop -> KPop, K-Pop
+        out += [s[:m.start()] + m.group(1) + m.group(2) + s[m.end():], s[:m.start()] + m.group(1) + "-" + m.group(2) + s[m.end():]]
+    for m in re.finditer(r"(?<![\w-])([A-Z])([A-Z]{2,5})(?![\w-])", s):  # KPOP -> K-POP, K Pop (not the POP of K-POP)
+        out += [s[:m.start()] + m.group(1) + "-" + m.group(2) + s[m.end():],
+                s[:m.start()] + m.group(1) + " " + m.group(2).capitalize() + s[m.end():]]
+    return out
+
+
+def ways(artist, title, up="", secs=""):
+    """Every name a song is searched under, best first (at most MAX): artist + title, title + artist, the title alone
+    (only with its length known: the length check is what keeps a one-word title from matching anything), no accents
+    or punctuation, joined / hyphenated / spaced spellings, each artist of "A & B", "A x B", "A feat. B", the title
+    without its featured artists, and the SoundCloud uploader as the artist."""
+    a, t = re.sub(r"\s+", " ", artist or "").strip(), re.sub(r"\s+", " ", title or "").strip()
+    out = [(a, t)]
+    if a:
+        out.append((t, a))
+    if secs and a:
+        out.append(("", t))
+    out.append((_plain(a), _plain(t)))
+    out += [(a, x) for x in spellings(t)] + [(x, t) for x in spellings(a)]
+    parts = [p.strip() for p in SPLIT.split(a) if p.strip()]
+    if len(parts) > 1:
+        out += [(p, t) for p in parts]
+    core, feat = soulseek.feats(t)
+    if feat:
+        out.append((a, core))
+    if up and up.lower() != a.lower():
+        out.append((up, t))
+    seen, keep = set(), []
+    for x, y in out:
+        k = (x.lower(), y.lower())
+        if y and k not in seen:
+            seen.add(k)
+            keep.append((x, y))
+    return keep[:MAX]
+
+
+def save(d, link, artist, title):
+    """Keeps the name for this song (soulseek.NAMES); every later pass searches it. Returns an error line or None."""
+    artist, title = (re.sub(r"[\t\r\n]+", " ", str(x or "")).strip()[:200] for x in (artist, title))
+    if not title:
+        return "Type the song's name."
+    names = soulseek.load_names(d)
+    names[link] = (artist, title, time.time())
+    path = os.path.join(d, soulseek.NAMES)
+    with open(path + ".tmp", "w") as f:
+        f.writelines(f"{k}\t{a}\t{t}\t{int(w)}\n" for k, (a, t, w) in names.items())
+    os.replace(path + ".tmp", path)
+    return None
+
+
+def _links(d, file):
+    try:
+        with open(os.path.join(d, file)) as f:
+            return [l.strip() for l in f if l.strip()]
+    except OSError:
+        return []
+
+
+def _asked(d):
+    try:
+        with open(os.path.join(d, ASKED)) as f:
+            return {str(k): float(v) for k, v in json.load(f).items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def ask(d, link):
+    """Search now: the song joins the queue for its own run (soulseek-now.sh), and its row shows how it goes."""
+    if link not in _links(d, QUEUE):
+        with open(os.path.join(d, QUEUE), "a") as f:
+            f.write(link + "\n")
+    asked = {k: v for k, v in _asked(d).items() if v > time.time() - 86400}
+    asked[link] = time.time()
+    with open(os.path.join(d, ASKED + ".tmp"), "w") as f:
+        json.dump(asked, f)
+    os.replace(os.path.join(d, ASKED + ".tmp"), os.path.join(d, ASKED))
+
+
+def only(d):
+    """The links the run going now is for (soulseek-now.sh sets SLSK_ONLY to RUNNING's path), or None: every song."""
+    path = os.environ.get("SLSK_ONLY")
+    return set(_links(os.path.dirname(path), os.path.basename(path))) if path else None
+
+
+def _alive(d):
+    try:
+        with open(os.path.join(d, ".running")) as f:
+            os.kill(int(f.read().strip()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _searched(d, log, labels):
+    """The labels sockseek has started searching in DIR/log."""
+    out = set()
+    try:
+        with open(os.path.join(d, log), errors="replace") as f:
+            for line in f:
+                m = soulseek.JOB.search(line)
+                if m and m.group(1) == "searching":
+                    rest = m.group(3).rstrip("\n")
+                    out |= {lab for lab in labels if rest == lab or rest.startswith(lab + ": ")}
+    except OSError:
+        pass
+    return out
+
+
+def status(d, now=None):
+    """link -> what its row shows after Search now: {"state": "queued"} (its run hasn't started: a sync or another
+    search is still going), {"state": "waiting"} (Soulseek's search limit), {"state": "searching", "n", "m", "mp3"}
+    (n of its m names searched in this pass; mp3: the 320 MP3 pass, after the lossless one),
+    {"state": "found", "file"}, {"state": "missing", "again": "Dec 19" | "next sync"}; each with the song's "name". Only songs asked within the
+    last hour, or still queued or running."""
+    now = now or time.time()
+    asked, queued = _asked(d), set(_links(d, QUEUE))
+    running = set(_links(d, RUNNING)) if _alive(d) else set()
+    got = {g[0]: g[2] for g in soulseek.load_got(d)}
+    rows, names = {}, {g[0]: g[1] for g in soulseek.load_got(d)}
+    for link, name, artist, title, _ in soulseek.to_get(d):
+        rows[link], names[link] = (artist, title), name
+    out = {}
+    for link, when in asked.items():
+        if link in got and link not in running:
+            if when > now - KEEP or link in queued:
+                out[link] = {"state": "found", "file": os.path.basename(got[link])}
+        elif link in running:
+            try:
+                with open(os.path.join(d, WAITING)) as f:
+                    wait = float(f.read().strip() or 0)
+            except (OSError, ValueError):
+                wait = 0
+            if wait > now:
+                out[link] = {"state": "waiting"}
+                continue
+            mine = [(a, t) for k, a, t in soulseek.asked(d) if k == link]
+            try:
+                import csv
+                with open(os.path.join(d, "soulseek.csv"), newline="") as f:
+                    want = {(r["Artist"], r["Title"]) for r in csv.DictReader(f)}
+            except (OSError, KeyError):
+                want = set()
+            labels = {soulseek.query(a, t) for a, t in mine if (a, t) in want}
+            pass_log, run_log = os.path.join(d, "soulseek-pass.log"), os.path.join(d, "soulseek-lossless.log")
+            try:
+                mp3 = os.path.getmtime(run_log) >= os.path.getmtime(os.path.join(d, RUNNING))
+            except OSError:
+                mp3 = False
+            n = len(_searched(d, "soulseek-pass.log", labels)) if os.path.exists(pass_log) else 0
+            out[link] = {"state": "searching", "n": n, "m": len(labels), "mp3": mp3}
+        elif link in queued:
+            out[link] = {"state": "queued"}
+        elif when > now - KEEP and link in rows:
+            m = soulseek.load_missed(d).get(link)
+            nxt = soulseek.next_look(m) if m and m[0] == soulseek.query(*rows[link]) else 0
+            out[link] = {"state": "missing",
+                         "again": time.strftime("%b %-d", time.localtime(nxt)) if nxt > now else "next sync"}
+    for link in out:  # (a found song is off the to-get list: its row on the page is drawn from this)
+        out[link]["name"] = names.get(link, "")
+    return out
+
+
+def name_file(p, artist, title):
+    """A file found under another of the name's spellings ("KPOP - Eric Reprid") takes the name itself ("Eric Reprid
+    - KPOP"); left as it is when that name is taken. Returns its path."""
+    base = re.sub(r"[/:\x00-\x1f]+", " ", f"{artist} - {title}" if artist else title).strip(" .")
+    to = os.path.join(os.path.dirname(p), base + os.path.splitext(p)[1])
+    if not base or os.path.exists(to) or os.path.basename(p) == os.path.basename(to):
+        return p
+    try:
+        os.rename(p, to)
+        return to
+    except OSError:
+        return p

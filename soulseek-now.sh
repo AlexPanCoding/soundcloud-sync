@@ -8,9 +8,16 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 DIR="${0:A:h}"
 OUT="$HOME/Music/SoundCloud Sync"
 kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && exit 0
-echo $$ >"$DIR/.running"; trap 'rm -f "$DIR/.running"' EXIT
+echo $$ >"$DIR/.running"; trap 'rm -f "$DIR/.running" "$DIR/.soulseek-only.now" "$DIR/.soulseek-waiting"' EXIT
+# "Search with a different name" (searchname.py): the songs asked for are searched alone, every way, first; a
+# thrown-back file's search (.soulseek-again) runs after.
+if [ -s "$DIR/.soulseek-only" ]; then
+  mv "$DIR/.soulseek-only" "$DIR/.soulseek-only.now"
+  export SLSK_ONLY="$DIR/.soulseek-only.now"
+fi
 : >"$DIR/soulseek-pass.log"  # from here the page shows it as looking on Soulseek
 "$DIR/soulseek.sh"
+rm -f "$DIR/.soulseek-only.now"  # its row shows the result now, not after the decks and USB below
 awk -F'\t' '{ print $1 "  " ($3 != "" ? "FREE: " $3 : $2) }' "$DIR/to-buy.tsv" > "$OUT/To Buy.txt"
 python3 "$DIR/safety.py" check "$DIR" "$OUT" 2>>"$DIR/safety.log"
 python3 "$DIR/dj.py" "$DIR" "$OUT" --wait 2>>"$DIR/dj.log"

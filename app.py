@@ -10,6 +10,7 @@ import aiff, club, covers, details, dj, friend, genres, keeplists, layout, liked
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, waiting
 import slskshare
+import searchname
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -766,6 +767,7 @@ def sync_running():
 
 
 AGAIN = os.path.join(DIR, soulseek.AGAIN)
+ONLY = os.path.join(DIR, searchname.QUEUE)  # "Search with a different name": songs searched alone, first
 _again = {"on": False, "lock": threading.Lock()}
 
 
@@ -787,10 +789,12 @@ def search_again(new=True):
     def go():
         tries = 0
         try:
-            while os.path.exists(AGAIN):
+            while os.path.exists(AGAIN) or os.path.exists(ONLY):
                 if not sync_running():
                     if tries == 3:  # never a loop that starts it for ever: the next sync looks instead
-                        os.remove(AGAIN)
+                        for f in (AGAIN, ONLY):
+                            if os.path.exists(f):
+                                os.remove(f)
                         with open(os.path.join(DIR, "soulseek.log"), "a") as f:
                             f.write(time.strftime("%F %R") + "  Soulseek PROBLEM: the search for another copy "
                                     "couldn't start; the next sync looks for it\n")
@@ -806,6 +810,25 @@ def search_again(new=True):
         finally:
             _again["on"] = False
     threading.Thread(target=go, daemon=True).start()
+
+
+def search_name(body):
+    """Keeps the name you typed for a song still to get (searchname.save: every later pass searches by it) and searches
+    Soulseek for it now, alone and every way the name can be written, once a running sync or search is done.
+    Returns an error line, or None."""
+    link = str(body.get("link", ""))
+    if not EDITION["downloads"]:
+        return "This edition doesn't search Soulseek."
+    if not any(l.split("\t")[1:2] == [link] for l in read("to-buy.tsv").splitlines()):
+        return "That song isn't on the list any more."
+    err = searchname.save(DIR, link, body.get("artist", ""), body.get("title", ""))
+    if err:
+        return err
+    if not soulseek_ready():
+        return "Saved. Sign in to Soulseek to search."
+    searchname.ask(DIR, link)
+    search_again(new=False)
+    return None
 
 
 def soulseek_ready():
@@ -1321,11 +1344,19 @@ def state():
     running = bool(phase)
     prog = soulseek.progress(DIR, phase == "soulseek")
     buy, ls = [], links.load(DIR)
+    # "Search with a different name": the name each song is searched by (the form starts from it), and how a search
+    # asked for that way goes (its row shows it, and stays where it is meanwhile)
+    named, custom = soulseek.load_names(DIR), searchname.status(DIR)
+    names = {r[0]: (named[r[0]][:2] if r[0] in named else (soulseek.tidy(r[2]), soulseek.tidy(r[3])))
+             for r in soulseek.to_get(DIR)}
     for line in read("to-buy.tsv").splitlines():
         name, link, free = (line.split("\t") + ["", ""])[:3]
         if name and link not in got:
             st, why = prog.get(link, ("missing", ""))
-            buy.append({"name": name, "link": link, "free": free, "state": st, "why": why,
+            if link in custom:
+                st, why = "missing", why or "Not found yet."
+            artist, title = names.get(link) or searchname.guess(name)
+            buy.append({"name": name, "link": link, "free": free, "state": st, "why": why, "artist": artist, "title": title,
                         **({"needs": links.status(ls, link, free)} if re.match(r"https?://", free) else {})})
     if any("needs" in t for t in buy):
         check_links()
@@ -1372,7 +1403,7 @@ def state():
         "signIn": sign_in_status(browser()),
         "profile": acct.get("profile", ""), "browser": browser(),
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
-        "have": have, "buy": buy, "sameSong": same_song(), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
+        "have": have, "buy": buy, "custom": custom, "sameSong": same_song(), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
@@ -3361,7 +3392,7 @@ def get_ready():
         steps = []  # the two quick starters first (each only sets off a timer or a process), then the slow reads
         if os.path.exists(dj.PY) and not os.path.exists(os.path.join(DIR, tempo.NOTE)):
             steps.append(lambda: dj_run(5))  # the tempos have never been settled here (tempo.py): done once now
-        if os.path.exists(AGAIN):  # a file thrown back just before the page restarted still gets its search
+        if os.path.exists(AGAIN) or os.path.exists(ONLY):  # a search asked for just before the page restarted still runs
             steps.append(lambda: search_again(new=False))
         steps += [lambda: (_qfill(folder_songs(song_folders())), _qsave()), state, dj_state]
         for step in steps:
@@ -3454,6 +3485,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, f.read(), "image/svg+xml" if svg else "image/png")
         if self.path == "/api/state":
             return self.send(200, state())
+        if self.path == "/api/search-name":  # how each "Search with a different name" goes (searchname.status)
+            return self.send(200, searchname.status(DIR))
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
         if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js"):  # Check new downloads; the ⋯ menu beside
@@ -3940,6 +3973,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": err})
         elif self.path == "/api/song":  # the ⋯ menu on the main page: Mark OK, its Undo, Delete
             err = song_do(body)
+            if err:
+                return self.send(400, {"error": err})
+        elif self.path == "/api/search-name":  # the ⋯ menu's "Search with a different name": kept, then searched now
+            err = search_name(body)
             if err:
                 return self.send(400, {"error": err})
         elif self.path == "/api/watch":

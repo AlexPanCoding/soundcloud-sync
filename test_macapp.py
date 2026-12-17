@@ -195,7 +195,7 @@ class Build(unittest.TestCase):
         self.assertFalse([n for n in names if n.startswith("test_")])
         for kept in ("app.py", "sync.sh", "usb.sh", "dj.py", "index.html", "edition.py", ".build-id", "ytdlp.sh",
                      "sockseek.sh", "soulseek.sh", "soulseek-share.sh", "soulseek-now.sh", "soulseek-login.sh", "liked.py",
-                     "freedl.py", "slskshare.py"):
+                     "freedl.py", "slskshare.py", "searchname.py"):
             self.assertIn(kept, names)
 
     def test_updates_stay_off_without_a_feed(self):
