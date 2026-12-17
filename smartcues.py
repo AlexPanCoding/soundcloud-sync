@@ -18,8 +18,8 @@ import numpy as np
 
 import beats
 
-VERSION = 5   # raise it to work the songs not cued yet out again after a change here (cued ones: only redo(),
-# and once smartedit.upgrade(): songs cued before smartedit.FIX)
+from smartedit import VERSION  # noqa: E402 (smartedit.py: raise it to work the songs not cued yet out again after a
+# change here; cued ones once too, only their cues still as The Crate put them: smartedit.redo_due(), rerun())
 NAMES = ("Intro", "Build-up", "Drop", "Breakdown", "Outro")
 # rekordbox's phrase kinds in its "high" mood (the one it picks for EDM): 1 Intro, 2 Up, 3 Down, 5 Chorus, 6 Outro.
 HIGH = {1: "Intro", 2: "Build-up", 3: "Breakdown", 5: "Drop", 6: "Outro"}
@@ -43,10 +43,10 @@ STEP = {"bass": 4.0, "loud": 4.0, "high": 4.0, "on8": 0.7, "on4": 1.3, "drop_bas
 # which cues get the 8 hot cue pads when a song has more (the rest are left off): Michael's order; a cue with no
 # number counts as the first ("Drop" as "Drop 1"). 1.1 Bars is always there (his ask, Dec 14), whatever the Learn
 # style "start" says: that style is for the free grid
-FIRST = ("Start", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Intro", "Outro", "Breakdown 1", "Drop 1 Hit", "Drop 2 Hit",
-         "Drop 3", "Build-up 3", "Breakdown 2", "Drop 3 Hit", "Breakdown 3")
+FIRST = ("Start", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Intro", "Outro", "Breakdown 1", "Drop 3", "Build-up 3",
+         "Breakdown 2", "Breakdown 3", "Drop 1 Hit", "Drop 2 Hit", "Drop 3 Hit")  # (a Hit only on a pad left free: lines())
 PADS = 8
-from smartedit import COLORS, FIX, edited, upgrade  # noqa: E402,F401 (each kind's colour; cued before the fix)
+from smartedit import COLORS, FIX, due, edited, upgrade  # noqa: E402,F401 (each kind's colour; cued before the fix)
 
 
 def bars(grid):
@@ -122,9 +122,10 @@ def _change(F, x):
 
 
 def phase(F, parts, a0=0.0):
-    """Bars after 1.1 that the 8-bar lines start at (0-7): 1.1's own (1, 9, 17, 25...), as Michael counts, unless the
-    drops land off them: where rekordbox calls parts drops (each one after a part that isn't), the line most of them
-    start on, 1.1's on a tie (a 4-bar pickup with its drops on 21, 61 puts the lines on 5, 13, 21). Its other phrases
+    """Bars after 1.1 that the 8-bar lines start at, 0 or 4 (Dec 17: "every cue on 1+8k", a 4-bar offset for the whole
+    song only when its drops all sit 4 bars off): 1.1's own (1, 9, 17, 25...), as Michael counts, unless most of the
+    drops land 4 bars off them: where rekordbox calls parts drops (each one after a part that isn't), 1.1's on a tie
+    (a 4-bar pickup with its drops on 21, 61 puts the lines on 5, 13, 21). Its other phrases
     never move the lines: on "23 (Whethan Remix)" they start on 4, 12, 20 with the drops on 25 and 65, and the lines
     from 4 put Build-up 1 on 20.1 (Dec 15: "build up would probably be at 17.1"). No drops named: the lines where the
     sound changes most (bar 1's unless another is clearly more)."""
@@ -134,18 +135,17 @@ def phase(F, parts, a0=0.0):
         if name in ("Drop", "Chorus") and prev not in ("Drop", "Chorus") and d >= 2 and abs(d - round(d)) <= 0.15:
             on.append(int(round(d)) % 8)
         prev = name
-    if on:
-        most = max(on.count(r) for r in set(on))
-        return 0 if on.count(0) == most else min(r for r in set(on) if on.count(r) == most)
-    sc = [sum(_change(F, a0 + r + 8 * k) for k in range(len(F) // 8 + 1)) for r in range(8)]
-    r = int(np.argmax(sc))
-    return r if sc[r] > 1.25 * sc[0] else 0
+    if on:  # (Michael's hard rule, Dec 17: 1.1's lines, or 4 bars on for the whole song when the drops all sit there)
+        return 4 if on.count(4) > on.count(0) and on.count(4) * 2 > len(on) else 0
+    sc = [sum(_change(F, a0 + r + 8 * k) for k in range(len(F) // 8 + 1)) for r in (0, 4)]
+    return 4 if sc[1] > 1.25 * sc[0] else 0
 
 
 def blocks(F, a0, r, full=3.0):
     """The song in 8-bar blocks from the line a0 + r: [{"L": bar it starts (0 = 1.1), "full": the bass is in (within
     full dB of the song's own), "hit": the bar a late drop really hits (the first bars of the block hold back), "dead":
-    the fade at the end, or the last few bars (under 8) once the full sound is over}]. After a late hit the lines go on from it when the sound changes there more."""
+    the fade at the end, or the last few bars (under 8) once the full sound is over}]. A late hit (a fake drop: the
+    sub-bass dips, then jumps back 1 to 3 bars in) never moves the lines."""
     n, bass, loud = len(F), F[:, 1], F[:, 0]
     if not np.isfinite(loud.max()) or loud.max() < -60:  # (silent: nothing to call a drop)
         return [{"L": a0 + r + 8 * k, "full": False, "hit": None, "dead": False} for k in range(max(0, int((n - 2 - a0 - r) // 8) + 1))]
@@ -164,10 +164,7 @@ def blocks(F, a0, r, full=3.0):
         lv = float(np.median(bass[j:min(j + 8, n)]))
         tail = n - L < 8 and lv < top - full  # (the last few bars after the full sound: no room to mix out there)
         out.append({"L": L, "full": lv >= top - full, "hit": L + hit if hit else None, "dead": lv < top - 35 or tail})
-        nxt = L + 8
-        if hit and sum(_change(F, L + hit + 8 * k) for k in (1, 2, 3)) > 1.25 * sum(_change(F, L + 8 * k) for k in (1, 2, 3)):
-            nxt = L + hit + 8
-        L = nxt
+        L += 8  # (the lines never move off 8 bars: a late hit is a Drop hit cue, not a new line)
     return out
 
 
@@ -278,13 +275,49 @@ def phrased(song, step=None):
             ups += 1
             label = ("Build-up " + nxt.split(" ")[1]) if nxt and " " in nxt else ("Build-up" if not st["number"] and ups == 1 else f"Build-up {ups}")
         out.append((x, label))
-    if len(out) > PADS:  # (the pads are 8: the ones that matter most, in time order)
-        out = [out[i] for i in sorted(sorted(range(len(out)), key=lambda i: (rank(out[i][1]), i))[:PADS])]
+    out = lines(out, n)
 
     def t(x):
         i = max(0, min(int(np.floor(x)), len(at) - 2))
         return at[i] + (x - i) * (at[i + 1] - at[i])
     return [{"s": round(max(t(x), 0.0), 3), "label": label} for x, label in out]
+
+
+def lines(pts, end=None, step=8, cut=True):
+    """Michael's hard rule (Dec 17) on [(bar, label)], bars from 1.1 on the song's 8-bar lines: never two cues on one
+    line (the one that matters more, FIRST, keeps it; the other goes to the next free line, a Build-up the one before,
+    the rest the one after, while it stays inside the song, else it goes); then the eight that matter most, in time order, and a Drop hit only on a pad left free (it never pushes
+    out a cue on a line)."""
+    hits = [p for p in pts if p[1].endswith("Hit")]
+    order = sorted((p for p in pts if p not in hits), key=lambda p: (rank(p[1]), p[0]))
+    taken, out = set(), []
+    for x, label in order:
+        k = round(x, 3)
+        if k in taken:
+            way = -step if label.startswith("Build-up") else step
+            k = round(x + way, 3)
+            if k in taken or k < -0.6 or (end is not None and k > end - 2):
+                continue
+        taken.add(k)
+        out.append((k, label))
+    out = sorted(out[:PADS] if cut else out)  # (cut=False: none taken off, ruled())
+    room = PADS - len(out)
+    out += sorted(hits, key=lambda p: (rank(p[1]), p[0]))[:max(room, 0)]
+    return sorted(out)
+
+
+def off_lines(points, first, size, exempt=("Start",)):
+    """The cues of a song's points (seconds) not on its 8-bar lines counted from first (bar 1.1, seconds; size: a bar)
+    or 4 bars on from them for the whole song: [label]. A Drop hit, and what's in exempt, may be anywhere."""
+    if not size:
+        return []
+    xs = [((p["s"] - first) / size, p["label"]) for p in points
+          if not p["label"].endswith("Hit") and p["label"].split(" ")[0] not in exempt]
+    best = []
+    for r in (0, 4):
+        bad = [lab for x, lab in xs if abs(((x - r + 4) % 8) - 4) > 0.1]
+        best = bad if r == 0 or len(bad) < len(best) else best
+    return best
 
 
 def rank(lab):
@@ -442,8 +475,26 @@ def analyse(path, pssi=None, grid=None):
             i = max(0, min(int(np.searchsorted(at, t + 1e-3)) - 1, len(at) - 2)) if len(at) > 1 else 0
             frac = (t - at[i]) / (at[i + 1] - at[i]) if len(at) > 1 and at[i + 1] > at[i] else 0
             marks.append((i + float(frac), name))
-    return {"F": F, "at": at, "parts": marks, "named": bool(parts) and all(n for _, n in parts),
-            "bar": round(bar, 4), "lead": g["lead"]}
+    return carried({"F": F, "at": at, "parts": marks, "named": bool(parts) and all(n for _, n in parts),
+                    "bar": round(bar, 4), "lead": g["lead"]})
+
+
+def carried(song):
+    """An analysed song with its bars carried back to the start, as smartedit.bar and the Cue Editor count bar 1.1
+    (the first downbeat within 20 ms of 0 s or after it): a whole bar before the first one heard gets the first one's
+    sound, so the 8-bar lines, the bars learnt from your cues (cuelearn.barno) and the bar numbers in cue names all
+    count from the same 1.1. "Rezz - Edge" heard from 2.1 (rekordbox's first phrase from 1.1) had its cues on 2, 10,
+    18. Not where rekordbox's first phrase starts half a bar early (anchor(): its grid is off the music)."""
+    F, at, parts = song["F"], list(song["at"]), song.get("parts") or []
+    if len(at) < 2 or len(F) == 0 or at[1] <= at[0] or anchor(parts):
+        return song
+    size, k = at[1] - at[0], 0
+    while at[0] - (k + 1) * size >= -0.02:
+        k += 1
+    if not k:
+        return song
+    return dict(song, F=np.vstack([np.repeat(F[:1], k, axis=0), F]),
+                at=[round(at[0] - (k - j) * size, 4) for j in range(k)] + at, parts=[(x + k, nm) for x, nm in parts])
 
 
 def place(song, step=None):
@@ -492,7 +543,7 @@ def points(path, pssi=None, step=None, grid=None):
     pts = place(song, step)
     if (step or {}).get("start") and len(song["at"]) and not any(abs(p["s"] - song["at"][0]) < song["bar"] / 2
                                                                   or p["label"] == "Start" for p in pts):
-        pts.insert(0, {"s": round(float(song["at"][0]), 3), "label": "Start"})  # "1.1 Bars" (smartedit.name)
+        pts.insert(0, {"s": round(max(float(song["at"][0]), 0.0), 3), "label": "Start"})  # "1.1 Bars" (smartedit.name)
     out = {"points": pts, "bar": song["bar"], "lead": song["lead"], "from": "rekordbox" if song["parts"] else "sound"}
     if len(song["at"]):
         d = float(song["at"][0])
@@ -527,12 +578,12 @@ def save(dir, data):
     os.replace(tmp, os.path.join(dir, FILE))
 
 
-def learnt(dir):
-    """The settings and cue names learnt from songs you cued (cuelearn.py, Settings → Smart cues): STEP's where
-    nothing was learnt."""
+def learnt(dir, rel=None):
+    """The settings and cue names learnt from songs you cued (cuelearn.py, Settings → Smart cues; style.json, the
+    song's genre group's when that group had songs enough): STEP's where nothing was learnt."""
     import cuelearn
-    st = cuelearn.step(dir)
-    style = cuelearn.load(dir).get("style") or {}
+    st, style = cuelearn.styled(dir, rel)
+    st = dict(st)
     if style.get("number"):
         st["number"] = True
     if style.get("start"):  # a "1.1 Bars" cue on the first downbeat, as you put one
@@ -627,6 +678,30 @@ def ruled(have, got, step=None):
     x = lambda p: (p["s"] - first) / size  # noqa: E731 (0 = 1.1)
     head = lambda p: p["label"].split(" ")[0]  # noqa: E731
     drops = sorted((p for p in pts if head(p) == "Drop" and not p["label"].endswith("Hit")), key=x)
+    heard0 = [(p["s"] - first) / size for p in got.get("points") or [] if head(p) == "Drop" and
+              not p["label"].endswith("Hit")]
+    # Dec 17, the hard rule: every cue on the 8-bar lines (or 4 bars on, for the whole song, when the drops sit
+    # there); a drop off them goes to the nearest (on a tie, the one the fresh look hears a drop nearer, else the
+    # later), and where it really hit stays as its Drop hit when it came 1 to 3 bars after that line
+    res = [round(x(d)) % 8 for d in drops if abs(x(d) - round(x(d))) < 0.1]
+    off = 4 if res and res.count(4) > res.count(0) and res.count(4) * 2 > len(res) else 0
+    hits = []
+    for p in pts:
+        if p["label"].endswith("Hit") or head(p) == "Start":
+            continue
+        b = x(p)
+        lo = off + 8 * ((b - off) // 8)
+        if abs(b - lo) < 0.05 or abs(b - lo - 8) < 0.05:
+            continue
+        hi = lo + 8
+        if abs((b - lo) - (hi - b)) < 0.05:
+            near = min(heard0, key=lambda h: abs(h - b), default=None)
+            on = lo if near is not None and abs(near - lo) < abs(near - hi) else hi
+        else:
+            on = lo if b - lo < hi - b else hi
+        if head(p) == "Drop" and 0.9 < b - on < 3.1 and not any(q["label"] == p["label"] + " Hit" for q in pts):
+            hits.append({"s": p["s"], "label": p["label"] + " Hit" if " " in p["label"] else "Drop 1 Hit"})
+        p["s"] = round(first + on * size, 3)
     near = lambda b, but=None: any(abs(x(q) - b) < 1 and q is not but for q in pts)  # noqa: E731
     for i, d in enumerate(drops):
         lo = x(drops[i - 1]) if i else -1.0
@@ -636,7 +711,7 @@ def ruled(have, got, step=None):
             if not near(x(d) - 8, b):
                 b["s"] = round(d["s"] - 8 * size, 3)
     new = []
-    if drops and st["nine"] and x(drops[0]) >= 23.5 and not near(8):
+    if drops and st["nine"] and not off and x(drops[0]) >= 23.5 and not near(8):
         one = next((p for p in pts if abs(x(p)) < 0.5 and head(p) in ("Intro", "Start")), None)
         if one is not None and head(one) == "Intro":  # (that cue moves to 9.1 and 1.1 is the Start, as points())
             one["s"] = round(first + 8 * size, 3)
@@ -653,8 +728,7 @@ def ruled(have, got, step=None):
                 any(head(q) == "Breakdown" and x(lo[-1]) < x(q) < x(hi[0]) for q in pts + new):
             continue
         if all(any(abs(h - x(d)) <= 2 for h in heard) for d in (lo[-1], hi[0])):
-            new.append({"s": round(first + round(b) * size, 3) if abs(b - round(b)) < 0.05 else p["s"],
-                        "label": "Breakdown"})
+            new.append({"s": round(first + (off + 8 * round((b - off) / 8)) * size, 3), "label": "Breakdown"})
     k = sum(1 for q in pts if head(q) == "Breakdown")
     for q in sorted(new, key=lambda q: q["s"]):
         if q["label"] == "Breakdown":
@@ -662,8 +736,44 @@ def ruled(have, got, step=None):
             q["label"] = f"Breakdown {k}" if st["number"] or k > 1 else "Breakdown"
     nine = [q for q in new if q["label"] in ("Start", "Intro")]  # (always: a Fill puts what has no pad on a memory cue)
     new = nine + [q for q in new if q not in nine][:max(PADS - len(pts) - len(nine), 0)]
-    out = {"points": sorted(pts + new, key=lambda q: q["s"]), "bar": have["bar"], "lead": have.get("lead", 0)}
+    every = pts + new + hits
+    kept = lines([(x(q), q["label"]) for q in every], cut=False)
+    out = [next(q for q in every if q["label"] == lab and abs(x(q) - b) < 0.01) if any(
+        q["label"] == lab and abs(x(q) - b) < 0.01 for q in every) else {"s": round(first + b * size, 3), "label": lab}
+        for b, lab in kept]
+    out = {"points": sorted(out, key=lambda q: q["s"]), "bar": have["bar"], "lead": have.get("lead", 0)}
     out.update({k: have[k] for k in ("down", "from") if k in have})
+    return out
+
+
+def rerun(have, got, lock=(), step=None):
+    """A cued song worked out again once after VERSION was raised (smartedit.redo_due): as remap(), but only the
+    cues The Crate put that are still as it put them follow; lock: the ids of the ones a deck shows you renamed,
+    moved or took off (cues.smart_lock), and the ones the page did (smartedit.his()) stay exactly as they are, each
+    noted as yours ("you"), and no new point goes within a bar and a half of one. A fresh look that hears fewer drops
+    than the cues there now keeps them (ruled()). Returns the song's new points as remap() does, with "fill": the
+    new points' ids for the empty pads (only a song with none of yours: cues.smart_place), or None when nothing of
+    The Crate's is left to move."""
+    import smartedit
+    mine = smartedit.placed(have)
+    pts = smartedit.ids(have)
+    locked = {p["id"] for p in pts if p["id"] in mine and (p["id"] in set(lock) or smartedit.his(have, p))}
+    free = mine - locked
+    if not free:
+        return None
+    head = lambda p: p["label"].split(" ")[0]  # noqa: E731
+    drops = lambda ps: sum(1 for p in ps if head(p) == "Drop" and not p["label"].endswith("Hit"))  # noqa: E731
+    part = {**have, "put": sorted(free)}  # (remap and ruled() take only these; the locked ones keep their ids)
+    if drops(got.get("points") or []) < drops([p for p in pts if p["id"] in free]):  # (it would lose a drop)
+        got = ruled(part, got, step) or got
+    keep = [dict(p, you=True) for p in pts if p["id"] in locked]
+    near = 1.5 * float(have.get("bar") or got.get("bar") or 2.0)
+    got = dict(got, points=[p for p in got.get("points") or [] if all(abs(p["s"] - k["s"]) > near for k in keep)])
+    out = remap(part, got)
+    new = [p["id"] for p in out["points"] if p["id"] not in {q["id"] for q in pts}]
+    out["points"] = sorted(out["points"] + keep, key=lambda p: p["s"])
+    out["put"] = sorted(set(out["put"]) | locked)
+    out["fill"] = [] if keep else sorted(new)
     return out
 
 
@@ -689,7 +799,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
     try:
         size = os.stat(path).st_size
         try:
-            step = learnt(dir)
+            step = learnt(dir, rel)
         except Exception:
             step = {}
         got = points(path, pssi, step, **on(grids(dir).get(rel), path))
@@ -704,7 +814,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
             return None
         keep = {k: v for k, v in have.items() if k in KEEP + MOVE}
         gs = gridtag(grids(dir).get(rel), path)
-        song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi), "gs": gs}
+        song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi), "gs": gs, "re": VERSION}
         if step:  # (no "pst": a Replace works the song out afresh)
             song["st"] = json.dumps(step, sort_keys=True)
         data["songs"][rel] = song
@@ -717,7 +827,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
         got = remap(have, got)
         keep.update({k: have[k] for k in MOVE if k in have})
     gs = gridtag(grids(dir).get(rel), path)
-    song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi), "gs": gs, "pgs": gs,
+    song = {**keep, **got, "v": VERSION, "size": size, "rb": bool(pssi), "gs": gs, "pgs": gs, "re": VERSION,
             "pst": json.dumps(step, sort_keys=True) if step else ""}  # (the settings these points were worked out with)
     if step:
         song["st"] = json.dumps(step, sort_keys=True)
@@ -732,7 +842,7 @@ def fresh(dir, src, rel):
     saved. {"points", "bar", "lead"}."""
     have = load(dir)["songs"].get(rel) or {}
     try:
-        step = learnt(dir)
+        step = learnt(dir, rel)
     except Exception:
         step = {}
     # ("pst", not "st": find() moves "st" on for a song already cued without working its points out again)
@@ -756,15 +866,27 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
     data = data or load(dir)
     songs = data["songs"]
     first = set(data.get("both") or [])  # (the songs the page asks about: worked out first)
-    rels = sorted(rels, key=lambda r: (r not in first, not upgrade(songs.get(r) or {})))
+    rels = sorted(rels, key=lambda r: (r not in first, not due(songs.get(r) or {})))
     grid = grids(dir)
+    import cuelearn
     try:
-        step = learnt(dir)
-    except Exception:  # (a broken settings file: the built-in settings)
-        step = {}
-    tag = json.dumps(step, sort_keys=True) if step else ""
+        of = cuelearn.load(dir).get("group_of") or {}
+    except Exception:
+        of = {}
+    cache = {}
+
+    def pick(rel):  # (the song's genre group's settings, else the overall ones: worked out once per group)
+        g = of.get(rel)
+        if g not in cache:
+            try:
+                cache[g] = learnt(dir, rel)
+            except Exception:  # (a broken settings file: the built-in settings)
+                cache[g] = {}
+        return cache[g]
     t0, changed = time.time(), False
     for rel in rels:
+        step = pick(rel)
+        tag = json.dumps(step, sort_keys=True) if step else ""
         path = os.path.join(src, rel)
         try:
             st = os.stat(path)
@@ -773,9 +895,9 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
         have = songs.get(rel) or {}
         rb, gs = bool(pssi.get(rel)), gridtag(grid.get(rel), path)
         same = have.get("v") == VERSION and have.get("st", "") == tag and have.get("gs", "") == gs
-        if same and have.get("size") == st.st_size and have.get("rb", rb) == rb:
+        if same and have.get("size") == st.st_size and have.get("rb", rb) == rb and not due(have):
             continue
-        if cued(have) and not upgrade(have):  # its cues are in: a new version, settings, grid or analysis changes nothing
+        if cued(have) and not due(have):  # its cues are in: a new version, settings, grid or analysis changes nothing
             if int(have.get("v") or 0) < FIX:  # (kept as you edited them; a Replace works them out afresh, on the downbeat)
                 have.pop("pst", None), have.pop("pgs", None)
             have.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
@@ -783,9 +905,12 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
             continue
         if time.time() - t0 > budget:
             break
-        if cued(have):  # (worked out before FIX: once more, its cues The Crate put follow)
-            if ahead is not None:
-                ahead(rel, have)
+        if cued(have):  # (worked out before FIX, or before VERSION was raised: once more, its cues The Crate put
+            # and still as it put them follow)
+            again = not upgrade(have)  # (smartedit.redo_due)
+            lock = ahead(rel, have) if ahead is not None else None
+            if again and lock is None:  # (its cues on the decks couldn't be read: not now)
+                continue
             got, phrases = None, have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
             if rb or not phrases:  # (cued from rekordbox's phrases: only with them again, not by ear)
                 try:
@@ -798,7 +923,19 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 have["tries"] = have.get("tries", 0) + 1
                 changed = True
                 continue
-            if got and got["points"]:
+            if again:
+                new = rerun(have, got, lock, step) if got and got["points"] else None
+                if new is None:  # (nothing found, or every cue The Crate put is yours now: it stays exactly as it is)
+                    have["re"] = VERSION
+                    have.pop("tries", None)
+                    songs[rel] = have
+                    changed = True
+                    continue
+                song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **new}
+                song["pst"], song["pgs"] = tag, gs
+                if not song["fill"]:
+                    song.pop("fill")
+            elif got and got["points"]:
                 song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **remap(have, got)}
                 song["pst"], song["pgs"] = tag, gs
                 if not song.get("put") and song.get("placed"):  # (none of the old ones matched: none on a deck now)
@@ -808,6 +945,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 song.pop("pst", None), song.pop("pgs", None)  # (so a Replace or Learn works it out afresh: fresh() won't take these)
                 song["old"] = True  # (from before the fix: they stay where they are, no new deck gets them)
             song.pop("tries", None)
+            song["re"] = VERSION  # (once: not again until VERSION is raised)
             song.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
             songs[rel] = song
             changed = True
@@ -817,7 +955,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         keep = {k: v for k, v in have.items() if k in KEEP}
-        songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "gs": gs, "pgs": gs, "pst": tag}
+        songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "gs": gs, "pgs": gs, "pst": tag,
+                      "re": VERSION}  # (worked out now: no redo for this VERSION)
         if tag:
             songs[rel]["st"] = tag
         changed = True

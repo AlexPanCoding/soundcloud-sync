@@ -191,12 +191,14 @@ def apply(data, ops):
                     continue
                 p["name"] = new
                 p["was"] = was
+                p["you"] = True  # (yours now: a redo never moves or renames it, redo_due())
             elif kind == "move":
                 s = snap(song, float(op.get("s") or 0))
                 if abs(s - p["s"]) < 0.0005:
                     continue
                 p["s"] = s
                 p["was"] = was
+                p["you"] = True
             else:
                 song["gone"] = song.get("gone", []) + gone_names(song, p)
                 song["points"] = [x for x in song["points"] if x is not p]
@@ -369,6 +371,38 @@ def upgrade(song):
     Crate put them follow. Not one taken off, nor one whose smart cues were changed on the page."""
     return (bool(song.get("placed") or song.get("put") or song.get("done")) and bool(song.get("points"))
             and not song.get("off") and (song.get("v") or 0) < FIX and not edited(song))
+
+
+VERSION = 5  # smartcues.VERSION (kept here: dj.py and app.py read it without numpy). Raised: once, every song's
+# smart cues still as The Crate put them are worked out again with the settings learnt (redo_due()); yours never move
+
+
+def his(song, p):
+    """True when a smart point The Crate put is yours now, from the data alone: renamed or moved on the page ("you",
+    or "name" before "you" was noted), or, from before then, moved with no work-out since (rev past "moved": only a
+    remap sets "moved" to "rev"; the page's edits and a name switch count on). Cues renamed or moved on a deck are
+    told there (cues.smart_lock)."""
+    if p.get("you") or p.get("name"):
+        return True
+    if "re" in song or not p.get("was"):
+        return False
+    return not song.get("moved") or int(song.get("rev") or 0) > int(song["moved"])
+
+
+def redo_due(song):
+    """A song whose smart cues The Crate put on a deck, not worked out again since VERSION was raised, with at least
+    one still as The Crate put it (his()): the next run with the USB in works it out once more, as upgrade() does,
+    and only those follow. Not one taken off, nor one given up on ("old"), nor one still before FIX (upgrade())."""
+    if not (bool(song.get("placed") or song.get("put") or song.get("done")) and song.get("points")) or \
+            song.get("off") or song.get("old") or int(song.get("re") or 0) >= VERSION or upgrade(song):
+        return False
+    mine = placed(song)
+    return any(p["id"] in mine and not his(song, p) for p in ids(song))
+
+
+def due(song):
+    """Worked out once more at the next run with the USB in: upgrade() or redo_due()."""
+    return upgrade(song) or redo_due(song)
 
 
 def none_own(own, points, first=None):

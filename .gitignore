@@ -191,6 +191,9 @@ smart-learn.json
 smart-learn.json.tmp
 smart-learn-progress.json
 smart-learn-progress.json.tmp
+style.json
+style.json.tmp
+style-cloud.json
 ignored.json
 ignored.json.tmp
 removed.json

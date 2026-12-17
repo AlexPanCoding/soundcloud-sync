@@ -124,7 +124,7 @@ class Smart(unittest.TestCase):
                          sorted(f"mem:{ms}" for ms in (20000, 90000, 120000, 150000, 200000)))
         self.assertEqual([cues.importance({"label": x}) for x in ("Drop", "Build-up", "Drop 1 Hit", "Intro",
                                                                   "Breakdown 1", "Start", "Drop 1", "Drop 2", None)],
-                         [1, 2, 7, 8, 6, 0, 1, 3, 8])
+                         [1, 2, 9, 8, 6, 0, 1, 3, 8])  # (a Drop hit last)
         put = []
         ided = [dict(p, id=f"p{n}") for n, p in enumerate(pts)]
         add, _ = cues.smart_fill(ided, mine, lambda s: int(s * 1000), 1875, memory=True, put=put)
@@ -933,7 +933,8 @@ class Upgrade(unittest.TestCase):
 
     def test_all_taken_off_counts_as_none_placed(self):
         data = {"songs": {"a.mp3": {"points": [{"s": 10.0, "label": "Drop", "id": "d", "was": [[9.2, "Drop (5.3)"]]}],
-                                    "bar": 1.875, "moved": True, "put": ["d"], "placed": 1, "v": 3}}}
+                                    "bar": 1.875, "moved": True, "put": ["d"], "placed": 1, "v": 3,
+                                    "re": smartedit.VERSION}}}  # (moved just now: redone)
         self.assertTrue(cues.smart_clear(data, {"a.mp3": [10.5]}))
         self.assertEqual((data["songs"]["a.mp3"]["put"], data["songs"]["a.mp3"]["placed"]), ([], 0))
 

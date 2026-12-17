@@ -4,7 +4,7 @@ moving the cues The Crate put, never yours). Run with the private Python:
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_cuelearn
 
 Made-up songs and libraries in memory: nothing of yours is read or written."""
-import os, tempfile, unittest
+import json, os, tempfile, unittest
 from unittest import mock
 
 import numpy as np
@@ -70,8 +70,9 @@ class Score(unittest.TestCase):
         ex = [(self.song(16), cuelearn.truth([(0.0, "Intro", 9), (32.0, "Drop 1", 42), (80.0, "Outro", 56)],
                                               self.song(16)["at"]))]
         with tempfile.TemporaryDirectory() as d:
-            old = smartcues.STEP["names"]
+            old, grid = smartcues.STEP["names"], smartcues.STEP["grid"]
             smartcues.STEP["names"] = "all"  # (rekordbox's names as they are: its Build-up is the miss here)
+            smartcues.STEP["grid"] = "free"  # (the free grid, as before Dec 15: Learn never picks it now)
             try:
                 line = cuelearn.learn(d, ex, ["Intro", "Drop 1", "Outro"], ["a.mp3"])
                 self.assertIn("2 → 3 of your 3", line)
@@ -82,7 +83,7 @@ class Score(unittest.TestCase):
                 cuelearn.reset(d)
                 self.assertEqual(cuelearn.step(d), {})
             finally:
-                smartcues.STEP["names"] = old
+                smartcues.STEP["names"], smartcues.STEP["grid"] = old, grid
 
     def test_held_out(self):
         ex = [(self.song(n), cuelearn.truth([(0.0, "Intro", 9), (n * 2.0, "Drop", 42)], self.song(n)["at"]))
@@ -421,12 +422,53 @@ class Learning(unittest.TestCase):
             cuelearn.mark(d, "a.mp3")
             cuelearn.mark(d, "gone.mp3")  # (a song no longer there is left out)
             with mock.patch.object(cuelearn, "pssi_of", return_value={}) as ps, \
-                    mock.patch.object(cuelearn, "examples", side_effect=lambda *a: (a[5].append("a.mp3"), (["x"], ["Drop"]))[1]) as ex, \
+                    mock.patch.object(cuelearn, "examples", side_effect=lambda *a: (
+                        a[5].extend(a[1]), (["x"] * len(a[1]), ["Drop"] * len(a[1])))[1]) as ex, \
+                    mock.patch.object(cuelearn, "habits", return_value="Intro 9.1"), \
                     mock.patch.object(cuelearn, "learn", return_value="Learnt") as le:
                 self.assertEqual(cuelearn.run(d, d), "Learnt")
             ps.assert_called_once_with(d, ["a.mp3"])
-            self.assertEqual(ex.call_args[0][1], ["a.mp3"])
-            le.assert_called_once_with(d, ["x"], ["Drop"], ["a.mp3"])
+            self.assertEqual(ex.call_args_list[0][0][1], ["a.mp3"])
+            le.assert_called_once_with(d, ["x"] * cuelearn.WEIGHT, ["Drop"], ["a.mp3"], (1, 0), "Intro 9.1")
+
+    def test_learns_from_every_song_with_cues_you_set(self):
+        """Besides the songs you marked: every song with a part cue you set yourself on any deck, never a cue The
+        Crate put (in that song or a copy of it in another format), nor a song with only a start cue."""
+        import smartcues
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            for n in ("a.mp3", "b.mp3", "c.mp3", "d.wav", "d.mp3", "m.mp3"):
+                open(os.path.join(d, n), "w").close()
+            cuelearn.mark(d, "m.mp3")
+            crate = {"points": [{"id": "0", "s": 30.0, "label": "Drop"}], "put": ["0"], "bar": 2.0, "done": ["truth"]}
+            smartcues.save(d, {"songs": {"a.mp3": crate, "d.wav": crate}, "since": 0})
+            ours = {"ms": 30000, "name": "Drop"}
+            with open(os.path.join(d, "cues-state.json"), "w") as f:
+                json.dump({"tracks": {
+                    "a.mp3": {"truth": {"hot:A": ours, "hot:B": {"ms": 60000, "name": "drop 2"}}},  # one of yours
+                    "b.mp3": {"truth": {"hot:A": {"ms": 900, "name": "1.1Bars"}}},  # a start cue only
+                    "c.mp3": {"truth": {"hot:A": {"ms": 12000, "name": "build up"}}},
+                    "d.mp3": {"truth": {"hot:A": ours}},  # (The Crate's, carried from its .wav copy)
+                    "m.mp3": {"truth": {"hot:A": {"ms": 12000, "name": "Intro"}}}}}, f)
+            got = cuelearn.others(d, {"m.mp3"})
+            self.assertEqual(sorted(got), ["a.mp3", "c.mp3"])
+            self.assertEqual(got["a.mp3"], [{"ms": 60000, "name": "drop 2", "pad": "hot:B"}])
+            seen = []
+            with mock.patch.object(cuelearn, "pssi_of", return_value={}), \
+                    mock.patch.object(cuelearn, "examples", side_effect=lambda *a: (
+                        a[5].extend(a[1]), seen.append(list(a[1])), (["x"] * len(a[1]), []))[2]), \
+                    mock.patch.object(cuelearn, "habits", return_value=""), \
+                    mock.patch.object(cuelearn, "learn", return_value="Learnt") as le:
+                cuelearn.run(d, d)
+            self.assertEqual(seen, [["m.mp3"], ["a.mp3", "c.mp3"]])
+            self.assertEqual(le.call_args[0][1], ["x"] * (cuelearn.WEIGHT + 2))  # (the song you marked counts most)
+            self.assertEqual(le.call_args[0][4], (1, 2))
+
+    def test_habits(self):
+        at = lambda bars: [{"bar": b, "kinds": {k}, "name": k} for b, k in bars]  # noqa: E731
+        ex = [(None, at([(1, "Start"), (9, "Intro"), (25, "Build-up"), (33, "Drop")])),
+              (None, at([(9, "Intro"), (41, "Build-up"), (49, "Drop")])), (None, at([(17, "Intro")]))]
+        self.assertEqual(cuelearn.habits(ex), "Intro 9.1, Build-up 8 bars before its Drop")
 
     def test_learnt_from_only_the_songs_with_your_cues(self):
         from unittest import mock
@@ -692,15 +734,19 @@ class Ruled(unittest.TestCase):
         self.assertNotIn(ids["Start"], have["put"])  # (new: waits for a Fill)
         self.assertFalse(got.get("gone"))
 
-    def test_drops_off_the_lines_stay_and_nothing_goes(self):
+    def test_drops_off_the_lines_go_onto_them_and_nothing_goes(self):
+        """Dec 17, the hard rule: every cue on 1+8k; where a drop really hit (1 to 3 bars on) stays as its Drop hit."""
         have = self.have([(1, "Intro"), (11, "Build-up 1"), (18, "Drop 1"), (23, "Breakdown"), (46, "Build-up 2"),
                           (51, "Drop 2")])
         got = smartcues.remap(dict(have), smartcues.ruled(have, {"points": []}, {"number": True}))
         b = {l: x for x, l, _ in self.bars(got)}
-        self.assertEqual((b["Drop 1"], b["Drop 2"], b["Build-up 1"], b["Build-up 2"]), (18.0, 51.0, 10.0, 43.0))
+        self.assertEqual((b["Drop 1"], b["Drop 2"], b["Build-up 1"], b["Build-up 2"], b["Breakdown"]),
+                         (17.0, 49.0, 9.0, 41.0, 25.0))
+        self.assertEqual((b["Drop 1 Hit"], b["Drop 2 Hit"]), (18.0, 51.0))
         self.assertNotIn("Start", b)  # (first drop under 24 bars in: no 9.1 Intro)
-        self.assertEqual(len(got["points"]), 6)
+        self.assertEqual(len(got["points"]), 8)
         self.assertFalse(got.get("gone"))
+        self.assertEqual(smartcues.off_lines(got["points"], 0.0, 2.0), [])
 
     def test_breakdown_only_where_the_fresh_look_agrees(self):
         have = self.have([(1, "Start"), (17, "Build-up 1"), (25, "Drop 1"), (65, "Drop 2"), (81, "Outro")])
