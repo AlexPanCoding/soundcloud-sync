@@ -134,8 +134,9 @@ def names_of(app, rels=(), songs=()):
 def renamed(here, places, moves, follow, names):
     """The one song a crate line whose file is gone now is under another name in the very same folder on the USB,
     or "": by The Crate's own record of the rename (moves: {old: new}, dj.moves; follow(old): the song the record
-    leads to, or ""), its old file name in that folder; else by the same kind of file there with the same title and
-    the same artists ("Dr. Fresch & Capochino - Frostbite.mp3" is "Dr. Fresch - Frostbite.mp3" whose artists are
+    leads to, or ""), its old file name in that folder, for a song straight in the music folder; else by the same
+    kind of file there whose file name has the same title (mix and all), its tags or names the same title and the same
+    artists ("Dr. Fresch & Capochino - Frostbite.mp3" is "Dr. Fresch - Frostbite.mp3" whose artists are
     "Dr. Fresch, Capochino"). `here`: the line's place inside The Crate's folder on the USB; places: {song: its place
     there}; names(): names_of() for those songs. Two songs that fit, or none: "" (never a guess)."""
     n = lambda s: unicodedata.normalize("NFC", s or "").replace(os.sep, "/")
