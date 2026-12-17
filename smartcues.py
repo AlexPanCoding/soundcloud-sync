@@ -754,7 +754,8 @@ def rerun(have, got, lock=(), step=None):
     """A cued song worked out again once after VERSION was raised (smartedit.redo_due): as remap(), but only the
     cues The Crate put that are still as it put them follow; lock: the ids of the ones a deck shows you renamed,
     moved or took off (cues.smart_lock), and the ones the page did (smartedit.his()) stay exactly as they are, each
-    noted as yours ("you"), and no new point goes within a bar and a half of one. A fresh look that hears fewer drops
+    noted as yours ("you"), and no new point goes within a bar and a half of one, nor of one you took off on the
+    page ("cut"). A fresh look that hears fewer drops
     than the cues there now keeps them (ruled()). Returns the song's new points as remap() does, with "fill": the
     new points' ids for the empty pads (only a song with none of yours: cues.smart_place), or None when nothing of
     The Crate's is left to move."""
@@ -771,17 +772,19 @@ def rerun(have, got, lock=(), step=None):
     if drops(got.get("points") or []) < drops([p for p in pts if p["id"] in free]):  # (it would lose a drop)
         got = ruled(part, got, step) or got
     keep = [dict(p, you=True) for p in pts if p["id"] in locked]
+    cut = [c[0] for c in have.get("cut") or []]  # (ones you took off on the page: yours too, never put back)
     near = 1.5 * float(have.get("bar") or got.get("bar") or 2.0)
-    got = dict(got, points=[p for p in got.get("points") or [] if all(abs(p["s"] - k["s"]) > near for k in keep)])
+    got = dict(got, points=[p for p in got.get("points") or [] if all(abs(p["s"] - k["s"]) > near for k in keep)
+                            and all(abs(p["s"] - s) > near for s in cut)])
     out = remap(part, got)
     new = [p["id"] for p in out["points"] if p["id"] not in {q["id"] for q in pts}]
     out["points"] = sorted(out["points"] + keep, key=lambda p: p["s"])
     out["put"] = sorted(set(out["put"]) | locked)
-    out["fill"] = [] if keep else sorted(new)
+    out["fill"] = [] if keep or cut else sorted(new)
     return out
 
 
-KEEP = ("placed", "noroom", "asked", "kept", "gone", "off", "rev", "srev")  # what stays when a song is worked out again
+KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev")  # what stays when a song is worked out again
 MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate put move with it
 
 
@@ -874,7 +877,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
     grid = grids(dir)
     import cuelearn
     try:
-        of = cuelearn.load(dir).get("group_of") or {}
+        of = cuelearn.group_more(dir, src, rels)  # (a song added since the last Learn: its group's style too)
     except Exception:
         of = {}
     cache = {}
@@ -936,7 +939,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                     changed = True
                     continue
                 song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **new}
-                song["pst"], song["pgs"] = tag, gs
+                song.pop("pst", None), song.pop("pgs", None)  # (kept by yours and the 8-bar rule, not as the setter
+                # hears it now: a Replace works it out afresh, fresh())
                 song["redid"] = json.loads(json.dumps({k: v for k, v in have.items() if k != "redid"}))  # (as it
                 # was: the run that takes the move to the decks keeps it, so an Undo of that run puts it back, cues.undo)
                 if not song["fill"]:

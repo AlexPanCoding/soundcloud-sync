@@ -201,6 +201,7 @@ def apply(data, ops):
                 p["you"] = True
             else:
                 song["gone"] = song.get("gone", []) + gone_names(song, p)
+                song["cut"] = song.get("cut", []) + [[p["s"], p["label"]]]  # (you took it off: no redo puts it back)
                 song["points"] = [x for x in song["points"] if x is not p]
             song["rev"] = song.get("rev", 0) + 1
             n += 1

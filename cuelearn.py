@@ -190,22 +190,25 @@ def tag(st):
     return json.dumps({k: st[k] for k in sorted(st)}, sort_keys=True) if st else ""
 
 
-def learn(dir, examples, names, rels=(), split=None, habit=""):
+def learn(dir, examples, names, rels=(), split=None, habit="", count=None):
     """Learns from your songs: examples [(analysed song, truth)], names: all their cue names. Saves the settings
     (when they beat the ones in use) and the naming style; returns the line for the page (kept as last). split:
-    (songs you marked, other songs with your cues), for the line; habit: habits(), said too."""
+    (songs you marked, other songs with your cues), for the line; habit: habits(), said too. count: the songs
+    once each, for the cues counted in the line (examples has a marked song WEIGHT times)."""
     import smartcues
     now = {**smartcues.STEP, **step(dir)}
     before = total(examples, now)
     new, after = fit(examples, step(dir), lambda done, most: progress(dir, "Trying settings", done, most))
     kept = merit(after) > merit(before)
+    if count is not None:  # (said as they are: each song once)
+        before, after = total(count, now), total(count, {**smartcues.STEP, **new})
     n = before["n"]
     if not n:
         line = "No part cues (Intro, Build-up, Drop, Breakdown, Outro) on the marked songs yet"
     elif not kept:
         line = f"Already as good as it gets on these songs: {before['hit']} of {n} of your cues right"
     else:
-        line = (f"Learnt from {len(examples)} songs: {before['hit']} → {after['hit']} of your {n} cues right. "
+        line = (f"Learnt from {len(count if count is not None else examples)} songs: {before['hit']} → {after['hit']} of your {n} cues right. "
                 "Songs not cued yet get your style")
     if split and n:
         line = (f"From {split[0]} song{'s' * (split[0] != 1)} you marked and {split[1]} more with your cues"
@@ -295,10 +298,12 @@ def examples(src, rels, pssi, mine, tick=None, used=None):
 
 
 def reset(dir):
-    """Back to the built-in settings and names (the marked songs stay marked)."""
+    """Back to the built-in settings and names (the marked songs stay marked); style.json too, as an empty style
+    newer than the account's copy, so that one can't bring the old style back."""
     data = load(dir)
     data.pop("step", None), data.pop("style", None), data.pop("last", None)
     save(dir, data)
+    save_style(dir, {})
 
 
 def pssi_of(src, rels):
@@ -659,6 +664,23 @@ def styled(dir, rel=None):
     return step(dir), dict(data.get("style") or {})
 
 
+def group_more(dir, src, rels):
+    """smart-learn.json's "group_of", with the songs added since the last Learn put in their genre group too (read
+    once, when one is missing: groups_of), so a new song gets its group's style. Returns {rel: group}."""
+    data = load(dir)
+    of = data.get("group_of") or {}
+    missing = [r for r in rels if r not in of]
+    if not missing or not ((load_style(dir) or {}).get("style") or {}).get("groups"):
+        return of
+    more = groups_of(dir, src)
+    if not more:
+        return of
+    of.update({r: more.get(r) for r in missing})  # (None: not in the library; the overall style)
+    data["group_of"] = of
+    save(dir, data)
+    return of
+
+
 def restyle(dir, src, marked_ex, more_ex):
     """After a Learn: the style for all songs and for each genre group with MIN_GROUP songs of yours or more (its
     settings fitted on its own songs, starting from the overall ones), written to style.json; which group each
@@ -716,7 +738,7 @@ def run(dir, src):
             line = "None of the songs has cues of yours to learn from yet"
         else:
             line = learn(dir, got * WEIGHT + got2, names + names2, took + also, (len(took), len(also)),
-                         habits(got + got2))
+                         habits(got + got2), got + got2)
             try:
                 restyle(dir, src, list(zip(got, took)), list(zip(got2, also)))
             except Exception as e:  # (the settings are learnt all the same; the page says why the style isn't)

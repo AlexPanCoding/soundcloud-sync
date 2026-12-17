@@ -203,6 +203,16 @@ class Smart(unittest.TestCase):
         marks = []
         cues.smart_serato(d, src, usb, ["a.wav", "b.wav", "c.wav"], data, marks, problems)
         self.assertEqual(marks, [])  # this USB is done: a cue taken out in Serato isn't put back
+        a = data["songs"]["a.wav"]  # a redo's new part (fill): not with smart cues off, then with them on
+        a["points"] = a["points"] + [{"id": "9", "s": 6.0, "label": "Outro"}]
+        a["fill"], a["rev"] = ["9"], a.get("rev", 0) + 1
+        cues.smart_serato(d, src, usb, ["a.wav"], data, marks, problems, refill=False)
+        self.assertEqual(sorted(v["name"] for v in serato.cues(os.path.join(folder, "a.wav")).values()),
+                         ["Drop", "Intro"])
+        a["rev"] += 1
+        cues.smart_serato(d, src, usb, ["a.wav"], data, marks, problems)
+        self.assertEqual(sorted(v["name"] for v in serato.cues(os.path.join(folder, "a.wav")).values()),
+                         ["Drop", "Intro", "Outro"])
 
     def test_held_without_rekordbox(self):
         """With rekordbox's library missing or unreadable, worked-out songs stay waiting for it."""

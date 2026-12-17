@@ -314,7 +314,8 @@ class Learning(unittest.TestCase):
                 return ex, ["Intro", "Drop 1"]
             with mock.patch.object(cuelearn, "examples", side_effect=examples), \
                     mock.patch.object(cuelearn, "pssi_of", return_value={}):
-                cuelearn.run(d, src)
+                line = cuelearn.run(d, src)
+            self.assertIn("2 of 4 of your cues", line)  # (each song once, not a marked one WEIGHT times)
             reading = [p for p in seen if p and p["step"] == "Reading your songs"]
             self.assertEqual([(p["done"], p["total"]) for p in reading], [(0, 3), (1, 3), (2, 3)])
             got = cuelearn.how_far(d)
@@ -429,7 +430,7 @@ class Learning(unittest.TestCase):
                 self.assertEqual(cuelearn.run(d, d), "Learnt")
             ps.assert_called_once_with(d, ["a.mp3"])
             self.assertEqual(ex.call_args_list[0][0][1], ["a.mp3"])
-            le.assert_called_once_with(d, ["x"] * cuelearn.WEIGHT, ["Drop"], ["a.mp3"], (1, 0), "Intro 9.1")
+            le.assert_called_once_with(d, ["x"] * cuelearn.WEIGHT, ["Drop"], ["a.mp3"], (1, 0), "Intro 9.1", ["x"])
 
     def test_learns_from_every_song_with_cues_you_set(self):
         """Besides the songs you marked: every song with a part cue you set yourself on any deck, never a cue The
