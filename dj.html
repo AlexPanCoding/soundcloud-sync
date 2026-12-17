@@ -1764,7 +1764,7 @@ function draw() {
       'Damaged songs? Repair USB checks and fixes them.',
       'A USB that will not open at all has to be erased first, in Disk Utility: that step is yours.',
       'Options picks where: iCloud Drive (spares this Mac\'s room), this Mac, or your own cloud (OneDrive, Dropbox or pCloud).']));
-  fixUsb = fixUsb && good.length > 0 && (!!doing || S.usbIn);  // (also when opened from the alert's Repair)
+  fixUsb = fixUsb && good.length > 0 && (!!doing || S.usbIn);  // (also when opened from the alert's Use a new USB)
   if (doing) bkRow(el('span', { className: 'spin' }), doing.what === 'restore' ? 'Putting the backup back on ' + stickName : 'Backing up ' + stickName,
     el('small', { textContent: doing.what === 'restore' ? 'Keep the USB plugged in until it is done.' : doing.of ? num(doing.done) + ' of ' + num(doing.of) + ' files' : 'Reading what is on it.' }));
   const new1 = mine && mine.snaps[0], hurt = mine && (mine.repair || (new1 && !new1.ok && mine.fine !== new1.id ? { why: new1.why } : null));

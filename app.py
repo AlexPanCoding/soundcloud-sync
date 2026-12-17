@@ -1933,7 +1933,7 @@ SAYS = {"HEALTH": ("", "health", "fix"), "ENGINE": ("Engine DJ on your USB wasn'
         "USB MP3": ("Songs on your USB didn't all become 320 MP3s", "songs", "again"),
         "USB CUES": ("Some cue edits didn't reach your USB", "decks", "again")}
 DOES = {"again": "Try again", "usb": "Copy to the USB again", "copy": "Copy again", "backup": "Back up again",
-        "repair": "Repair it", "signin": "Sign in again", "fix": "Put it right"}
+        "repair": "Put back the last good backup", "signin": "Sign in again", "fix": "Put it right"}
 SONG = re.compile(r"([^/\n]+?)\.(?:mp3|flac|aiff?|wav|m4a|aac|alac|ogg|opus)\b", re.I)
 
 

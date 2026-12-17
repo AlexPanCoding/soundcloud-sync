@@ -609,3 +609,10 @@ class UsbButtons(unittest.TestCase):
         src = open(os.path.join(HERE, "backup.py"), encoding="utf-8").read()
         self.assertNotIn("Repair on the Library Manager page", src)
         self.assertEqual(src.count("New USB on the Library Manager page puts"), 2)
+
+    def test_the_damaged_usb_alert_button_says_what_it_does(self):
+        """Its one button puts the last good backup back on the USB plugged in (app.repair_usb), as the health
+        check's own button says."""
+        import app
+        self.assertEqual(app.DOES["repair"], "Put back the last good backup")
+        self.assertIn('"Put back the last good backup" if acts == {"repair"}', open(os.path.join(HERE, "app.py"), encoding="utf-8").read())
