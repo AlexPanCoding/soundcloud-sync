@@ -864,19 +864,28 @@ const TODO = [[' low', 'Below gig quality', s => s.low, 'Every song is gig quali
 let saidAt = 0;
 // The USB's own prompt, once per plug-in at most (health.py: what it couldn't put right by itself), and Rebuild
 // this USB (rebuild.py) as it goes: plain words, the songs on a click, one button each
-const songList = (rows, fix) => el('ul', { className: 'songs' }, ...rows.map(r => el('li', { title: r.where },
-  el('span', {}, r.name, ' ', el('small', { textContent: r.what })),
-  fix && r.act && r.act !== 'wait' ? el('button', { className: 'ghost mini', textContent: 'Fix',
-    onclick: () => post('/api/dj/health-fix', { where: r.where }).then(ok => ok && say('On its way.')) }) : '')));
+// each problem's own one button (health.ACTS, sent as H.labels): it does the fix, never "go and look"
+// ("goahead": the USB's own Go ahead, as on its card; "shop": its Bandcamp search opens, and the row is marked done;
+// "newusb": Repair this USB opens on the new stick)
+const newUsb = () => { fixUsb = true; fixPick = ''; draw(); $('backup').scrollIntoView({ block: 'center' }); };
+const fixOne = i => i.act === 'goahead' ? post('/api/dj/usb-ok', { yes: true }).then(ok => ok && say('Go ahead given: The Crate brings this USB up to date now.'))
+  : i.act === 'newusb' ? newUsb()
+  : (i.act === 'shop' && window.open('https://bandcamp.com/search?q=' + encodeURIComponent(i.name || ''), '_blank', 'noopener'),
+    post('/api/dj/health-fix', { where: i.where }).then(ok => ok && say(i.act === 'get' || i.act === 'bad' ? 'Looking for a good copy. Your file stays until it is in.'
+    : i.act === 'swap' ? 'Swapping it in on the next run. Check its cues once.' : i.act === 'shop' ? 'Opened its search on Bandcamp.'
+    : i.act === 'rebuild' ? 'Checking the USB first: nothing on it is changed yet.' : 'On its way.')));
+const fixBtn = (i, labels, c) => i.act && i.act !== 'wait' && (labels || {})[i.act]
+  ? el('button', { className: c || '', textContent: labels[i.act], onclick: () => fixOne(i) }) : '';
+const songList = (rows, labels) => el('ul', { className: 'songs' }, ...rows.map(r => el('li', { title: r.where },
+  el('span', {}, r.name, ' ', el('small', { textContent: r.what })), labels ? fixBtn(r, labels, 'ghost mini') : '')));
 const hurtN = n => num(n) + ' damaged song' + (n === 1 ? '' : 's');
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
   const tag = (S.sticks || []).find(x => x.in && x.name === n && x.badge), name = n ? '"' + n + '"' + (tag ? ' (' + tag.label.split(' · ').slice(1).join(' · ') + ')' : '') : 'your USB';
   const btn = (t, f, c) => el('button', { className: c || '', textContent: t, onclick: f });
   const rebuild = () => post('/api/dj/rebuild', {}).then(ok => ok && say('Making everything on ' + name + ' safe on this Mac first.'));
-  const newUsb = () => { fixUsb = true; fixPick = ''; draw(); $('backup').scrollIntoView({ block: 'center' }); };
   const live = R && (H.rebuilding || R.stage === 'securing' || R.stage === 'ready' || R.stage === 'refused' || R.stage === 'failed'
-    || (R.stage === 'checking' && R.at > (H.at || 0))) && Date.now() / 1000 - (R.at || 0) < 86400;
+    || R.stage === 'starting' || (R.stage === 'checking' && R.at > (H.at || 0))) && Date.now() / 1000 - (R.at || 0) < 86400;
   let kids = null;
   if (live) {
     const spin = t => [el('span', {}, el('span', { className: 'spin' }), ' ', t)];
@@ -884,7 +893,11 @@ function usbAlert(H) {
       : R.stage === 'erasing' || R.stage === 'restoring' ? spin('Rebuilding ' + name + '. Keep it plugged in.')
       : R.stage === 'checking' ? spin('Rebuilt ' + name + '. Checking it now.')
       : R.stage === 'refused' ? [el('span', { textContent: 'Can\'t rebuild ' + name + ': ' + R.why + '.' }), btn('Try again', rebuild)]
-      : R.stage === 'failed' ? [el('span', { textContent: R.why }), btn('Use a new USB', newUsb)]
+      : R.stage === 'failed' ? [el('span', { textContent: R.why }), btn('Rebuild this USB', rebuild), btn('Use a new USB', newUsb, 'ghost')]
+      : R.stage === 'starting' ? spin('Starting the rebuild of ' + name + '.')
+      : R.resume ? [btn('Put everything back on ' + name + ' (' + num(R.songs) + ' songs)', () => post('/api/dj/rebuild', { go: true, usb: R.usb, songs: R.songs })
+          .then(ok => ok && say('Putting everything back on ' + name + '. Keep it plugged in.'))),
+        el('span', { className: 'warnLine', textContent: 'Everything it had is safe on this Mac: it goes back on, then it is checked.' })]
       : [btn('Erase and rebuild ' + name + ' (' + num(R.songs) + ' songs)', () => post('/api/dj/rebuild', { go: true, usb: R.usb, songs: R.songs })
           .then(ok => ok && say('Rebuilding ' + name + '. Keep it plugged in.'))),
         el('span', { className: 'warnLine', textContent: 'This erases the USB and puts everything back. There\'s no undo.' })];
@@ -892,8 +905,8 @@ function usbAlert(H) {
     const left = H.damaged || [];
     const said = P.worn ? 'This USB\'s memory is wearing out. Use a new USB.' : left.length ? 'Your USB has ' + hurtN(left.length) + '.'
       : 'Damaged songs keep turning up on this USB.';
-    kids = [left.length ? el('details', {}, el('summary', { textContent: said }), songList(left, true)) : el('span', { textContent: said }),
-      P.worn ? btn('Use a new USB', newUsb) : btn('Update now', () => $('run').click()), P.rebuild ? btn('Rebuild this USB', rebuild) : ''];
+    kids = [left.length ? el('details', {}, el('summary', { textContent: said }), songList(left, H.labels)) : el('span', { textContent: said }),
+      P.worn ? btn('Use a new USB', newUsb) : P.rebuild ? btn('Rebuild this USB', rebuild) : btn('Update now', () => $('run').click())];
   }
   const N = !kids && (S.newUsb || [])[0];  // a USB with no role yet: never written until you say (usbroles.py)
   if (N) {
@@ -1710,7 +1723,7 @@ function draw() {
     hc.append(el('h2', {}, 'Health check', el('small', { textContent: num(c.checked || 0) + ' checked, ' + (left ? num(left) + ' to look at' : 'all whole') + (c.fixed ? ', ' + num(c.fixed) + ' put right' : '') }), ask('health', 'How the health check works')),
       notes2('health', ['After each run, every song is played through to the end, and every analysis file and deck library on this Mac and your USB is read the way the decks read it.',
         'What The Crate can put right it does: a broken analysis file of its own songs (cues kept), a song copy that no longer plays when the other copy does, a second copy no deck lists. The old file goes to the Trash first.',
-        'It never erases or formats anything, and writes nothing while rekordbox is open (analysis files aside, the way the minute mend does).']));
+        'It never erases or formats anything by itself: only Rebuild this USB does, after its own confirm, with everything made safe on this Mac first. It writes nothing while rekordbox is open (analysis files aside, the way the minute mend does).']));
     // gig ready (health.gig): the USB alone, as the decks read it; its one button is the banner's Put it right
     const G = H.gig;
     if (G) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (G.ready ? ' ok' : ' warn') }),
@@ -1720,21 +1733,17 @@ function draw() {
     if (fixed.length) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot ok' }),
       el('details', {}, el('summary', { textContent: 'Fixed ' + hurtN(fixed.length) }), songList(fixed))));
     if (dmg.length && !H.prompt) hc.append(el('div', { className: 'row' }, el('span', { className: 'dot warn' }),
-      el('details', {}, el('summary', { textContent: 'Your USB has ' + hurtN(dmg.length) + '.' }), songList(dmg, true))));
-    if (ranAt && H.at >= ranAt && !S.usbCopy) { say(left ? 'USB synced and checked. Still to fix: ' + num(left) + '.' : 'USB synced and checked: ' + num(H.songs || c.checked || 0) + ' songs'); ranAt = 0; }
+      el('details', {}, el('summary', { textContent: 'Your USB has ' + hurtN(dmg.length) + '.' }), songList(dmg, H.labels))));
+    if (ranAt && H.at >= ranAt && !S.usbCopy && !H.usb) { say('Checked this Mac: the USB isn\'t plugged in.'); ranAt = 0; }
+    if (ranAt && H.at >= ranAt && !S.usbCopy && H.usb && H.usb === (S.usb || '').trim()) { say(left ? 'USB synced and checked. Still to fix: ' + num(left) + '.' : 'USB synced and checked: ' + num(H.songs || c.checked || 0) + ' songs'); ranAt = 0; }
     hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (left ? ' warn' : ' ok') }),
       el('div', {}, left ? 'Some things need a look' : H.usb ? 'USB synced and checked: ' + num(H.songs || c.checked || 0) + ' songs' : 'Everything plays and reads', el('small', { textContent: 'Last looked ' + when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + (H.readOnly ? ' (look only: ' + H.readOnly + ')' : '') }))));
-    // each problem with its own one button (health.ACTS, sent as H.labels): it does the fix, never "go and look";
-    // "wait" is a fix under way, no act a note only (his own file or row The Crate never changes)
-    // ("goahead": the USB's own Go ahead, as on its card; "shop": its Bandcamp search opens, and the row is marked done)
-    const fixOne = i => i.act === 'goahead' ? post('/api/dj/usb-ok', { yes: true }).then(ok => ok && say('Go ahead given: The Crate brings this USB up to date now.'))
-      : (i.act === 'shop' && window.open('https://bandcamp.com/search?q=' + encodeURIComponent(i.name || ''), '_blank', 'noopener'),
-        post('/api/dj/health-fix', { where: i.where }).then(ok => ok && say(i.act === 'get' || i.act === 'bad' ? 'Looking for a good copy. Your file stays until it is in.'
-        : i.act === 'swap' ? 'Swapping it in on the next run. Check its cues once.' : i.act === 'shop' ? 'Opened its search on Bandcamp.' : 'On its way.')));
+    // each problem with its own one button (fixOne above); "wait" is a fix under way, no act a note only (his own
+    // file or row The Crate never changes)
     (H.items || []).slice(0, 8).forEach(i => hc.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (i.fix === 'fixable' ? '' : ' warn') }),
       el('div', { title: i.where }, (i.name || i.where.split('/').pop().replace(/\.[a-z0-9]{2,4}$/i, '')) + ': ' + i.what.replace(/\s*\(\[[^\]]*\][^)]*\)/g, ''),
         el('small', { textContent: i.act === 'wait' ? (i.do || 'On its way.') : i.do || '' }),
-        i.act && i.act !== 'wait' && (H.labels || {})[i.act] ? el('div', { className: 'fix' }, el('button', { textContent: H.labels[i.act], onclick: () => fixOne(i) })) : ''))));
+        fixBtn(i, H.labels) ? el('div', { className: 'fix' }, fixBtn(i, H.labels)) : ''))));
     const more = (H.items || []).length - 8 + (H.more || 0);
     if (more > 0) hc.append(el('small', { textContent: 'And ' + num(more) + ' more: Put it right in the banner takes care of them too.' }));
   }

@@ -10,6 +10,7 @@ on that USB is touched: no song copied, no list written, nothing moved to its Tr
     as The Crate's USB and its songs are on it (used()). "Stop" on the page still stops it, like any other.
 
   usb_ask.py check DIR USB    exit 0: go ahead; exit 3: waiting for your OK (USB: the drive, e.g. /Volumes/Lexar)
+  usb_ask.py free DIR USB     exit 0: no rebuild of it was cut short; else (4, or any error) nothing may write to it
 
 What The Crate does once allowed: songs go only into its own folder (SoundCloud Sync, or where you chose: place.py), its playlists are added
 beside the ones already in the USB's rekordbox, Engine DJ and Serato lists (each list is copied to dj-backups
@@ -169,9 +170,32 @@ def allow(dir, usb, kind):
     return True
 
 
+REBUILD_HOLD, REBUILD_GOING = "usb-rebuild", "going.json"  # (rebuild.py's own: HOLD, GOING)
+
+
+def rebuilding(dir, usb):
+    """A rebuild of this USB was cut short once its erase was due (rebuild.py: its going.json): only that rebuild's
+    own putting back may change it, never a copy or a deck run. One whose plan can't be read counts for every USB.
+    (Read here without rebuild.py, so usb.sh's plain python3 always gets an answer.)"""
+    going = os.path.join(dir, REBUILD_HOLD, REBUILD_GOING)
+    if not os.path.exists(going):
+        return False
+    try:
+        with open(going) as f:
+            held = json.load(f)["held"]
+        with open(os.path.join(dir, REBUILD_HOLD, os.path.basename(held), "plan.json")) as f:
+            plan = json.load(f)
+        names = (plan.get("shown"), plan.get("volume"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return True
+    return os.path.basename(os.path.normpath(usb)) in names
+
+
 def ready(dir, usb):
-    """True when The Crate may change this USB now. An empty stick is noted as allowed on the way, and so is one
-    The Crate was already copying to before it asked (used())."""
+    """True when The Crate may change this USB now: never while its rebuild is cut short (rebuilding()). An empty
+    stick is noted as allowed on the way, and so is one The Crate was already copying to before it asked (used())."""
+    if rebuilding(dir, usb):
+        return False
     s = state(dir, usb)
     if s == "ok" and not mark(usb) and os.access(usb, os.W_OK):
         try:
@@ -205,6 +229,8 @@ def what(dir, src, usb):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] != "check":
+    if len(sys.argv) != 4 or sys.argv[1] not in ("check", "free"):
         sys.exit(__doc__)
+    if sys.argv[1] == "free":
+        sys.exit(4 if rebuilding(sys.argv[2], sys.argv[3]) else 0)
     sys.exit(0 if ready(sys.argv[2], sys.argv[3]) else 3)

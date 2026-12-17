@@ -32,24 +32,43 @@ DEST="${VOLUMES:-/Volumes}/$NAME"
 # and the check itself once it is done.
 kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
 # Only your main USB or one you keep up to date, by its id: another stick that happens to have its name is left
-# alone (said in dj.log, and the page asks what it is).
-python3 "$DIR/usbroles.py" ok "$DIR" "$DEST" "The copy" || {
+# alone (said in dj.log, and the page asks what it is). Its id is kept here: before anything on it is changed (after
+# the backup, which can wait minutes) it is checked again, so a stick swapped in under the same name meanwhile is left
+# alone too (same(), below).
+USBID="$(python3 "$DIR/usbroles.py" ok "$DIR" "$DEST" "The copy")" || {
   echo "$(date '+%F %R')  USB \"$NAME\" plugged in isn't your main USB or one you keep up to date: left alone" >> "$DIR/usb.log"
   exit 0
 }
+same() {
+  python3 "$DIR/usbroles.py" same "$DIR" "$DEST" "$USBID" && return 0
+  echo "$(date '+%F %R')  USB \"$NAME\" changed while it waited (another stick under its name): left alone" >> "$DIR/usb.log"
+  exit 0
+}
+# A rebuild of it cut short once its erase was due (usb_ask.rebuilding): nothing is written to it until the page's
+# rebuild puts everything back (or finds it was never erased). Only a clear "free" (exit 0) lets the copy go on.
+if ! python3 "$DIR/usb_ask.py" free "$DIR" "$DEST"; then
+  tail -1 "$DIR/usb.log" 2>/dev/null | grep -q "its rebuild was cut short" || \
+    echo "$(date '+%F %R')  USB \"$NAME\": its rebuild was cut short, so nothing is copied to it: finish it on the page" >> "$DIR/usb.log"
+  exit 0
+fi
 # This plug-in's mark: the check counts newly damaged songs per plug-in (selfcheck.py); the app clears it once the
-# USB is gone.
-[ -z "$KEEP" ] && { [ -s "$DIR/.usb-in" ] || date +%s >"$DIR/.usb-in"; }
+# USB is gone. It is this mount of it (.usb-in: selfcheck.mount_id), so out and in again between two runs is a new one.
+[ -z "$KEEP" ] && { python3 "$DIR/selfcheck.py" plug "$DIR" "$DEST" 2>>"$DIR/usb.log" || true; }
 # First, before anything on it is changed: what your decks saved on it since last time (hot cues, playlists, history)
 # is copied to this Mac (backup.py: it only reads the USB), so a USB that goes wrong can be put back as it was.
 # (75: another run held the decks' libraries, or another backup, past its whole wait, said in dj.log. Nothing on the
 # USB is changed before its backup, so this copy stops here and starts again by itself a minute later, one waiting
-# start at a time (.usb-retry). The whole wait is an hour at most from the first try (CRATE_USB_UNTIL): each backup's
-# own wait for the lock is cut to what is left of it.)
+# start at a time (.usb-retry). The whole wait is an hour at most from the first try (CRATE_USB_UNTIL): every lock
+# the backup waits for (its own, then the decks') shares that one deadline (CRATE_LOCK_UNTIL, decklock.py), the wait
+# before a retry is cut to what is left of it, and once it is over no backup starts.)
 NOW=$(date +%s); UNTIL=${CRATE_USB_UNTIL:-$((NOW + ${CRATE_USB_HOUR:-3600}))}
-LEFT=$((UNTIL - NOW)); [ "$LEFT" -lt 1 ] && LEFT=1
+LEFT=$((UNTIL - NOW))
+if [ "$LEFT" -lt 1 ]; then
+  echo "$(date '+%F %R')  USB \"$NAME\": not backed up, so nothing on it was changed: another run held the decks' libraries the whole time. Press Copy Now, or plug it in again." >> "$DIR/usb.log"
+  exit 75
+fi
 LOCKWAIT=${CRATE_LOCK_WAIT:-300}; [ "${LOCKWAIT%.*}" -gt "$LEFT" ] && LOCKWAIT=$LEFT
-CRATE_LOCK_WAIT=$LOCKWAIT python3 "$DIR/backup.py" run "$DIR" "$DEST" "$SRC" 2>>"$DIR/dj.log"
+CRATE_LOCK_WAIT=$LOCKWAIT CRATE_LOCK_UNTIL=$UNTIL python3 "$DIR/backup.py" run "$DIR" "$DEST" "$SRC" 2>>"$DIR/dj.log"
 case $? in
   0) ;;
   75)
@@ -58,6 +77,7 @@ case $? in
       echo "$(date '+%F %R')  USB \"$NAME\": not backed up, so nothing on it was changed: another run held the decks' libraries the whole time. Press Copy Now, or plug it in again." >> "$DIR/usb.log"
       exit 75
     fi
+    LEFT=$((UNTIL - $(date +%s))); [ "${RETRY%.*}" -gt "$LEFT" ] && RETRY=$LEFT  # (never past the deadline)
     [ "$TRIES" = 0 ] && echo "$(date '+%F %R')  USB \"$NAME\": waiting for another run to finish before its backup; nothing on it was changed yet. It tries again every minute." >> "$DIR/usb.log"
     [ "$TRIES" = 0 ] && [ -z "$VOLUMES" ] && osascript -e "display notification \"Waiting for another run before backing up $NAME: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
     OTHER="$(cat "$DIR/.usb-retry" 2>/dev/null)"  # (one start waiting already, not this one itself: no second)
@@ -68,6 +88,7 @@ case $? in
 esac
 # A USB that already has things on it is changed only after your OK on the page (usb_ask.py): until then nothing on
 # it is touched. An empty one needs no asking, and neither does one The Crate was already copying to before it asked.
+same
 python3 "$DIR/usb_ask.py" check "$DIR" "$DEST" || {
   tail -1 "$DIR/usb.log" 2>/dev/null | grep -q "waiting for your OK" || \
     echo "$(date '+%F %R')  USB \"$NAME\" already has things on it: waiting for your OK on the page" >> "$DIR/usb.log"
@@ -79,6 +100,9 @@ STATE="$DIR/.usb-copy"
 kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null && exit 0
 echo "$$ checking 0" >"$STATE"; : >"$DIR/.usb-progress"
 trap 'rm -f "$STATE" "$DIR/.usb-err"' EXIT
+# (a rebuild that started between the look above and this copy's mark: it goes first; rebuild.py waits for a copy
+# already marked here)
+kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
 # A copy while a sync is still getting tracks (not the sync's own last one) never ejects: more tracks are coming, and
 # the page copies them over as they arrive. The sync's last copy ejects once, at the end.
 MID=""; [ -z "$CRATE_FINAL" ] && kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && MID=1
@@ -87,6 +111,7 @@ fail() {
   [ -z "$VOLUMES" ] && osascript -e "display notification \"Copy to $NAME failed: $1\" with title \"The Crate\"" 2>/dev/null
   exit 1
 }
+same
 [ -w "$DEST" ] || fail "the drive is read-only (locked, or formatted so a Mac can only read it, like NTFS). Use a drive formatted exFAT, FAT32 or Mac."
 # The Crate's own folder on the USB: "SoundCloud Sync" at its top, or where you chose on the Library Manager page
 # (place.py). A new choice moves that one folder first; the decks' lists follow in dj.py below.
@@ -110,6 +135,7 @@ PY="$HOME/.local/share/crate-dj/python/bin/python3"; [ -x "$PY" ] || PY="$HOME/.
 kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null || python3 "$DIR/safety.py" check "$DIR" "$SRC" 2>>"$DIR/safety.log"
 # Then, inside that folder only: a song you threw back on the page goes to the USB's Trash, and Soulseek songs that
 # sat in a folder of their own move in with the rest (so the copy below doesn't put them on it a second time).
+same
 python3 "$DIR/usb_tidy.py" "$DIR" "$SRC" "$CRATE" >>"$DIR/usb.log" 2>&1
 LIST="$DIR/.usb-list"
 # "./" first: rsync would read a name starting with # or ; as a comment
@@ -126,6 +152,7 @@ python3 "$DIR/layout.py" missing "$CRATE" <"$LIST" >"$LIST.new" && mv "$LIST.new
 python3 "$DIR/usbcopy.py" keep "$DIR" "$SRC" "$CRATE" <"$LIST" >"$LIST.new" && mv "$LIST.new" "$LIST"
 NEW=$(wc -l <"$LIST" | tr -d ' ')
 echo "$$ copying $NEW" >"$STATE"
+same
 rm -f "$CRATE/To Buy.txt"  # The Crate's own list, put there by older versions: not music
 if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$CRATE/" \
      >"$DIR/.usb-progress" 2>"$DIR/.usb-err"; then
@@ -139,9 +166,9 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   # run starts by itself as that run lets go: decklock.hand_off. Any other stop is said here and the eject goes on.)
   HELD="" DJ=0
   [ -z "$MID" ] && { VOLUMES="${VOLUMES:-/Volumes}" CRATE_NO_HEALTH=1 python3 "$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log"; DJ=$?; }
-  # (the changes waiting for your main USB are on it now: autodecks.py; a kept one notes when it was last used)
-  [ -z "$MID" ] && [ "$DJ" = 0 ] && { [ -z "$KEEP" ] && python3 "$DIR/autodecks.py" done "$DIR" 2>>"$DIR/dj.log"
-    python3 "$DIR/usbroles.py" touch "$DIR" "$DEST" 2>>"$DIR/dj.log"; }
+  # (dj.py itself says the changes waiting for your main USB are on it, only once every writer got there:
+  # autodecks.result; here a USB notes when it was last used)
+  [ -z "$MID" ] && [ "$DJ" = 0 ] && python3 "$DIR/usbroles.py" touch "$DIR" "$DEST" 2>>"$DIR/dj.log"
   if [ "$DJ" = 75 ]; then
     HELD=1
     echo "$(date '+%F %R')  USB \"$NAME\": its decks' libraries update once another run lets go of them; not ejected" >> "$DIR/usb.log"
@@ -155,8 +182,13 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   if [ -z "$MID" ] && [ -z "$HELD" ] && [ -z "$KEEP" ] && [ -x "$PY" ]; then
     echo "$$ checking-usb $TOTAL" >"$STATE"
     HW=$((UNTIL - $(date +%s))); [ "$HW" -lt 60 ] && HW=60
-    VOLUMES="${VOLUMES:-/Volumes}" "$PY" "$DIR/health.py" "$DIR" "$SRC" --wait "$HW" >/dev/null 2>>"$DIR/dj.log" || \
+    VOLUMES="${VOLUMES:-/Volumes}" "$PY" "$DIR/health.py" "$DIR" "$SRC" --wait "$HW" >/dev/null 2>>"$DIR/dj.log"; HC=$?
+    if [ "$HC" = 75 ]; then  # (another check held it past the whole wait: no eject under it)
+      HELD=1
+      echo "$(date '+%F %R')  USB \"$NAME\": its check waits for another one still going; not ejected" >> "$DIR/usb.log"
+    elif [ "$HC" != 0 ]; then
       echo "$(date '+%F %R')  USB \"$NAME\": its check stopped with a problem (said in dj.log)" >> "$DIR/usb.log"
+    fi
   fi
   # The USB's own lossless songs (outside The Crate's folder) become 320 MP3s too, in the background, with their
   # playlists, cues and analysis kept (usb_mp3.py: each original kept in iCloud Drive before it leaves the USB). Only

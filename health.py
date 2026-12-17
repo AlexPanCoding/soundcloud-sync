@@ -521,12 +521,11 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     for p in usb_songs:  # (a real decode failure only: confirmed by a second read straight from the drive)
         if played.get(p) and not slow(played[p]):
             again = confirm(p, tool, usb)
-            if again is None or again == "":
-                played.pop(p) if again is None else played.__setitem__(p, "")
-                log(dir, f"{rel(p, usb)} on the USB played through on a second read: not damaged") if again == "" \
-                    else None
-            else:
-                played[p] = again
+            if again == "":
+                played[p] = ""
+                log(dir, f"{rel(p, usb)} on the USB played through on a second read: not damaged")
+            else:  # (None: it couldn't be read a second time; not damage, and not played through either)
+                played[p] = UNSURE if again is None else again
     for p in mac_songs + usb_songs:
         if p not in played:
             continue
@@ -534,7 +533,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         rep.tick(part)
         if not played[p]:
             continue
-        if slow(played[p]):  # (it ran out of time: not damaged, nothing replaced; played through again next run)
+        if slow(played[p]) or played[p] == UNSURE:  # (it ran out of time, or couldn't be read again: not damaged,
+            # nothing replaced, and not gig ready either; played through again next run)
             rep.bad(part, f"couldn't be played through this time ({played[p]})", p, "yours",
                     "Nothing is changed: it is played through again on the next run.", "again")
             continue
@@ -545,15 +545,27 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         # in Finder is his: usbcopy.py)
         ours = ours and not (crate and p.startswith(crate + "/") and not usbcopy.mine(dir, crate, p))
         if good and ours:
+            asked = p in agreed(dir)  # (his press: Serato's cues and grid that can't go along don't keep it)
             with hold() as ok:
-                done = ok and may() and fix_copy(dir, p, other, src, crate)
+                done = ok and may() and fix_copy(dir, p, other, src, crate, keep=not asked)
             if usb and p.startswith(usb + "/") and other.startswith(src + "/"):
                 damaged.add(p)
-                done and mended.add(p)
-            if done:
+                if done is True:
+                    mended.add(p)
+            if done == KEPT:
+                rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy plays, but Serato's cues and grid in "
+                              "this one were changed on both, or couldn't be carried over", p, "yours",
+                        "The Mac's copy goes in its place without them; this one goes to the USB's Trash.", "mac")
+                rep.items[-1]["good"] = other
+            elif done == BUSY:
+                rep.bad(part, f"doesn't play through ({played[p]}); the good copy goes in its place by itself once "
+                              f"{' and '.join(sorted(usb_tidy.decks_open())) or 'the DJ app'} is closed", p, "fixable", act="wait")
+            elif done:
                 rep.bad(part, f"didn't play through ({played[p]}): the good copy from the "
                               f"{'Mac' if other.startswith(src) else 'USB'} put in its place", p, "fixed")
                 cache.drop(p)
+                if asked:
+                    agree(dir, p, False)
             else:
                 rep.bad(part, f"doesn't play through ({played[p]}); the {'Mac' if other.startswith(src) else 'USB'}'s"
                               f" copy is good, so The Crate puts it in its place", p, "fixable")
@@ -616,21 +628,26 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             # The Crate's own copy, or one with no record whose bytes are a file The Crate swapped out on the Mac
             # (usb_tidy.proven: left behind when the Mac's was swapped for a good one): swapped by itself, while no DJ
             # app is open. Any other copy with no record is his: his press swaps it
-            ours = proof or sure and crate and p.startswith(crate + "/") and (
-                usbcopy.mine(dir, crate, p) or usb_tidy.proven(dir, crate, p))
-            busy = sorted(usb_tidy.decks_open()) if ours else []
-            older = ours and not busy
+            # (the same recording proven frame by frame swaps by itself only inside The Crate's folder: a song
+            # outside it is his, and waits for his press like any other)
+            ours = bool(crate and p.startswith(crate + "/")) and (proof or sure and (
+                usbcopy.mine(dir, crate, p) or usb_tidy.proven(dir, crate, p, os.path.relpath(mac, src))))
             asked = p in agreed(dir)
-            done = False
-            if same and (asked or older):  # his press said yes, or a copy of ours
+            done, busy = False, []
+            if same and (asked or ours):  # his press said yes, or a copy of ours (never under an open DJ app: put_in)
                 with hold() as ok:  # (a copy of ours: Serato's cues and grid that can't go along keep it, and ask)
                     done = ok and may() and fix_copy(dir, p, mac, src, home, keep=not asked)
+                if done == BUSY:
+                    busy = sorted(usb_tidy.decks_open()) or ["the DJ app"]
             if done == KEPT:
                 rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy plays, but Serato's cues and grid in "
-                              "this one are newer than the Mac copy's, or couldn't be carried over", p, "yours",
+                              "this one were changed on both, or couldn't be carried over", p, "yours",
                         "The Mac's copy goes in its place without them; this one goes to the USB's Trash.", "mac")
                 rep.items[-1]["good"] = mac
-            elif same and (asked or older):
+            elif busy:  # swapped by itself (or as he said) once no DJ app has it open
+                rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy plays and goes in its place by "
+                              f"itself once {' and '.join(busy)} is closed", p, "fixable", act="wait")
+            elif same and (asked or ours):
                 if done:
                     mended.add(p)
                     rep.bad(part, f"didn't play through ({played[p]}): the Mac's good copy put in its place", p, "fixed")
@@ -638,9 +655,6 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                     agree(dir, p, False)
                 else:
                     rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy goes in its place", p, "fixable")
-            elif busy:  # The Crate's own copy: swapped by itself once no DJ app has it open
-                rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy plays and goes in its place by "
-                              f"itself once {' and '.join(busy)} is closed", p, "fixable", act="wait")
             elif same:  # his own USB copy, the Mac's plays: his press swaps it in
                 rep.bad(part, f"doesn't play through ({played[p]}); the Mac's copy plays", p, "yours" if sure else "ask",
                         "The Mac's copy goes in its place; this one goes to the USB's Trash." if sure else
@@ -952,8 +966,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             broken.append(row)
     if usb and not read_only:
         try:
-            import backup
-            worn = selfcheck.wear(dir, backup.named(dir, usb), {rel(p, usb) for p in damaged},
+            worn = selfcheck.wear(dir, selfcheck.key(dir, usb), {rel(p, usb) for p in damaged},
                                   {rel(p, usb) for p in mended})
         except (OSError, ValueError) as e:
             worn = ""
@@ -991,8 +1004,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     # a USB that keeps getting them (Rebuild this USB), or one worn out after a rebuild (Use a new USB)
     if usb and not read_only and (broken or worn):
         try:
-            import backup
-            if selfcheck.prompt_once(dir, backup.named(dir, usb)):
+            if selfcheck.prompt_once(dir, selfcheck.key(dir, usb)):
                 out["prompt"] = {"n": len(broken), "rebuild": worn == "failing", "worn": worn == "worn"}
         except (OSError, ValueError):
             pass
@@ -1096,12 +1108,13 @@ def alike(a, b, unread=False):
 
 
 KEPT = "kept"  # fix_copy: not swapped, Serato's cues and grid in the USB's copy couldn't go along (his press next)
+BUSY = "busy"  # fix_copy: not swapped, a DJ app is open (usb_tidy.put_in asks right before it writes)
 
 
 def fix_copy(dir, bad, good, src, crate, keep=True):
     """The good copy in place of the one that doesn't play, never leaving nothing. On the USB: usb_tidy.put_in (written
     beside it and checked, the old copy kept in the USB's Trash, then renamed over it; Serato's cues and grid carried,
-    and with keep, KEPT is returned when they can't be, nothing changed). On the Mac: a copy coming into the music
+    and with keep, KEPT is returned when they can't be, nothing changed; BUSY while a DJ app is open). On the Mac: a copy coming into the music
     folder passes the safety check first, the bad one's bytes are noted as The Crate's (usbcopy.retire: so the USB's
     copy of it follows), then it goes to the Trash and the good one takes its place."""
     import aiff, safety, usb_tidy
@@ -1114,6 +1127,8 @@ def fix_copy(dir, bad, good, src, crate, keep=True):
             log(dir, f"{os.path.basename(bad)} on the USB doesn't play through; Serato's cues and grid in it couldn't be "
                      "carried over, so it is left as it is until you say (Health check)")
             return KEPT
+        except usb_tidy.Open:
+            return BUSY
         except OSError:
             return False
         if not good.startswith(src + "/"):
@@ -1289,6 +1304,7 @@ def wanted(dir, src, mac):
     return any(w[6] == r for w in friend.wanted(dir))
 
 
+UNSURE = "it couldn't be read from the USB a second time"  # (confirm() couldn't tell: not damage)
 SLOW = "took over"  # decode()'s words when it ran out of time: that is not damage
 
 
@@ -1299,25 +1315,30 @@ UNSUPPORTED = ("could not find codec", "not supported", "unsupported", "no such 
 
 def confirm(p, tool, top):
     """A USB song that didn't play through is damaged only when it fails again: read back whole from the drive itself
-    (F_NOCACHE: not the Mac's memory of it), then played through a second time. "" when the second try is clean;
-    None when it is no damage at all (the USB is going away or busy, or a kind ffmpeg doesn't play); else why not."""
+    (F_NOCACHE: not the Mac's memory of it) into a file of its own on this Mac, and that very read played through. ""
+    when it is clean; None when it can't be told (the USB going away or busy, a read error, a kind ffmpeg doesn't
+    play): no damage, and not played through either; else why not."""
     if not os.path.isdir(top) or not os.path.isfile(p):
         return None
+    fd, tmp = tempfile.mkstemp(prefix="crate-confirm-", suffix=os.path.splitext(p)[1])
     try:
-        with open(p, "rb", buffering=0) as f:
-            with contextlib.suppress(OSError, ValueError):
-                fcntl.fcntl(f.fileno(), getattr(fcntl, "F_NOCACHE", 48), 1)
-            while f.read(1 << 20):
-                pass
-    except OSError:
+        try:
+            with os.fdopen(fd, "wb") as out, open(p, "rb", buffering=0) as f:
+                with contextlib.suppress(OSError, ValueError):
+                    fcntl.fcntl(f.fileno(), getattr(fcntl, "F_NOCACHE", 48), 1)
+                for b in iter(lambda: f.read(1 << 20), b""):
+                    out.write(b)
+        except OSError:
+            return None  # (unplugged, ejecting or a read error: not proof of damage)
         if not os.path.isdir(top):
-            return None  # (unplugged or ejecting while it was read)
-    if not os.path.isdir(top):
-        return None
-    why = decode(p, tool)
+            return None
+        why = decode(tmp, tool)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
     if why and any(w in why.lower() for w in UNSUPPORTED):
         return None
-    return why
+    return why.replace(tmp, p) if why else why
 
 
 def slow(why):
@@ -1447,3 +1468,5 @@ if __name__ == "__main__":
     wait = float(sys.argv[sys.argv.index("--wait") + 1]) if "--wait" in sys.argv[:-1] else 0
     got = once(sys.argv[1], sys.argv[2].rstrip("/"), "--read-only" in sys.argv, wait)
     print(json.dumps(got and {"counts": got["counts"], "parts": got["parts"], "readOnly": got["readOnly"]}))
+    if got is None and wait:
+        sys.exit(75)  # (another check held it past the whole wait: usb.sh doesn't eject under it)
