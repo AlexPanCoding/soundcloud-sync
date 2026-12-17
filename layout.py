@@ -193,7 +193,8 @@ def all_songs(dest, at, cfg, dry=False, ok=False, usb=""):
     made = off = 0
     taken = set()
     for f in os.listdir(home) if not dry and os.path.isdir(home) else ():  # a copy that was cut short
-        if f.startswith(".crate-"):
+        if f.startswith(".crate-") and os.path.lexists(os.path.join(home, f[len(".crate-"):])) and \
+                usb_tidy.stale(os.path.join(home, f)):  # (not one being written now, nor one whose rename was cut)
             try:
                 os.remove(os.path.join(home, f))
             except OSError:
@@ -424,7 +425,8 @@ def doubles(dest, dry=True):
         freed += s
     if not dry and os.path.isdir(home):
         for f in os.listdir(home):
-            if f.startswith(".crate-"):  # a copy cut short, The Crate's own
+            if f.startswith(".crate-") and os.path.lexists(os.path.join(home, f[len(".crate-"):])) and \
+                    usb_tidy.stale(os.path.join(home, f)):  # a copy cut short (its own song still there), The Crate's
                 try:
                     os.remove(os.path.join(home, f))
                 except OSError:

@@ -455,6 +455,29 @@ class Aim(unittest.TestCase):
             self.assertEqual(sorted(v["name"] for v in p.cues("a.mp3").values()),
                              ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"], p.name)
 
+    def test_bar_switch_renames_only_untouched_cues_and_still_knows_them(self):
+        """"Bar number in cue names" off: The Crate's own cues lose the bar from the next update; one you renamed on
+        the deck keeps your name. The renamed-by-the-switch ones are still The Crate's (placed, smart_ours), so a
+        later switch, Fill or Replace finds them; nothing is put twice."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], bars=True)
+        drop = next(k for k, v in mac.cues("a.mp3").items() if v["name"] == "Drop (25.1)")
+        mac.have["a.mp3"]["cues"][drop]["name"] = "Big drop"  # renamed by hand on the deck
+        self.run_sync([mac], bars=False)
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()), ["Big drop", "Build-up", "Intro"])
+        self.assertEqual(sorted(v["name"] for v in mac.cues("b.mp3").values()), ["Build-up", "Drop", "Intro"])
+        data = smartcues.load(self.dir)
+        for rel in ("a.mp3", "b.mp3"):
+            song = data["songs"][rel]
+            self.assertEqual(len(smartedit.placed(song)), 3, rel)
+            ours = cues.smart_ours(song, "mac", rel, mac.cues(rel))
+            names = {mac.cues(rel)[k]["name"] for k, pid in ours.items() if pid is not None}
+            self.assertEqual(names, {"Build-up", "Intro"} if rel == "a.mp3" else {"Build-up", "Drop", "Intro"}, rel)
+        self.run_sync([mac], bars=True)
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()), ["Big drop", "Build-up (17.1)", "Intro (1.1)"])
+        self.assertEqual(sorted(v["name"] for v in mac.cues("b.mp3").values()), ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"])
+
     def test_phrase_names_and_colours_follow_customize_without_duplicates(self):
         """Customize: Drop renamed Peak and made pink: The Crate's cues follow, in place; Reset puts them back."""
         self.seed()

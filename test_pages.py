@@ -69,7 +69,7 @@ class Chips(unittest.TestCase):
         html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
         d = html[html.index('<dialog id="faq"'):]
         d = d[:d.index("</dialog>")]
-        names = [n.replace("&#8943;", "⋯").replace("&#9654;", "▶") for n in re.findall(r'<b class="ui[^"]*">([^<]+)</b>', d)]
+        names = [n.replace("&#8943;", "⋯").replace("&#9654;", "▶").replace("&amp;", "&") for n in re.findall(r'<b class="ui[^"]*">([^<]+)</b>', d)]
         self.assertGreater(len(names), 15)
         self.shown(sorted(set(names)), "dj.html How it works")
         self.assertFalse(re.search(r"<b>(Undo|Options|Cue Editor|Add before|Add after|One folder|Go ahead)</b>", d))
@@ -490,6 +490,31 @@ class SmartOptions(unittest.TestCase):
         o = self.dj.options(self.tmp.name)
         self.assertEqual((o["smartCues"], o["smartAsked"], o["smartBars"]), ("all", True, True))
 
+    def test_helper_is_kept_in_the_options(self):
+        """Claude or Codex, picked once (index.html asks when both are installed): kept on the Mac, not only in
+        one browser; Options changes it; anything else is refused."""
+        self.assertEqual(self.dj.options(self.tmp.name)["helper"], "")
+        self.assertIsNone(self.dj.set_options(self.tmp.name, {"helper": "codex"}))
+        self.assertEqual(self.dj.options(self.tmp.name)["helper"], "codex")
+        self.assertIsNotNone(self.dj.set_options(self.tmp.name, {"helper": "gemini"}))
+        self.assertIsNotNone(self.dj.set_options(self.tmp.name, {"helper": True}))
+        self.assertEqual(self.dj.options(self.tmp.name)["helper"], "codex")
+        self.save({"helper": "someone"})
+        self.assertEqual(self.dj.options(self.tmp.name)["helper"], "")
+
+    def test_helper_choice_on_the_page(self):
+        """The only one installed is used without asking; with both, it asks once and the label names the pick."""
+        page = open(os.path.join(HERE, "index.html"), encoding="utf-8").read()
+        self.assertIn("const chosen = s => (s.agents || []).length === 1 ? s.agents[0] : AGENT[s.agent] ? s.agent", page)
+        self.assertIn("'Which should do it?'", page)
+        self.assertIn("call('/api/dj/options', { helper: w })", page)
+        self.assertNotIn("localStorage.setItem('crateAgent'", page)
+        self.assertNotIn("'or Codex'", page)
+        load = page.index("  paintSetup(s); last = s; draw(); paintStart(s); paintHelper(); scplLine(s);")
+        self.assertIn("adoptOldPick(s);", page[load:page.index("\n}", load)])  # whichever tab is open
+        self.assertNotIn("(adoptOldPick(s),", page)  # (not only with the Free links button)
+        self.assertIn("line('Helper',", open(os.path.join(HERE, "dj.html"), encoding="utf-8").read())
+
     def test_look_is_checked_before_it_is_saved(self):
         self.assertIsNotNone(self.dj.set_options(self.tmp.name, {"smartLook": {"Drop": {"color": "#123456"}}}))
         self.assertIsNone(self.dj.set_options(self.tmp.name, {"smartLook": {"Drop": {"name": "Peak"}}}))
@@ -596,3 +621,37 @@ class DecksFold(unittest.TestCase):
 
     def test_the_question_mark_never_shuts_the_fold(self):
         self.assertIn("if (fold) { e.preventDefault(); if (!fold.open) { fold.open = true;", self.page)
+
+
+class UsbButtons(unittest.TestCase):
+    """New USB puts a backup on a fresh stick; a damaged stick's own row and alert say Put back the last good backup,
+    the button that puts it back on that stick; Update now checks and fixes songs. No note names a button that does
+    something else, and no button only presses another."""
+    def test_each_note_names_the_button_that_does_it(self):
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        self.assertIn("plug in a new one and press New USB", page.replace("Plug", "plug"))
+        self.assertNotIn("New USB puts back", page)  # (it doesn't: the damaged stick's own button does)
+        self.assertIn("textContent: 'Put back the last good backup', disabled: !S.usbIn", page)
+        self.assertNotRegex(page, r"press Repair[:'\s]|'Repair puts|'Repair USB'|Repair USB checks")
+        self.assertNotIn("$('run').click();  // the same as", page)  # (no second button that only runs Update now)
+        tour = open(os.path.join(HERE, "tour.js"), encoding="utf-8").read()
+        self.assertNotIn("{Repair USB}", tour)
+        src = open(os.path.join(HERE, "backup.py"), encoding="utf-8").read()
+        self.assertNotIn("New USB on the Library Manager page", src)
+        self.assertNotIn("to repair it from its last backup", src)
+        self.assertIn("""'press Put back the last good backup." with title""", src)  # (the Mac notification)
+        self.assertIn('"press Put back the last good backup on the Library Manager page."', src)
+
+    def test_the_backup_help_box_has_no_extra_explainer(self):
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        box = page[page.index("notes2('backup', ["):]
+        box = box[:box.index("]));")]
+        self.assertEqual(box.count("\n      '"), 3)  # (its four lines: none added for a second button)
+        self.assertNotIn("Damaged songs?", box)
+
+    def test_the_damaged_usb_alert_button_says_what_it_does(self):
+        """Its one button puts the last good backup back on the USB plugged in (app.repair_usb), as the health
+        check's own button says."""
+        import app
+        self.assertEqual(app.DOES["repair"], "Put back the last good backup")
+        self.assertIn('"Put back the last good backup" if acts == {"repair"}', open(os.path.join(HERE, "app.py"), encoding="utf-8").read())
