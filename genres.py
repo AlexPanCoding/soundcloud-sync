@@ -94,11 +94,20 @@ def lookup(names, also=None, words=None):
             table.setdefault(norm(old), name)
             for other in ALSO_N.get(norm(old), "").split():
                 table.setdefault(other, name)
+    yours = table[YOURS] = {}  # (even a word too broad to go by otherwise, like "bass": you said what it means)
     for name in names:
         for w in (words or {}).get(name, []):
             if norm(w):
-                table[norm(w)] = table[norm(w).replace("-", "")] = name
+                table[norm(w)] = table[wkey(w)] = yours[norm(w)] = yours[wkey(w)] = name
     return table
+
+
+YOURS = "\0yours"  # lookup()'s own words, in its table
+
+
+def wkey(w):
+    """One key for every spelling of a typed word ("bass house", "bass-house", "basshouse")."""
+    return norm(w).replace("-", "")
 
 
 def table_of(g):
@@ -117,10 +126,10 @@ def set_words(g, name, text):
     words = list(dict.fromkeys(" ".join(w.split()) for w in text.split(",") if w.strip()))
     if len(words) > 20 or any(len(w) > 40 or not w.isprintable() for w in words):
         return "Up to 20 words, each under 40 letters."
-    ns, mine = {norm(w) for w in words}, g.setdefault("words", {})
+    ns, mine = {wkey(w) for w in words}, g.setdefault("words", {})
     mine.pop(was, None)
     for k in list(mine):
-        mine[k] = [w for w in mine[k] if norm(w) not in ns]
+        mine[k] = [w for w in mine[k] if wkey(w) not in ns]
         if not mine[k]:
             mine.pop(k)
     if words:
@@ -209,7 +218,9 @@ def bulk(g, now, keys, name, how):
 def match(raw, table):
     """The genre on your list a raw label means, or None."""
     n = norm(raw)
-    if not n or n in BROAD:
+    if n in BROAD:
+        return (table.get(YOURS) or {}).get(n)
+    if not n:
         return None
     return table.get(n) or table.get(n.replace("-", "")) or table.get(n.replace("&", "and"))
 

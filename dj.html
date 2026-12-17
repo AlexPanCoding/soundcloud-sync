@@ -1801,7 +1801,7 @@ function draw() {
         + (u.older ? '. It has only the older rekordbox list, which can\'t be read here: its folders are shown instead.' : '') })), go));
     if (!isOpen) return;
     const tick = l => {
-      const box = el('input', { type: 'checkbox', checked: ticked.has(l.id) || (l.kind !== 'all' && every && ticked.has(every.id)), disabled: l.kind !== 'all' && !!every && ticked.has(every.id) });
+      const box = el('input', { type: 'checkbox', checked: ticked.has(l.id) || (l.kind === 'playlist' && every && ticked.has(every.id)), disabled: l.kind === 'playlist' && !!every && ticked.has(every.id) });
       box.onchange = () => { box.checked ? ticked.add(l.id) : ticked.delete(l.id); draw(); };
       const facts = el('small', {}, num(l.count) + (l.count === 1 ? ' song' : ' songs') + ' · ' + size(l.mb));
       if (l.low) facts.append(' · ', el('i', { textContent: num(l.low) + ' below gig quality' }));
@@ -1809,9 +1809,10 @@ function draw() {
     };
     if (every) ot.append(tick(every));
     lists.slice(0, allLists ? lists.length : 12).forEach(l => ot.append(tick(l)));
-    // single songs: search, tick, "Select all" of the ones the search shows (friend.py: song ids)
-    const all = every && ticked.has(every.id), tunes = u.songs || [];
-    if (tunes.length && !all) {
+    // single songs: search, tick, "Select all" of the ones the search shows (friend.py: song ids); with
+    // "Everything on it" ticked, only the ones outside it (loose songs beside a rekordbox library)
+    const all = every && ticked.has(every.id), tunes = (u.songs || []).filter(t => !all || !t.all);
+    if (tunes.length) {
       const words = songFind.toLowerCase().split(/\s+/).filter(Boolean);
       const shown = words.length ? tunes.filter(t => words.every(w => t.name.toLowerCase().includes(w))) : tunes;
       const q = el('input', { id: 'songFind', type: 'search', value: songFind, placeholder: 'Search its ' + num(tunes.length) + ' songs' });
@@ -1831,11 +1832,17 @@ function draw() {
       if (shown.length > upto) { const m = link('Show ' + num(Math.min(100, shown.length - upto)) + ' more', () => { songMore += 100; draw(); }); m.className = 'more'; ot.append(m); }
       if (!shown.length) ot.append(el('small', { className: 'none', textContent: 'No song matches.' }));
     }
-    const one = all ? [] : tunes.filter(t => tickedSongs.has(t.id));
+    const one = tunes.filter(t => tickedSongs.has(t.id));
     const picked = all ? [every] : u.lists.filter(l => ticked.has(l.id));
     const n = picked.reduce((a, l) => a + l.count, 0) + one.length, mb = picked.reduce((a, l) => a + l.mb, 0) + Math.round(one.reduce((a, t) => a + t.mb, 0));
     const copy = el('button', { textContent: 'Copy to my library', disabled: !picked.length && !one.length });
-    copy.onclick = () => { const body = { usb: u.usb, lists: [...picked.map(l => l.id), ...one.map(t => t.id)] }; openUsb = ''; ticked.clear(); tickedSongs.clear(); say('Copying. New songs show up here as they are checked.'); post('/api/dj/copy', body); };
+    copy.onclick = async () => {
+      const body = { usb: u.usb, lists: [...picked.map(l => l.id), ...one.map(t => t.id)] };
+      if (body.lists.length > 10000) return say('Up to 10,000 songs at a time: tick a playlist or folder for more.');
+      copy.disabled = true;  // the ticks stay until the copy has started, so a refused one keeps them
+      if (!await post('/api/dj/copy', body)) { copy.disabled = false; return; }
+      openUsb = ''; ticked.clear(); tickedSongs.clear(); say('Copying. New songs show up here as they are checked.'); draw();
+    };
     const foot = el('div', { className: 'foot' });
     if (lists.length > 12 && !allLists) { const m = link('Show all ' + num(lists.length), () => { allLists = true; draw(); }); m.className = 'more'; foot.append(m); }
     foot.append(el('small', { textContent: !n ? 'Tick what you want. Songs you already have aren\'t copied twice, and the other USB is never changed.'
@@ -2229,7 +2236,7 @@ async function renameGenre() {
   if (into && !await askFirst({ title: 'Put "' + g + '" into "' + into + '"?', text: '"' + into + '" is already a genre. Every "' + g + '" song goes into it and "' + g + '" is deleted. No song is deleted.', yes: 'Put together' })) return;
   if (await post('/api/dj/list', { rename: g, to: name })) {
     if (view === g) view = into || name;
-    editing = into || name; $('editName').value = editing; draw();
+    editing = into || name; $('editName').value = editing; $('editWords').value = ((S.words || {})[editing] || []).join(', '); draw();
     say(into ? '"' + g + '" is now part of "' + into + '".' : 'Renamed to "' + name + '". Your decks follow in a few seconds.');
   }
 }

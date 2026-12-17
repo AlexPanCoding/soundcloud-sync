@@ -193,6 +193,21 @@ class Page(unittest.TestCase):
         self.assertTrue(app.dj_post("/api/dj/list", {"add": "Bad", "words": "x" * 41}))
         self.assertNotIn("Bad", genres.load(self.dir)["list"])  # nothing saved when its words are refused
 
+    def test_a_word_too_broad_to_go_by_counts_once_you_give_it_and_spellings_are_one_word(self):
+        """"bass" alone sorts nothing, until you say it means a genre. "tear out" and "tearout" are one word:
+        the last genre given it has it, whatever the order on your list."""
+        g = genres.load(self.dir)
+        self.assertIsNone(genres.match("bass", genres.table_of(g)))
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "bass"}))
+        self.assertEqual(genres.match("Bass", genres.table_of(genres.load(self.dir))), "Riddim")
+        self.assertIsNone(genres.match("dance", genres.table_of(genres.load(self.dir))))
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "House", "words": "tear out"}))
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "bass, tearout"}))
+        g = genres.load(self.dir)
+        self.assertEqual(g["words"], {"Riddim": ["bass", "tearout"]})
+        for spelling in ("tearout", "Tear Out", "tear-out"):
+            self.assertEqual(genres.match(spelling, genres.table_of(g)), "Riddim", spelling)
+
     def test_words_follow_a_rename_and_a_merge_and_go_with_a_delete(self):
         app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "briddim"})
         app.dj_post("/api/dj/list", {"genre": "Dubstep", "words": "tearout"})

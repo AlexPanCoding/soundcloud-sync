@@ -317,7 +317,11 @@ def pick(dir, vol, ids=None):
             out.append(("dir:" + rel, rel or "Loose songs on it",
                         [{"path": "/" + os.path.join(rel, s)} for s in songs], "folder"))
     if ids:
-        one_by_one = {t["path"]: t for _, _, tracks, _ in out for t in tracks if song_id(t["path"]) in songs_ticked}
+        one_by_one = {}
+        for _, _, tracks, _ in out:  # (the rekordbox record first: it carries the cues, tempo, key and waveforms)
+            for t in tracks:
+                if song_id(t["path"]) in songs_ticked:
+                    one_by_one.setdefault(t["path"], t)
         out = [o for o in out if o[0] in ids]
         if one_by_one:  # ("all": no playlist of its own; each song still joins any ticked playlist it is in)
             out.append(("songs", "Songs you picked", list(one_by_one.values()), "all"))
@@ -350,8 +354,10 @@ def scan(dir, src):
                 size += t["size"]
             shown.append({"id": i, "name": title, "kind": kind, "count": len(tracks), "mb": round(size / 1e6),
                           "low": sum(low(os.path.splitext(t["path"])[1], t.get("kbps", 0)) for t in tracks)})
-            for t in tracks:  # every song once, to tick one by one
-                songs.setdefault(t["path"], {"id": song_id(t["path"]), "name": song_name(t), "mb": round(t["size"] / 1e6, 1)})
+            for t in tracks:  # every song once, to tick one by one ("all": in "Everything on it" too)
+                s = songs.setdefault(t["path"], {"id": song_id(t["path"]), "name": song_name(t), "mb": round(t["size"] / 1e6, 1)})
+                if kind == "all":
+                    s["all"] = True
         if shown:
             older = not any(s["id"].startswith("rb:") for s in shown) and \
                 os.path.isfile(os.path.join(base, "PIONEER", "rekordbox", "export.pdb"))
@@ -407,7 +413,12 @@ def copy(dir, src, vol, ids):
     except OSError:
         return "A copy from another USB is already running."
     picked, who, _ = pick(dir, vol, set(ids))
-    todo = list({t["path"]: t for _, _, tracks, _ in picked for t in tracks}.values())
+    todo = {}
+    for _, _, tracks, _ in picked:  # each song once, its richest record (rekordbox's, over a folder's path alone)
+        for t in tracks:
+            if len(t) > len(todo.get(t["path"], {})):
+                todo[t["path"]] = t
+    todo = list(todo.values())
     if not todo:
         return "Nothing to copy there."
     os.makedirs(src, exist_ok=True)

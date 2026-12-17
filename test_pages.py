@@ -505,7 +505,7 @@ class SmartOptions(unittest.TestCase):
     def test_helper_choice_on_the_page(self):
         """The only one installed is used without asking; with both, it asks once and the label names the pick."""
         page = open(os.path.join(HERE, "index.html"), encoding="utf-8").read()
-        self.assertIn("const chosen = s => (s.agents || []).length === 1 ? s.agents[0]", page)
+        self.assertIn("const chosen = s => (s.agents || []).length === 1 ? s.agents[0] : AGENT[s.agent] ? s.agent", page)
         self.assertIn("'Which should do it?'", page)
         self.assertIn("call('/api/dj/options', { helper: w })", page)
         self.assertNotIn("localStorage.setItem('crateAgent'", page)

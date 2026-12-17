@@ -81,6 +81,21 @@ class Songs(unittest.TestCase):
         rec = friend.load(self.dir)["lists"]
         self.assertEqual(sorted(rec["Peak (Friend)"]["rels"]), ["Kaine - Lands.mp3", "Mija - Crowd.mp3"])
 
+    def test_a_song_in_rekordbox_ticked_alone_keeps_its_cues_and_loose_ones_stay_outside_everything(self):
+        """A song both in rekordbox and in a folder, ticked by itself, comes with rekordbox's tempo, key and cues.
+        Loose songs beside the library aren't in "Everything on it": the page still offers them one by one."""
+        lib = {"name": "Friend", "lists": [], "members": {}, "cues": {"1": [{"ms": 1000}]},
+               "tracks": {"1": {"path": "/House/Kaine - Lands.mp3", "size": 3030, "kind": 1, "kbps": 320, "length": 200,
+                                "bpm": 128, "key": "8A", "anlz": "", "title": "Lands", "artist": "Kaine"}}}
+        with mock.patch.object(friend, "library_of", lambda d, v: lib):
+            u = next(u for u in friend.scan(self.dir, self.music)["usbs"] if u["usb"] == "Friend")
+            outside = sorted(s["name"] for s in u["songs"] if not s.get("all"))
+            self.assertEqual(outside, ["Loose", "Mija - Crowd", "Rl Grime - Core"])
+            sid = next(s["id"] for s in u["songs"] if s["name"] == "Kaine - Lands")
+            got, _, _ = friend.pick(self.dir, "Friend", ["dir:House", sid])
+        one = next(tracks for i, _, tracks, _ in got if i == "songs")
+        self.assertEqual((one[0]["bpm"], one[0]["key"], one[0]["cues"]), (128, "8A", [{"ms": 1000}]))
+
 
 class Page(unittest.TestCase):
     def setUp(self):
@@ -106,6 +121,7 @@ class Page(unittest.TestCase):
     def test_the_page_sends_song_ids(self):
         page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8").read()
         self.assertIn("lists: [...picked.map(l => l.id), ...one.map(t => t.id)]", page)
+        self.assertIn("if (!await post('/api/dj/copy', body))", page)  # the ticks stay when it is refused
         self.assertIn("'Select all'", page)
 
 

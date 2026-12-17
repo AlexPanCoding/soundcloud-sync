@@ -768,19 +768,19 @@ const GET_CHROME = 'https://www.google.com/chrome/';
 let helperDone = {}, helperMsg = '', helperKey = '', helperJob = 'free';  // or 'scpl': USB to SoundCloud
 let oldPick = '';  // a pick saved only in this browser before it was kept in the options: moved there once
 try { oldPick = localStorage.getItem('crateAgent') || ''; } catch (e) {}
-// The helper that does it: the only one installed, else the one picked (s.helper), else none yet ('').
-const chosen = s => (s.agents || []).length === 1 ? s.agents[0] : AGENT[s.helper] ? s.helper : '';
-const mustAsk = s => (s.agents || []).length === 2 && !AGENT[s.helper];  // both installed, none picked: asked once
+// The helper that does it: the only one installed, else the one picked (s.agent; s.helper is the Get started switch), else none yet ('').
+const chosen = s => (s.agents || []).length === 1 ? s.agents[0] : AGENT[s.agent] ? s.agent : '';
+const mustAsk = s => (s.agents || []).length === 2 && !AGENT[s.agent];  // both installed, none picked: asked once
 function pickHelper(w) {
   helperMsg = '';
   return call('/api/dj/options', { helper: w }).then(() => {
-    if (last) last.helper = w;
+    if (last) last.agent = w;
     try { localStorage.removeItem('crateAgent'); } catch (e) {}
     paintHelper(true); draw();
   }).catch(e => { helperMsg = e.message; paintHelper(true); });
 }
 function adoptOldPick(s) {
-  if (!AGENT[oldPick] || AGENT[s.helper]) return;
+  if (!AGENT[oldPick] || AGENT[s.agent]) return;
   const w = oldPick; oldPick = ''; pickHelper(w);
 }
 // Which one the guide opens on, when the friend hasn't picked: the one furthest set up (installed counts most, then
