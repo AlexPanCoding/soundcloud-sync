@@ -196,7 +196,7 @@ def wear(dir, name, damaged, mended=(), now=None):
     if since is not None and any(since <= int(p) <= since + AFTER for p in s["hits"]):
         return "worn"
     after = [p for p in s["hits"] if since is None or int(p) >= since]
-    return "failing" if len(new) > MANY or len(after) >= 2 else ""
+    return "failing" if any(s["hits"][p][0] > MANY for p in after) or len(after) >= 2 else ""
 
 
 def rebuilt(dir, name, stamp):

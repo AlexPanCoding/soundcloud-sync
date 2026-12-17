@@ -4052,10 +4052,10 @@ def usb_weekly(now=None):
         return False
     if usb_copy() or rebuilding():
         return False
-    try:
+    try:  # (this USB's own last full check: a check of the Mac, another stick or after an edit doesn't count)
         with open(os.path.join(DIR, "health.json")) as f:
-            last = int(json.load(f).get("at") or 0)
-    except (OSError, ValueError, TypeError):
+            last = int((json.load(f).get("full") or {}).get(os.path.basename(usb_plugged())) or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
         last = 0
     tried = os.path.getmtime(os.path.join(DIR, ".usb-weekly")) if os.path.exists(os.path.join(DIR, ".usb-weekly")) \
         else 0

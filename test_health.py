@@ -523,6 +523,37 @@ class Health(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "usb.sh"), encoding="utf-8") as f:
             self.assertIn('--wait "$HW" --full', f.read())  # (the plug-in check is the full one)
 
+    def test_a_full_check_that_fails_unkeeps_the_good_result(self):
+        p = os.path.join(self.crate, "a.mp3")
+        with open(p, "wb") as f:
+            f.write(b"x" * 100)
+        read, got = [], [""]
+        work = lambda q: read.append(q) or got[0]
+        c = health.Cache(self.dir)
+        c.get(p, "plays", work)
+        c.d[p]["t"] = 0  # (kept long ago)
+        c.save()
+        c = health.Cache(self.dir, self.vol)
+        c.get(p, "plays", work)
+        self.assertGreater(c.d[p]["t"], time.time() - 60)  # (read afresh just now: its time is now)
+        got[0] = "Header missing"
+        self.assertEqual(c.get(p, "plays", work), "Header missing")  # (the full check: bad now)
+        c.save()
+        read.clear()
+        got[0] = ""
+        health.Cache(self.dir).get(p, "plays", work)
+        self.assertEqual(read, [p])  # (the next quick check reads it again: never the old good word)
+
+    def test_each_usbs_last_full_check_is_kept(self):
+        self.go(full=True)
+        with open(os.path.join(self.dir, "health.json")) as f:
+            h = json.load(f)
+        self.assertEqual(h["full"], {os.path.basename(self.usb): h["at"]})
+        self.go()
+        self.go(full=True, read_only=True)
+        with open(os.path.join(self.dir, "health.json")) as f:
+            self.assertEqual(json.load(f)["full"], h["full"])  # (a quick or read-only check doesn't count)
+
     def test_a_failure_an_older_check_kept_is_looked_at_again(self):
         song(os.path.join(self.src, "a.wav"))
         p = os.path.join(self.src, "a.wav")
