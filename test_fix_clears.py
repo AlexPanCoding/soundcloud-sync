@@ -171,6 +171,63 @@ class FixClears(dead_rows.DeadRows):
             f.write("y.mp3\tz.mp3\n")
         self.assertEqual(self.check()[os.path.join(self.usb, web, "y.mp3")], ("yours", ""))
 
+    def test_a_serato_line_at_a_songs_mac_name_with_no_record_stays(self):
+        """A gone line at Intro.mp3, a name the Mac's Intro.mp3 has (filed at EDM/ on the USB): no record of a step
+        from that place, so it isn't proof of that song; the line stays as he left it, and Health calls it his."""
+        for where in (self.crate, self.src):
+            self.put("Mix/Intro.mp3", 4, where=where)
+        self.put("Intro.mp3", 3, where=self.src)
+        self.put("EDM/Intro.mp3", 3, where=self.crate)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        lines = [f"{web}/Intro.mp3", f"{web}/EDM/Intro.mp3", f"{web}/Mix/Intro.mp3"]
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate(lines))
+        gone = os.path.join(self.usb, web, "Intro.mp3")
+        self.assertEqual(self.check()[gone][0], "yours")
+        serato.write(self.usb, [{"rel": "Intro.mp3", "at": "EDM/Intro.mp3"}, {"rel": "Mix/Intro.mp3"}], [], self.dir,
+                     self.src)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "rb") as fh:
+            self.assertIn(f"{web}/Intro.mp3", serato.tracks(fh.read()))
+
+    def test_a_serato_line_of_a_song_off_the_usb_is_not_fixable(self):
+        """The record proves where y.mp3 went, but he took that song's copy off the USB: the Serato step holds its
+        line (it can't point at a file that isn't there), so Health never calls it fixable."""
+        self.put("z.mp3", 3, where=self.src)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/y.mp3"]))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write("y.mp3\tz.mp3\n")
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "y.mp3")][0], "yours")
+        self.put("z.mp3", 3, where=self.crate)  # (its copy back on the USB: now the step settles it)
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "y.mp3")][0], "fixable")
+
+    def test_a_serato_line_also_in_a_crate_of_his_stays_his(self):
+        """y.mp3 is in The Crate's crate and in his own: the step re-points The Crate's, never his, so the line
+        stays his to settle."""
+        for where in (self.crate, self.src):
+            self.put("z.mp3", 3, where=where)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        for f in (serato.FOLDER + ".crate", "Mine.crate"):
+            with open(os.path.join(folder, f), "wb") as fh:
+                fh.write(serato.crate([f"{web}/y.mp3", f"{web}/z.mp3"]))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write("y.mp3\tz.mp3\n")
+        self.assertEqual(self.check()[os.path.join(self.usb, web, "y.mp3")][0], "yours")
+
+    def test_a_serato_line_follows_a_song_whose_name_is_spelled_decomposed(self):
+        """safety-ok.tsv keeps Café.mp3 as the Mac spells it (decomposed): its line still follows the song's move."""
+        import unicodedata
+        nfd = unicodedata.normalize("NFD", "Café.mp3")
+        got = self._serato([nfd], "Old/Café.mp3", "Old/Café.mp3\t" + nfd + "\n")
+        self.assertEqual([unicodedata.normalize("NFC", g) for g in got], ["Café.mp3"])
+
     def test_a_serato_line_to_a_copy_the_crate_took_off_goes_only_with_proof(self):
         import usbcopy
         for where in (self.crate, self.src):

@@ -302,13 +302,21 @@ def sync(db, job, models, running, db_file):
         gridedit.settle_older(job["dir"], lambda e: e.get("row") not in rows)
     apart, older, shifts = {}, {}, {}
     final = {id(have[p]): p for p in by_song if p in have}  # (an old row moved to its song this run: the song's path)
+    import mp3clock
+    clock = mp3clock.load(job["dir"]) if job.get("dir") else {}
     for d, l in merges:
         g, k = fact(d).get("grid"), fact(l).get("grid")
-        shifts[d] = shift = lag(d, l, renamed, steps, final.get(id(l)))
+        shifts[d] = shift = lag(d, l, renamed, steps, final.get(id(l)), clock, src)
+        own = 0 if nfc(final.get(id(l)) or l.FolderPath or "") == nfc(l.FolderPath or "") else \
+            lag(l, l, renamed, steps, final.get(id(l)), clock, src)  # (the song's row itself, moved this run)
         if fact(d).get("bank"):
             apart[d] = "a place in a hot cue bank list, which holds that file's own cue points"
         elif censored(d) and censored(l):
             apart[d] = "censor spots of yours on both rows"
+        elif own != 0 and (g or timed(db, models, d)):
+            # (the row it would join came from another kind of file this run, its own cues and grid still on that
+            # file's clock: the two can't be lined up surely, so neither is changed)
+            apart[d] = "cues or a beat grid, and the song's row came from a file that starts at another time"
         elif shift is None and (g or timed(db, models, d)):
             apart[d] = "cues or a beat grid on an MP3 whose start can't be known now (its file is gone)"
         elif not g:
@@ -721,7 +729,7 @@ def timed(db, models, c):
     return False
 
 
-def lag(dead, live, renamed=None, steps=None, at=None):
+def lag(dead, live, renamed=None, steps=None, at=None, clock=None, src=""):
     """ms to add to a time on the old row to land on the same sound in the song's file, or None when it can't be
     known. Followed along The Crate's records (dj.py renamed: {was: is}; steps: {was: [how, shift, where it went]})
     from the old file to the song's: a move or rename is the same file (nothing); a copy swapped in for it (swap.py,
@@ -730,7 +738,9 @@ def lag(dead, live, renamed=None, steps=None, at=None):
     (rekordbox's clock runs later than the sound by an MP3's encoder lead: beats.lead), each read from the file where
     it is, or where the records say it went (the Trash, iCloud). Off the records: the same name is the same file, else
     another kind of file. An MP3 with no file to read its lead from: None (its cues can't be placed surely). at: where
-    the live row's song is (an old row moved there this run still shows its old place)."""
+    the live row's song is (an old row moved there this run still shows its old place). clock: mp3-clock.json
+    (mp3clock.py), whose measured start for an MP3 in src (rekordbox sometimes trims the encoder's delay itself)
+    stands over the one its tag suggests, while it is still that file (its size and time)."""
     import beats
     a, b = nfc(dead.FolderPath or ""), nfc(at or live.FolderPath or "")
     renamed, steps = renamed or {}, steps or {}
@@ -757,14 +767,29 @@ def lag(dead, live, renamed=None, steps=None, at=None):
             edges.append("leads")
             groups.append([y])
 
+    def measured(p, st):
+        r = os.path.relpath(p, src) if src and p.startswith(src.rstrip(os.sep) + os.sep) else None
+        m = (clock or {}).get(nfc(r)) if r else None
+        if not isinstance(m, dict):
+            m = (clock or {}).get(r) if r else None
+        if isinstance(m, dict) and "off" in m and not m.get("why") and m.get("size") == st.st_size \
+                and m.get("mtime") == int(st.st_mtime):
+            return float(m["off"])
+        return None
+
     def lead(names):
         if not any(ext(p) == ".mp3" for p in names):
             return 0.0
         for p in names + [went[p] for p in names if p in went]:
             try:
                 if ext(p) == ".mp3" and os.path.isfile(p) and not os.stat(p).st_flags & DATALESS:
+                    m = measured(p, os.stat(p))
+                    if m is not None:
+                        return m
+                    with open(p, "rb") as f:  # (beats.lead calls a file it can't read one with no lead: never here)
+                        f.read(1)
                     return beats.lead(p)
-            except (OSError, AttributeError):
+            except (OSError, AttributeError, TypeError, ValueError):
                 continue
         return None
     total = 0.0
@@ -788,27 +813,41 @@ DATALESS = 0x40000000  # (stat.SF_DATALESS: a file whose content is in iCloud on
 def keep_older(db, models, share, dir, dead, live, grid, shift=0):
     """What an old row about to be folded in holds that the song's row has its own of, kept for grid-history.json
     ("older": gridedit.keep_older): its beat grid (grid: [bpm, ms] on the song's clock, or "vary"), its analysis
-    files copied as they are into dir/grid-kept/<row>/ (each one's sha256), and its gain where the song's row has
+    files copied as they are into dir/grid-kept/<row>/<their hash>/ (each one's sha256; never written over), and its gain where the song's row has
     its own. None when there is nothing to keep."""
     import hashlib, time
     if not dir:
         return None
     e = {"why": "older", "t": time.time(), "from": nfc(dead.FolderPath or ""), "row": str(dead.ID)}
     if grid and dead.AnalysisDataPath:
-        src, files = share + dead.AnalysisDataPath, {}
-        to = os.path.join(dir, "grid-kept", str(dead.ID))
-        os.makedirs(to, exist_ok=True)
+        src, want = share + dead.AnalysisDataPath, {}
         for ext in (".DAT", ".EXT", ".2EX"):
             f = os.path.splitext(src)[0] + ext
             if os.path.isfile(f):
-                shutil.copy2(f, os.path.join(to, os.path.basename(f)))
-                with open(os.path.join(to, os.path.basename(f)), "rb") as fh:
-                    files[os.path.basename(f)] = hashlib.sha256(fh.read()).hexdigest()
-        with open(src, "rb") as fh:
-            if files.get(os.path.basename(src)) != hashlib.sha256(fh.read()).hexdigest():
-                raise RuntimeError(f"the old analysis of {e['from']} didn't copy whole; nothing was changed")
-        e.update(kept=os.path.join("grid-kept", str(dead.ID)), anlz=dead.AnalysisDataPath, files=files,
-                 lag=shift)
+                with open(f, "rb") as fh:
+                    want[os.path.basename(f)] = hashlib.sha256(fh.read()).hexdigest()
+        # (each set of files in a folder of its own, named by what's in it: a later join of the same row, or a row
+        # of the same number in a rebuilt library, never writes over files an earlier history entry points to)
+        sub = os.path.join("grid-kept", str(dead.ID),
+                           hashlib.sha256(json.dumps(want, sort_keys=True).encode()).hexdigest()[:16])
+        to, files = os.path.join(dir, sub), {}
+        os.makedirs(to, exist_ok=True)
+        for name, h in want.items():
+            there = os.path.join(to, name)
+            if os.path.isfile(there):
+                with open(there, "rb") as fh:
+                    if hashlib.sha256(fh.read()).hexdigest() == h:
+                        files[name] = h
+                        continue
+                raise RuntimeError(f"a kept analysis file of {e['from']} isn't what it was; nothing was changed")
+            tmp = there + ".tmp"
+            shutil.copy2(os.path.join(os.path.dirname(src), name), tmp)
+            with open(tmp, "rb") as fh:
+                files[name] = hashlib.sha256(fh.read()).hexdigest()
+            os.replace(tmp, there)
+        if not want.get(os.path.basename(src)) or files != want:
+            raise RuntimeError(f"the old analysis of {e['from']} didn't copy whole; nothing was changed")
+        e.update(kept=sub, anlz=dead.AnalysisDataPath, files=files, lag=shift)
         if grid == "vary":
             e["vary"] = True
         else:
@@ -863,14 +902,16 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
             pads.add(k)
             if (r.Comment or "").replace(" ", "").lower() == bare:
                 start.add(k)
-        times.append(r.InMsec or 0)
+        times.append((r.InMsec or 0, r.OutMsec if (r.OutMsec or 0) > 0 else None))
         names.add((r.Comment or "").strip())
     for r in db.query(models.DjmdCue).filter_by(ContentID=dead.ID).all():
         k, v = cues.rb_cue(r.Kind, r.InMsec, r.OutMsec, r.Comment, r.Color, r.ColorTableIndex)
         if not k or getattr(r, "rb_local_deleted", 0):
             continue
         ms = max(0, (r.InMsec or 0) + shift)
-        if any(abs(ms - t) <= 50 for t in times) or (k in start and (r.Comment or "").replace(" ", "").lower() == bare
+        end = r.OutMsec + shift if (r.OutMsec or 0) > 0 else None  # (a saved loop: the same only with the same end)
+        if any(abs(ms - t) <= 50 and (e is None) == (end is None) and (end is None or abs(end - e) <= 50)
+               for t, e in times) or (k in start and (r.Comment or "").replace(" ", "").lower() == bare
                                                        and not (r.OutMsec or 0) > 0 and downbeat(grid, r.InMsec or 0)):
             continue
         name = (r.Comment or "").strip()
@@ -882,7 +923,7 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
                 r.Kind, r.Color = 0, -1  # (a memory cue: rekordbox's own colour for one)
         if k.startswith("hot:"):
             pads.add(k)
-        times.append(ms)
+        times.append((ms, end))
         names.add(name)
         r.ContentID, r.ContentUUID, r.InMsec, r.InFrame = live.ID, live.UUID, ms, ms * 150 // 1000
         if r.OutMsec and r.OutMsec > 0:

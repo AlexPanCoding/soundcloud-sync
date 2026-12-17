@@ -256,7 +256,7 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual(len(kept), 3)
         for r in kept:
             got = self.bytes(self.dir, r["kept"], "ANLZ0000.DAT")
-            self.assertEqual(got, before.pop(os.path.basename(r["kept"])))
+            self.assertEqual(got, before.pop(r["row"]))
             self.assertEqual(r["files"]["ANLZ0000.DAT"], hashlib.sha256(got).hexdigest())
 
     def test_with_nowhere_to_keep_its_grid_an_old_row_stays_beside_the_song(self):
@@ -314,9 +314,27 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual(ms, 30048)
 
     def test_two_old_rows_of_a_song_with_no_row_time_the_join_on_the_songs_own_file(self):
-        """v.wav and v.aiff both became v.mp3 (LAME, 48 ms lead), which has no row: one old row moves onto it, the
-        other joins that row, its cues moved by the MP3's lead (the row's file is v.mp3 now, not its old one)."""
+        """v.flac and v.wav both became v.aiff (the same clock), which has no row: one old row moves onto it, the
+        other joins it, timed and its grid kept under the song's own file."""
         import gridedit
+        rows = [self.old_row("v.flac"), self.old_row("v.wav")]
+        for c, at in zip(rows, (10000, 30000)):
+            self.cue(c, 0, at, f"Mine {at}")
+        self.grid(rows[0], 0.1)
+        self.grid(rows[1], 0.3)
+        self.put("v.aiff", 11, where=self.src)
+        p = os.path.join(self.src, "v.aiff")
+        self.write(["v.aiff"], {os.path.join(self.src, "v.flac"): p, os.path.join(self.src, "v.wav"): p},
+                   dir=self.dir)
+        [c] = [c for c in rows if self.db.get_content(ID=c.ID) is not None]
+        self.assertEqual(c.FolderPath, p)
+        self.assertEqual(sorted(r[1] for r in self.cues_of(c.ID)), [10000, 30000])
+        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
+        self.assertEqual(e["rel"], "v.aiff")
+
+    def test_an_old_row_never_joins_one_that_came_from_a_file_on_another_clock(self):
+        """v.wav and v.aiff both became v.mp3 (LAME, 48 ms lead), which has no row: the row moved onto it still
+        has its cues on the WAV's clock, so the other old row can't be lined up with it surely: both stay."""
         rows = [self.old_row("v.wav"), self.old_row("v.aiff")]
         for c, at in zip(rows, (10000, 30000)):
             self.cue(c, 0, at, f"Mine {at}")
@@ -325,14 +343,41 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         p = self.lame("v.mp3")
         self.write(["v.mp3"], {os.path.join(self.src, "v.wav"): p, os.path.join(self.src, "v.aiff"): p},
                    dir=self.dir)
-        [c] = [c for c in rows if self.db.get_content(ID=c.ID) is not None]
-        self.assertEqual(c.FolderPath, p)
-        joined = [r for r in rows if r is not c][0]
-        at = {10000: "Mine 10000", 30000: "Mine 30000"}
-        mine = [r for r in self.cues_of(c.ID) if r[2] == at[10000 if joined is rows[0] else 30000]]
-        self.assertEqual([m[1] for m in mine], [(10000 if joined is rows[0] else 30000) + 48])
-        [e] = [r for r in gridedit.history(self.dir) if r.get("why") == "older"]
-        self.assertEqual(e["rel"], "v.mp3")
+        self.assertTrue(all(self.db.get_content(ID=c.ID) is not None for c in rows))
+        self.assertEqual(sorted(r[1] for c in rows for r in self.cues_of(c.ID)), [10000, 30000])
+
+    def test_a_measured_mp3_start_stands_over_its_tag(self):
+        """rekordbox cut this LAME MP3's delay itself (mp3-clock.json measured 0 ms): a cue from the AIFF lands
+        with no shift, not the tag's 48 ms."""
+        import json, mp3clock
+        self.put("w.mp3", 11, where=self.src)
+        p = self.lame("w.mp3")
+        st = os.stat(p)
+        with open(os.path.join(self.dir, mp3clock.FILE), "w") as fh:
+            json.dump({"w.mp3": {"size": st.st_size, "mtime": int(st.st_mtime), "off": 0.0, "d": 0, "rate": 44100}},
+                      fh)
+        self.write(["w.mp3"])
+        live = self.cid("w.mp3")
+        dead = self.old_row("w.aiff")
+        self.cue(dead, 2, 30000, "Vocal")
+        self.write(["w.mp3"], {os.path.join(self.src, "w.aiff"): p}, dir=self.dir)
+        self.assertEqual([c[1] for c in self.cues_of(live)], [30000])
+
+    def test_an_mp3_it_cant_read_is_no_known_start(self):
+        """beats.lead() calls a file it can't open one with no lead: here that is an unknown start, the row apart."""
+        self.put("u.mp3", 11, where=self.src)
+        p = self.lame("u.mp3")
+        self.write(["u.mp3"])
+        live = self.cid("u.mp3")
+        dead = self.old_row("u.aiff")
+        self.cue(dead, 2, 30000, "Vocal")
+        os.chmod(p, 0)
+        try:
+            self.write(["u.mp3"], {os.path.join(self.src, "u.aiff"): p}, dir=self.dir)
+        finally:
+            os.chmod(p, 0o644)
+        self.assertIsNotNone(self.db.get_content(ID=dead.ID))
+        self.assertEqual(self.cues_of(live), [])
 
     def test_a_saved_loop_on_the_start_pad_is_never_left_behind(self):
         """A 1.1 Bars he made a loop of is his, on the old grid's downbeat or not: it comes along."""
@@ -348,6 +393,40 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.db.commit()
         self.write(["lp.mp3"], {os.path.join(self.src, "lp.flac"): os.path.join(self.src, "lp.mp3")}, dir=self.dir)
         self.assertEqual(self.cues_of(live.ID), [(1, 300, "1.1 Bars"), (2, 831, "1.1Bars")])
+
+    def test_a_kept_analysis_is_never_written_over_by_a_later_join(self):
+        """The same row joined again (a backup put back, a rebuilt library reusing its number) with other analysis
+        files: the first history entry's files stay exactly as they were."""
+        import types, rekordbox
+        share = os.path.join(self.dir, "share")
+        a = "/PIONEER/USBANLZ/ab/cd/ANLZ0000.DAT"
+        os.makedirs(os.path.dirname(share + a))
+        dead = types.SimpleNamespace(ID=7, FolderPath="/m/a.flac", AnalysisDataPath=a)
+        got = []
+        for body in (b"one", b"two", b"one"):
+            with open(share + a, "wb") as fh:
+                fh.write(body)
+            got.append(rekordbox.keep_older(None, types.SimpleNamespace(), share, self.dir, dead, None, [120.0, 10.0]))
+        read = lambda e: open(os.path.join(self.dir, e["kept"], "ANLZ0000.DAT"), "rb").read()
+        self.assertEqual([read(e) for e in got], [b"one", b"two", b"one"])
+        self.assertNotEqual(got[0]["kept"], got[1]["kept"])
+        self.assertEqual(got[0]["kept"], got[2]["kept"])  # (the same files: the same folder, reused)
+
+    def test_a_saved_loop_is_kept_beside_a_cue_at_the_same_start(self):
+        """His loop 831-2831 ms on the old row, a plain hot cue at 831 ms on the song's: two things, both kept."""
+        self.put("lq.mp3", 11, where=self.src)
+        self.write(["lq.mp3"])
+        live = self.db.get_content(ID=self.cid("lq.mp3"))
+        self.cue(live, 1, 831, "Drop")
+        dead = self.old_row("lq.flac")
+        self.cue(dead, 2, 831, "Loop")
+        r = self.db.query(self.models.DjmdCue).filter_by(ContentID=dead.ID).one()
+        r.OutMsec, r.OutFrame = 2831, 2831 * 150 // 1000
+        self.db.commit()
+        self.write(["lq.mp3"], {os.path.join(self.src, "lq.flac"): os.path.join(self.src, "lq.mp3")}, dir=self.dir)
+        got = self.db.query(self.models.DjmdCue).filter_by(ContentID=live.ID).all()
+        self.assertEqual(sorted((c.InMsec, c.OutMsec if (c.OutMsec or 0) > 0 else -1) for c in got),
+                         [(831, -1), (831, 2831)])
 
     def test_a_renamed_mp3s_cue_stays_where_it_was(self):
         self.put("v2.mp3", 11, where=self.src)

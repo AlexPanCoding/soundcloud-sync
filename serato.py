@@ -101,24 +101,27 @@ def settles(usb, app, src, f):
     lib = ledger.one(led, ledger.find(led, library(usb), library(usb, old=True)))
     paths = lib.get("paths", {}) if isinstance(lib, dict) else {}
     full = dj.moves(app, src)
+    # (write() holds the line of a song whose file isn't on the USB now: settled only once its copy is there)
+    on_usb = lambda r: bool(usbcopy.where(app, crate, r)) or os.path.isfile(os.path.join(crate, r))
 
-    def follow(r):
+    def follow(r, moved=False):  # moved: only by a record of a step from r (a name alone proves nothing)
         r, hops = unicodedata.normalize("NFC", r or ""), 0
-        while r and not song(r) and r in full and hops < 20:
+        while r and (not song(r) or (moved and not hops)) and r in full and hops < 20:
             r, hops = full[r], hops + 1
-        return song(r)
+        return song(r) and (hops > 0 or not moved) and on_usb(r)
     if follow(paths.get(line)) or follow(paths.get("/" + line)):
         return True
     if usbcopy.took(app, crate, here):
         import twins
-        if song(twins.stay(twins.handed(app), here)) or follow(usbcopy.took_for(app, crate, here)):
+        keep = twins.stay(twins.handed(app), here)
+        if (song(keep) and on_usb(keep)) or follow(usbcopy.took_for(app, crate, here)):
             return True
         name = os.path.basename(here).lower()
         for at, _, files in os.walk(crate):  # (a song of that name on the USB: the line stays, his)
             if any(n.lower() == name for n in files):
                 return False
         return True
-    return follow(here)
+    return follow(here, moved=True)
 
 
 def write(usb, songs, lists, app=None, src=None):
@@ -150,14 +153,16 @@ def write(usb, songs, lists, app=None, src=None):
     rel_of = {path(at[r]): r for r in at}
     went = []
 
-    def follow(r):  # the song a place is, along The Crate's records of what it moved or renamed (dj.py), or ""
-        if not went:
+    nf = {unicodedata.normalize("NFC", r): r for r in at}  # (a song's name however its file spells it)
+
+    def follow(r, moved=False):  # the song a place is, along The Crate's records of what it moved or renamed
+        if not went:             # (dj.py), or ""; moved: only by a record of a step from r (a name alone: "")
             import dj
             went.append(dj.moves(app, src) if app else {})
         r, hops = unicodedata.normalize("NFC", r or ""), 0
-        while r and r not in at and r in went[0] and hops < 20:
+        while r and (r not in nf or (moved and not hops)) and r in went[0] and hops < 20:
             r, hops = went[0][r], hops + 1
-        return r if r in at else ""
+        return nf[r] if r in nf and (hops or not moved) else ""
     # (a place it wrote a song at before: that song, or where the records say it went since)
     wrote_at = {p: follow(r) for p, r in lib.get("paths", {}).items() if follow(r)}
     by_name = {}
@@ -191,7 +196,7 @@ def write(usb, songs, lists, app=None, src=None):
             return GONE  # any other goes
         # A file The Crate moved, renamed or made another kind of file (dj.py's records, from this very place): the
         # song where it is now, its line not twice. Any other stays as it is (Health shows it as his to settle).
-        return follow(here) or "path:" + p
+        return follow(here, moved=True) or "path:" + p
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:
         mine = sorted(f for f in os.listdir(folder) if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%")))
