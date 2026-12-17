@@ -28,7 +28,7 @@ entry stays as it is. (Same source; also github.com/Holzhaus/serato-tags.) Needs
   carry(old, new)             everything of Serato's in one copy's tag into another copy of the song (usb_tidy.swap)
 
     python3 serato.py carry OLD NEW"""
-import base64, os, struct, sys, unicodedata
+import base64, json, os, re, struct, sys, unicodedata
 
 import place
 
@@ -83,6 +83,81 @@ def library(usb, old=False):
     return f"serato@{usbcopy.volume(at) if old else usbcopy.ident(at)}@{born}"
 
 
+# ---- a crate line whose file The Crate renamed on the USB (in a layout folder) ----------------------------------
+
+_BY = re.compile(r"\s*(?:&|,|;|\s(?:x|feat\.?|ft\.?|featuring|with)\s)\s*", re.I)
+_fold = lambda s: " ".join(unicodedata.normalize("NFC", str(s or "")).casefold().split())
+
+
+def _artists(s):
+    """The people a name credits, in any order: "A & B" and "B, A" are the same two."""
+    return frozenset(a for a in (_fold(x) for x in _BY.split(str(s or ""))) if a)
+
+
+def names_of(app, rels=(), songs=()):
+    """{song: (titles, artist sets)}: each song's title and artists as its file name, its tags (The Crate's analysis,
+    or dj.library()'s song) and every name it went by (names.json) say them. A title tag that reads "Artist - Title"
+    counts as both."""
+    def read(name):
+        try:
+            with open(os.path.join(app, name)) as f:
+                got = json.load(f)
+            return got if isinstance(got, dict) else {}
+        except (OSError, ValueError, TypeError):
+            return {}
+    cache = read("dj-analysis.json") if app else {}
+    went = read("names.json").get("was") or {} if app else {}
+    went = went if isinstance(went, dict) else {}
+    out = {}
+    for r, s in [(r, {}) for r in rels] + [(s["rel"], s) for s in songs]:
+        a, n = cache.get(r) if isinstance(cache.get(r), dict) else {}, went.get(r) if isinstance(went.get(r), dict) else {}
+        titles, who = out.setdefault(r, (set(), set()))
+        pairs = [os.path.splitext(os.path.basename(r))[0], (a.get("artist"), a.get("title")),
+                 (s.get("artist"), s.get("title"))] + [(x, None) for x in n.get("artist") or []] + \
+                [(None, x) for x in n.get("title") or []]
+        for p in pairs:
+            if isinstance(p, str):  # (a file name: "Artist - Title")
+                x, sep, t = p.partition(" - ")
+                p = (x, t) if sep else (None, p)
+            x, t = p
+            if t and " - " in str(t):
+                y, _, t2 = str(t).partition(" - ")
+                who.add(_artists(y))
+                titles.add(_fold(t2))
+            if t:
+                titles.add(_fold(t))
+            if x:
+                who.add(_artists(x))
+    return out
+
+
+def renamed(here, places, moves, follow, names):
+    """The one song a crate line whose file is gone now is under another name in the very same folder on the USB,
+    or "": by The Crate's own record of the rename (moves: {old: new}, dj.moves; follow(old): the song the record
+    leads to, or ""), its old file name in that folder; else by the same kind of file there with the same title and
+    the same artists ("Dr. Fresch & Capochino - Frostbite.mp3" is "Dr. Fresch - Frostbite.mp3" whose artists are
+    "Dr. Fresch, Capochino"). `here`: the line's place inside The Crate's folder on the USB; places: {song: its place
+    there}; names(): names_of() for those songs. Two songs that fit, or none: "" (never a guess)."""
+    n = lambda s: unicodedata.normalize("NFC", s or "").replace(os.sep, "/")
+    here = n(here)
+    folder, base = os.path.dirname(here), os.path.basename(here).casefold()
+    near = {r: n(p) for r, p in places.items() if os.path.dirname(n(p)).casefold() == folder.casefold()}
+    if not near:
+        return ""
+    hit = {k for a in moves if os.path.basename(n(a)).casefold() == base for k in [follow(a)] if k in near}
+    if hit:
+        return hit.pop() if len(hit) == 1 else ""
+    stem, ext = os.path.splitext(os.path.basename(here))
+    who, sep, title = stem.partition(" - ")
+    who, title = _artists(who), _fold(title)
+    if not sep or not who or not title:
+        return ""
+    known = names()
+    hit = [r for r, p in near.items() if os.path.splitext(p)[1].lower() == ext.lower()
+           and title in known.get(r, ((), ()))[0] and who in known.get(r, ((), ()))[1]]
+    return hit[0] if len(hit) == 1 else ""
+
+
 GONE = "gone:"  # a crate line whose file The Crate took off the USB: it goes
 
 
@@ -130,6 +205,11 @@ def settles(usb, app, src, f):
                 return False
         return True
     keep = follow(here, moved=True)
+    if not keep:  # (renamed in its folder on the USB: write()'s own renamed(), by the places The Crate copied to)
+        import usbcopy as uc
+        places = {e["rel"]: at for at, e in uc.entry(uc.load(app), crate).get("files", {}).items()
+                  if isinstance(e, dict) and song(e.get("rel")) and os.path.isfile(os.path.join(crate, at))}
+        keep = renamed(here, places, full, lambda a: follow(a, moved=True), lambda: names_of(app, places))
     return bool(keep) and on_usb(keep)
 
 
@@ -166,6 +246,8 @@ def write(usb, songs, lists, app=None, src=None):
     went = []
 
     nf = {unicodedata.normalize("NFC", r): r for r in at}  # (a song's name however its file spells it)
+    known = []
+    names = lambda: known[0] if known else known.append(names_of(app, songs=songs)) or known[0]
 
     def follow(r, moved=False):  # the song a place is, along The Crate's records of what it moved or renamed
         if not went:             # (dj.py), or ""; moved: only by a record of a step from r (a name alone: "")
@@ -208,7 +290,7 @@ def write(usb, songs, lists, app=None, src=None):
             return GONE  # any other goes
         # A file The Crate moved, renamed or made another kind of file (dj.py's records, from this very place): the
         # song where it is now, its line not twice. Any other stays as it is (Health shows it as his to settle).
-        k = follow(here, moved=True)
+        k = follow(here, moved=True) or renamed(here, at, went[0], lambda a: follow(a, moved=True), names)
         return k if k in there else "path:" + p
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:

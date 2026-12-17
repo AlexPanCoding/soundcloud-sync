@@ -94,6 +94,99 @@ class FixClears(dead_rows.DeadRows):
             with open(os.path.join(folder, f), "rb") as fh:
                 self.assertEqual(serato.tracks(fh.read()), [f"{web}/{rel}", f"{web}/EDM/b.mp3"])
 
+    NEW, OLD = "Dr. Fresch - Frostbite.mp3", "Dr. Fresch & Capochino - Frostbite.mp3"
+
+    def _renamed(self, moved=True, was=None, also=(), folder="EDM/Electro"):
+        """The real case: the Mac's song is flat (NEW), filed on the USB in EDM/Electro/, and Serato's crates still
+        list it under its old name there (OLD, its file gone). moved: The Crate's record of the rename (by the Mac's
+        names, never the USB's places); was: names.json's names it went by; also: more songs in that folder. Returns
+        (the gone line's full path, the crates' lines after the deck run's Serato step, the check before it)."""
+        import json, usbcopy
+        songs = []
+        for n, r in enumerate((self.NEW,) + tuple(also), 3):
+            at = f"{folder}/{r}"
+            self.put(r, n, where=self.src)
+            self.put(at, n, where=self.crate)
+            usbcopy.put(self.dir, self.crate, os.path.join(self.crate, at), r)  # (the USB copy's own record)
+            songs.append({"rel": r, "at": at, "title": "", "artist": ""})
+        web = serato.place.web(self.usb)
+        lines = [f"{web}/EDM/Electro/{self.OLD}"] + [f"{web}/{s['at']}" for s in songs]
+        sub = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(sub)
+        for f in (serato.FOLDER + ".crate", serato.FOLDER + "%%Electro.crate"):
+            with open(os.path.join(sub, f), "wb") as fh:
+                fh.write(serato.crate(lines))
+        if moved:
+            with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+                f.write(f"{self.OLD}\t{self.NEW}\n")
+        if was:
+            with open(os.path.join(self.dir, "names.json"), "w") as f:
+                json.dump({"was": was}, f)
+        gone = os.path.join(self.usb, web, "EDM/Electro", self.OLD)
+        before = self.check().get(gone)
+        serato.write(self.usb, songs, [["Electro", [s["rel"] for s in songs]]], self.dir, self.src)
+        after = {}
+        for f in (serato.FOLDER + ".crate", serato.FOLDER + "%%Electro.crate"):
+            with open(os.path.join(sub, f), "rb") as fh:
+                after[f] = [t[len(web) + 1:] for t in serato.tracks(fh.read())]
+        return gone, after, before
+
+    def test_a_serato_line_to_a_song_renamed_in_its_usb_folder_goes_by_the_record(self):
+        """dj-moved.tsv says OLD became NEW (the Mac's names); on the USB the song sits in EDM/Electro/, so the record
+        alone never matched the line's place there and the old line stayed for good. The run now drops it (the
+        song's own line stays, once), and Health calls it fixable before and gone after."""
+        gone, after, before = self._renamed()
+        self.assertEqual(before[0], "fixable")
+        for lines in after.values():
+            self.assertEqual(lines, [f"EDM/Electro/{self.NEW}"])
+        self.assertNotIn(gone, self.check())
+
+    def test_a_serato_line_to_a_song_renamed_in_its_usb_folder_goes_by_title_and_artists(self):
+        """No record of the rename: the same folder, the same kind of file, the same title and the same artists
+        (the song went by "Dr. Fresch, Capochino") is that song."""
+        gone, after, before = self._renamed(moved=False, was={self.NEW: {"title": ["Frostbite"],
+                                                                         "artist": ["Dr. Fresch, Capochino"]}})
+        self.assertEqual(before[0], "fixable")
+        for lines in after.values():
+            self.assertEqual(lines, [f"EDM/Electro/{self.NEW}"])
+        self.assertNotIn(gone, self.check())
+
+    def test_a_serato_line_two_renamed_songs_fit_stays(self):
+        """Two songs in that folder with that title and those artists: which one isn't known, so the line stays
+        and Health calls it his."""
+        other = "Capochino - Frostbite.mp3"
+        gone, after, before = self._renamed(moved=False, also=(other,), was={
+            r: {"title": ["Frostbite"], "artist": ["Capochino & Dr. Fresch"]} for r in (self.NEW, other)})
+        self.assertEqual(before, ("yours", ""))
+        for lines in after.values():
+            self.assertIn(f"EDM/Electro/{self.OLD}", lines)
+        self.assertEqual(self.check()[gone], ("yours", ""))
+
+    def test_a_serato_line_with_only_one_of_the_artists_stays(self):
+        """The file's name alone ("Dr. Fresch") credits one of the two: not the same artists, so the line stays."""
+        gone, after, before = self._renamed(moved=False)
+        self.assertEqual(before, ("yours", ""))
+        for lines in after.values():
+            self.assertIn(f"EDM/Electro/{self.OLD}", lines)
+
+    def test_a_serato_line_in_another_folder_than_the_renamed_song_stays(self):
+        """The record names OLD, but the song now sits in House/, not where the line was: not proof, it stays."""
+        gone, after, before = self._renamed(folder="House")
+        self.assertEqual(before, ("yours", ""))
+        for lines in after.values():
+            self.assertIn(f"EDM/Electro/{self.OLD}", lines)
+
+    def test_playlists_promise_only_what_the_run_does(self):
+        """A crate off from the other libraries only by a line The Crate leaves: the Playlists row says so and is
+        his ("yours"), never "the next deck run writes it again"; a count off for any other reason stays fixable."""
+        gone, after, before = self._renamed(moved=False)
+        found = {"Engine DJ": {"Electro": 1, "House": 1}, "Serato": {"Electro": 2, "House": 2}}
+        with mock.patch.object(health, "crate_lists", lambda usb: found):
+            got = self.check()
+        where = lambda n: os.path.join(self.usb, health.FOLDER, n)
+        self.assertEqual(got[where("Electro")], ("yours", ""))
+        self.assertEqual(got[where("House")], ("fixable", "run"))
+
     def _serato(self, rels, line, moved=""):
         for r in rels:
             self.put(r, 3 + rels.index(r), where=self.crate)
