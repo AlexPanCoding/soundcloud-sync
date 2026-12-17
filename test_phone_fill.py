@@ -21,7 +21,8 @@ const api = async p => { gets.pack++; const f = decodeURIComponent(p.split('f=')
 const savePack = async p => { store.packs[p.f] = p; };
 const fetch = async u => { gets.aac++; return new Response(new Uint8Array(sizes.get(decodeURIComponent(u.split('f=')[1])) || SIZE)); };
 const navigator = {connection: {type: 'wifi'}, storage: {estimate: async () => { if (!est) throw new Error('no'); return est(); }}};
-const document = {hidden: false};
+let renders = 0;
+const document = {hidden: false, body: {classList: {contains: () => false}}}, render = () => { renders++; };
 const $ = id => (els[id] = els[id] || {});
 const full = e => e && e.name === 'QuotaExceededError', online = () => {}, persist = () => {};
 let songs = [], lists = null, taken = {}, cur = null, isOn = true, keeping = false;
@@ -71,6 +72,14 @@ SCENARIOS = r"""
   out.notNow = {kept: Object.keys(taken).length, asked: store.kv.fill, btn: els['#take'].textContent, later: els['#later'].hidden};
   reset(['a']); navigator.standalone = false; await put('kv', true, 'fill'); await storeLine();
   out.safari = els['#store'].textContent;  // (in Safari, not on the Home Screen: iOS may clear it after 7 days)
+  // a browser that says only how fast (no type): it can't tell cellular, so it asks too
+  reset(['a']); navigator.connection = {effectiveType: '4g', saveData: false}; est = () => ({usage: used(), quota: 50 * GB});
+  await fill(); out.speedOnly = {kept: Object.keys(taken).length, on: await fillOn()};
+  // out of room for a cue edit: Make room lets the last-ranked saved song go (never one open or edited)
+  reset(['a', 'b', 'c'], ['a', 'b', 'c']); store.edits.push({f: 'c'}); renders = 0;
+  out.room = {made: await makeRoom(1), kept: Object.keys(taken).sort(), renders};
+  // saving shows on the list (its marks, "On this phone") as soon as it's done
+  reset(['a', 'b']); est = null; renders = 0; await fill(); out.shown = renders;
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e && e.stack || e); process.exit(1); });
 """
@@ -126,6 +135,23 @@ class PhoneFill(unittest.TestCase):
         self.assertEqual(self.out["pinned"]["kept"], ["a", "c", "d"])  # d opened, c edited: neither went, b waits
         self.assertEqual(self.out["pinned"]["why"], "full")
         self.assertEqual(self.out["pinned"]["cached"], 3)
+
+    def test_a_browser_that_says_only_how_fast_asks_first(self):
+        self.assertEqual(self.out["speedOnly"], {"kept": 0, "on": None})
+
+    def test_make_room_lets_a_song_go(self):
+        self.assertEqual(self.out["room"], {"made": True, "kept": ["a", "c"], "renders": 1})
+
+    def test_the_list_shows_what_was_saved(self):
+        self.assertEqual(self.out["shown"], 1)
+
+    def test_not_now_is_kept_as_said(self):  # (the page's own store: a kept false stays false)
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            line = next(ln for ln in f if ln.startswith("const kv = "))
+        js = ("const store = {fill: false, skew: 0};\nconst get = async (s, k) => store[k];\n" + line +
+              "(async () => console.log(JSON.stringify([await kv('fill', null), await kv('skew', 5), await kv('none', 7)])))();")
+        r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(r.stdout), [False, 0, 7], r.stderr)
 
     def test_an_iphone_is_asked_once(self):
         ask = self.out["ask"]

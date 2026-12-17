@@ -157,7 +157,7 @@ const get = (st, k) => tx(st, 'readonly', s => s.get(k));
 const put = (st, v, k) => tx(st, 'readwrite', s => k === undefined ? s.put(v) : s.put(v, k));
 const del = (st, k) => tx(st, 'readwrite', s => s.delete(k));
 const all = st => tx(st, 'readonly', s => s.getAll());
-const kv = async (k, d) => (await get('kv', k)) || d;
+const kv = async (k, d) => { const v = await get('kv', k); return v === undefined || v === null ? d : v; };  // (a kept false stays false)
 // every queued edit read and changed in one transaction: a send and a new change never cross
 async function editTx(fn) {
   const d = await db;
@@ -229,14 +229,25 @@ async function loadSongs() {
   let d = null;
   try { d = await api('/m/api/songs'); await put('kv', d, 'songs'); online(true); listAt = Date.now(); }
   catch (e) { d = await kv('songs', null); online(false); }
-  songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) { HOME = 'the cloud'; costNote(); }
+  taken = await kv('taken', {});
+  if (d && d.cloud) costNote();
+  await takeSongs(d);
+  loadLists();
+}
+async function takeSongs(d) {
+  songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) HOME = 'the cloud';
   const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
   for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
-  taken = await kv('taken', {});
   sizes.clear(); for (const s of songs) if (s.z > 0) sizes.set(s.f, s.z);
   if (!lists) lists = (await kv('lists', null) || {}).lists || null;  // the kept ones first: no flash between two menus
-  fillFilter(); render();
-  loadLists();
+  fillFilter(); shown();
+}
+// cues held for a song gone: the list asked for again (every 5 minutes at most) so they go once the song is back
+let listTry = 0;
+async function freshList() {
+  if (Date.now() - Math.max(listAt, listTry) < 300e3) return;
+  listTry = Date.now();
+  try { const d = await api('/m/api/songs'); await put('kv', d, 'songs'); listAt = Date.now(); await takeSongs(d); } catch (e) {}
 }
 // the cloud: this month's cost against the account's limit, said only at 80% and at the limit (one button: email)
 const money = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
@@ -336,7 +347,9 @@ $('#rows').onclick = e => { const r = e.target.closest('.row'); if (r) openSong(
 // data waits for Wi-Fi; an iPhone can't tell, so it asks once ("Save your songs to this phone?") and remembers.
 const SHARE = 0.5, FLOOR = 1024 ** 3, BLIND = 300 * 1048576, AVG = 3.5 * 1048576, RETRY = 3600e3;
 let filling = false, fillWhy = '';
-const knowsNet = () => !!navigator.connection;
+const NET = ['wifi', 'ethernet', 'cellular', 'bluetooth', 'wimax', 'other', 'mixed'];
+// it can tell only when it says what the connection is (some say only how fast: that's not telling)
+const knowsNet = () => { const c = navigator.connection; return !!c && (c.saveData === true || NET.includes(c.type)); };
 const onWifi = () => { const c = navigator.connection; return !c || (!c.saveData && c.type !== 'cellular'); };
 const keptBytes = () => Object.values(taken).reduce((a, b) => a + b, 0);
 const avgSize = () => { const v = Object.values(taken); return v.length ? keptBytes() / v.length : AVG; };
@@ -377,15 +390,18 @@ async function dropOne(at, than = Infinity) {
   await (await caches.open(AUDIO)).delete(aacUrl(out)); delete taken[out]; await put('kv', taken, 'taken');
   return n;
 }
-async function makeRoom(n) {  // out of space for a cue edit: the n songs played least lately go
+async function makeRoom(n) {  // out of space for a cue edit: the n songs played least lately go (any not open or edited)
   const at = await ranks(); let freed = 0;
-  for (let i = 0; i < n; i++) { const x = await dropOne(at); if (!x) break; freed += x; }
-  storeLine(); return freed > 0;
+  for (let i = 0; i < n; i++) { const x = await dropOne(at, -1); if (!x) break; freed += x; }
+  shown(); return freed > 0;
 }
+// the list's ⤓ marks and the "On this phone" list follow what's saved (the list behind an open song: when it's closed)
+const shown = () => document.body.classList.contains('song') ? storeLine() : render();
 async function fill() {
   if (filling || !isOn || document.hidden || !songs.length || !onWifi()) return;
   if ((await fillOn()) !== true) return storeLine();
   filling = true; fillWhy = ''; persist(); storeLine();
+  const was = Object.keys(taken).sort().join('\n');
   try {
     const at = await ranks(), c = await caches.open(AUDIO), missed = await kv('missed', {}), now = Date.now(), keep = await pinned();
     for (const f of Object.keys(taken)) if (!at.has(f) && !keep.has(f)) { await c.delete(aacUrl(f)); delete taken[f]; }  // gone from the library
@@ -418,7 +434,7 @@ async function fill() {
         missed[f] = Date.now(); await put('kv', missed, 'missed');  // (that one song: on to the next)
       }
     }
-  } finally { filling = false; storeLine(); }
+  } finally { filling = false; if (Object.keys(taken).sort().join('\n') !== was) shown(); else storeLine(); }
 }
 async function played(f) {  // a song played: first in line to be kept, and kept now if it isn't yet
   const p = await kv('played', {}); p[f] = Date.now();
@@ -612,6 +628,8 @@ async function send() {
       await api('/m/api/review', {f, ok}).catch(e => { if (e.status !== 404) throw e; });
       const now = await kv('reviews', {}); if (now[f] === ok) { delete now[f]; await put('kv', now, 'reviews'); }
     }
+    const waits = e => e.held && !e.sent && (e.held >= listAt || !songs.some(x => x.f === e.f));
+    if ((await editTx((s, rows) => rows.some(waits)))) await freshList();
     const here = new Set(songs.map(x => x.f));  // (an edit held for a song gone: sent again once the song is back)
     const q = await editTx((s, rows) => rows.filter(e => {
       if (e.sent || (e.held && (!here.has(e.f) || e.held >= listAt))) return e.sent;  // (tried once a fresh list)
@@ -632,7 +650,8 @@ async function send() {
       const ns = await kv('notices', []);
       for (const c of r.conflicts) ns.push({id: c.id, key: c.key, f: c.f, mine: c.mine, t: name(c.f)});
       for (const e of q) if (r.bad.includes(e.id) && !ns.some(n => n.bad && n.f === e.f)) ns.push({id: e.id, f: e.f, bad: true, t: name(e.f)});
-      await put('kv', ns, 'notices'); notes();
+      const held = new Set((await editTx((s, rows) => rows.filter(e => e.held))).map(e => e.f));  // (sent at last: said no more)
+      await put('kv', ns.filter(n => !n.bad || held.has(n.f)), 'notices'); notes();
       if (r.undo.length) toast('Cues sent to ' + HOME + '.', 'Undo', async () => {
         try { for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); } toast('Put back.'); }
         catch (e) { toast(e.message); } });

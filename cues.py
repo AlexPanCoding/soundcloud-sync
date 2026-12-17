@@ -1396,6 +1396,14 @@ def smart_held(data, places, writes, done, marks, rels, want=None, edits=()):
 
 # ---- the Cue Editor tab's edits (cueedit.py) ----------------------------------------------------------------------
 
+def lost_merged(hist, truth_of):
+    """An edit that lost to a newer one: what it lost to is the cue every place got once merged (the library's own form
+    of it can lack parts: Engine's hot cues have no loop end), so Undo finds it in every place."""
+    for h in hist:
+        if h.get("lost"):
+            h["new"] = truth_of(h["rel"]).get(h["key"], h["new"])
+
+
 def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t):
     """Your edit of a song's pads on the page goes into the shared cues (truth), from where merge() takes it
     everywhere; a slot a library changed after you made the edit keeps that library's (the newest wins). A cue you
@@ -2041,10 +2049,13 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                                                  state["tracks"].get(rel, {}).get("truth", {}), more), want)
         done |= {m[1] for m in marks if m[1].startswith("serato@")}
         try:  # every place here now holds the same cues: any that doesn't is said (and put right next run)
+            waits = {}
+            for h in held:
+                if isinstance(h, tuple):
+                    waits.setdefault(h[0], set()).add(h[1])
             off = {rel: drift(rel, [p for p in places if p.name in done or p.name not in writes],
                               state["tracks"].get(rel, {}).get("truth") or {}, writes, done,
-                              {k for (r, k) in (h for h in held if isinstance(h, tuple)) if r == rel}
-                              | set(holds.get(rel) or {}))
+                              waits.get(rel, set()) | set(holds.get(rel) or {}))
                    for rel in rels}
             off = {rel: d for rel, d in off.items() if d}
             if off:
@@ -2080,6 +2091,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                     t.pop(p.name, None)
             if not t["truth"] and len(t) == 1:
                 state["tracks"].pop(rel)
+        lost_merged(hist, lambda rel: (state["tracks"].get(rel) or {}).get("truth") or {})
         hist = [h for h in hist if h.get("lost") or h["place"] in done and h["key"] in writes[h["place"]].get(h["rel"], {})]
         sent = {}
         for h in hist:

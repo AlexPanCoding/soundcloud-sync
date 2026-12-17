@@ -26,6 +26,8 @@ const fetch = async (u, o) => {
 };
 let songs = [], listAt = 0, cur = null;
 const notes = () => {}, toast = () => {}, online = () => {}, takePacks = () => {};
+let listed = 0, relist = null;
+const freshList = async () => { listed++; if (relist) { songs = relist; listAt = Date.now() + 1; } };
 """
 
 SCENARIOS = r"""
@@ -55,6 +57,18 @@ SCENARIOS = r"""
   songs = [{f: 'gone.mp3'}, {f: 'here.mp3'}]; listAt = Date.now() + 1;  // back on a fresh list: sent again
   answer = b => ({done: ['e1'], bad: [], conflicts: [], undo: [], packs: {}});
   sent = []; await send(); out.back = {sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.length};
+  // the page left open: the list is asked for again (freshList: every 5 minutes at most), the edit goes once the
+  // song is back, and its notice goes with it
+  store.edits = []; store.kv = {}; listed = 0; relist = null; listAt = Date.now() - 1000; songs = [{f: 'gone.mp3'}];
+  store.edits = [{n: 1, id: 'e3', f: 'gone.mp3', t: 3, sent: false, base: {}, pads: [], mem: []}];
+  answer = b => ({done: [], bad: ['e3'], conflicts: [], undo: [], packs: {}});
+  await send();
+  out.noticed = (store.kv.notices || []).filter(n => n.bad).length;
+  relist = [{f: 'gone.mp3'}, {f: 'here.mp3'}];
+  answer = b => ({done: ['e3'], bad: [], conflicts: [], undo: [], packs: {}});
+  sent = []; await send();
+  out.relisted = {asked: listed > 0, sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.length,
+                  notices: (store.kv.notices || []).length};
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e.stack); process.exit(1); });
 """
@@ -92,6 +106,10 @@ class PhoneClash(unittest.TestCase):
         self.assertEqual(self.out["held"], [{"id": "e1", "held": True, "sent": False}])
         self.assertEqual(self.out["whileGone"], 0)
         self.assertEqual(self.out["back"], {"sent": [["e1"]], "left": 0})
+
+    def test_a_page_left_open_sends_a_held_edit_once_its_song_is_back(self):
+        self.assertEqual(self.out["noticed"], 1)
+        self.assertEqual(self.out["relisted"], {"asked": True, "sent": [["e3"]], "left": 0, "notices": 0})
 
 
 if __name__ == "__main__":

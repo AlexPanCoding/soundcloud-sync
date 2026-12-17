@@ -20,9 +20,10 @@ KINDS = [("mac", "mac"), ("usbdb@LEXAR", "usbdb"), ("usbanlz@LEXAR", "usbanlz"),
 
 
 class Clash(unittest.TestCase):
-    setUp, tearDown, fake_aac, current, listing, extra, connect, run_once = (
+    setUp, tearDown, fake_aac, current, listing, extra, connect, run_once, answer = (
         test_cloud.Cloud.setUp, test_cloud.Cloud.tearDown, test_cloud.Cloud.fake_aac, test_cloud.Cloud.current,
-        test_cloud.Cloud.listing, test_cloud.Cloud.extra, test_cloud.Cloud.connect, test_cloud.Cloud.run_once)
+        test_cloud.Cloud.listing, test_cloud.Cloud.extra, test_cloud.Cloud.connect, test_cloud.Cloud.run_once,
+        test_cloud.Automatic.answer)
 
     # ---- the Mac's side, as cues.sync does it for one song -------------------------------------------------------
     def places(self, usb=True):
@@ -48,6 +49,7 @@ class Clash(unittest.TestCase):
         edit = cueedit.pending(self.dir).get(REL)
         whole = edit and cues.pad_apply(REL, edit, places, truth, bases, writes, hist, held, t)
         w, _ = cues.merge(REL, places, truth, bases, hist, held, {})
+        cues.lost_merged(hist, lambda rel: truth)
         for name, keys in w.items():
             writes.setdefault(name, {}).setdefault(REL, {}).update(keys)
         self.assertEqual(cues.drift(REL, places, truth, writes), [])  # 7: what each place gets is the same
@@ -106,7 +108,10 @@ class Clash(unittest.TestCase):
         self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(D))  # the latest wins everywhere
         lost = [h for h in hist if h.get("lost")]
         self.assertEqual([(h["key"], cues.clean(h["old"])) for h in lost], [("hot:A", cues.clean(C))])
-        # Undo: the phone's goes in after all, everywhere the deck's is
+        self.undo(hist)  # Undo: the phone's goes in after all, everywhere the deck's is
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(C))
+
+    def undo(self, hist):
         cues.save(os.path.join(self.dir, "cues-history.json"), [{"time": "2026-12-17 10:00:00", "changes": hist,
                                                                   "truth": {}}])
         cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {REL: self.state}})
@@ -120,6 +125,18 @@ class Clash(unittest.TestCase):
                 mock.patch.object(cues, "apply", apply):
             cues.undo(self.dir, "/src", "/Volumes/LEXAR")
         self.state = cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"][REL]
+
+    def test_undo_finds_a_loop_moved_on_engine_in_every_place(self):
+        loop = {"ms": 1000, "end": 1500, "name": "Intro"}  # (Engine's hot cues have no loop end: merged, rekordbox keeps it)
+        self.mac[REL] = {"hot:A": loop}
+        self.start()
+        t = time.time() - 600
+        self.phone_edit(1, "e1", t, pads(A=loop), pads(A=C))
+        self.run_once()
+        self.deck("engine@LEXAR", "hot:A", {"ms": 1200, "name": "Intro"}, t + 60)  # moved on the Prime 4 a minute later
+        hist = self.mac_run()
+        self.assertEqual(self.everywhere("hot:A"), {"ms": 1200, "end": 1500, "name": "Intro"})  # (the loop's end kept)
+        self.undo(hist)
         self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(C))
 
     def test_the_same_cue_changed_later_on_the_phone_wins_and_the_decks_goes_to_undo(self):
@@ -185,6 +202,28 @@ class Clash(unittest.TestCase):
         self.run_once()
         self.mac_run()
         self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(C))
+
+    def test_held_edits_never_go_to_another_account(self):
+        self.start()
+        self.mac.pop(REL)
+        self.phone_edit(1, "e1", time.time() - 60, pads(A=A), pads(A=A, B=B))
+        self.run_once()
+        self.assertEqual([e["id"] for e in cloud.load(self.dir)["held"]], ["e1"])
+        cloud.disconnect(self.dir)
+        self.connect()  # the same account again: still kept
+        self.assertEqual([e["id"] for e in cloud.load(self.dir)["held"]], ["e1"])
+        cloud.disconnect(self.dir)
+        self.fake.email = "someone-else@example.test"
+        self.connect()
+        self.assertEqual(cloud.load(self.dir)["held"], [])
+
+    def test_a_connected_macs_address_is_never_moved_by_one_looked_up(self):
+        self.connect()
+        calls = []
+        with mock.patch.object(cloud, "URL", "http://localhost:8787"), self.answer("https://crate.example.workers.dev", calls):
+            self.assertEqual(cloud.find(self.dir), self.url)
+        self.assertEqual((calls, cloud.load(self.dir)["url"]), ([], self.url))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, cloud.KEPT)))
 
     def test_drift_is_found(self):
         self.start()

@@ -66,6 +66,8 @@ def find(dir, timeout=10):
     the published one (kept). None when there is none yet or no connection."""
     if URL.startswith("https://"):
         return URL
+    if token(dir):  # connected: its address stays the one its token came from (never one looked up since)
+        return _base(dir)
     got = _kept(dir)
     if got:
         return got
@@ -237,8 +239,8 @@ def connect_wait(dir, every=5):
         if got.get("token"):
             if p.get("url") and p["url"] != _base(dir):  # another address: the old token never goes there
                 _drop_token(dir)
-                with change(dir) as c:
-                    c["url"] = p["url"]
+            with change(dir) as c:  # (the token is kept with the address it came from: nothing found later moves it)
+                c["url"] = p.get("url") or _base(dir)
             _keep_token(dir, got["token"])
             try:
                 who = api(dir, "GET", "/api/mac/state").get("email", "")
@@ -249,7 +251,9 @@ def connect_wait(dir, every=5):
                 c.update(on=True, error="")
                 # the same account again keeps where it was in the phone's edits (none taken twice); another starts over
                 if who is None or who != c.get("account"):
-                    c.update(sent={}, media={}, seq=0, skip={})
+                    if c.get("held"):  # (another account's, or one that can't be told: never put in this one)
+                        _log(dir, f"cloud: {len(c['held'])} phone edits kept for the account before let go")
+                    c.update(sent={}, media={}, seq=0, skip={}, held=[])
                 if who:
                     c["account"] = who
             return True
