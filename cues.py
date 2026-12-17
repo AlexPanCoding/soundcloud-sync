@@ -2425,7 +2425,8 @@ def apart_form(dir, rel, key, v, songs):
     v = clean(v)
     if v is None:
         return None
-    to = smart_clock("engine", rel, lead_of(dir, rel, songs))
+    # (the very lead The Crate placed it by, smart_place: the smart cues' note, never the grid's, or Undo misses it)
+    to = smart_clock("engine", rel, (songs.get(rel) or {}).get("lead", 0))
     v = dict(v, ms=to(v["ms"] / 1000), **({"end": to(v["end"] / 1000)} if "end" in v else {}))
     return project("engine", key, v, "")
 

@@ -263,8 +263,17 @@ class UndoApart(unittest.TestCase):
             return set(writes)
         with mock.patch.object(cues, "gather", lambda *a, **k: ([mac, eng], [], [])), \
                 mock.patch.object(cues, "apply", apply):
-            line = cues.undo(self.dir, "/src", "/Volumes/LEXAR")
+            line = cues.undo(self.dir, "/src", os.path.join(self.dir, "LEXAR"))  # (a temp stick, never /Volumes)
         return mac, eng, line
+
+    def test_undo_goes_by_the_lead_the_cue_was_placed_by_not_the_grids(self):
+        """A song whose smart cues hold no lead: The Crate placed its Engine cues by none (smart_place), so Undo
+        looks there too, even when the beat grid has a lead of its own."""
+        import smartcues
+        smartcues.save(self.dir, {"songs": {self.REL: {"points": []}}})
+        cues.save(os.path.join(self.dir, "dj-tempo.json"), {self.REL: {"grid": {"lead": 0.05}}})
+        mac, eng, line = self.run_undo({"ms": 8000, "name": "Deck"})  # (placed with no lead: 8000 on Engine)
+        self.assertEqual(eng.mp3[self.REL]["cues"]["hot:A"]["ms"], 4000)
 
     def test_undo_puts_the_lost_edit_on_engines_mp3_cues_kept_apart(self):
         mac, eng, line = self.run_undo({"ms": 7960, "name": "Deck"})  # the newer one, on Engine's clock
