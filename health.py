@@ -399,7 +399,7 @@ def serato_only_left(usb, found, name, left):
             lines = serato.tracks(f.read())
     except OSError:
         return False
-    stale = sum(os.path.join(usb, nfc(t).lstrip("/")) in left for t in lines)
+    stale = sum(nfc(os.path.join(usb, t.lstrip("/"))) in left for t in lines)
     others = {got.get(name) for lib, got in found.items() if lib != "Serato"}
     return bool(stale) and len(others) == 1 and None not in others and len(lines) - stale == others.pop()
 
@@ -1033,7 +1033,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         found = crate_lists(usb)
         for what, name in list_check(found):
             rep.tick("Playlists")
-            if serato_left and serato_only_left(usb, found, name, serato_left):
+            if serato_left and what.startswith("not the same in every deck library") and \
+                    serato_only_left(usb, found, name, serato_left):
                 # (the deck run writes every list again, but leaves Serato's line to a song that isn't there: it
                 # can't promise the counts meet; the line is his, as Library rows says)
                 rep.bad("Playlists", what, os.path.join(usb, FOLDER, name), "yours",

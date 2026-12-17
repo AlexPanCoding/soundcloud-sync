@@ -97,9 +97,10 @@ def _artists(s):
 def names_of(app, rels=(), songs=()):
     """{song: {"pairs": {(artists, title)}, "now": {title}}}: the artists and title each source states together (its
     file name "Artist - Title", its tags: The Crate's analysis, or the song's own; a title tag that reads "Artist -
-    Title" counts as both), and every name it went by (names.json: those artists with those titles); "now": the title
-    its file name and tags give today. Titles and artists are never taken from two different sources: a file named
-    "B - Home" tagged "A", "Home (Extended Mix)" is neither A's "Home" nor B's "Home (Extended Mix)"."""
+    Title" counts as both); "now": the title its file name and tags give today. Titles and artists are never taken
+    from two different sources: a file named "B - Home" tagged "A", "Home (Extended Mix)" is neither A's "Home" nor
+    B's "Home (Extended Mix)". Nor from the names it went by (names.json): those keep artists and titles apart, so
+    which went together isn't known."""
     def read(name):
         try:
             with open(os.path.join(app, name)) as f:
@@ -108,11 +109,9 @@ def names_of(app, rels=(), songs=()):
         except (OSError, ValueError, TypeError):
             return {}
     cache = read("dj-analysis.json") if app else {}
-    went = read("names.json").get("was") or {} if app else {}
-    went = went if isinstance(went, dict) else {}
     out = {}
     for r, s in [(r, {}) for r in rels] + [(s["rel"], s) for s in songs]:
-        a, n = cache.get(r) if isinstance(cache.get(r), dict) else {}, went.get(r) if isinstance(went.get(r), dict) else {}
+        a = cache.get(r) if isinstance(cache.get(r), dict) else {}
         got = out.setdefault(r, {"pairs": set(), "now": set()})
         x, sep, t = os.path.splitext(os.path.basename(r))[0].partition(" - ")
         got["now"].add(_fold(t if sep else x))
@@ -127,10 +126,6 @@ def names_of(app, rels=(), songs=()):
             for who in (_artists(y) if sep else None, _artists(x)):
                 if who and t:
                     got["pairs"].add((who, t))
-        for x in n.get("artist") or []:  # (names it went by: its own, each artist with each title)
-            for t in n.get("title") or []:
-                if _artists(x) and _fold(t):
-                    got["pairs"].add((_artists(x), _fold(t)))
     return out
 
 
@@ -152,10 +147,14 @@ def renamed(here, places, moves, follow, names):
     # songs are filed in a layout folder by their name, layout.plain; one in a folder of its own sits at its own
     # place, which follow(here) finds. So "Album/01 Intro.mp3" renamed is never the line of another "01 Intro.mp3"
     # filed here, and "01 Intro.mp3" renamed "Album B/Outro.mp3" never settles "Album B/01 Intro.mp3")
-    hit = {k for a in moves if "/" not in n(a) and n(a).casefold() == base for k in [follow(a)]
-           if k in near and "/" not in n(k)} if here not in {n(a) for a in moves} else set()
-    if hit:
-        return hit.pop() if len(hit) == 1 else ""
+    # (a record that leads elsewhere, or anywhere unsure, is evidence too: then the line stays, whatever names say)
+    if here in {n(a) for a in moves}:
+        return ""
+    recs = [a for a in moves if "/" not in n(a) and n(a).casefold() == base]
+    if recs:
+        hit = {follow(a) for a in recs}
+        k = hit.pop() if len(hit) == 1 else ""
+        return k if k in near and "/" not in n(k) else ""
     stem, ext = os.path.splitext(os.path.basename(here))
     who, sep, title = stem.partition(" - ")
     who, title = _artists(who), _fold(title)
@@ -225,13 +224,18 @@ def settles(usb, app, src, f, memo=None):
         if "at" not in memo:
             memo["at"], memo["kept"] = deck_at(app, src, crate)
         nf = {unicodedata.normalize("NFC", r): r for r in memo["at"]}
-        to = lambda a: (lambda k: nf.get(k, ""))(follow(a, moved=True))
+
+        def to(r):  # (write()'s own follow: along the records to a song of the deck, its file on the Mac or not)
+            r, hops = unicodedata.normalize("NFC", r or ""), 0
+            while r and (r not in nf or not hops) and r in full and hops < 20:
+                r, hops = full[r], hops + 1
+            return nf[r] if r in nf and hops else ""
 
         def names():
             if "names" not in memo:
                 memo["names"] = deck_names(app, memo["at"], memo["kept"])
             return memo["names"]
-        keep = renamed(here, memo["at"], full, to, names)
+        keep = to(here) or renamed(here, memo["at"], full, to, names)
         return bool(keep) and keep.lower().endswith(KINDS) and os.path.isfile(os.path.join(crate, memo["at"][keep]))
     return on_usb(keep)
 
