@@ -9,6 +9,9 @@
            be, so the shared hold is never let go meanwhile) and lowered back when that inner step ends.
   bounded  no wait is forever: it tries every fifth of a second for WAIT seconds (5 minutes; CRATE_LOCK_WAIT, in
            seconds, sets it), then the step gives up (Busy) with one plain line in dj.log, and the run goes on.
+           CRATE_LOCK_UNTIL (a clock time, in seconds) is one deadline for every wait of the process (usb.sh: a backup
+           waits for two locks, and the whole of it is bounded): no wait goes past it. Read once and taken out of the
+           environment, so a run this one starts has its own.
 
   handoff  a deck run that gave up on its wait leaves .dj-handoff (what it was asked to run) beside .dj-again; whoever
            lets go of .dj.lock last starts that run then (follow()), so an edit made while a USB backup or a health
@@ -20,6 +23,10 @@ another thread took for reading. Nothing here is shared between threads but the 
 import contextlib, errno, fcntl, json, os, subprocess, sys, threading, time
 
 WAIT = float(os.environ.get("CRATE_LOCK_WAIT") or 300)
+try:
+    UNTIL = float(os.environ.pop("CRATE_LOCK_UNTIL", "") or 0)
+except ValueError:
+    UNTIL = 0.0
 TRY = 0.2
 LIBRARY = "another run held the library"
 HANDOFF, AGAIN = ".dj-handoff", ".dj-again"
@@ -78,6 +85,8 @@ def acquire(path, exclusive=False, wait=None, what="", by=LIBRARY):
     beside the lock (nothing logged when what is empty)."""
     key = os.path.realpath(path)
     wait = WAIT if wait is None else wait
+    if UNTIL:
+        wait = max(0.0, min(wait, UNTIL - time.time()))  # (one deadline for every wait: CRATE_LOCK_UNTIL)
     mine = _mine()
     have = mine.get(key)
     if have and (have["ex"] or not exclusive):
