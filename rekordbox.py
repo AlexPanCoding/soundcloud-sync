@@ -260,14 +260,51 @@ def sync(db, job, models, running, db_file):
             pass
         return {k: v for k, v in out.items() if v}
 
-    # An old row holding something of his a fold would lose (twins.apart: a beat grid of its own, a place in a hot
-    # cue bank list; censor spots where the song's row has its own) stays as it is, beside the song's row: never folded in, never listed for Clear.
+    # An old row is folded into the song's row with all that's his (merge(): its places in hot cue bank lists too).
+    # Its beat grid, where it isn't the song's (twins.apart), is his only when he changed it: on the page
+    # (grid-edits.json), or in rekordbox, which counts each change to a row's analysis (AnalysisUpdated: above
+    # what an untouched analysis has in this library, the count most rows have). A grid rekordbox drew by itself is
+    # nothing of his: the song's own analysis stays. A grid of his goes onto the song first, as if set on the page
+    # (gridedit.put: every library and the smart cues follow; Reset or Undo there brings the song's own back). Both
+    # rows stay, never folded in nor listed for Clear, only where both hold his and they differ: two grids of his,
+    # a grid of his whose tempo changes (no single grid to carry), or censor spots on both rows (rekordbox-facts.json
+    # "apart", shown by health.py as his to settle).
     censor = getattr(models, "DjmdActiveCensor", None)
 
     def censored(c):  # (his censor spots: the live row's own would be kept and the old row's lost)
         return censor is not None and db.query(censor).filter_by(ContentID=c.ID).first() is not None
-    apart = [d for d, l in merges if twins.apart(fact(d), fact(l), twins.fresh(job.get("dir") or "", rel_of(l)))
-             or (censored(d) and censored(l))]
+    edits = gridedit.load(job["dir"]) if job.get("dir") else {}
+
+    def updated(c):  # (rekordbox's count of changes to the row's analysis)
+        a = str(c.AnalysisUpdated or "")
+        return int(a) if a.isdigit() else 0
+    counts = {}
+    for c in have.values():
+        if c.AnalysisDataPath:
+            counts[updated(c)] = counts.get(updated(c), 0) + 1
+    usual = max(sorted(counts), key=counts.get) if counts else 0
+
+    def his(c):
+        return rel_of(c) in edits or updated(c) > usual
+    apart, carry = {}, []
+    for d, l in merges:
+        g, k = fact(d).get("grid"), fact(l).get("grid")
+        if censored(d) and censored(l):
+            apart[d] = "censor spots of yours on both rows"
+        elif not g or not his(d):
+            continue
+        elif g == "vary":
+            apart[d] = "a beat grid of yours whose tempo changes along the song, which can't go onto the new row"
+            continue
+        else:  # (on the new file's clock: an MP3 starts some ms later in rekordbox, beats.lead)
+            import beats
+            g = [g[0], g[1] + 1000 * (beats.lead(l.FolderPath) - beats.lead(d.FolderPath))]
+            if isinstance(k, list) and twins.near(g, k):
+                continue
+            if his(l) or not job.get("dir"):
+                apart[d] = "a beat grid of yours on both rows, and the two differ"
+            else:
+                carry.append((d, l, g, k if isinstance(k, list) else None))
     merges = [(d, l) for d, l in merges if d not in apart]
 
     def note():  # for twins.py's next look (written whole, then swapped in); read only, so also while rekordbox is open
@@ -275,7 +312,8 @@ def sync(db, job, models, running, db_file):
             return
         rows = {rel_of(c): fact(c) for c in list(have.values()) + stays if nfc(c.FolderPath or "").startswith(root)}
         with open(job["facts"] + ".tmp", "w") as f:
-            json.dump({"songs": {r: v for r, v in rows.items() if v}, "held": held}, f, indent=1, sort_keys=True)
+            json.dump({"songs": {r: v for r, v in rows.items() if v}, "held": held,
+                       "apart": {nfc(d.FolderPath): why for d, why in apart.items()}}, f, indent=1, sort_keys=True)
         os.replace(job["facts"] + ".tmp", job["facts"])
     for s in songs:
         c = have.get(nfc(path[s["rel"]]))
@@ -372,11 +410,15 @@ def sync(db, job, models, running, db_file):
                     forget(db, models, c)
             db.flush()
             db.session.expire_all()  # playlists re-read without the rows just taken out
+        lag = {}
+        for dead, live, g, k in carry:  # (his grid onto the song, then into every library: dj.py's grid step after
+            gridedit.put(job["dir"], rel_of(live), g[0], g[1], was=k, why="carried")  # this); his cues stay on it
+            lag[dead] = int(round(g[1] - fact(dead)["grid"][1]))
         if merges:
             import cues
             recue = []
             for dead, live in merges:
-                if merge(db, models, dead, live, grids):
+                if merge(db, models, dead, live, grids, lag.get(dead)):
                     recue.append(live)
             db.flush()
             if recue:  # (rekordbox's own copy of each song's cue list, made afresh from its cue rows)
@@ -504,11 +546,13 @@ def sync(db, job, models, running, db_file):
         said += f"; {len(rename)} name{'s' if len(rename) != 1 else ''} put right"
     if retempo:
         said += f"; {len(retempo)} tempo{'s' if len(retempo) != 1 else ''} put right"
+    if carry:
+        said += f"; {len(carry)} beat grid{'s' if len(carry) != 1 else ''} of yours carried to the new file"
     if merges:
         said += f"; {len(merges)} old row{'s' if len(merges) != 1 else ''} joined to {'their songs' if len(merges) != 1 else 'its song'}"
     if apart:
         said += (f"; {len(apart)} old row{'s' if len(apart) != 1 else ''} left beside {'their songs' if len(apart) != 1 else 'its song'}"
-                 " (a beat grid or bank list of yours in it)")
+                 " (yours on both rows: Health shows them)")
     if gone:
         said += f"; {len(gone)} thrown-out song{'s' if len(gone) != 1 else ''} taken out"
     if skipped:
@@ -641,7 +685,7 @@ def shift_of(share, dead, live):
     return int(round(d - beat if d > beat / 2 else d))
 
 
-def merge(db, models, dead, live, share):
+def merge(db, models, dead, live, share, shift=None):
     """An old row whose song has a live row of its own is folded into it: hand_over() moves its places in lists, My
     Tags and history (not where the live row already is) and its rating, colour and comment where the live row has
     none; here its hot cue banks, related tracks, sampler slots and the rest of its history come too, its plays are
@@ -649,9 +693,10 @@ def merge(db, models, dead, live, share):
     cue it holds that the live row has none at (moved by the grids' difference; a hot cue whose pad is taken goes to a
     free pad, else becomes a memory cue). Then the old row goes (forget()). Returns whether a cue moved (the live
     row's cue list is then written afresh: cues.mac_write)."""
-    import cues
+    import cues, smartedit
     plays = [str(x.DJPlayCount or "0") for x in (live, dead)]
-    hand_over(db, models, dead, live)
+    shift = shift_of(share, dead, live) if shift is None else shift  # (given: his grid came along, so only the sound's
+    hand_over(db, models, dead, live)                                 # own lag between the two files)
     for name, parent in PARENT.items():
         m = getattr(models, name, None)
         if m is None or (name in LINKS and name != "DjmdSongHistory"):
@@ -661,22 +706,29 @@ def merge(db, models, dead, live, share):
             if name == "DjmdSongHistory" or getattr(r, parent) not in there:  # (each history row is a play of its own)
                 r.ContentID = live.ID
                 there.add(getattr(r, parent))
+                if name == "DjmdSongHotCueBanklist" and shift:  # (its cue point, on the live row's sound)
+                    for t in ("InMsec", "OutMsec"):
+                        if (getattr(r, t, None) or 0) > 0:
+                            setattr(r, t, max(0, getattr(r, t) + shift))
     for name in ("DjmdActiveCensor", "DjmdMixerParam", "DjmdSongTagList"):  # (his censor spots, gain, tag list:
         m = getattr(models, name, None)                                    # where the live row has none)
         if m is not None and not db.query(m).filter_by(ContentID=live.ID).first():
             for r in db.query(m).filter_by(ContentID=dead.ID).all():
                 r.ContentID = live.ID
                 if name == "DjmdActiveCensor":
-                    shift = shift_of(share, dead, live)
                     r.InMsec, r.OutMsec = max(0, (r.InMsec or 0) + shift), max(0, (r.OutMsec or 0) + shift)
     # Every cue of the old row comes along unless the live row already has one at that very time (the same cue, or
     # The Crate's smart cue made again there). A hot cue whose pad is taken goes to a free pad, else (or when the
-    # live row has a cue of that name somewhere else) it comes as a memory cue at its time: none is lost.
-    shift, pads, times, names, moved = shift_of(share, dead, live), set(), [], set(), False
+    # live row has a cue of that name somewhere else) it comes as a memory cue at its time: none is lost. A 1.1 Bars
+    # hot cue on the pad where the live row has its own is that cue made again on the old file's grid: not carried.
+    pads, times, names, moved, start = set(), [], set(), False, set()
+    bare = smartedit.START.replace(" ", "").lower()
     for r in db.query(models.DjmdCue).filter_by(ContentID=live.ID).all():
         k, v = cues.rb_cue(r.Kind, r.InMsec, r.OutMsec, r.Comment, r.Color, r.ColorTableIndex)
         if k and k.startswith("hot:"):
             pads.add(k)
+            if (r.Comment or "").replace(" ", "").lower() == bare:
+                start.add(k)
         times.append(r.InMsec or 0)
         names.add((r.Comment or "").strip())
     for r in db.query(models.DjmdCue).filter_by(ContentID=dead.ID).all():
@@ -684,7 +736,7 @@ def merge(db, models, dead, live, share):
         if not k or getattr(r, "rb_local_deleted", 0):
             continue
         ms = max(0, (r.InMsec or 0) + shift)
-        if any(abs(ms - t) <= 50 for t in times):
+        if any(abs(ms - t) <= 50 for t in times) or (k in start and (r.Comment or "").replace(" ", "").lower() == bare):
             continue
         name = (r.Comment or "").strip()
         if k.startswith("hot:") and (k in pads or (name and name in names)):

@@ -698,6 +698,16 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             gone_for_good = {nfc(r["path"]) for r in json.load(f) if isinstance(r, dict) and r.get("path")}
     except (OSError, ValueError, TypeError):
         gone_for_good = set()
+    try:  # an old row kept beside its song (rekordbox.py: his on both rows, and they differ)
+        with open(os.path.join(dir, "rekordbox-facts.json")) as f:
+            both = {nfc(p): why for p, why in (json.load(f).get("apart") or {}).items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        both = {}
+    try:  # a song he threw back that is to get again: its row waits for it (rekordbox.py)
+        import dj
+        again = {nfc(p) for p in dj.coming(dir)}
+    except Exception:
+        again = set()
     ours = nfc(os.path.join(src, ""))
     mine_row = lambda f: bool(crate and nfc(f).startswith(nfc(os.path.join(crate, ""))))
     for name, rows in rows_of.items():
@@ -713,6 +723,13 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 if not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and f in gone_for_good:
                     rep.bad("Library rows", f"{name} lists a song you threw back or deleted", f, "yours",
                             "Its row leaves rekordbox on this Mac (backed up first); the song stays gone.", "clear")
+                elif not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and nfc(f) in again:
+                    rep.bad("Library rows", f"{name} keeps the row of a song you threw back and asked for again",
+                            f, "yours", "Its cues, playlists and plays go to the new copy once it comes in.", "wait")
+                elif not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and nfc(f) in both:
+                    rep.bad("Library rows", f"{name} keeps an old row beside its song: {both[nfc(f)]}", f, "yours",
+                            "rekordbox opens: keep the beat grid you want on the song's row, then remove the old "
+                            "row (File, Display All Missing Files).", "rbopen")
                 elif not os.path.exists(f) and kind == "song" and name == "rekordbox on this Mac" and \
                         f.startswith(ours):
                     rep.bad("Library rows", f"{name} lists the song where it was before it moved or became another "

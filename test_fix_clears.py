@@ -1,0 +1,145 @@
+"""What the health check calls "fixable" ("its next deck run puts it right") is put right by that run: the check
+run again after the fix path finds it gone. What the run can't settle by itself is never called fixable: it is
+his to decide ("yours", a button that opens the place), or waits on something under way ("wait"). Scratch
+libraries in temp folders only (rekordbox's master.db, a Serato USB folder), never the real ones."""
+import os, sys, unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dj  # noqa: E402
+import health  # noqa: E402
+import serato  # noqa: E402
+import test_rekordbox_dead as dead_rows  # noqa: E402
+
+
+class FixClears(dead_rows.DeadRows):
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write(os.path.basename(self.usb))
+        for p in (mock.patch("usb_ask.ready", lambda d, u: True),
+                  mock.patch.object(health, "soundcloud_again", lambda d, link, into: ""),  # (never the network)
+                  mock.patch("soulseek.trash", lambda *a, **k: ""), mock.patch("aiff.trash", lambda *a, **k: "")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def check(self):
+        """The health check's rows of the decks' libraries: {where: (fix, act)} (a look only: it writes nothing)."""
+        self.db.session.commit()
+        import pyrekordbox
+        real = pyrekordbox.MasterDatabase  # (the scratch library is a plain one, not locked as rekordbox's is)
+        with mock.patch.object(pyrekordbox, "MasterDatabase", lambda path=None, **k: real(path=path, unlock=False)):
+            out = health.run(self.dir, self.src, os.path.dirname(self.usb), read_only=True, master_db=self.file,
+                             rb_open=False, workers=2)
+        return {i["where"]: (i["fix"], i.get("act")) for i in out["items"] if i["part"] in ("Library rows", "Playlists")}
+
+    def test_a_row_left_where_the_song_was_is_joined_to_it_by_the_run(self):
+        self.put("s.mp3", 11, where=self.src)
+        self.write(["s.mp3"])
+        live = self.db.get_content(ID=self.cid("s.mp3"))
+        dead = self.old_row("s.flac")
+        self.cue(dead, 0, 9000, "Intro")
+        was = os.path.join(self.src, "s.flac")
+        self.assertEqual(self.check()[was][0], "fixable")
+        self.write(["s.mp3"], {was: os.path.join(self.src, "s.mp3")}, dir=self.dir)  # (the deck run's rekordbox step)
+        self.assertNotIn(was, self.check())
+        self.assertEqual(self.cues_of(live.ID), [(0, 9000, "Intro")])
+
+    def test_a_row_with_his_on_both_is_his_to_settle_never_fixable(self):
+        dead, live, said = self._old_and_new("t", 3, 2)
+        was = os.path.join(self.src, "t.flac")
+        self.assertEqual(self.check()[was], ("yours", "rbopen"))
+        self.write(["a.mp3", "b.mp3", "t.mp3"], {was: os.path.join(self.src, "t.mp3")}, dir=self.dir,
+                   facts=os.path.join(self.dir, self.rb.twins.FACTS))  # (run again: still his, still both)
+        self.assertIsNotNone(self.db.get_content(ID=dead.ID))
+        self.assertEqual(self.check()[was], ("yours", "rbopen"))
+
+    def test_a_row_of_a_song_to_get_again_waits_for_it(self):
+        self.write(["a.mp3"])
+        self.old_row("n.mp3")
+        p = os.path.join(self.src, "n.mp3")
+        for name, line in (("usb-thrown.tsv", f"{p}\t1234\n"),
+                           ("soulseek-wrong.tsv", "https://sc/n\t1\t1234\tpeer\tf\tyou\tbad\n"),
+                           ("to-buy.tsv", "N\thttps://sc/n\t\t100\n")):
+            with open(os.path.join(self.dir, name), "w") as f:
+                f.write(line)
+        self.assertEqual(self.check()[p], ("yours", "wait"))
+
+    def test_a_serato_line_to_a_file_the_crate_renamed_goes_to_the_song(self):
+        rel, old = "EDM/Dr. Fresch - Frostbite.mp3", "EDM/Dr. Fresch & Capochino - Frostbite.mp3"
+        self.put(rel, 3, where=self.crate)
+        self.put("EDM/b.mp3", 4, where=self.crate)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        lines = [f"{web}/{old}", f"{web}/{rel}", f"{web}/EDM/b.mp3"]
+        for f in (serato.FOLDER + ".crate", serato.FOLDER + "%%EDM.crate"):
+            with open(os.path.join(folder, f), "wb") as fh:
+                fh.write(serato.crate(lines))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write(f"{os.path.basename(old)}\t{os.path.basename(rel)}\n")
+        gone = os.path.join(self.usb, web, old)
+        self.assertEqual(self.check()[gone][0], "fixable")
+        songs = [{"rel": rel}, {"rel": "EDM/b.mp3"}]
+        serato.write(self.usb, songs, [["EDM", [rel, "EDM/b.mp3"]]], self.dir)  # (the deck run's Serato step)
+        self.assertNotIn(gone, self.check())
+        for f in (serato.FOLDER + ".crate", serato.FOLDER + "%%EDM.crate"):
+            with open(os.path.join(folder, f), "rb") as fh:
+                self.assertEqual(serato.tracks(fh.read()), [f"{web}/{rel}", f"{web}/EDM/b.mp3"])
+
+    def test_a_serato_line_to_a_file_gone_from_the_crates_folder_goes(self):
+        self.put("x.mp3", 3, where=self.crate)
+        folder = os.path.join(self.usb, "_Serato_", "Subcrates")
+        os.makedirs(folder)
+        web = serato.place.web(self.usb)
+        with open(os.path.join(folder, serato.FOLDER + ".crate"), "wb") as fh:
+            fh.write(serato.crate([f"{web}/x.mp3", f"{web}/nobody.mp3"]))
+        gone = os.path.join(self.usb, web, "nobody.mp3")
+        self.assertEqual(self.check()[gone][0], "fixable")
+        serato.write(self.usb, [{"rel": "x.mp3"}], [], self.dir)
+        self.assertNotIn(gone, self.check())
+
+    def test_his_edits_from_an_old_row_reach_every_deck_library(self):
+        """The beat grid and cues of his carried off an old row reach the USB's rekordbox (both libraries read the
+        same analysis file), Engine and Serato on the next run, as any grid he sets does (gridedit.run)."""
+        import cues, gridedit, test_gridedit as ge
+        dead, live, said = self._old_and_new("p", 3, 1)
+        self.assertIn("1 beat grid of yours carried", said)
+        mine = [v for v in cues.mac_read(self.db, self.src, ["p.mp3"])["p.mp3"]["cues"].values()]
+        self.assertTrue(any(round(v["ms"]) == 2000 for v in mine), mine)  # (what cues.py puts on every USB library)
+        carried = gridedit.load(self.dir)["p.mp3"]
+        want = gridedit.norm(carried["bpm"], carried["ms"])
+        theirs = dict(ge.G, first=0.3)  # every library on the USB holds the song's own analysis, not his grid
+        for kind in (ge.Run, ge.UsbRekordbox):
+            t = kind("setUp")
+            with mock.patch.object(ge, "G", theirs):
+                t.setUp()
+            try:
+                edits = {t.rel: carried}
+                with open(os.path.join(t.d, gridedit.EDITS), "w") as f:
+                    import json
+                    json.dump(edits, f)
+                if kind is ge.Run:
+                    t.mac["have"][t.rel] = (120.0, ge.ms_of(theirs), 0)
+                    said = t.go()
+                    self.assertFalse([l for l in said if "PROBLEM" in l], said)
+                    self.assertTrue(gridedit.same(ge.engine_grid(t.db)[0], want))
+                    sbpm, spos = serato.grid(t.song)
+                    self.assertTrue(gridedit.same(gridedit.norm(sbpm, spos * 1000), want))
+                    self.assertEqual(set(gridedit.load(t.d)[t.rel]["done"]), {"mac", "engine@USB", "serato@USB"})
+                else:
+                    with mock.patch.object(gridedit, "mac_place", lambda *a: (None, None)):
+                        said = gridedit.run(dict(t.job))
+                    self.assertIn("grid: 1 song set in usb@LEXAR", said)
+                    self.assertTrue(gridedit.same(t.usb_grid()[0], want))
+            finally:
+                t.doCleanups()
+
+
+def load_tests(loader, tests, pattern):  # (only the tests above: not DeadRows' own again)
+    return unittest.TestSuite(FixClears(n) for n in sorted(vars(FixClears)) if n.startswith("test_"))
+
+
+if __name__ == "__main__":
+    unittest.main()

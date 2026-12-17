@@ -11,11 +11,11 @@ song = hand.song
 
 class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests below run here: load_tests)
 
-    def write(self, rels, renamed=None, forget=(), running=lambda: 0):
+    def write(self, rels, renamed=None, forget=(), running=lambda: 0, **more):
         lists = [["All songs", rels]]
         job = {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"),
                "songs": [song(r, self.g.get(r, "House")) | {"length": 100} for r in rels], "lists": lists,
-               "renamed": renamed or {}, "dead": os.path.join(self.dir, dj.DEAD), "forget": list(forget)}
+               "renamed": renamed or {}, "dead": os.path.join(self.dir, dj.DEAD), "forget": list(forget)} | more
         said = self.rb.sync(self.db, job, self.models, running, self.file)
         self.db.session.expire_all()
         return said
@@ -32,6 +32,27 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         os.makedirs(os.path.join(self.tmp, "aside"), exist_ok=True)
         os.replace(p, os.path.join(self.tmp, "aside", str(c.ID)))
         return c
+
+    def grid(self, c, first, changed=1, bpm=120.0):
+        """A beat grid for the row (its ANLZ file in a scratch share folder), and rekordbox's count of changes to it."""
+        import numpy as np, anlz
+        from unittest import mock
+        share = os.path.join(self.tmp, "share")
+        if os.environ.get("REKORDBOX_SHARE") != share:
+            env = mock.patch.dict(os.environ, {"REKORDBOX_SHARE": share})
+            env.start()
+            self.addCleanup(env.stop)
+        G = {"bpm": bpm, "first": first, "bar": 0, "lead": 0.0, "secs": 20.0, "samples": 20 * 44100, "rate": 44100}
+        dat, _ = anlz.files(G, np.zeros((3000, 5), np.float32), "/x/" + str(c.ID))
+        os.makedirs(os.path.join(share, str(c.ID)), exist_ok=True)
+        with open(os.path.join(share, str(c.ID), "ANLZ0000.DAT"), "wb") as f:
+            f.write(dat)
+        c.AnalysisDataPath, c.AnalysisUpdated = f"/{c.ID}/ANLZ0000.DAT", changed
+        self.db.commit()
+
+    def facts(self):
+        with open(os.path.join(self.dir, self.rb.twins.FACTS)) as f:
+            return json.load(f)
 
     def cue(self, c, kind, ms, comment=""):
         self.db.session.add(self.models.DjmdCue(
@@ -163,20 +184,47 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual(self.cues_of(live.ID), [(0, 50000, "Drop 1"), (1, 1000, "1.1 Bars"), (2, 2000, "Drop 1"),
                                                  (3, 40000, "Vocal")])
 
-    def test_an_old_row_with_his_own_grid_stays_beside_the_song(self):
-        self.put("k.mp3", 11, where=self.src)
-        self.write(["k.mp3"])
-        dead = self.old_row("k.flac")
+    def _old_and_new(self, name, changed_old, changed_new):
+        """k.flac (gone, its row left) and k.mp3 (the song's row), each with its own grid 200 ms apart; a.mp3 and
+        b.mp3 untouched analyses (rekordbox's count 1: the library's usual)."""
+        self.put(name + ".mp3", 11, where=self.src)
+        self.write(["a.mp3", "b.mp3", name + ".mp3"])
+        for r in ("a.mp3", "b.mp3"):
+            self.grid(self.db.get_content(ID=self.cid(r)), 0.5)
+        live = self.db.get_content(ID=self.cid(name + ".mp3"))
+        self.grid(live, 0.3, changed_new)
+        dead = self.old_row(name + ".flac")
+        self.grid(dead, 0.1, changed_old)
         self.cue(dead, 1, 2000, "Mine")
-        real = self.rb.twins.apart
-        self.rb.twins.apart = lambda g, k, own=None: "grid"
-        try:
-            self.write(["k.mp3"], {os.path.join(self.src, "k.flac"): os.path.join(self.src, "k.mp3")})
-        finally:
-            self.rb.twins.apart = real
-        self.assertEqual(self.db.get_content(ID=dead.ID).FolderPath, os.path.join(self.src, "k.flac"))
+        said = self.write(["a.mp3", "b.mp3", name + ".mp3"], {os.path.join(self.src, name + ".flac"):
+                                                              os.path.join(self.src, name + ".mp3")},
+                          dir=self.dir, facts=os.path.join(self.dir, self.rb.twins.FACTS))
+        return dead, live, said
+
+    def test_an_old_row_with_an_untouched_grid_joins_the_song(self):
+        dead, live, said = self._old_and_new("k", 1, 1)  # (two analyses rekordbox drew itself: the song's stays)
+        self.assertIsNone(self.db.get_content(ID=dead.ID))
+        self.assertEqual(self.cues_of(live.ID), [(1, 2200, "Mine")])  # (moved as the song's grid is)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "grid-edits.json")))
+        self.assertIn("1 old row joined", said)
+
+    def test_his_grid_on_the_old_row_goes_onto_the_song(self):
+        import gridedit
+        dead, live, said = self._old_and_new("p", 3, 1)  # (changed in rekordbox: his)
+        self.assertIsNone(self.db.get_content(ID=dead.ID))
+        e = gridedit.load(self.dir)["p.mp3"]
+        self.assertEqual((round(e["bpm"]), round(e["ms"])), (120, 131))  # his, for every library (gridedit.run)
+        self.assertEqual([round(x) for x in e["base"]], [120, 331])  # Reset brings the song's own back
+        self.assertEqual(self.cues_of(live.ID), [(1, 2000, "Mine")])  # (on his grid, where it was)
+        self.assertIn("1 beat grid of yours carried", said)
+
+    def test_an_old_row_with_his_own_grid_stays_beside_the_song(self):
+        dead, live, said = self._old_and_new("q", 3, 2)  # (his on both rows, and they differ)
+        self.assertEqual(self.db.get_content(ID=dead.ID).FolderPath, os.path.join(self.src, "q.flac"))
         self.assertEqual(self.cues_of(dead.ID), [(1, 2000, "Mine")])
         self.assertEqual(dj.dead_rows(self.dir), [])  # not listed for Clear either
+        self.assertIn(os.path.join(self.src, "q.flac"), self.facts()["apart"])  # health.py: his to settle
+        self.assertIn("1 old row left beside", said)
 
     def test_an_old_row_with_censor_spots_stays_when_the_song_has_its_own(self):
         self.put("m.mp3", 11, where=self.src)

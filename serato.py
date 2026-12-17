@@ -117,6 +117,15 @@ def write(usb, songs, lists, app=None):
     import twins, usbcopy
     stays = []
     handed = lambda: stays[0] if stays else stays.append(twins.handed(app)) or stays[0]
+    went = []
+
+    def moves():  # {a file's old name: its new one}, lower case, from The Crate's records of what it renamed
+        if not went:
+            import dj
+            went.append({os.path.basename(a).lower(): os.path.basename(b).lower()
+                         for a, b in (dj.renamed(app, "") if app else {}).items()
+                         if os.path.basename(a).lower() != os.path.basename(b).lower()})
+        return went[0]
 
     def key(p):
         p = unicodedata.normalize("NFC", p)
@@ -138,7 +147,18 @@ def write(usb, songs, lists, app=None):
                 return one[0]
             return GONE  # any other goes
         one = by_name.get(p.rsplit("/", 1)[-1].lower(), [])
-        return one[0] if len(one) == 1 else "path:" + p
+        if len(one) == 1:
+            return one[0]
+        # A file The Crate renamed or made another kind of file (dj.py's records): the song under its new name,
+        # its line not twice. One no song of the library is, its file gone from The Crate's folder, goes: its cues
+        # were in the file (Serato keeps them there), so nothing of his leaves with the line.
+        n, hops = p.rsplit("/", 1)[-1].lower(), 0
+        while n in moves() and hops < 20:
+            n, hops = moves()[n], hops + 1
+            one = by_name.get(n, [])
+            if len(one) == 1:
+                return one[0]
+        return GONE
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:
         mine = sorted(f for f in os.listdir(folder) if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%")))
