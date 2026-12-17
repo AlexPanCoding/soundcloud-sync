@@ -18,16 +18,12 @@ def mine(f):
 
 
 def stick(dir):
-    """The chosen USB's folder while it is plugged in, else ""."""
+    """Your main USB's folder while it is plugged in (known by its id, never its name: usbroles.py), else ""."""
+    import usbroles
     try:
-        with open(os.path.join(dir, "usb.txt")) as f:
-            name = f.read().strip()
-    except OSError:
+        return usbroles.main_in(dir)  # (VOLUMES: another folder for tests, as app.py)
+    except (OSError, ValueError):
         return ""
-    if not name or "/" in name or name.startswith("."):
-        return ""
-    p = os.path.join(os.environ.get("VOLUMES") or "/Volumes", name)  # (as app.py: another folder for tests)
-    return p if os.path.isdir(p) else ""
 
 
 def path(dir, f):

@@ -173,16 +173,25 @@ def keep(dir, usb, rel):
     return to, h.hexdigest()
 
 
+def same(dir, usb):
+    """Still the very stick this run started on (usb.sh's pin: CRATE_USB_ID), still your main one, by its id: never
+    another stick plugged in under its name while this run waited (usbroles.py)."""
+    import usbroles
+    return usbroles.allowed(dir, usb, role="main")
+
+
 def give_back(dir, usb, rec):
     """Originals iCloud now has leave the USB (and their room on this Mac is given back). How many did."""
     mine = {k: v for k, v in rec["pending"].items() if k.split(":", 1)[0] == os.path.basename(usb)}
-    if not mine:
+    if not mine or not same(dir, usb):
         return 0
     got = backup.look(dir, [v["kept"] for v in mine.values() if os.path.lexists(v["kept"])], free=True)
     n = 0
     for k, v in mine.items():
         if got.get(v["kept"]) not in ("c", "e"):
             continue
+        if not same(dir, usb):  # (iCloud's look can take long)
+            break
         p = usb + k.split(":", 1)[1]
         if os.path.isfile(p):
             if os.path.getsize(p) != v["size"] or not os.path.isfile(usb + v["mp3"]) or sha(p) != v["sha"]:
@@ -445,6 +454,8 @@ def note(dir, done, total):
 
 def stop_why(dir, usb, need):
     import rekordbox_usb as rbu
+    if not same(dir, usb):
+        return "another USB is plugged in under its name now"
     if not os.path.ismount(usb):
         return "the USB came out"
     if rbu.running():
@@ -479,6 +490,9 @@ def run(dir, usb):
 
 
 def go(dir, usb):
+    if not same(dir, usb):
+        log(dir, f"USB MP3 PROBLEM: {os.path.basename(usb)} isn't the main USB this run started on. Nothing changed.")
+        return 1
     if not backup.cloud():
         log(dir, "USB MP3 PROBLEM: iCloud Drive isn't on, so the originals have nowhere safe to go. Nothing changed.")
         return 1
@@ -541,6 +555,9 @@ def go(dir, usb):
                         os.remove(usb + hidden(rel))
                     songs.pop(rel)
                     log(dir, f"USB MP3 PROBLEM: {os.path.basename(rel)}: couldn't keep the original ({e})")
+            if songs and not same(dir, usb):  # (making them took long: nothing is swapped on another stick)
+                why = "another USB is plugged in under its name now"
+                break
             if songs:
                 try:
                     swap(dir, usb, songs)
