@@ -1,13 +1,15 @@
 """Update decks by itself. Every change the decks carry (a cue, a beat grid, smart cues, a genre, a playlist) is
 noted here; the page then runs the deck update about a minute after the last one, so a burst of edits is one run.
 With your main USB plugged in it all goes on right then. Without it the Mac's DJ apps still update, and the USB
-part waits: noted as pending until your main USB is next plugged in (usb.sh runs the update after its backup and
-says done() here). One run at a time is dj.py's own lock (.dj.lock, .dj-again).
+part waits: noted as pending until your main USB is next plugged in (usb.sh runs the update after its backup). Each
+of dj.py's runs for Main says how it went (result()): its changes count as done only when Main itself took them all.
+One run at a time is dj.py's own lock (.dj.lock, .dj-again).
 
-decks-pending.json: {"n": changes waiting for the USB, "last": when the last one came, "running": {"at"},
-"fail": {"at", "why"}, "done": when the USB last got everything, "rb": rekordbox was open on the last run}.
-CLI: `autodecks.py run DIR OUT` (one update, then what it left), `done DIR` (usb.sh: the USB has it all),
-`mark DIR KIND`."""
+decks-pending.json: {"gen": changes ever made, "acked": the last one Main has, "n": gen - acked (waiting), "last":
+when the last one came, "running": {"at"}, "fail": {"at", "why"}, "done": when the USB last got everything, "rb":
+rekordbox was open on the last run}. Each run acks only the changes made before it started (gen then), so one made
+during a run, or by another run going at once, stays waiting.
+CLI: `autodecks.py run DIR OUT` (one update, then what it left), `mark DIR KIND`."""
 import fcntl
 import json
 import os
@@ -18,7 +20,7 @@ import time
 FILE = "decks-pending.json"
 QUIET = 60  # seconds after the last change before the update runs
 # dj.log lines that mean the USB's part didn't go through (each writer says so there; dj.py never stops for one)
-BAD = ("USB PROBLEM", "ENGINE PROBLEM", "SERATO PROBLEM", "REKORDBOX USB PROBLEM", "CUES PROBLEM")
+BAD = ("USB PROBLEM", "ENGINE PROBLEM", "SERATO PROBLEM", "REKORDBOX USB PROBLEM", "CUES PROBLEM", "GRID PROBLEM")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -47,10 +49,24 @@ def change(dir, fn):
         return rec
 
 
+def _gen(rec):
+    return int(rec.get("gen", rec.get("n") or 0) or 0)  # (a record from before gen: its waiting ones)
+
+
+def _acked(rec):
+    return int(rec.get("acked", _gen(rec) - int(rec.get("n") or 0)) or 0)
+
+
+def gen(dir):
+    """The changes made so far (a run that starts now carries these)."""
+    return _gen(load(dir))
+
+
 def mark(dir, kind="edit", now=None):
     """A change the decks carry has been made."""
     def fn(rec):
-        rec["n"] = int(rec.get("n") or 0) + 1
+        g, a = _gen(rec) + 1, _acked(rec)
+        rec.update(gen=g, acked=a, n=g - a)
         rec["last"] = now or time.time()
         kinds = rec.setdefault("kinds", {})
         kinds[kind] = kinds.get(kind, 0) + 1
@@ -63,17 +79,29 @@ def due(dir, now=None, quiet=QUIET):
     return bool(rec.get("n")) and (now or time.time()) - float(rec.get("last") or 0) >= quiet
 
 
-def done(dir, upto=None):
-    """The main USB has every change made up to the run's start (upto: the count then; changes made during the run
-    stay pending for the next one)."""
+def done(dir, upto):
+    """The main USB has every change made up to the run's start (upto: gen() then; changes made during the run stay
+    pending for the next one, and two runs at once never take the same ones off twice)."""
     def fn(rec):
-        left = int(rec.get("n") or 0) - (int(upto) if upto is not None else int(rec.get("n") or 0))
-        rec["n"] = max(left, 0)
+        g = _gen(rec)
+        a = min(max(_acked(rec), int(upto)), g)
+        rec.update(gen=g, acked=a, n=g - a)
         if not rec["n"]:
             rec.pop("kinds", None)
         rec["done"] = time.time()
         rec.pop("fail", None)
     return change(dir, fn)
+
+
+def result(dir, upto, ok, why=""):
+    """A deck run's word on the USB's part (dj.once): a problem a writer said is shown; else, when it was Main's run
+    and Main itself took it (plugged in, its OK given), the changes made before it started are done. upto: gen() at
+    its start (None: a USB you keep up to date, which never acks Main's)."""
+    if why:
+        return change(dir, lambda rec: rec.update(fail={"at": time.time(), "why": why[:200]}))
+    if ok and upto is not None:
+        return done(dir, upto)
+    return load(dir)
 
 
 def problems(text):
@@ -86,28 +114,22 @@ def problems(text):
     return ""
 
 
-def finish(dir, upto, rc, new_log, main_in, rb_open):
-    """What a run left: done (main USB in, nothing went wrong), pending (USB out), or one failure to show."""
-    why = problems(new_log) if rc in (0, None) else (problems(new_log) or "the update stopped before it finished")
-    if rc == 75:  # (it waited its whole time for another run: that run carries these changes)
-        why = ""
+def finish(dir, rc, new_log, rb_open):
+    """What a run left besides dj.py's own word (result): it isn't running any more, and a run that stopped short
+    is one failure to show. Nothing is acked here: only dj.py knows whether Main itself took the changes."""
+    why = "" if rc in (0, 75, None) else (problems(new_log) or "the update stopped before it finished")
+    # (75: it waited its whole time for another run: that run carries these changes)
 
     def fn(rec):
         rec.pop("running", None)
         rec["rb"] = bool(rb_open)
         if why:
             rec["fail"] = {"at": time.time(), "why": why[:200]}
-        else:
-            rec.pop("fail", None)
-    rec = change(dir, fn)
-    if not why and main_in and rc == 0:
-        rec = done(dir, upto)
-    return rec
+    return change(dir, fn)
 
 
 def run(dir, out, py=None):
     """One deck update (dj.py), then the record says how it went."""
-    upto = int(load(dir).get("n") or 0)
     change(dir, lambda r: r.update(running={"at": time.time()}))
     logf = os.path.join(dir, "dj.log")
     start = os.path.getsize(logf) if os.path.isfile(logf) else 0
@@ -122,12 +144,7 @@ def run(dir, out, py=None):
                 new = f.read()
         except OSError:
             new = ""
-        import usbroles
-        try:
-            here = bool(usbroles.main_in(dir))
-        except Exception:
-            here = False
-        finish(dir, upto, rc if rc is not None else 1, new, here, rb())
+        finish(dir, rc if rc is not None else 1, new, rb())
     return rc
 
 
@@ -165,7 +182,5 @@ if __name__ == "__main__":
     if cmd == "run":
         rc = run(d, sys.argv[3])
         sys.exit(0 if rc in (0, 75) else 1)
-    elif cmd == "done":
-        done(d)
     elif cmd == "mark":
         mark(d, sys.argv[3] if len(sys.argv) > 3 else "edit")

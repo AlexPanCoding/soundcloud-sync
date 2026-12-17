@@ -1312,7 +1312,7 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
     if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
         return
     import layout, place, serato, seratoswap, smartedit
-    name = "serato@" + os.path.basename(usb.rstrip("/"))
+    name = serato_name(usb)
     folder = place.folder(usb, dir)
     there = layout.places(folder, rels)
     for rel in rels:
@@ -1527,7 +1527,7 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
     hold: {rel: {key: cue}} (smart_pending): old smart cues not to be put on a copy that hasn't got them."""
     failed = set() if failed is None else failed
     hold = hold or {}
-    here = ("serato@" + os.path.basename(usb.rstrip("/"))
+    here = (serato_name(usb)
             if usb and os.path.isfile(os.path.join(usb, "_Serato_", "database V2")) else None)
     extra = {}
     if later is not None:
@@ -1702,6 +1702,18 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0):
 # for an edit, so an older stick can't bring an old cue back. Its own bases are kept under its id (LABEL), apart
 # from any other stick with its name.
 FOLLOW, LABEL = False, ""
+
+
+def serato_name(usb):
+    """What a USB's Serato copies are noted under in the songs' state: a USB you keep up to date by its id (LABEL),
+    never Main's mark under the same name, so neither one's cues are taken for given to the other."""
+    return "serato@" + (LABEL or os.path.basename((usb or "").rstrip("/")))
+
+
+def undoable(hist):
+    """What Undo takes back from this run: all of it, but from a USB you keep up to date's run only the Mac's part
+    (its own places are under its id, never what Undo with Main in reads; Main's cue put back reaches it after)."""
+    return [h for h in hist if h["place"] == "mac"] if FOLLOW else hist
 
 
 def merge(rel, places, truth, bases, hist, held=None, hold=None):
@@ -2057,6 +2069,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         sent = {}
         for h in hist:
             sent[h["place"]] = sent.get(h["place"], 0) + 1
+        hist = undoable(hist)
         if hist or old_truth:
             runs = load(os.path.join(dir, "cues-history.json"), [])
             runs.append({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "usb": os.path.basename(usb), "changes": hist,

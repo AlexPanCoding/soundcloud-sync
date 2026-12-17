@@ -548,6 +548,7 @@ def run(job):
     job.setdefault("backups", os.path.join(dir, "dj-backups"))
     usb = (job.get("usb") or "").rstrip("/")
     job["usb"] = usb
+    follow = bool(job.get("follow"))
     edits = load(dir)
     songs = {s["rel"]: s for s in job.get("songs") or [] if s.get("rel") in edits}
     if not songs:
@@ -587,6 +588,8 @@ def run(job):
             moved = []
             for p in places:
                 g = p.have.get(rel)
+                if follow and p.name != "mac":
+                    continue  # (a USB you keep up to date only follows: a grid there is never taken as an edit)
                 if not g or not done.get(p.name) or same(p.own(rel, g), done[p.name]) or same(g[:2], mine):
                     continue
                 if same(done[p.name], p.own(rel, mine)) or g[2] > e.get("t", 0):
@@ -602,7 +605,8 @@ def run(job):
                     continue
                 g = p.have[rel]
                 if g and same(g[:2], mine):
-                    done[p.name] = p.own(rel, mine)
+                    if not (follow and p.name != "mac"):  # (its mark is Main's, under the same name)
+                        done[p.name] = p.own(rel, mine)
                     continue
                 if not p.open:
                     continue  # (rekordbox is open: next run)
@@ -620,7 +624,8 @@ def run(job):
                 if not w:
                     continue
                 for rel in w:  # (only what it took: the grid it held goes to the history)
-                    edits[rel].setdefault("done", {})[p.name] = p.own(rel, (edits[rel]["bpm"], edits[rel]["ms"]))
+                    if not (follow and p.name != "mac"):
+                        edits[rel].setdefault("done", {})[p.name] = p.own(rel, (edits[rel]["bpm"], edits[rel]["ms"]))
                     if (p.name, rel) in was:
                         rows.append(was[(p.name, rel)])
                 lines.append(f"grid: {len(w)} song{'s' if len(w) != 1 else ''} set in {p.name}")

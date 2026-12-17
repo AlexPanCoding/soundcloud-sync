@@ -1301,7 +1301,7 @@ def state():
         "playlist": read("playlist.txt"), "service": svc, "capped": capped, "pasted": pasted,
         "missing": info.get("missing", 0), "reading": reading, "usb": usb, "unread": unread, "volumes": volumes(), "rbOpen": rb_open,
         "rbWait": waiting.view(DIR, rb_open),
-        "usbPlugged": bool(usb) and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)),
+        "usbPlugged": bool(usb_plugged()),  # (your main USB by its id: never another stick under its name)
         "usbLabel": next((x["label"] for x in roles["sticks"] if x["role"] == "main"), usb),  # Lexar · Main
         "usbEject": os.path.exists(os.path.join(DIR, "usb-eject.txt")),  # off unless ticked
         "usbAsk": usb_asking(),
@@ -1457,8 +1457,8 @@ def usb_mend(seen):
     cue set or moved there), the analysis files rekordbox 7.3 may have left broken are made whole
     (rekordbox_usb.py mend), so a song never shows blank on a deck. Only analysis files; the library waits."""
     usb = read("usb.txt")
-    stick = f"/Volumes/{usb}" if usb else ""
-    if not (stick and os.path.isdir(stick) and os.path.exists(dj.PY) and usb_ask.ready(DIR, stick)):
+    stick = usb_plugged()  # (your main USB by its id: another stick under its name is never mended)
+    if not (stick and os.path.exists(dj.PY) and usb_ask.ready(DIR, stick)):
         return
     lib = os.path.join(stick, "PIONEER", "rekordbox", "exportLibrary.db")
     stamp = max([os.path.getmtime(f) for f in (lib, lib + "-wal") if os.path.isfile(f)] or [0])
@@ -1835,8 +1835,8 @@ def dj_state():
     log = read("dj.log").splitlines()
     roles = usb_roles()  # (your main USB by its id: usb.txt follows the name it's plugged in under)
     usb = read("usb.txt")
-    at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)  # as usb.sh and dj.py: overridable for tests
-    plugged = bool(usb) and os.path.isdir(at)
+    main = usb_plugged()  # your main USB by its id: another stick under its name is not it
+    at, plugged = main or os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb), bool(main)
     rec, lacks, det, back, on = aiff.load(DIR), details.have(DIR), details.status(DIR), aiff.undoable(DIR), on_usb(at, plugged)
     lossy = mp3.undoable(DIR)  # now a 320 MP3, its lossless original kept in iCloud (mp3.py)
     for s in songs:
@@ -2977,8 +2977,12 @@ def dj_post(path, body):
             if any(s["name"] == body["fine"] for s in kept):
                 backup.fine(DIR, body["fine"])
             return None
-        if not usb or not os.path.isdir(at):
+        main = usb_plugged()  # your main USB, by its id: never another stick under its name (usbroles.py)
+        if not main:
+            if "restore" in body and usb and os.path.isdir(at):
+                return f'This is a different USB from your main "{usb}". Choose Use as main for it first.'
             return "Plug in your USB first."
+        at = main
         if backup.progress(DIR):
             return "A backup is already at work."
         job = ["run", DIR, at, OUT, "now"]
@@ -2987,9 +2991,6 @@ def dj_post(path, body):
             if not any(s["name"] == r.get("name") and any(x["id"] == r.get("day") and x["ok"] for x in s["snaps"]) for s in kept):
                 return "That backup is not on this Mac any more."
             job = ["restore", DIR, at, OUT, r["name"], r["day"]]
-            if not usbroles.allowed(DIR, at):  # a new stick a backup goes onto becomes your main USB (your press)
-                usbroles.set_role(DIR, at, "main")
-                usb_roles(fresh=True)
         elif not body.get("now"):
             return "Not something a backup can do."
         with open(os.path.join(DIR, "dj.log"), "a") as log:
@@ -4086,11 +4087,13 @@ def usb_role(body):
         usbroles.set_by_id(DIR, x["id"], None)
     elif role not in usbroles.ROLES:
         return "Not something a USB can be."
+    elif x["role"] == "main" and role != "main":  # (Main changes only by making another USB Main, plugged in or not)
+        return "Choose another USB as your main one first."
     elif x["in"]:
         if usb_copy() or rebuilding():
             return "Wait for the copy to finish first."
         try:
-            usbroles.set_role(DIR, at, role)
+            usbroles.set_role(DIR, at, role, uid=x["id"])
             if role != "off":  # your press is the Go ahead for this stick too (usb_ask.py)
                 usb_ask.answer(DIR, at, True)
         except (OSError, ValueError) as e:

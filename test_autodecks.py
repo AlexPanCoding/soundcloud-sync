@@ -91,26 +91,55 @@ class Pending(Folders):
     def test_waits_for_your_main_usb_then_goes_on_at_plug_in(self):
         autodecks.mark(self.dir, "cue")
         autodecks.mark(self.dir, "genre")
-        autodecks.finish(self.dir, 2, 0, "", main_in=False, rb_open=False)
+        g = autodecks.gen(self.dir)
+        autodecks.result(self.dir, g, ok=False)  # (Main's run without Main: the Mac's apps only)
+        autodecks.finish(self.dir, 0, "", rb_open=False)
         self.assertEqual(autodecks.load(self.dir)["n"], 2)
         self.assertEqual(autodecks.status(self.dir, False, "Lexar")["say"],
                          "2 changes go on “Lexar” next time you plug it in")
-        autodecks.done(self.dir)  # usb.sh at the next plug-in, after its backup and check
+        autodecks.result(self.dir, autodecks.gen(self.dir), ok=True)  # the run at the next plug-in
         self.assertEqual(autodecks.load(self.dir)["n"], 0)
         self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"], "Decks up to date")
 
     def test_a_change_made_during_a_run_waits_for_the_next(self):
-        for _ in range(3):
+        for _ in range(2):
             autodecks.mark(self.dir, "cue")
-        autodecks.finish(self.dir, 2, 0, "", main_in=True, rb_open=False)
+        g = autodecks.gen(self.dir)  # the run starts
+        autodecks.mark(self.dir, "cue")  # one made while it runs
+        autodecks.result(self.dir, g, ok=True)
         self.assertEqual(autodecks.load(self.dir)["n"], 1)
 
-    def test_usb_sh_says_done_after_the_deck_update(self):
+    def test_two_runs_never_take_the_same_changes_off_twice(self):
+        for _ in range(2):
+            autodecks.mark(self.dir, "cue")
+        g1 = autodecks.gen(self.dir)  # one run starts
+        g2 = autodecks.gen(self.dir)  # and another (usb.sh's) before it ends
+        autodecks.mark(self.dir, "cue")  # a change made meanwhile
+        autodecks.result(self.dir, g1, ok=True)
+        autodecks.result(self.dir, g2, ok=True)
+        self.assertEqual(autodecks.load(self.dir)["n"], 1)
+
+    def test_an_old_record_keeps_its_waiting_changes(self):
+        with open(os.path.join(self.dir, autodecks.FILE), "w") as f:
+            json.dump({"n": 3, "last": 1}, f)
+        g = autodecks.gen(self.dir)
+        autodecks.mark(self.dir, "cue")
+        self.assertEqual(autodecks.load(self.dir)["n"], 4)
+        autodecks.result(self.dir, g, ok=True)
+        self.assertEqual(autodecks.load(self.dir)["n"], 1)
+
+    def test_only_dj_py_says_main_took_them(self):
         with open(os.path.join(HERE, "usb.sh"), encoding="utf-8") as f:
-            sh = f.read()
-        self.assertIn('autodecks.py" done', sh)
-        self.assertLess(sh.index("backup.py"), sh.index('autodecks.py" done'))
-        self.assertLess(sh.index('dj.py"'), sh.index('autodecks.py" done'))
+            self.assertNotIn('autodecks.py" done', f.read())
+        with open(os.path.join(HERE, "dj.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("autodecks.result(dir, gen, ok=not keep and ready,", src)
+        self.assertLess(src.index("if stick and not usb_ask.ready(dir, stick):"), src.index("ready = bool(stick)"))
+        autodecks.mark(self.dir, "cue")
+        autodecks.finish(self.dir, 0, "", rb_open=False)  # (a good run that didn't say Main took them)
+        self.assertEqual(autodecks.load(self.dir)["n"], 1)
+        autodecks.result(self.dir, None, ok=True)  # (a USB you keep up to date never acks Main's)
+        self.assertEqual(autodecks.load(self.dir)["n"], 1)
 
     def test_waiting_changes_run_when_the_crate_starts_with_main_in(self):
         with open(os.path.join(HERE, "app.py"), encoding="utf-8") as f:
@@ -121,10 +150,11 @@ class Pending(Folders):
 class RekordboxOpen(Folders):
     def test_rest_goes_on_and_rekordbox_catches_up_on_close(self):
         autodecks.mark(self.dir, "cue")
-        autodecks.finish(self.dir, 1, 0, "rekordbox: waits until rekordbox is closed", main_in=True, rb_open=True)
+        autodecks.result(self.dir, autodecks.gen(self.dir), ok=True)
+        autodecks.finish(self.dir, 0, "rekordbox: waits until rekordbox is closed", rb_open=True)
         self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"],
                          "Decks up to date. rekordbox catches up when you close it")
-        autodecks.finish(self.dir, 0, 0, "", main_in=True, rb_open=False)  # (the run when it closes)
+        autodecks.finish(self.dir, 0, "", rb_open=False)  # (the run when it closes)
         self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"], "Decks up to date")
 
     def test_the_update_runs_again_when_rekordbox_closes(self):
@@ -135,15 +165,27 @@ class RekordboxOpen(Folders):
 class Failure(Folders):
     def test_one_line_then_cleared_by_the_next_good_run(self):
         autodecks.mark(self.dir, "cue")
-        autodecks.finish(self.dir, 1, 0, "2026-12-17 10:00:00  ENGINE PROBLEM: on Lexar: the library is locked\n",
-                         main_in=True, rb_open=False)
+        g = autodecks.gen(self.dir)
+        autodecks.result(self.dir, g, ok=True, why=autodecks.problems(
+            "2026-12-17 10:00:00  ENGINE PROBLEM: on Lexar: the library is locked\n"))
         st = autodecks.status(self.dir, True, "Lexar")
         self.assertEqual(st["fail"], "Couldn't update your decks: the library is locked.")
-        autodecks.finish(self.dir, 1, 0, "", main_in=True, rb_open=False)
+        self.assertEqual(autodecks.load(self.dir)["n"], 1)  # (a problem never counts as done)
+        autodecks.result(self.dir, autodecks.gen(self.dir), ok=True)
         self.assertEqual(autodecks.status(self.dir, True, "Lexar")["fail"], "")
+        self.assertEqual(autodecks.load(self.dir)["n"], 0)
+
+    def test_a_grid_problem_is_a_problem(self):
+        self.assertEqual(autodecks.problems("x  GRID PROBLEM: on Lexar: the grid couldn't be set"),
+                         "the grid couldn't be set")
+
+    def test_a_run_that_stopped_short_is_one_line(self):
+        autodecks.finish(self.dir, 1, "", rb_open=False)
+        self.assertEqual(autodecks.status(self.dir, True)["fail"],
+                         "Couldn't update your decks: the update stopped before it finished.")
 
     def test_busy_is_not_a_failure(self):
-        autodecks.finish(self.dir, 0, 75, "", main_in=True, rb_open=False)
+        autodecks.finish(self.dir, 75, "", rb_open=False)
         self.assertEqual(autodecks.status(self.dir, True)["fail"], "")
 
     def test_the_page_shows_it_with_try_again(self):
@@ -156,7 +198,8 @@ class Failure(Folders):
 class Roles(Folders):
     def test_migration_your_chosen_usb_becomes_main_by_its_id(self):
         self.choose("Lexar")
-        self.assertTrue(usbroles.allowed(self.dir, os.path.join(self.vol, "Lexar")))  # (not plugged in yet: by name)
+        self.assertFalse(usbroles.allowed(self.dir, os.path.join(self.vol, "Lexar")))  # (never by its name alone)
+        self.assertEqual(usbroles.main_in(self.dir), "")
         self.assertFalse(os.path.exists(os.path.join(self.dir, usbroles.FILE)))
         p = self.plug("Lexar", "AAAA-1111")
         rec = usbroles.migrate(self.dir)
@@ -313,8 +356,21 @@ class Writers(Folders):
     def test_deck_update(self):
         with open(os.path.join(HERE, "dj.py"), encoding="utf-8") as f:
             src = f.read()
-        self.assertIn('if stick and not usbroles.guard(dir, stick, "The deck update", volumes):', src)
+        self.assertIn('if stick and not usbroles.guard(dir, stick, "The deck update", volumes, role="keep" if keep '
+                      'else "main"):', src)
         usbroles.guard(self.dir, self.friend, "The deck update")
+
+    def test_cue_editor_and_mend_write_only_main(self):
+        import usbedit, usbsongs
+        usbroles.set_role(self.dir, self.friend, "keep")  # (kept: still never the Cue Editor's or a mend's)
+        self.before = self.files()
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Lexar 1")  # (even under the name usb.txt says)
+        self.assertEqual(usbedit.stick(self.dir), os.path.join(self.vol, "Lexar"))  # (Main, by its id)
+        self.assertEqual(usbsongs.apply({"dir": self.dir, "usb": self.friend}, {}, {}, None),
+                         {"*": "plug in your main USB"})
+        with open(os.path.join(HERE, "rekordbox_usb.py"), encoding="utf-8") as f:
+            self.assertIn('usbroles.guard(here, job.get("usb") or "", "The analysis mend", role="main")', f.read())
 
 
 class RestoreGuard(unittest.TestCase):
@@ -331,6 +387,164 @@ class RestoreGuard(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.new)), before)
         usbroles.set_role(self.dir, self.new, "main")  # (the page: a new stick a backup goes onto becomes Main)
         self.assertNotIn("PROBLEM", backup.restore(self.dir, self.new, self.src, "Lexar", got["id"]))
+
+
+class MainOnly(Folders):
+    """Main is known by its id, never by its name: a kept stick plugged in under Main's last name is not Main."""
+
+    def setUp(self):
+        super().setUp()
+        self.choose("Lexar")
+        self.main = self.plug("Lexar", "AAAA-1111")
+        usbroles.migrate(self.dir)
+        self.kept = self.plug("Lexar 1", "BBBB-2222")
+        usbroles.set_role(self.dir, self.kept, "keep")
+
+    def swap(self):
+        """Main out; the kept stick comes back under Main's name."""
+        self.unplug("Lexar")
+        self.unplug("Lexar 1")
+        return self.plug("Lexar", "BBBB-2222")
+
+    def test_a_kept_stick_under_mains_name_gets_no_main_run(self):
+        p = self.swap()
+        self.assertFalse(usbroles.guard(self.dir, p, "The deck update", role="main"))
+        self.assertIn("isn't your main USB", self.log())
+        self.assertTrue(usbroles.guard(self.dir, p, "The deck update", role="keep"))
+        self.assertEqual(usbroles.main_in(self.dir), "")
+
+    def test_main_is_never_demoted_by_itself(self):
+        with self.assertRaises(ValueError):
+            usbroles.set_role(self.dir, self.main, "keep")
+        self.assertEqual(usbroles.main_in(self.dir), self.main)
+        with self.assertRaises(ValueError):  # (the page showed another stick than the one under that name now)
+            usbroles.set_role(self.dir, self.main, "main", uid="BBBB-2222")
+
+    def test_a_stick_with_a_role_is_never_made_main_by_its_name(self):
+        rec = usbroles.load(self.dir)
+        rec["sticks"].pop("AAAA-1111")  # (no Main known)
+        usbroles.save(self.dir, rec)
+        self.swap()
+        usbroles.migrate(self.dir)
+        self.assertEqual(usbroles.load(self.dir)["sticks"]["BBBB-2222"]["role"], "keep")
+
+    def test_usb_sh_checks_by_id_before_each_write(self):
+        env = dict(os.environ)
+        ok = subprocess.run([sys.executable, os.path.join(HERE, "usbroles.py"), "ok", self.dir, self.main, "The copy"],
+                            capture_output=True, text=True, env=env)
+        self.assertEqual((ok.returncode, ok.stdout.strip()), (0, "AAAA-1111"))
+        same = [sys.executable, os.path.join(HERE, "usbroles.py"), "same", self.dir, self.main, "AAAA-1111"]
+        self.assertEqual(subprocess.run(same, env=env).returncode, 0)
+        self.unplug("Lexar")
+        self.plug("Lexar", "CCCC-3333")  # (another stick swapped in under its name meanwhile)
+        self.assertEqual(subprocess.run(same, env=dict(os.environ)).returncode, 3)
+        with open(os.path.join(HERE, "usb.sh"), encoding="utf-8") as f:
+            sh = f.read()
+        self.assertLess(sh.index("\nsame\nrm -f"), sh.index("if rsync"))
+
+    def test_one_change_at_a_time_to_the_record(self):
+        with usbroles.locked(self.dir):
+            with usbroles.locked(self.dir):  # (re-entrant: no deadlock)
+                pass
+        real = usbroles.info
+
+        def slow(path, vol=None):  # another writer changes a role while touch reads the stick
+            got = real(path, vol)
+            if path == self.kept:
+                t = threading.Thread(target=usbroles.set_by_id, args=(self.dir, "BBBB-2222", "off"))
+                t.start()
+                t.join(5)
+            return got
+        with mock.patch.object(usbroles, "info", slow):
+            usbroles.touch(self.dir, self.kept)
+        self.assertEqual(usbroles.load(self.dir)["sticks"]["BBBB-2222"]["role"], "off")
+
+
+class AppMainOnly(MainOnly):
+    def setUp(self):
+        super().setUp()
+        import app
+        self.app = app
+        for k, v in (("DIR", self.dir), ("dj_run", lambda wait=0: None)):
+            p = mock.patch.object(app, k, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_main_stays_main_on_the_page(self):
+        said = self.app.usb_role({"id": "AAAA-1111", "role": "keep"})
+        self.assertEqual(said, "Choose another USB as your main one first.")
+        self.assertEqual(usbroles.load(self.dir)["sticks"]["AAAA-1111"]["role"], "main")
+
+    def test_the_page_and_a_mend_never_take_another_stick_for_main(self):
+        self.swap()
+        self.assertEqual(self.app.usb_plugged(), "")
+        lib = os.path.join(self.vol, "Lexar", "PIONEER", "rekordbox", "exportLibrary.db")
+        os.makedirs(os.path.dirname(lib))
+        open(lib, "w").close()
+        os.utime(lib, (time.time() - 600, time.time() - 600))
+        with mock.patch.object(self.app.dj, "PY", sys.executable), \
+                mock.patch.object(self.app.usb_ask, "ready", lambda *a: True), \
+                mock.patch.object(self.app.subprocess, "run") as run:
+            self.app.usb_mend({})
+        run.assert_not_called()
+        src = open(os.path.join(HERE, "app.py"), encoding="utf-8").read()
+        self.assertIn('"usbPlugged": bool(usb_plugged())', src)
+        self.assertIn("at, plugged = main or os.path.join(", src)
+
+    def test_a_backup_never_goes_on_another_stick_under_mains_name(self):
+        self.swap()
+        said = self.app.dj_post("/api/dj/backup", {"restore": {"name": "Lexar", "day": "x"}})
+        self.assertIn("different USB from your main", said)
+        self.assertEqual(usbroles.load(self.dir)["sticks"]["BBBB-2222"]["role"], "keep")
+
+
+class EveryPass(Folders):
+    def test_a_run_asked_for_meanwhile_goes_to_main_and_every_kept_stick(self):
+        import dj
+        calls = []
+
+        def once(dir, src, volumes, usb=None, keep=None):
+            calls.append((usb, keep))
+            if len(calls) == 1:  # (the page asks for a run while usb.sh's one for a kept stick goes)
+                open(os.path.join(dir, ".dj-again"), "w").close()
+        with mock.patch.dict(os.environ, {"CRATE_USB": "Lexar 1", "CRATE_USB_KEEP": "1"}), \
+                mock.patch.object(dj, "once", once), \
+                mock.patch.object(dj.usbroles, "main_name", lambda *a: "Lexar"), \
+                mock.patch.object(dj.usbroles, "kept", lambda *a: [("Lexar 1", "/x")]), \
+                mock.patch.object(dj.waiting, "told", lambda *a, **k: None):
+            dj.run(self.dir, self.dir, self.vol)
+        self.assertEqual(calls, [(None, None), ("Lexar", False), ("Lexar 1", True)])
+
+
+    def test_a_kept_sticks_run_never_counts_tempos_of_its_own(self):
+        import dj
+        songs = [{"rel": "a.mp3", "bpm": 0, "own_grid": None}]
+        with mock.patch.object(dj, "PY", sys.executable), mock.patch.object(dj.subprocess, "run") as run:
+            dj.settle(self.dir, self.dir, songs, os.path.join(self.vol, "Lexar 1"), follow=True)
+        run.assert_not_called()
+        self.assertIn("bpm_from", songs[0])
+
+
+class FollowCues(unittest.TestCase):
+    """A kept stick's cue run (cues.py follow) keeps its own marks under its id, and leaves Undo to Main's."""
+
+    def test_its_serato_copies_are_noted_under_its_id(self):
+        import cues
+        with mock.patch.object(cues, "LABEL", "Lexar#abcd1234"):
+            self.assertEqual(cues.serato_name("/Volumes/Lexar"), "serato@Lexar#abcd1234")
+        self.assertEqual(cues.serato_name("/Volumes/Lexar/"), "serato@Lexar")
+        src = open(os.path.join(HERE, "cues.py"), encoding="utf-8").read()
+        self.assertIn("    name = serato_name(usb)\n", src)
+        self.assertIn("    here = (serato_name(usb)\n", src)
+
+    def test_undo_takes_back_only_the_macs_part_of_its_run(self):
+        import cues
+        hist = [{"place": "mac", "rel": "a", "key": "k"}, {"place": "usbdb@Lexar#abcd1234", "rel": "a", "key": "k"}]
+        with mock.patch.object(cues, "FOLLOW", True):
+            self.assertEqual(cues.undoable(hist), hist[:1])
+        self.assertEqual(cues.undoable(hist), hist)
+        self.assertIn("hist = undoable(hist)\n        if hist or old_truth:",
+                      open(os.path.join(HERE, "cues.py"), encoding="utf-8").read())
 
 
 if __name__ == "__main__":

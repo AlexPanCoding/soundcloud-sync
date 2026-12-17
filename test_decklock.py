@@ -295,7 +295,7 @@ class HandedOn(Base):
     def test_one_that_got_the_lock_after_all_runs_and_leaves_no_note(self):
         import decklock, dj
         ran = []
-        with mock.patch.object(decklock, "start") as start, mock.patch.object(dj, "once", lambda *a: ran.append(1)), \
+        with mock.patch.object(decklock, "start") as start, mock.patch.object(dj, "once", lambda *a, **k: ran.append(1)), \
                 mock.patch.object(decklock, "_take", side_effect=[False, False, True]):
             self.assertIsNone(dj.run(self.dir, "/music", "/Vols", wait=True))
         self.assertEqual(ran, [1])

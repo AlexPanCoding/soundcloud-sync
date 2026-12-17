@@ -7,15 +7,19 @@ called "Lexar" are two sticks here, and only the one you picked is touched.
 usb-roles.json, in The Crate's folder: {"sticks": {id: {"name", "role": "main"|"keep"|"off", "size", "seen"}}}.
 usb.txt still holds the name Main is plugged in under now (much of The Crate reads it); this keeps it in step.
 
-Every writer asks guard(dir, path, what) before it writes to a USB, and refuses one that isn't Main or kept.
+Every writer asks guard(dir, path, what) before it writes to a USB, and refuses one that isn't Main or kept (a
+main-only step asks for Main itself: role="main"). A USB whose id can't be read is never written.
 CLI: `usbroles.py main DIR` (Main's name now, else usb.txt's), `kept DIR` (kept sticks plugged in, a line each),
-`ok DIR PATH` (exit 0 when The Crate may write there, else 3), `set DIR PATH ROLE`."""
+`ok DIR PATH [WHAT [ROLE]]` (prints the stick's id and exits 0 when The Crate may write there, else 3), `same DIR PATH
+ID` (exit 0 while that very stick is still there and still allowed, else 3), `set DIR PATH ROLE`."""
+import contextlib
 import fcntl
 import json
 import os
 import plistlib
 import subprocess
 import sys
+import threading
 import time
 
 FILE = "usb-roles.json"
@@ -111,10 +115,35 @@ def load(dir):
     return {"sticks": {}}
 
 
+_held = threading.local()
+_mutex = threading.RLock()
+
+
+@contextlib.contextmanager
+def locked(dir):
+    """The whole read, change and write of usb-roles.json under one lock (the page, usb.sh and a deck run may all
+    change it): a change made meanwhile is never written over. Re-entrant in one thread (migrate inside set_role)."""
+    with _mutex:
+        depth = getattr(_held, "n", 0)
+        if depth:
+            _held.n = depth + 1
+            try:
+                yield
+            finally:
+                _held.n -= 1
+            return
+        with open(os.path.join(dir, FILE) + ".lock", "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            _held.n = 1
+            try:
+                yield
+            finally:
+                _held.n = 0
+
+
 def save(dir, rec):
     path = os.path.join(dir, FILE)
-    with open(path + ".lock", "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with locked(dir):
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(rec, f, indent=1)
@@ -136,7 +165,8 @@ def main_id(rec):
 
 def migrate(dir, vol=None):
     """First run: the USB chosen by name (usb.txt) becomes Main, by its id, as soon as it's plugged in. Until then
-    nothing else changes. Returns the record."""
+    (or while its id can't be read) nothing is written to any stick. A stick you already gave a role (kept, or left
+    alone) is never made Main this way: only your press does that. Returns the record."""
     rec = load(dir)
     if main_id(rec):
         return rec
@@ -144,10 +174,11 @@ def migrate(dir, vol=None):
     at = os.path.join(base(vol), name) if name else ""
     if name and os.path.isdir(at):
         i = info(at, vol)
-        if i["id"]:
-            s = rec["sticks"].setdefault(i["id"], {})
-            s.update(name=name, role="main", size=i["size"], seen=time.time())
-            save(dir, rec)
+        with locked(dir):
+            rec = load(dir)
+            if i["id"] and not main_id(rec) and i["id"] not in rec["sticks"]:
+                rec["sticks"][i["id"]] = {"name": name, "role": "main", "size": i["size"], "seen": time.time()}
+                save(dir, rec)
     return rec
 
 
@@ -157,33 +188,46 @@ def known(dir, path):
     return i["id"], rec["sticks"].get(i["id"]) if i["id"] else None
 
 
-def allowed(dir, path, vol=None):
-    """True when The Crate may write on the USB at PATH: Main or kept. With no roles yet and no USB chosen, only a
-    folder off the volumes (a test, a local folder) is allowed."""
+def on_volumes(path, vol=None):
+    r = root(path, vol)
+    return r.startswith("/Volumes/") or r.startswith(os.path.abspath(base(vol)) + os.sep)
+
+
+def which(dir, path, vol=None):
+    """(id, role) of the USB at PATH: role "" when it has none, id "" when it can't be read."""
+    rec, i = migrate(dir, vol), info(path, vol)
+    s = rec["sticks"].get(i["id"]) if i["id"] else None
+    if not s and i["id"].startswith("path:"):  # (off the volumes: a folder inside a known one is that one)
+        s = next((rec["sticks"][k] for k in ("path:" + q for q in ups(i["id"][5:])) if k in rec["sticks"]), None)
+    return i["id"], (s or {}).get("role", "")
+
+
+def allowed(dir, path, vol=None, role=None):
+    """True when The Crate may write on the USB at PATH: Main or kept (role: only that one). With no roles yet, a
+    stick on the volumes is never allowed (its id unread: never by its name alone); only a folder off them (a test,
+    a local folder) is, under usb.txt's name when one is chosen."""
     if not path:
         return False
     rec = migrate(dir, vol)
     if not rec["sticks"]:
+        if on_volumes(path, vol):
+            return False
         name = read(dir, "usb.txt")
-        r = root(path, vol)
-        if name:  # chosen by name, its id not taken yet (it wasn't plugged in at first run): that name only
-            return any(os.path.basename(q) == name for q in ups(r))
-        return not (r.startswith("/Volumes/") or r.startswith(os.path.abspath(base(vol)) + os.sep))
-    i = info(path, vol)
-    s = rec["sticks"].get(i["id"]) if i["id"] else None
-    if not s and i["id"].startswith("path:"):  # (off the volumes: a folder inside a known one is that one)
-        s = next((rec["sticks"][k] for k in ("path:" + q for q in ups(i["id"][5:])) if k in rec["sticks"]), None)
-    return bool(s and s.get("role") in ("main", "keep"))
+        return not name or any(os.path.basename(q) == name for q in ups(root(path, vol)))
+    uid, has = which(dir, path, vol)
+    return bool(uid) and (has == role if role else has in ("main", "keep"))
 
 
-def guard(dir, path, what, vol=None):
+def guard(dir, path, what, vol=None, role=None):
     """allowed(), and a line in dj.log when it isn't: nothing is written there."""
-    if allowed(dir, path, vol):
+    if allowed(dir, path, vol, role):
         return True
+    why = "it isn't your main USB" if role == "main" else (
+        "it isn't a USB you keep up to date" if role == "keep" else "it isn't your main USB or one you keep up to date")
     try:
         with open(os.path.join(dir, "dj.log"), "a") as f:
             f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")}  USB GUARD: {what} left "{os.path.basename(root(path))}" '
-                    "alone: it isn't your main USB or one you keep up to date\n")
+                    f"alone: {why}\n")
     except OSError:
         pass
     return False
@@ -191,11 +235,13 @@ def guard(dir, path, what, vol=None):
 
 def touch(dir, path, vol=None):
     """Notes a USB's name and when it was last used (each write run), for the page."""
-    rec, i = load(dir), info(path, vol)
-    s = rec["sticks"].get(i["id"])
-    if s:
-        s.update(name=os.path.basename(root(path, vol)), seen=time.time(), size=i["size"] or s.get("size", 0))
-        save(dir, rec)
+    i = info(path, vol)
+    with locked(dir):
+        rec = load(dir)
+        s = rec["sticks"].get(i["id"])
+        if s:
+            s.update(name=os.path.basename(root(path, vol)), seen=time.time(), size=i["size"] or s.get("size", 0))
+            save(dir, rec)
 
 
 def main_name(dir, vol=None):
@@ -208,10 +254,13 @@ def main_name(dir, vol=None):
     for v, p in plugged(vol):
         if info(p, vol)["id"] == m:
             if v != name:
-                with open(os.path.join(dir, "usb.txt"), "w") as f:
-                    f.write(v)
-                rec["sticks"][m]["name"] = v
-                save(dir, rec)
+                with locked(dir):
+                    rec = load(dir)
+                    if main_id(rec) == m:
+                        with open(os.path.join(dir, "usb.txt"), "w") as f:
+                            f.write(v)
+                        rec["sticks"][m]["name"] = v
+                        save(dir, rec)
             return v
     return rec["sticks"][m].get("name") or name
 
@@ -219,12 +268,8 @@ def main_name(dir, vol=None):
 def main_in(dir, vol=None):
     """Main's path when it's plugged in, else "" (and "" with no usb.txt: no main USB chosen)."""
     m = main_id(migrate(dir, vol))
-    if not read(dir, "usb.txt"):
+    if not m or not read(dir, "usb.txt"):  # (no Main known by its id yet: none, never one by its name alone)
         return ""
-    if not m:
-        name = read(dir, "usb.txt")
-        at = os.path.join(base(vol), name) if name else ""
-        return at if at and os.path.isdir(at) else ""
     return next((p for _, p in plugged(vol) if info(p, vol)["id"] == m), "")
 
 
@@ -242,48 +287,64 @@ def kept(dir, vol=None):
     return [(v, p) for v, p in plugged(vol) if info(p, vol)["id"] in ids]
 
 
-def set_role(dir, path, role, vol=None):
+def set_role(dir, path, role, vol=None, uid=None):
     """Your press: Use as main (the old Main is then left alone until you choose it again in Options), Also keep up
-    to date, or Ignore."""
+    to date, or Ignore. Main itself is changed only by making another USB Main. uid: the stick the page showed (one
+    swapped in under its name since is refused)."""
     if role not in ROLES:
         raise ValueError(role)
-    rec, i = migrate(dir, vol), info(path, vol)
+    migrate(dir, vol)
+    i = info(path, vol)
     if not i["id"]:
-        raise ValueError("no id")
+        raise ValueError("its id can't be read")
+    if uid and uid != i["id"]:
+        raise ValueError("another USB is plugged in under its name now")
     name = os.path.basename(root(path, vol))
-    if role == "main":
-        for s in rec["sticks"].values():
-            if s.get("role") == "main":
-                s["role"] = "off"
-        with open(os.path.join(dir, "usb.txt"), "w") as f:
-            f.write(name)
-    s = rec["sticks"].setdefault(i["id"], {})
-    s.update(name=name, role=role, size=i["size"] or s.get("size", 0), seen=time.time())
-    save(dir, rec)
+    with locked(dir):
+        rec = load(dir)
+        if role != "main" and main_id(rec) == i["id"]:
+            raise ValueError("choose another USB as your main one first")
+        if role == "main":
+            for s in rec["sticks"].values():
+                if s.get("role") == "main":
+                    s["role"] = "off"
+            with open(os.path.join(dir, "usb.txt"), "w") as f:
+                f.write(name)
+        s = rec["sticks"].setdefault(i["id"], {})
+        s.update(name=name, role=role, size=i["size"] or s.get("size", 0), seen=time.time())
+        save(dir, rec)
     return i["id"]
 
 
 def rekey(dir, old, path, vol=None):
     """The same stick with a new id (erased and rebuilt: a new volume id): its role carries over."""
-    rec, i = load(dir), info(path, vol)
-    if not old or not i["id"] or old == i["id"] or old not in rec["sticks"]:
-        return
-    rec["sticks"][i["id"]] = dict(rec["sticks"].pop(old), name=os.path.basename(root(path, vol)), size=i["size"])
-    save(dir, rec)
+    i = info(path, vol)
+    with locked(dir):
+        rec = load(dir)
+        if not old or not i["id"] or old == i["id"] or old not in rec["sticks"]:
+            return
+        rec["sticks"][i["id"]] = dict(rec["sticks"].pop(old), name=os.path.basename(root(path, vol)), size=i["size"])
+        save(dir, rec)
 
 
 def no_main(dir):
     """No USB chosen on the page any more: the one that was Main is left alone from now on."""
-    rec = load(dir)
-    for s in rec["sticks"].values():
-        if s.get("role") == "main":
-            s["role"] = "off"
-    save(dir, rec)
+    with locked(dir):
+        rec = load(dir)
+        for s in rec["sticks"].values():
+            if s.get("role") == "main":
+                s["role"] = "off"
+        save(dir, rec)
 
 
 def set_by_id(dir, uid, role):
     """Options: a USB's role changed (or forgotten: role None) by its id, plugged in or not."""
-    rec = migrate(dir)
+    migrate(dir)
+    with locked(dir):
+        return _set_by_id(dir, load(dir), uid, role)
+
+
+def _set_by_id(dir, rec, uid, role):
     if uid not in rec["sticks"]:
         return False
     if role is None:
@@ -379,8 +440,14 @@ if __name__ == "__main__":
     elif cmd == "kept":
         for v, _ in kept(d):
             print(v)
-    elif cmd == "ok":
-        sys.exit(0 if guard(d, sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "The copy") else 3)
+    elif cmd == "ok":  # (usb.sh: the stick's id, checked again before each change: same)
+        role = sys.argv[5] if len(sys.argv) > 5 else None
+        if not guard(d, sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "The copy", role=role):
+            sys.exit(3)
+        print(which(d, sys.argv[3])[0])
+    elif cmd == "same":
+        uid, role = which(d, sys.argv[3])
+        sys.exit(0 if uid and uid == sys.argv[4] and role in ("main", "keep") else 3)
     elif cmd == "touch":
         touch(d, sys.argv[3])
     elif cmd == "set":
