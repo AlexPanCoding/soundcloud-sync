@@ -699,6 +699,20 @@ class SameStickThroughout(MainOnly):
         src = open(os.path.join(HERE, "cues.py"), encoding="utf-8").read()  # (undo reads under that label too)
         self.assertLess(src.index('FOLLOW, LABEL = bool(job.get("follow"))'), src.index('if job.get("undo"):\n        print(undo('))
 
+    def test_mains_first_tag_is_the_name_its_cue_history_is_under(self):
+        self.unplug("Lexar")
+        self.unplug("Lexar 1")
+        self.plug("Lexar", "BBBB-2222")
+        again = self.plug("Lexar 1", "AAAA-1111")
+        self.assertEqual(usbroles.main_name(self.dir), "Lexar 1")  # (usb.txt follows: "Lexar 1" now)
+        with open(os.path.join(self.dir, "cues-state.json"), "w") as f:
+            json.dump({"tracks": {"a.mp3": {"truth": {}, "usbdb@Lexar": {"hot1": 1.0}, "mac": {}}}}, f)
+        rec = usbroles.load(self.dir)
+        rec["sticks"]["AAAA-1111"].pop("tag", None)  # (a record from before tags: its first run is now)
+        usbroles.save(self.dir, rec)
+        self.assertEqual(usbroles.tag(self.dir, "AAAA-1111"), "Lexar")
+        self.assertEqual(usbroles.first_tag(self.dir, ["Mix 2"]), "Mix 2")  # (no history: the name as it is)
+
     def test_a_library_that_couldnt_take_the_cues_is_a_problem(self):
         import dj
         out = "PROBLEM: the USB's rekordbox couldn't take the cues: locked\ncues: 3 set\n"
@@ -780,6 +794,24 @@ class HealthOnce(Folders):
         self.assertEqual(started.count("health.py"), 1)
 
 
+class SentPin(HealthOnce):
+    def test_the_stick_usb_sh_started_on_is_the_one_written(self):
+        import dj
+        got = []
+        other = self.plug("Spare", "CCCC-3333")
+        usbroles.set_role(self.dir, other, "keep")
+        self.unplug("Lexar 1")
+        self.unplug("Spare")
+        self.plug("Lexar 1", "CCCC-3333")  # (another kept stick, now under the name usb.sh started on)
+        with mock.patch.object(dj, "_once", lambda *a: got.append((a[5], os.environ.get(usbroles.PIN)))), \
+                mock.patch.dict(os.environ, {usbroles.PIN: "BBBB-2222", usbroles.PIN_ROLE: "keep"}):
+            dj.once(self.dir, self.dir, self.vol, usb="Lexar 1", keep=True)
+        self.assertEqual(got, [("", "BBBB-2222")])
+        self.assertIn("changed since this run started", self.log())
+
+    test_only_mains_run_starts_the_health_check = None
+
+
 class EachTargetsFailure(Folders):
     def test_a_failure_is_cleared_by_its_own_targets_good_run(self):
         autodecks.mark(self.dir)
@@ -847,15 +879,18 @@ class AskEachStick(AppMainOnly):
 
     def test_a_kept_sticks_copy_never_stands_for_mains(self):
         with open(os.path.join(self.dir, ".usb-copy"), "w") as f:
-            f.write(f"{os.getpid()} copying 3 keep")
-        self.assertIsNone(self.app.usb_copy())
+            f.write(f"{os.getpid()} copying 3 keep Lexar 1\n")
+        got = self.app.usb_copy()  # (still a copy running: Update now and a rebuild wait for it)
+        self.assertEqual((got["total"], got["usb"], got["kept"]), (3, "Lexar 1", True))
         with open(os.path.join(self.dir, ".usb-copy"), "w") as f:
             f.write(f"{os.getpid()} copying 3")
+        self.assertNotIn("kept", self.app.usb_copy())
         self.assertEqual(self.app.usb_copy()["total"], 3)
+        self.assertIn("cp.usb) || s.usb", open(os.path.join(HERE, "index.html"), encoding="utf-8").read())
         sh = open(os.path.join(HERE, "usb.sh"), encoding="utf-8").read()
         self.assertIn('[ -z "$KEEP" ] && touch "$DIR/.usb-done"', sh)
         self.assertIn('[ -z "$KEEP" ] && rm -f "$DIR/.usb-mid"', sh)
-        self.assertIn('echo "$$ copying $NEW${KEEP:+ keep}"', sh)
+        self.assertIn('echo "$$ copying $NEW${KEEP:+ keep $NAME}"', sh)
         kept = re.search(r'USB \\"\$NAME\\" \(kept up to date\): \$NEW new copied.*', sh).group(0)
         line = time.strftime("%Y-%m-%d %H:%M") + "  " + kept.replace('\\"$NAME\\"', '"Lexar 1"').split(" >>")[0] \
             .replace("$NEW", "2").replace("$TOTAL", "9").rstrip('"')
@@ -863,6 +898,33 @@ class AskEachStick(AppMainOnly):
         self.assertFalse(self.app.usb_result([failed, line])["ok"])  # (Main's failure stays shown)
         self.assertIn('&& same && "$PY" "$DIR/usb_mp3.py" start', sh)
         self.assertIn('same\n  python3 "$DIR/usbsafe.py" clean', sh)
+
+    def test_each_kept_run_never_reads_the_lists_pipe(self):
+        sh = open(os.path.join(HERE, "usb.sh"), encoding="utf-8").read()
+        loop = sh[sh.index('usbroles.py" kept "$DIR"'):sh.index("done", sh.index('usbroles.py" kept "$DIR"'))]
+        self.assertIn('CRATE_USB_KEEP=1 /bin/zsh "$0" </dev/null', loop)
+
+    def test_a_retry_is_the_whole_run_so_a_kept_stick_waiting_gets_its_turn(self):
+        sh = open(os.path.join(HERE, "usb.sh"), encoding="utf-8").read()
+        at = sh.index('>"$DIR/.usb-retry"')
+        start = sh[sh.rindex("OTHER=", 0, at):at]
+        self.assertIn('[ "$OTHER" != "$PPID" ]', start)  # (Main's retry, still running this kept stick: its own)
+        cmd = re.search(r"python3 -c '([^']*)'", start).group(1)
+        seen = os.path.join(self.dir, "env.txt")
+        script = os.path.join(self.dir, "fake.sh")
+        with open(script, "w") as f:
+            f.write(f'#!/bin/zsh\nenv > "{seen}"\n')
+        os.chmod(script, 0o755)
+        env = dict(os.environ, CRATE_USB="Lexar 1", CRATE_USB_KEEP="1", CRATE_USB_MAIN="1", CRATE_USB_ID="B",
+                   CRATE_USB_ROLE="keep")
+        subprocess.run([sys.executable, "-c", cmd, "0", script], env=env, capture_output=True, check=True)
+        for _ in range(100):
+            if os.path.exists(seen) and "PATH=" in open(seen).read():
+                break
+            time.sleep(0.05)
+        got = open(seen).read()
+        for k in ("CRATE_USB=", "CRATE_USB_KEEP=", "CRATE_USB_MAIN=", "CRATE_USB_ID=", "CRATE_USB_ROLE="):
+            self.assertNotIn("\n" + k, "\n" + got)
 
     def test_a_rebuild_cut_short_after_its_erase_can_be_pressed_again(self):
         import rebuild

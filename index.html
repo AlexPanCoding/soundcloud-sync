@@ -1304,8 +1304,9 @@ function paintSetup(s) {
     : done ? (mid ? 'Syncing' : 'Done') : '';
   $('eject').checked = s.usbEject;
   if (document.activeElement !== $('syncTime') && !$('syncTime').dataset.dirty) $('syncTime').value = s.syncTime;
-  say('usbNote', cp ? (cp.stage === 'copying' && cp.total ? 'Copying ' + cp.done + ' of ' + cp.total + ' new tracks to ' + s.usb + '. Keep it plugged in.'
-      : cp.stage === 'copying' ? 'Updating ' + s.usb + '…' : cp.stage === 'checking-usb' ? 'Checking every song on ' + s.usb + ' and fixing what it can…' : 'Getting ready: checking the files before they go on ' + s.usb + '…')
+  const cu = (cp && cp.usb) || s.usb;  // (a USB you keep up to date is copied under its own name)
+  say('usbNote', cp ? (cp.stage === 'copying' && cp.total ? 'Copying ' + cp.done + ' of ' + cp.total + ' new tracks to ' + cu + '. Keep it plugged in.'
+      : cp.stage === 'copying' ? 'Updating ' + cu + '…' : cp.stage === 'checking-usb' ? 'Checking every song on ' + cu + ' and fixing what it can…' : 'Getting ready: checking the files before they go on ' + cu + '…')
     : s.usbAsk && s.usbAsk.state === 'ask' ? 'Waiting for your OK at the top of the page. Nothing on ' + s.usb + ' is changed yet.'
     : s.usbAsk && s.usbAsk.state === 'no' ? 'Paused: you said not now, so ' + s.usb + ' is left alone.'
     : res && !res.ok ? res.text

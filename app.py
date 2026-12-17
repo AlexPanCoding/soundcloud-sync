@@ -660,17 +660,17 @@ def update_said():
 
 def usb_copy():
     """The copy to the USB running now (usb.sh writes .usb-copy): its stage ("checking" the files first, then
-    "copying"), the tracks copied so far and how many it's copying. None when no copy runs."""
+    "copying"), the tracks copied so far and how many it's copying, and for a USB you keep up to date its name (usb)
+    with kept: True (still a copy running: Update now and a rebuild wait for it). None when no copy runs."""
     try:
-        pid, stage, total, *who = read(".usb-copy").split()
+        pid, stage, total, *who = read(".usb-copy").split(None, 4)
         os.kill(int(pid), 0)
-        if who:  # (a USB you keep up to date: the page's copy line is Main's)
-            return None
         total = int(total)
     except (ValueError, OSError):
         return None
     done = sum(1 for l in read(".usb-progress").splitlines() if l and not l.endswith("/"))
-    return {"stage": stage, "done": min(done, total), "total": total}
+    kept = {"usb": who[1].strip(), "kept": True} if len(who) > 1 and who[0] == "keep" else {}
+    return {"stage": stage, "done": min(done, total), "total": total, **kept}
 
 
 def usb_result(lines):

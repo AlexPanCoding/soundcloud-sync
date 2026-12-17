@@ -1326,7 +1326,7 @@ class PlugIn(unittest.TestCase):
         self.assertIn('.rebuilding', self.sh)
         self.assertLess(self.sh.index('.rebuilding'), self.sh.index('rsync'))
         # looked at again once the copy has its mark: a rebuild that started in between goes first
-        mark = self.sh.index('echo "$$ checking 0${KEEP:+ keep}" >"$STATE"')
+        mark = self.sh.index('echo "$$ checking 0${KEEP:+ keep $NAME}" >"$STATE"')
         self.assertLess(mark, self.sh.index('.rebuilding', mark), self.sh.index('rsync'))
 
     def test_no_eject_while_another_check_holds_it(self):

@@ -21,7 +21,7 @@ if [ -z "${CRATE_USB:-}" ]; then
   RC=0
   [ -n "$CRATE_USB" ] && { CRATE_USB="$CRATE_USB" CRATE_USB_MAIN=1 /bin/zsh "$0"; RC=$?; }
   python3 "$DIR/usbroles.py" kept "$DIR" 2>>"$DIR/dj.log" | while IFS= read -r K; do
-    CRATE_USB="$K" CRATE_USB_KEEP=1 /bin/zsh "$0"
+    CRATE_USB="$K" CRATE_USB_KEEP=1 /bin/zsh "$0" </dev/null  # (never the list's pipe: the loop reads that)
   done
   exit $RC
 fi
@@ -85,9 +85,11 @@ case $? in
     LEFT=$((UNTIL - $(date +%s))); [ "${RETRY%.*}" -gt "$LEFT" ] && RETRY=$LEFT  # (never past the deadline)
     [ "$TRIES" = 0 ] && echo "$(date '+%F %R')  USB \"$NAME\": waiting for another run to finish before its backup; nothing on it was changed yet. It tries again every minute." >> "$DIR/usb.log"
     [ "$TRIES" = 0 ] && [ -z "$VOLUMES" ] && osascript -e "display notification \"Waiting for another run before backing up $NAME: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
-    OTHER="$(cat "$DIR/.usb-retry" 2>/dev/null)"  # (one start waiting already, not this one itself: no second)
-    { [ "$OTHER" != "$$" ] && kill -0 "$OTHER" 2>/dev/null; } || \
-      CRATE_USB_TRY=$((TRIES + 1)) CRATE_USB_UNTIL=$UNTIL python3 -c 'import subprocess, sys; print(subprocess.Popen(["/bin/zsh", "-c", "sleep \"$1\"; exec \"$2\"", "usb.sh", sys.argv[1], sys.argv[2]], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$RETRY" "$0" >"$DIR/.usb-retry"
+    # (one start waiting already, not this run's own: no second. The start is the whole run, Main then each kept
+    # stick (never this stick alone), so whichever stick queued it, every stick that waited gets its try.)
+    OTHER="$(cat "$DIR/.usb-retry" 2>/dev/null)"
+    { [ "$OTHER" != "$$" ] && [ "$OTHER" != "$PPID" ] && kill -0 "$OTHER" 2>/dev/null; } || \
+      CRATE_USB_TRY=$((TRIES + 1)) CRATE_USB_UNTIL=$UNTIL python3 -c 'import os, subprocess, sys; env = {k: v for k, v in os.environ.items() if k not in ("CRATE_USB", "CRATE_USB_KEEP", "CRATE_USB_MAIN", "CRATE_USB_ID", "CRATE_USB_ROLE")}; print(subprocess.Popen(["/bin/zsh", "-c", "sleep \"$1\"; exec \"$2\"", "usb.sh", sys.argv[1], sys.argv[2]], env=env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$RETRY" "$0" >"$DIR/.usb-retry"
     exit 75 ;;
   *) echo "$(date '+%F %R')  USB \"$NAME\": its backup stopped with a problem (said in dj.log); the copy goes on" >> "$DIR/usb.log" ;;
 esac
@@ -100,11 +102,11 @@ python3 "$DIR/usb_ask.py" check "$DIR" "$DEST" || {
   exit 0
 }
 # One copy at a time (a sync, a plugged-in drive and the Copy Now button can all start one). While it runs,
-# .usb-copy says how far it is ("pid stage new-tracks") and .usb-progress lists each file copied: the page shows both.
+# .usb-copy says how far it is ("pid stage new-tracks", then "keep NAME" for a kept stick's) and .usb-progress lists each file copied: the page shows both.
 STATE="$DIR/.usb-copy"
 kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null && exit 0
 # (a kept stick's copy marks itself "keep": the page's copy line, its result and .usb-done are Main's alone)
-echo "$$ checking 0${KEEP:+ keep}" >"$STATE"; : >"$DIR/.usb-progress"
+echo "$$ checking 0${KEEP:+ keep $NAME}" >"$STATE"; : >"$DIR/.usb-progress"
 trap 'rm -f "$STATE" "$DIR/.usb-err"' EXIT
 # (a rebuild that started between the look above and this copy's mark: it goes first; rebuild.py waits for a copy
 # already marked here)
@@ -158,7 +160,7 @@ python3 "$DIR/layout.py" missing "$CRATE" <"$LIST" >"$LIST.new" && mv "$LIST.new
 # its record follows it): it is not copied back (usbcopy.py, usb-copied.json, per USB).
 python3 "$DIR/usbcopy.py" keep "$DIR" "$SRC" "$CRATE" <"$LIST" >"$LIST.new" && mv "$LIST.new" "$LIST"
 NEW=$(wc -l <"$LIST" | tr -d ' ')
-echo "$$ copying $NEW${KEEP:+ keep}" >"$STATE"
+echo "$$ copying $NEW${KEEP:+ keep $NAME}" >"$STATE"
 same
 rm -f "$CRATE/To Buy.txt"  # The Crate's own list, put there by older versions: not music
 if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$CRATE/" \

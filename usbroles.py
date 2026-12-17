@@ -338,9 +338,23 @@ def tag(dir, uid):
         if s is None:
             return ""
         if not s.get("tag"):
-            s["tag"] = read(dir, "usb.txt") or s.get("name", "")
+            s["tag"] = first_tag(dir, [n for n in (read(dir, "usb.txt"), s.get("name", "")) if n])
             save(dir, rec)
         return s["tag"]
+
+
+def first_tag(dir, names):
+    """Main's tag the first time: the name its cue state is already kept under (cues-state.json), so plugged in as
+    "Lexar 1" on that first run it still takes "Lexar"'s; the name as it is, or without macOS's " 1", when it has
+    none yet."""
+    bare = [n[:n.rindex(" ")] if " " in n and n.rsplit(" ", 1)[1].isdigit() else n for n in names]
+    try:
+        with open(os.path.join(dir, "cues-state.json"), encoding="utf-8") as f:
+            tracks = (json.load(f) or {}).get("tracks") or {}
+        had = {k.split("@", 1)[1] for t in tracks.values() if isinstance(t, dict) for k in t if "@" in k}
+    except (OSError, ValueError, AttributeError):
+        had = set()
+    return next((n for n in names + bare if n in had), (names or [""])[0])
 
 
 def set_role(dir, path, role, vol=None, uid=None):

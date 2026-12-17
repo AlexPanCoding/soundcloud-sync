@@ -722,6 +722,11 @@ def once(dir, src, volumes, usb=None, keep=None):
     usb = usbroles.target(dir, volumes) if usb is None else usb
     stick = os.path.join(volumes, usb) if usb and os.path.isdir(os.path.join(volumes, usb)) else ""
     uid = usbroles.which(dir, stick, volumes)[0] if stick else ""
+    sent = os.environ.get(usbroles.PIN, "")  # (the stick usb.sh started on: this run is for it alone)
+    if sent and stick and uid != sent:
+        log(dir, f'USB "{usb}" changed since this run started (another stick under its name): left alone')
+        stick = ""
+    uid = sent or uid
     # Every check in this run, and in each program it starts, is for this very stick (usbroles.pin): one swapped in
     # under its name while the songs were converted or analysed is left alone
     with usbroles.pin(uid, ("keep" if keep else "main") if uid else ""):
