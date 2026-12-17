@@ -30,7 +30,7 @@ test('songs off: sound and covers refused before R2 in plain words; waveforms an
     assert.equal(r.data.error, 'Songs stay on your own Mac and iCloud.');
     assert.equal(await env.bucket.get(`u/${id}/${s}`), null);
   }
-  assert.equal(await env.db.prepare("SELECT count(*) n FROM spend WHERE who = '*'").first().then(r => r.n), 0);  // (nothing counted)
+  assert.equal(await env.db.prepare("SELECT count(*) n FROM spend").first().then(r => r.n), 0);  // (nothing counted)
   const w = await upload(mac, JSON.stringify([1, 2, 3]), 'wave');
   assert.equal(w.r.status, 200);
   assert.notEqual(await env.bucket.get(`u/${id}/${w.s}`), null);

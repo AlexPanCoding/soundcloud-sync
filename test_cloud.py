@@ -19,6 +19,7 @@ class Fake:
         self.calls, self.token, self.approved, self.polls = [], "tok-" + "x" * 40, False, 0
         self.email, self.full, self.big, self.max, self.redirect = "dj@example.test", False, False, 0, False
         self.audio, self.resting, self.limited = True, False, False
+        self.asks, self.asked, self.given = [], 0, []
         self.lists, self.lists_hash = None, None
 
     def handler(fake):
@@ -56,8 +57,10 @@ class Fake:
                 if u.path == "/api/mac/state":
                     return self.reply(200, {"email": fake.email, "maxSongs": fake.max, "lists": fake.lists_hash,
                                             "audio": fake.audio, "cost": {"usd": 5, "cap": 5, "warn": True, "limited": True,
-                                                "text": LIMIT, "mailto": "admin@example.com"} if fake.limited else
+                                                "asked": bool(fake.asked), "text": LIMIT} if fake.limited else
                                             {"usd": 0.12, "cap": 5, "warn": False, "limited": False},
+                                            **({"hold": LIMIT} if fake.limited else {}),
+                                            **({"asks": fake.asks} if fake.asks else {}),
                                             "bytes": sum(map(len, fake.blobs.values())), "quota": 2e9,
                                             "songs": {f: s["hash"] for f, s in fake.songs.items()},
                                             "blobs": list(fake.blobs)})
@@ -65,7 +68,7 @@ class Fake:
                     if fake.resting:
                         return self.reply(503, {"error": "The Crate's cloud is resting until January 1."})
                     if fake.limited:
-                        return self.reply(429, {"error": LIMIT, "limit": True, "mailto": "mailto:admin@example.com"})
+                        return self.reply(429, {"error": LIMIT, "limit": True})
                     if q["kind"][0] != "wave" and not fake.audio:
                         return self.reply(413, {"error": "Songs stay on your own Mac and iCloud."})
                     if q["kind"][0] == "aac" and (fake.full or fake.big):
@@ -91,6 +94,14 @@ class Fake:
                     b = json.loads(raw)
                     fake.lists, fake.lists_hash = b["lists"], b["hash"]
                     return self.reply(200, {"ok": True})
+                if u.path == "/api/mac/ask":
+                    fake.asked += 1
+                    return self.reply(200, {"ok": True, "sent": fake.asked == 1, "text": "Sent. Michael will get back to you."})
+                if u.path == "/api/mac/admin/give":
+                    b = json.loads(raw)
+                    fake.given.append(b)
+                    fake.asks = [a for a in fake.asks if a["id"] != b["id"]]
+                    return self.reply(200, {"ok": True, "cap": 10, "asks": fake.asks})
                 if u.path in ("/api/mac/gc", "/api/mac/signout"):
                     return self.reply(200, {"ok": True})
                 return self.reply(404, {"error": "not found"})
@@ -341,27 +352,77 @@ class Cloud(unittest.TestCase):
         self.connect()
         self.fake.resting = True
         changed = cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lists=lambda: [{"name": "A", "files": []}])
-        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
-        self.assertIn(("POST", "/api/mac/gc"), self.fake.calls)  # (the playlists waited; the run went on)
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})  # (the details went up)
+        self.assertEqual([c for c in self.fake.calls if c[1] == "/api/mac/blob"], [("PUT", "/api/mac/blob")])  # (one refused: no more tried)
+        self.assertNotIn(("POST", "/api/mac/gc"), self.fake.calls)  # (nor the playlists or tidying: each would be refused too)
+        self.assertIsNone(self.fake.lists)
         self.assertIn("resting until January 1", cloud.status(self.dir)["error"])
         self.fake.resting = False
         self.run_once()
         self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
         self.assertEqual(cloud.status(self.dir)["error"], "")
 
-    def test_an_account_at_its_limit_says_so_in_the_administrators_words(self):
+    def test_an_account_at_its_limit_says_so_and_sends_nothing_until_it_is_raised(self):
         self.connect()
         self.fake.limited = True
-        cloud.run(self.dir, self.listing, self.current, keyed, self.extra)
+        for _ in range(3):  # (each 10-minute check: no uploads, no details, no tidying; only the cloud's state read)
+            cloud.run(self.dir, self.listing, self.current, keyed, self.extra)
+        self.assertEqual({c for c in self.fake.calls if c[1].startswith("/api/mac/")} - {("GET", "/api/mac/state"), ("GET", "/api/mac/edits")}, set())
         st = cloud.status(self.dir)
-        self.assertEqual(st["error"], LIMIT)  # (the songs' details still went up; their sound waits)
-        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
+        self.assertEqual(st["error"], LIMIT)
+        self.assertEqual(self.fake.songs, {})
         self.assertTrue(st["cost"]["limited"])
-        self.assertEqual(st["cost"]["mailto"], "admin@example.com")
-        self.fake.limited = False  # (./deploy.sh extend)
+        self.assertNotIn("mailto", st["cost"])
+        # Ask for more, from this Mac: kept in the cloud, the button says Sent
+        self.assertEqual(cloud.ask(self.dir), "Sent. Michael will get back to you.")
+        self.assertTrue(cloud.status(self.dir)["cost"]["asked"])
+        self.assertEqual(self.fake.asked, 1)
+        self.fake.limited = False  # (Give $5 more, or ./deploy.sh extend)
         self.run_once()
         self.assertEqual(cloud.status(self.dir)["error"], "")
         self.assertEqual(cloud.status(self.dir)["cost"], {"usd": 0.12, "cap": 5, "warn": False, "limited": False})
+        self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
+
+    def test_a_full_cloud_sends_a_waiting_song_only_once_then_one_a_run_to_see_if_theres_room(self):
+        self.connect()
+        self.fake.full = True
+        self.run_once()
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
+        self.assertTrue(all(not s["aac"] for s in self.fake.songs.values()))
+        calls = len(self.fake.calls)
+        for _ in range(3):
+            self.run_once()
+        later = self.fake.calls[calls:]
+        self.assertEqual(later.count(("POST", "/api/mac/songs")), 3)  # (one a run, not both)
+        self.assertEqual(later.count(("PUT", "/api/mac/blob")), 3)  # (that one's sound tried: still no room)
+        self.fake.full = False
+        self.run_once()
+        self.run_once()
+        self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
+        calls = len(self.fake.calls)
+        self.run_once()
+        self.assertNotIn(("POST", "/api/mac/songs"), self.fake.calls[calls:])  # (all up: nothing sent again)
+
+    def test_the_administrators_mac_is_told_once_of_each_request_and_gives_from_here(self):
+        self.connect()
+        jo = {"id": "a" * 32, "day": "2026-12-17", "who": 'Jo "DJ"',
+              "line": 'Jo "DJ" asked for more · $4.90 of $5 · 31.2 GB · 1,240 songs · limit reached'}
+        self.fake.asks = [jo]
+        with mock.patch.object(cloud.subprocess, "run") as run:
+            self.run_once()
+            self.run_once()  # (the next 10-minute check: not again)
+            self.assertEqual(run.call_count, 1)
+            script = run.call_args[0][0]
+            self.assertEqual(script[:2], ["osascript", "-e"])
+            self.assertEqual(script[2], 'display notification "Jo \\"DJ\\" asked for more · $4.90 of $5 · 31.2 GB · '
+                                        '1,240 songs · limit reached" with title "The Crate"')
+            self.fake.asks = [jo, {**jo, "id": "b" * 32, "who": "Sam", "line": "Sam asked for more · $4 of $5 · 1.0 GB · 1 song"}]
+            self.run_once()
+            self.assertEqual(run.call_count, 2)
+        self.assertEqual(len(cloud.status(self.dir)["asks"]), 2)
+        self.assertEqual(cloud.give(self.dir, "a" * 32), 10)
+        self.assertEqual(self.fake.given, [{"id": "a" * 32, "usd": 5}])
+        self.assertEqual([a["id"] for a in cloud.status(self.dir)["asks"]], ["b" * 32])
 
     def test_over_the_plans_songs_nothing_is_encoded(self):
         self.connect()

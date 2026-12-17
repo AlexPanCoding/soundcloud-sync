@@ -4,7 +4,7 @@ import {now, random, json, fail, body} from './util.js';
 import {tidy, keyed, unkeyed, view, merge, changed, clean} from './cues.js';
 import {limits} from './limits.js';
 import {signedUrl} from './media.js';
-import {limited, meter, r2, Refused, withinLimit} from './spend.js';
+import {hold, isAdmin, limited, meter, openAsks, r2, Refused, withinLimit} from './spend.js';
 
 const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
 
@@ -185,12 +185,14 @@ export async function undoOrSwap(req, env, user, swap) {
 export async function macState(env, user) {
   const L = limits(env);
   const {results: s} = await env.DB.prepare('SELECT f, hash FROM songs WHERE user_id = ?').bind(user.id).all();
-  const {results: b} = await env.DB.prepare('SELECT sha FROM blobs WHERE user_id = ?').bind(user.id).all();
+  const {results: b} = await env.DB.prepare('SELECT sha FROM blobs WHERE user_id = ? AND pending = 0').bind(user.id).all();
   const last = await env.DB.prepare('SELECT max(seq) n FROM edits WHERE user_id = ?').bind(user.id).first();
   const u = await env.DB.prepare('SELECT lists_hash FROM users WHERE id = ?').bind(user.id).first();
   return json({email: user.email, bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
     audio: L.audio,  // (false: songs' sound and covers stay on the Mac; only waveforms and playlists come up)
     cost: await meter(env, user.id),  // (this month's estimate against its limit: {usd, cap, warn, limited})
+    hold: await hold(env, user.id),  // (an upload would be refused now: its words, and the Mac sends no file until it's gone)
+    ...(isAdmin(env, user) ? {asks: await openAsks(env)} : {}),  // (the administrator's Mac: requests to answer, and a notification)
     songs: Object.fromEntries(s.map(r => [r.f, r.hash])), blobs: b.map(r => r.sha), last: last.n || 0});
 }
 
@@ -211,7 +213,8 @@ export async function blob(req, env, user) {
   if (!n || n > max) return fail(413, 'too large');  // (the Mac tells this from a full space by the words)
   const L = limits(env);
   if (!L.audio && kind !== 'wave') return fail(413, 'Songs stay on your own Mac and iCloud.');
-  if (await env.DB.prepare('SELECT 1 FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first()) return json({ok: true, had: true});
+  const had = await env.DB.prepare('SELECT pending FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first();
+  if (had) return had.pending ? fail(409, 'That file is still on its way.') : json({ok: true, had: true});
   // (reserved before the put, so uploads at the same moment can't pass the ceilings together; refunded if it fails)
   // (and the account's month, with this file kept and its put, within its limit)
   const at = new Date(), room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used + ?1 WHERE id = ?2
@@ -220,12 +223,14 @@ export async function blob(req, env, user) {
     .bind(n, user.id, L.bytes, L.total).run();
   if (room.meta.changes !== 1) return full(env, user, at, n);
   const refund = () => env.DB.prepare('UPDATE users SET bytes_used = max(0, bytes_used - ?) WHERE id = ?').bind(n, user.id).run();
-  const ins = await env.DB.prepare('INSERT OR IGNORE INTO blobs (user_id, sha, kind, size, created) VALUES (?, ?, ?, ?, ?)')
-    .bind(user.id, sha, kind, n, now()).run();
-  if (ins.meta.changes !== 1) { await refund(); return json({ok: true, had: true}); }
-  const drop = async () => {
-    await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).run();
-    await refund();
+  // (its row says "on its way" with this put's own token until the put is done: gc and an account's delete leave it be)
+  const tok = 1 + crypto.getRandomValues(new Uint32Array(1))[0] % 2_000_000_000;
+  const ins = await env.DB.prepare('INSERT OR IGNORE INTO blobs (user_id, sha, kind, size, created, pending) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(user.id, sha, kind, n, now(), tok).run();
+  if (ins.meta.changes !== 1) { await refund(); return fail(409, 'That file is still on its way.'); }
+  const drop = async () => {  // (refunded only if this put's row was still there: else whatever removed it refunded it)
+    const d = await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ? AND pending = ?').bind(user.id, sha, tok).run();
+    if (d.meta.changes === 1) await refund();
   };
   const key = `u/${user.id}/${sha}`, bucket = r2(env, user.id);
   let obj;
@@ -243,6 +248,15 @@ export async function blob(req, env, user) {
     await bucket.delete(key);
     await drop();
     return fail(400, 'That file didn\'t arrive whole.');
+  }
+  // (its row and its account still there after the put: else gc or the account's delete let it go meanwhile, and the
+  // file goes too, so R2 never keeps a file nobody counts)
+  const kept = await env.DB.prepare(`UPDATE blobs SET pending = 0 WHERE user_id = ?1 AND sha = ?2 AND pending = ?3
+      AND EXISTS (SELECT 1 FROM users WHERE id = ?1)`).bind(user.id, sha, tok).run();
+  if (kept.meta.changes !== 1) {
+    await bucket.delete(key);
+    await drop();
+    return fail(409, 'Send that file again.');
   }
   return json({ok: true});
 }
@@ -272,7 +286,7 @@ export async function putSongs(req, env, user) {
       for (const k of Object.keys(mac)) if (!mac[k]) delete mac[k];
       for (const kind of ['aac', 'wave', 'cover']) {
         if (x[kind] == null) continue;
-        if (!SHA.test(x[kind]) || !(await env.DB.prepare('SELECT 1 FROM blobs WHERE user_id = ? AND sha = ? AND kind = ?')
+        if (!SHA.test(x[kind]) || !(await env.DB.prepare('SELECT 1 FROM blobs WHERE user_id = ? AND sha = ? AND kind = ? AND pending = 0')
           .bind(user.id, x[kind], kind).first())) throw new TypeError(`${kind} not uploaded`);
       }
       const old = await song(env, user, x.f);
@@ -328,17 +342,29 @@ export async function putLists(req, env, user) {
   }
   const text = JSON.stringify({lists: clean}), n = new TextEncoder().encode(text).byteLength, L = limits(env);
   // (its size in bytes_used, as the files': a smaller copy always fits, a larger one only within both ceilings; the
-  // larger of the old and new counted until the put is done)
-  const at = new Date(), room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used - lists_bytes + max(lists_bytes, ?1),
-      lists_bytes = max(lists_bytes, ?1) WHERE id = ?2 AND (?1 <= lists_bytes OR (bytes_used - lists_bytes + ?1 <= ?3
+  // larger of the old and new counted until the put is done. One copy on its way at a time (lists_busy), so the size
+  // counted is always the copy R2 keeps)
+  const at = new Date(), t = now(), busy = await env.DB.prepare('SELECT 1 FROM users WHERE id = ? AND lists_busy > ?').bind(user.id, t).first();
+  if (busy) return fail(409, 'Your playlists are already on their way.');
+  const room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used - lists_bytes + max(lists_bytes, ?1),
+      lists_bytes = max(lists_bytes, ?1), lists_busy = ?5 + 120 WHERE id = ?2 AND lists_busy <= ?5
+      AND (?1 <= lists_bytes OR (bytes_used - lists_bytes + ?1 <= ?3
         AND ${withinLimit(env, at, '?2', 'bytes_used - lists_bytes + ?1', 1)}
         AND ((SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans)) - lists_bytes + ?1 <= ?4))`)
-    .bind(n, user.id, L.bytes, L.total).run();
-  if (room.meta.changes !== 1) return full(env, user, at, n);
-  // (over the R2 budget: the old copy stays; lists_hash unchanged, so the Mac sends it again)
-  await r2(env, user.id).put(`u/${user.id}/lists.json`, text, {httpMetadata: {contentType: 'application/json'}});
-  await env.DB.prepare(`UPDATE users SET bytes_used = max(0, bytes_used - lists_bytes + ?1), lists_bytes = ?1, lists_hash = ?2
-      WHERE id = ?3`).bind(n, h, user.id).run();
+    .bind(n, user.id, L.bytes, L.total, t).run();
+  if (room.meta.changes !== 1) {
+    if (await env.DB.prepare('SELECT 1 FROM users WHERE id = ? AND lists_busy > ?').bind(user.id, t).first())
+      return fail(409, 'Your playlists are already on their way.');
+    return full(env, user, at, n);
+  }
+  try {  // (over the R2 budget: the old copy stays, counted at the larger size; lists_hash unchanged, so the Mac sends it again)
+    await r2(env, user.id).put(`u/${user.id}/lists.json`, text, {httpMetadata: {contentType: 'application/json'}});
+  } catch (err) {
+    await env.DB.prepare('UPDATE users SET lists_busy = 0 WHERE id = ?').bind(user.id).run();
+    throw err;
+  }
+  await env.DB.prepare(`UPDATE users SET bytes_used = max(0, bytes_used - lists_bytes + ?1), lists_bytes = ?1, lists_hash = ?2,
+      lists_busy = 0 WHERE id = ?3`).bind(n, h, user.id).run();
   return json({ok: true});
 }
 
@@ -359,13 +385,16 @@ export async function macEdits(req, env, user) {
     reviews: Object.fromEntries(ok.map(r => [r.f, r.ok]))});
 }
 
-/** Files no song points at any more (older than 10 minutes: an upload just made waits for its song) leave R2. */
+/** Files no song points at any more (older than 10 minutes: an upload just made waits for its song) leave R2. A file on
+ * its way stays, unless a day old (its put long gone: if it ever lands, the upload takes it out again, blob). */
 export async function gc(env, user) {
-  const {results} = await env.DB.prepare(`SELECT sha, size FROM blobs b WHERE user_id = ? AND created < ? AND NOT EXISTS
-      (SELECT 1 FROM songs s WHERE s.user_id = b.user_id AND (s.aac = b.sha OR s.wave = b.sha OR s.cover = b.sha))`)
-    .bind(user.id, now() - 600).all();
+  const t = now(), {results} = await env.DB.prepare(`SELECT sha, size, pending FROM blobs b WHERE user_id = ?
+      AND ((pending = 0 AND created < ? AND NOT EXISTS
+        (SELECT 1 FROM songs s WHERE s.user_id = b.user_id AND (s.aac = b.sha OR s.wave = b.sha OR s.cover = b.sha)))
+      OR (pending <> 0 AND created < ?))`)
+    .bind(user.id, t - 600, t - 86400).all();
   for (const r of results) {
-    const del = await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, r.sha).run();
+    const del = await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ? AND pending = ?').bind(user.id, r.sha, r.pending).run();
     if (del.meta.changes !== 1) continue;
     await r2(env, user.id).delete(`u/${user.id}/${r.sha}`);  // (DeleteObject is free at R2: never refused)
     await env.DB.prepare('UPDATE users SET bytes_used = max(0, bytes_used - ?) WHERE id = ?').bind(r.size, user.id).run();
@@ -376,11 +405,15 @@ export async function gc(env, user) {
 /** Everything of this user's gone: songs, edits, files, sessions, the account. */
 export async function deleteAccount(env, user) {
   // the rows first (with the files they name): an upload already on its way is then refused. The files stay counted in
-  // the cloud's total (orphans) until R2 has let them go: here, or by the cron's watch if this is cut short
-  const [files] = await env.DB.batch([
-    env.DB.prepare(`INSERT OR IGNORE INTO orphans (key, size) SELECT 'u/' || ?1 || '/' || sha, size FROM blobs WHERE user_id = ?1
-        UNION ALL SELECT 'u/' || ?1 || '/lists.json', lists_bytes FROM users WHERE id = ?1 RETURNING key`).bind(user.id)].concat(
-    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes'].map(tb =>
+  // the cloud's total (orphans) until R2 has let them go: here, or by the cron's watch if this is cut short. A file on
+  // its way stays counted a day (until), deleted again by every watch: its put, landing late, finds no row and takes
+  // it out itself (blob)
+  const t = now(), [files] = await env.DB.batch([
+    env.DB.prepare(`INSERT OR IGNORE INTO orphans (key, size, until)
+        SELECT 'u/' || ?1 || '/' || sha, size, CASE WHEN pending <> 0 THEN ?2 + 86400 END FROM blobs WHERE user_id = ?1
+        UNION ALL SELECT 'u/' || ?1 || '/lists.json', lists_bytes, CASE WHEN lists_busy > ?2 THEN ?2 + 86400 END
+          FROM users WHERE id = ?1 RETURNING key, until`).bind(user.id, t)].concat(
+    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks'].map(tb =>
       env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)),
     env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(user.id),  // (a used invite gone: never usable again)
     env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id)));
@@ -388,9 +421,10 @@ export async function deleteAccount(env, user) {
   // past the budget it is skipped and logged: the files named in D1 are gone already)
   const keys = files.results.map(r => r.key), bucket = r2(env, user.id);
   for (let i = 0; i < keys.length; i += 1000) {
-    const some = keys.slice(i, i + 1000);
-    await bucket.delete(some);
-    await env.DB.prepare('DELETE FROM orphans WHERE key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(some)).run();
+    const some = files.results.slice(i, i + 1000);
+    await bucket.delete(some.map(r => r.key));
+    const done = some.filter(r => !r.until).map(r => r.key);
+    if (done.length) await env.DB.prepare('DELETE FROM orphans WHERE key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(done)).run();
   }
   let cursor;
   try {

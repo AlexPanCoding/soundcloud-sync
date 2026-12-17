@@ -4093,6 +4093,10 @@ def cloud_post(body):
             _cloud_now.set()
         elif op == "leave":
             cloud.disconnect(DIR)
+        elif op == "ask":  # (Ask for more: kept in the cloud for its administrator)
+            cloud.ask(DIR)
+        elif op == "give":  # (the administrator's Give $5 more)
+            cloud.give(DIR, str(body.get("id") or ""))
         else:
             return "bad request"
     except cloud.CloudError as e:

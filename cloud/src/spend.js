@@ -1,13 +1,15 @@
-// Every R2 call goes through here. R2 is the one part of the cloud Cloudflare bills past its free amounts, and it has no
+// Every R2 call goes through here. R2 is the one part Cloudflare bills past its free amounts, and it has no
 // spending cap of its own, so each call is counted in D1 first (limits.js budget) and refused, with no R2 call at all,
-// once the month's budget for every account together, or the day's for one account, is used up.
+// once the month's or the day's budget for every account together, or the day's for one account, is used up.
 // In the same count, each account's estimated cost this month (limits.js cost: its peak storage and its operations at
 // list price) is held under its own limit (PER_USER_USD, or its own from ./deploy.sh extend): past it, nothing more.
-// The count is one D1 batch (one round trip, three rows written) per R2 call; a request that makes no R2 call writes none.
+// The count is one row written per R2 call (the account's month row, which holds its day too: D1 Free writes 100,000
+// rows a day); a request that makes no R2 call writes none.
 // Apart from that counting, a cron (watch, every 5 minutes) reads the month's totals and stops the whole cloud at 90% of
-// any of them or of ACCOUNT_USD (the halt row, read in the same batch), and ./deploy.sh stop stops it by hand.
-import {json, random} from './util.js';
-import {bill, budget, cost, costSql, limits, PRICE, WARN, WATCH} from './limits.js';
+// any of them or of ACCOUNT_USD (the halt row, read in the same count), walks the bucket for files D1 doesn't count
+// (stops it on a mismatch), and ./deploy.sh stop stops it by hand.
+import {json} from './util.js';
+import {bill, budget, cost, costSql, GB, limits, PRICE, WARN, WATCH} from './limits.js';
 
 /** An R2 call that wasn't made: `response` is the answer to give (index.js sends it). */
 export class Refused extends Error {
@@ -24,17 +26,18 @@ export const restingUntil = at => firstOfNextMonth(at).toLocaleDateString('en-US
 export const resting = (at = new Date()) =>
   json({error: `The Crate's cloud is resting until ${restingUntil(at)}.`}, 503, wait(at, firstOfNextMonth(at)));
 
+const midnight = at => Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()) + DAY;
 const tired = (at = new Date()) =>
-  json({error: 'This account has used its share of the cloud for today. It is back tomorrow.'}, 429,
-    wait(at, Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()) + DAY));
+  json({error: 'This account has used its share of the cloud for today. It is back tomorrow.'}, 429, wait(at, midnight(at)));
+// (every account together at the day's budget: D1's and Workers' free days stay inside theirs)
+const spent = (at = new Date()) =>
+  json({error: "The Crate's cloud has done all it can for today. It is back tomorrow."}, 503, wait(at, midnight(at)));
 
-/** An account past its month's limit: the words the app shows, and the address its one button writes to. */
+/** An account past its month's limit: the words the app shows (its one button: Ask for more, spend.js ask). */
 export const limitText = env => `You've reached this month's limit. The app's administrator is covering your costs for now. ${
-  admin(env) ? `To extend it, email ${admin(env)}.` : 'To extend it, ask the app\'s administrator.'}`;
+  admin(env) ? `To extend it, email ${admin(env)}.` : 'To extend it, email the app\'s administrator.'}`;
 const admin = env => /^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/i.test(env.ADMIN_EMAIL || '') ? env.ADMIN_EMAIL : '';
-export const limited = (env, at = new Date()) => json({error: limitText(env), limit: true,
-  mailto: admin(env) ? `mailto:${admin(env)}?subject=${encodeURIComponent('The Crate: my monthly limit')}` : null},
-  429, wait(at, firstOfNextMonth(at)));
+export const limited = (env, at = new Date()) => json({error: limitText(env), limit: true}, 429, wait(at, firstOfNextMonth(at)));
 
 /** The account's own SQL check: its month's cost, with its stored bytes at `bytes` and `a`, `b` more operations, still
  * within its limit. `id`, `bytes`: SQL (a bound parameter, a column); the rest are numbers. */
@@ -50,66 +53,127 @@ export const usd = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
 export const meterWords = m => m.limited ? m.text : m.warn ? `You've used ${usd(m.usd)} of your ${usd(m.cap)} this month.`
   : `${usd(m.usd)} of ${usd(m.cap)} this month`;
 
-/** This account's month so far, for its page: {usd, cap, warn, limited} (dollars). */
+/** This account's month so far, for its page: {usd, cap, warn, limited, asked} (dollars; asked: Ask for more today). */
 export async function meter(env, id, at = new Date()) {
-  const r = await env.DB.prepare(`SELECT u.bytes_used, u.cap_usd, s.peak, s.a, s.b FROM users u
-      LEFT JOIN spend s ON s.period = ? AND s.who = u.id WHERE u.id = ?`).bind(at.toISOString().slice(0, 7), id).first() || {};
+  const r = await env.DB.prepare(`SELECT u.bytes_used, u.cap_usd, s.peak, s.a, s.b,
+        EXISTS (SELECT 1 FROM asks WHERE user_id = u.id AND day = ?3) AS asked FROM users u
+      LEFT JOIN spend s ON s.period = ?1 AND s.who = u.id WHERE u.id = ?2`)
+    .bind(at.toISOString().slice(0, 7), id, at.toISOString().slice(0, 10)).first() || {};
   const usd = cost({peak: Math.max(r.peak || 0, r.bytes_used || 0), a: r.a || 0, b: r.b || 0}, at);
   const cap = r.cap_usd ?? limits(env).perUser;
-  const full = usd + PRICE.a > cap;  // (no room for one more upload)
-  return {usd: Math.round(usd * 100) / 100, cap, warn: usd >= WARN * cap, limited: full,
-    ...(full ? {text: limitText(env), mailto: admin(env) || null} : {})};
+  const full = usd + PRICE.b > cap;  // (no room for one more read: where plays are refused too)
+  return {usd: Math.round(usd * 100) / 100, cap, warn: usd >= WARN * cap, limited: full, asked: !!r.asked,
+    ...(full ? {text: limitText(env)} : {})};
+}
+
+/** What the Ask for more button says once pressed (today's request kept, or one already kept today). */
+export const ASKED = 'Sent. Michael will get back to you.';
+
+/**
+ * "Ask for more": the account's request kept in D1, one a day, for the administrator to answer inside the app (admin
+ * below, and his Mac's notification) or with ./deploy.sh status and extend. No email: nothing leaves the cloud.
+ * {ok, sent (false: one already kept today), text}.
+ */
+export async function ask(env, user, at = new Date()) {
+  const m = await meter(env, user.id, at);
+  const r = await env.DB.prepare(`SELECT bytes_used, (SELECT count(*) FROM songs WHERE user_id = ?1) AS n,
+      (SELECT label FROM invites WHERE user_id = ?1 AND label IS NOT NULL AND label <> '' LIMIT 1) AS label FROM users WHERE id = ?1`)
+    .bind(user.id).first();
+  if (!r) return json({error: 'Sign in again.'}, 401);
+  const ins = await env.DB.prepare(`INSERT INTO asks (user_id, day, at, who, usd, cap, bytes, songs, limited)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, day) DO NOTHING`)
+    .bind(user.id, at.toISOString().slice(0, 10), Math.floor(at / 1000), r.label || user.email || user.id, m.usd, m.cap,
+      r.bytes_used, r.n, m.limited ? 1 : 0).run();
+  return json({ok: true, sent: ins.meta.changes === 1, text: ASKED});
+}
+
+/** The administrator: only the account whose address is ADMIN_EMAIL (a secret, never in the repo). */
+export const isAdmin = (env, user) => !!admin(env) && !!user?.email && user.email.toLowerCase() === admin(env).toLowerCase();
+
+/** The requests not yet answered, newest first, each with its line for the account section. */
+export async function openAsks(env) {
+  const {results} = await env.DB.prepare(`SELECT user_id AS id, max(day) AS day, at, who, usd, cap, bytes, songs, limited
+      FROM asks WHERE closed IS NULL GROUP BY user_id ORDER BY at DESC LIMIT 50`).all();
+  return results.map(r => ({...r, limited: !!r.limited, line: askLine(r)}));
+}
+
+/** "Jordan asked for more · $4.90 of $5 · 31.2 GB · 1,240 songs · limit reached" */
+export const askLine = r => [`${r.who} asked for more`, `${money(r.usd)} of ${money(r.cap)}`, `${(r.bytes / GB).toFixed(1)} GB`,
+  `${Number(r.songs).toLocaleString('en-US')} song${r.songs === 1 ? '' : 's'}`].concat(r.limited ? ['limit reached'] : []).join(' · ');
+const money = v => '$' + (Number.isInteger(v) ? v : Number(v).toFixed(2));
+
+/** POST {id, usd}: as ./deploy.sh extend, `usd` more a month for that account (to ACCOUNT_USD at most), and its
+ * requests answered. The administrator only (403 for anyone else). */
+export async function give(req, env, user) {
+  if (!isAdmin(env, user)) return json({error: 'Only the administrator can do that.'}, 403);
+  const b = await req.json().catch(() => ({})), more = Number(b.usd ?? 5), L = limits(env);
+  if (typeof b.id !== 'string' || !/^[0-9a-f]{32}$/.test(b.id) || !(more > 0 && more <= L.usd)) return json({error: 'Which account, and how much?'}, 400);
+  const [u] = await env.DB.batch([
+    env.DB.prepare(`UPDATE users SET cap_usd = min(?3, round(coalesce(cap_usd, ?2) + ?1, 2)) WHERE id = ?4 RETURNING cap_usd`)
+      .bind(more, L.perUser, L.usd, b.id),
+    env.DB.prepare('UPDATE asks SET closed = ? WHERE user_id = ? AND closed IS NULL').bind(Math.floor(Date.now() / 1000), b.id),
+  ]);
+  if (!u.results.length) return json({error: 'That account is gone.'}, 404);
+  return json({ok: true, cap: u.results[0].cap_usd, asks: await openAsks(env)});
 }
 
 const halted = (h, at) => h.mode === 'resting' ? resting(at)
   : h.mode === 'stopped' ? json({error: "The Crate's cloud is resting for now."}, 503, {'Retry-After': '3600'})
-  : h.why === 'space' || h.why === 'cost' ? json({error: "The Crate's cloud is full for now: what's already there still plays."}, 503, {'Retry-After': '3600'})
+  : h.why === 'space' || h.why === 'cost' || h.why === 'mismatch' ? json({error: "The Crate's cloud is full for now: what's already there still plays."}, 503, {'Retry-After': '3600'})
   : json({error: `The Crate's cloud takes nothing new until ${restingUntil(at)}: what's already there still plays.`}, 503,
     wait(at, firstOfNextMonth(at)));
 
 /**
  * Counts `a` Class A and `b` Class B operations for this account: null when they may go ahead, else the answer to give.
- * Three rows, each added to only when the one before took this very request (its tag): the account's day (under its
- * daily cap, and the cloud not stopped for this kind of call), then its month (its cost, with its stored bytes as they
- * are now, within its limit), then every account's month (under the budget). So an account past its own cap or limit
- * never uses up anyone else's month. Any D1 error throws: no count, no R2 call.
+ * One upsert on the account's month row, made only when all hold: the cloud isn't stopped for this kind of call, every
+ * account together is inside the month's and the day's budget, this account inside its day's, and its cost this month
+ * (its stored bytes as they are now, with these calls) within its limit. So an account past its own cap or limit never
+ * uses up anyone else's. Refused: one read says why. Any D1 error throws: no count, no R2 call.
  */
 export async function spend(env, who, a, b, at = new Date()) {
   if (!a && !b) return null;
   const B = budget(env), iso = at.toISOString(), month = iso.slice(0, 7), day = iso.slice(0, 10);
   if (a > B.dayA || b > B.dayB) return tired(at);
-  if (a > B.a || b > B.b) return resting(at);
-  const tag = random(9), open = `NOT EXISTS (SELECT 1 FROM halt WHERE mode <> 'readonly' OR ${a > 0 ? 1 : 0})`;
-  const took = p => `(SELECT tag FROM spend WHERE period = ${p} AND who = ?2) = ?5`;
-  const cap = 'coalesce((SELECT cap_usd FROM users WHERE id = ?2), ?7)';
-  const [halt, mine, mon, all] = await env.DB.batch([
-    env.DB.prepare('SELECT mode, why FROM halt WHERE id = 1'),
-    env.DB.prepare(`INSERT INTO spend (period, who, a, b, tag) SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${open}
-        ON CONFLICT (period, who) DO UPDATE SET a = a + excluded.a, b = b + excluded.b, tag = excluded.tag
-        WHERE a + excluded.a <= ?6 AND b + excluded.b <= ?7 AND ${open} RETURNING a`).bind(day, who, a, b, tag, B.dayA, B.dayB),
-    env.DB.prepare(`INSERT INTO spend (period, who, a, b, tag, peak)
-          SELECT ?1, ?2, ?3, ?4, ?5, coalesce((SELECT bytes_used FROM users WHERE id = ?2), 0) WHERE ${took('?6')}
-            AND ${costSql('coalesce((SELECT bytes_used FROM users WHERE id = ?2), 0)', '?3', '?4', at)} <= ${cap}
-        ON CONFLICT (period, who) DO UPDATE SET a = a + excluded.a, b = b + excluded.b, tag = excluded.tag,
-          peak = max(peak, excluded.peak)
-        WHERE ${costSql('max(peak, excluded.peak)', 'a + excluded.a', 'b + excluded.b', at)}
-          <= ${cap} RETURNING peak, a, b`)
-      .bind(month, who, a, b, tag, day, limits(env).perUser),
-    env.DB.prepare(`INSERT INTO spend (period, who, a, b, tag) SELECT ?1, '*', ?2, ?3, ?4
-          WHERE (SELECT tag FROM spend WHERE period = ?1 AND who = ?5) = ?4
-        ON CONFLICT (period, who) DO UPDATE SET a = a + excluded.a, b = b + excluded.b, tag = excluded.tag
-        WHERE a + excluded.a <= ?6 AND b + excluded.b <= ?7 RETURNING a + b AS n`).bind(month, a, b, tag, who, B.a, B.b),
-  ]);
-  const h = halt.results[0];
-  if (h && (h.mode !== 'readonly' || a > 0)) return halted(h, at);
-  if (!mine.results.length) return tired(at);
-  if (!mon.results.length) return limited(env, at);
-  if (!all.results.length) return resting(at);
-  if (all.results[0].n === a + b) {  // (the month's first: rows older than last month go)
-    const last = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
-    await env.DB.prepare('DELETE FROM spend WHERE period < ?').bind(last).run();
-  }
+  if (a > B.a || b > B.b || a > B.allA || b > B.allB) return resting(at);
+  const open = `NOT EXISTS (SELECT 1 FROM halt WHERE mode <> 'readonly' OR ${a > 0 ? 1 : 0})`;
+  const all = (c, d) => `(SELECT coalesce(sum(${d ? `CASE WHEN day = ?5 THEN ${c} END` : c}), 0) FROM spend WHERE period = ?1 AND who <> '*')`;
+  const cap = 'coalesce((SELECT cap_usd FROM users WHERE id = ?2), ?7)', bytes = 'coalesce((SELECT bytes_used FROM users WHERE id = ?2), 0)';
+  const today = c => `CASE WHEN day = excluded.day THEN ${c} ELSE 0 END`;
+  const row = await env.DB.prepare(`INSERT INTO spend (period, who, a, b, day, da, db, peak)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?3, ?4, ${bytes}
+        WHERE ${open} AND ${all('a')} + ?3 <= ?10 AND ${all('b')} + ?4 <= ?11
+          AND ${all('da', 1)} + ?3 <= ?12 AND ${all('db', 1)} + ?4 <= ?13
+          AND ?3 <= ?8 AND ?4 <= ?9 AND ${costSql(bytes, '?3', '?4', at)} <= ${cap}
+      ON CONFLICT (period, who) DO UPDATE SET a = a + excluded.a, b = b + excluded.b, peak = max(peak, excluded.peak),
+        da = ${today('da')} + excluded.da, db = ${today('db')} + excluded.db, day = excluded.day
+      WHERE ${today('da')} + excluded.da <= ?8 AND ${today('db')} + excluded.db <= ?9
+        AND ${costSql('max(peak, excluded.peak)', 'a + excluded.a', 'b + excluded.b', at)} <= ${cap}
+      RETURNING a`).bind(month, who, a, b, day, null, limits(env).perUser, B.dayA, B.dayB, B.a, B.b, B.allA, B.allB).first();
+  return row ? null : why(env, who, a, b, at);
+}
+
+/** Why `a`, `b` more calls for this account would be refused now (the answer to give), or null: one read. */
+async function why(env, who, a, b, at = new Date()) {
+  const B = budget(env), iso = at.toISOString(), month = iso.slice(0, 7), day = iso.slice(0, 10);
+  const r = await env.DB.prepare(`SELECT h.mode, h.why, s.a, s.b, s.peak, s.day, s.da, s.db,
+        coalesce(u.bytes_used, 0) AS bytes, coalesce(u.cap_usd, ?4) AS cap, t.a AS ta, t.b AS tb, t.da AS tda, t.db AS tdb
+      FROM (SELECT coalesce(sum(a), 0) AS a, coalesce(sum(b), 0) AS b, coalesce(sum(CASE WHEN day = ?3 THEN da END), 0) AS da,
+          coalesce(sum(CASE WHEN day = ?3 THEN db END), 0) AS db FROM spend WHERE period = ?1 AND who <> '*') t
+      LEFT JOIN halt h ON h.id = 1 LEFT JOIN spend s ON s.period = ?1 AND s.who = ?2 LEFT JOIN users u ON u.id = ?2`)
+    .bind(month, who, day, limits(env).perUser).first();
+  if (r.mode && (r.mode !== 'readonly' || a > 0)) return halted(r, at);
+  const da = r.day === day ? r.da : 0, db = r.day === day ? r.db : 0;
+  if (da + a > B.dayA || db + b > B.dayB) return tired(at);
+  if (cost({peak: Math.max(r.peak || 0, r.bytes), a: (r.a || 0) + a, b: (r.b || 0) + b}, at) > r.cap + 1e-12) return limited(env, at);
+  if (r.tda + a > B.allA || r.tdb + b > B.allB) return spent(at);
+  if (r.ta + a > B.a || r.tb + b > B.b) return resting(at);
   return null;
+}
+
+/** The words for why an upload from this account would be refused now, or null (the Mac waits instead of trying). */
+export async function hold(env, who, at = new Date()) {
+  const no = await why(env, who, 1, 0, at);
+  return no ? (await no.json()).error : null;
 }
 
 /**
@@ -118,40 +182,101 @@ export async function spend(env, who, a, b, at = new Date()) {
  * R2 bill with the most it has held all month, limits.js bill): reads -> resting (no R2 call at all) until the 1st;
  * writes, space or cost -> readonly (nothing new goes up for anyone; what's there still plays). Under 90% again (a new
  * month, files removed), it opens by itself; a stop by hand (./deploy.sh stop) stays until ./deploy.sh start.
- * Then it lets go of a deleted account's files still in R2 (orphans; deletes are free), a few thousand a run.
+ * Then it lets go of a deleted account's files still in R2 (orphans; deletes are free), a few thousand a run, and
+ * walks on through the bucket (audit): files there that D1 doesn't count, past AUDIT_MAX bytes, stop uploads for
+ * everyone (readonly, 'mismatch', until ./deploy.sh start).
  */
 export async function watch(env, at = new Date()) {
-  const B = budget(env), L = limits(env), month = at.toISOString().slice(0, 7);
-  const [kept, h] = await env.DB.batch([
+  const B = budget(env), L = limits(env), month = at.toISOString().slice(0, 7), t = Math.floor(at / 1000);
+  const [kept, h, ops] = await env.DB.batch([
     env.DB.prepare(`SELECT (SELECT coalesce(sum(bytes_used), 0) FROM users)
         + (SELECT coalesce(sum(size), 0) FROM orphans) AS n`),
     env.DB.prepare('SELECT mode, why FROM halt WHERE id = 1'),
+    env.DB.prepare("SELECT coalesce(sum(a), 0) AS a, coalesce(sum(b), 0) AS b FROM spend WHERE period = ? AND who <> '*'").bind(month),
   ]);
-  const n = kept.results[0].n, was = h.results[0];
-  // (the month's peak kept on every account's row, as R2 bills the most held each day)
-  const m = await env.DB.prepare(`INSERT INTO spend (period, who, peak) VALUES (?1, '*', ?2)
-      ON CONFLICT (period, who) DO UPDATE SET peak = max(peak, excluded.peak) RETURNING a, b, peak`).bind(month, n).first();
-  const {a, b, peak} = m, usd = bill({peak, a, b}, at);
+  const n = kept.results[0].n, was = h.results[0], {a, b} = ops.results[0];
+  // (the month's peak of every account's bytes together, as R2 bills the most held each day)
+  const {peak} = await env.DB.prepare(`INSERT INTO spend (period, who, peak) VALUES (?1, '*', ?2)
+      ON CONFLICT (period, who) DO UPDATE SET peak = max(peak, excluded.peak) RETURNING peak`).bind(month, n).first();
+  const usd = bill({peak, a, b}, at), sticky = was?.mode === 'stopped' || was?.why === 'mismatch';
   const [mode, why] = b >= WATCH * B.b ? ['resting', 'reads'] : a >= WATCH * B.a ? ['readonly', 'writes']
     : n >= WATCH * L.total ? ['readonly', 'space'] : usd >= WATCH * L.usd ? ['readonly', 'cost'] : [null, ''];
-  const state = {mode: was?.mode === 'stopped' ? 'stopped' : mode, a, b, bytes: n, peak, usd: Math.round(usd * 100) / 100};
-  if (was?.mode !== 'stopped' && (was?.mode !== mode || (mode && was.why !== why))) {
+  const state = {mode: sticky ? was.mode : mode, a, b, bytes: n, peak, usd: Math.round(usd * 100) / 100};
+  if (!sticky && (was?.mode !== mode || (mode && was.why !== why))) {
     if (mode) {
-      await env.DB.prepare(`INSERT INTO halt (id, mode, why, at) VALUES (1, ?1, ?2, ?3)
-          ON CONFLICT (id) DO UPDATE SET mode = ?1, why = ?2, at = ?3`).bind(mode, why, Math.floor(at / 1000)).run();
+      await stop(env, mode, why, t);
       console.error(`PROBLEM The Crate's cloud is now ${mode} (${why} past ${WATCH * 100}%):`, JSON.stringify(state));
     } else {
-      await env.DB.prepare("DELETE FROM halt WHERE id = 1 AND mode <> 'stopped'").run();
+      await env.DB.prepare("DELETE FROM halt WHERE id = 1 AND mode <> 'stopped' AND why <> 'mismatch'").run();
       console.log('The Crate\'s cloud is open again:', JSON.stringify(state));
     }
   }
-  const {results} = await env.DB.prepare('SELECT key FROM orphans LIMIT 5000').all();
+  // (rows older than last month go)
+  const last = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  await env.DB.prepare('DELETE FROM spend WHERE period < ?').bind(last).run();
+  // (a file on its way when its account went keeps its row, deleted again each run, until it can't land any more)
+  const {results} = await env.DB.prepare('SELECT key, until FROM orphans ORDER BY until IS NOT NULL, key LIMIT 5000').all();
   for (let i = 0; i < results.length; i += 1000) {
-    const keys = results.slice(i, i + 1000).map(r => r.key);
-    await env.BUCKET.delete(keys);
-    await env.DB.prepare('DELETE FROM orphans WHERE key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(keys)).run();
+    const some = results.slice(i, i + 1000);
+    await env.BUCKET.delete(some.map(r => r.key));
+    const done = some.filter(r => !r.until || r.until < t).map(r => r.key);
+    if (done.length) await env.DB.prepare('DELETE FROM orphans WHERE key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(done)).run();
   }
-  return {...state, orphans: results.length};
+  const audit = sticky || (mode === 'resting') ? null : await walk(env, at);
+  return {...state, orphans: results.length, ...(audit ? {audit} : {})};
+}
+
+const stop = (env, mode, why, t) => env.DB.prepare(`INSERT INTO halt (id, mode, why, at) VALUES (1, ?1, ?2, ?3)
+    ON CONFLICT (id) DO UPDATE SET mode = ?1, why = ?2, at = ?3 WHERE halt.mode <> 'stopped'`).bind(mode, why, t).run();
+
+/** Files in R2 that D1 doesn't count, at most this many bytes, before the watch stops uploads (a few hundred MB). */
+export const AUDIT_MAX = 300e6;
+const AUDIT_PAGES = 3;  // (1,000 files a page, each listing one Class A: about 860 a day, counted as 'audit')
+const SETTLED = 3600_000;  // (a file this new may still be on its way: its row comes with it)
+
+/**
+ * A few pages of the bucket, on from where the last run stopped: each file must be a blob row of its account's, its
+ * lists.json while the account is there, or an orphan. The rest, if over an hour old, is space nobody counts: its bytes
+ * added up over the walk, and past AUDIT_MAX the cloud takes nothing new (PROBLEM in the log; nothing is deleted).
+ */
+async function walk(env, at) {
+  const t = Math.floor(at / 1000);
+  let au = await env.DB.prepare('SELECT cursor, found FROM audit WHERE id = 1').first();
+  if (!au) {
+    await env.DB.prepare('INSERT OR IGNORE INTO audit (id, cursor, found, started) VALUES (1, NULL, 0, ?)').bind(t).run();
+    au = {cursor: null, found: 0};
+  }
+  const bucket = r2(env, 'audit');
+  let cursor = au.cursor || undefined, found = au.found, files = 0, stray = [];
+  try {
+    for (let p = 0; p < AUDIT_PAGES; p++) {
+      const l = await bucket.list({cursor, limit: 1000});
+      files += l.objects.length;
+      if (l.objects.length) {
+        const {results} = await env.DB.prepare(`SELECT value AS key FROM json_each(?1) k
+            WHERE NOT EXISTS (SELECT 1 FROM orphans o WHERE o.key = k.value)
+              AND NOT EXISTS (SELECT 1 FROM blobs b WHERE b.user_id = substr(k.value, 3, 32) AND b.sha = substr(k.value, 36))
+              AND NOT (substr(k.value, 36) = 'lists.json' AND EXISTS (SELECT 1 FROM users WHERE id = substr(k.value, 3, 32)))`)
+          .bind(JSON.stringify(l.objects.map(o => o.key))).all();
+        const odd = new Set(results.map(r => r.key));
+        for (const o of l.objects) if (odd.has(o.key) && at - new Date(o.uploaded) > SETTLED) { found += o.size; stray.push(o.key); }
+      }
+      cursor = l.truncated ? l.cursor : undefined;
+      if (!cursor) break;
+    }
+  } catch (err) {
+    if (!(err instanceof Refused)) throw err;
+    return {skipped: 'over the R2 budget'};
+  }
+  if (stray.length) console.error('PROBLEM files in R2 that D1 does not count:', stray.length, stray.slice(0, 5).join(' '));
+  if (found > Math.min(AUDIT_MAX, Number(env.AUDIT_MAX_BYTES) || AUDIT_MAX)) {  // (a var may lower it: the tests)
+    await stop(env, 'readonly', 'mismatch', t);
+    console.error(`PROBLEM The Crate's cloud is now readonly (mismatch): ${(found / 1e6).toFixed(0)} MB in R2 that D1 doesn't count. ` +
+      'Look (./deploy.sh status), then ./deploy.sh start.');
+  }
+  await env.DB.prepare('UPDATE audit SET cursor = ?1, found = ?2, started = CASE WHEN ?1 IS NULL THEN ?3 ELSE started END WHERE id = 1')
+    .bind(cursor || null, cursor ? found : 0, t).run();
+  return {files, found, stray: stray.length};
 }
 
 /**

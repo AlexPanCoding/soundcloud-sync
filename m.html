@@ -68,7 +68,7 @@
   .wait[hidden] { display: none; }
   .wait button { min-height: 34px; padding: 4px 12px; }
   .nudge { display: flex; gap: 8px; }
-  #notes { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+  #notes, #asks { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
   .note button { min-height: 34px; padding: 4px 10px; }
   #toast { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); display: none; gap: 8px; align-items: center;
@@ -87,6 +87,7 @@
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:46%"></select>
   </div>
+  <div id="asks"></div>
   <div id="rows"></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <footer class="bar">
@@ -249,13 +250,29 @@ async function freshList() {
   listTry = Date.now();
   try { const d = await api('/m/api/songs'); await put('kv', d, 'songs'); listAt = Date.now(); await takeSongs(d); } catch (e) {}
 }
-// the cloud: this month's cost against the account's limit, said only at 80% and at the limit (one button: email)
+// the cloud: this month's cost against the account's limit, said only at 80% and at the limit, with its one button:
+// Ask for more (the request kept in the cloud for the administrator, one a day). The administrator's phone shows the
+// requests, each with Give $5 more.
 const money = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
-async function costNote() {
-  const c = (await api('/api/me').catch(() => ({}))).cost;
-  if (c && c.limited) toast(c.text, c.mailto ? 'Email' : '', () => { location.href = 'mailto:' + c.mailto; }, true);
-  else if (c && c.warn) toast(`You've used ${money(c.usd)} of your ${money(c.cap)} this month.`);
+async function costNote(me) {
+  me = me || await api('/api/me').catch(() => ({}));
+  const c = me.cost, more = c && !c.asked ? 'Ask for more' : '';
+  if (c && c.limited) toast(c.text, more, askMore, true);
+  else if (c && c.warn) toast(`You've used ${money(c.usd)} of your ${money(c.cap)} this month.`, more, askMore);
+  asks(me.asks);
 }
+async function askMore() {
+  try { toast((await api('/api/ask', {})).text); } catch (e) { toast(e.status ? e.message : 'Asking needs the cloud: try again online.'); }
+}
+function asks(list) {
+  $('#asks').innerHTML = (list || []).map(a => `<div class="note"><span class="grow">${esc(a.line)}</span>
+    <button data-give="${esc(a.id)}">Give $5 more</button></div>`).join('');
+}
+$('#asks').onclick = async e => {
+  const b = e.target.closest('[data-give]'); if (!b) return;
+  try { const r = await api('/api/admin/give', {id: b.dataset.give}); asks(r.asks); toast(`Given: ${money(r.cap)} a month now.`); }
+  catch (err) { toast(err.status ? err.message : 'That needs the cloud: try again online.'); }
+};
 async function loadLists() {
   let d = null;
   // (offline, or a Mac without it: the last ones kept, else the songs' own. Like /art, it answers only the page's own
@@ -517,7 +534,13 @@ $('#jb').onclick = () => jump(-4); $('#jf').onclick = () => jump(4);
 $('#play').onclick = () => { if (!A.src) return toast("This song's sound isn't on the phone."); A.paused ? A.play().catch(() => {}) : A.pause(); };
 A.onplay = () => { $('#play').textContent = '❚❚'; loop(); if (cur) played(cur.s.f); };
 A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
-A.onerror = () => { if (A.src) $('#state').textContent = "Can't play this here"; };
+A.onerror = async () => {  // (refused partway through: at the account's limit, its words and its one button)
+  if (!A.src) return;
+  $('#state').textContent = "Can't play this here";
+  if (HOME !== 'the cloud') return;
+  const me = await api('/api/me').catch(() => null);
+  if (me && me.cost && me.cost.limited) { $('#state').textContent = ''; costNote(me); }
+};
 function loop() { draw(); if (!A.paused) requestAnimationFrame(loop); }
 
 // ---- pads and memory cues -------------------------------------------------------------------------------------------
