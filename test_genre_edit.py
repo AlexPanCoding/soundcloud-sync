@@ -161,5 +161,61 @@ class Page(unittest.TestCase):
         self.assertNotIn("Dubstep", names)
 
 
+    def test_add_a_genre_with_words_that_mean_it(self):
+        """A new genre and the words typed for it: songs tagged those words go to it, ahead of the built-in names
+        (Bass House catches "bass house" on its own), into its deck playlist and its USB folder. A song's own pick
+        still wins."""
+        self.assertIsNone(app.dj_post("/api/dj/list", {"add": "Bassline", "words": "bass house,  bassline , "}))
+        g = genres.load(self.dir)
+        self.assertEqual(g["words"], {"Bassline": ["bass house", "bassline"]})
+        g["list"].append("Bass House")
+        song = {"key": "x", "sc_genre": "Bass House", "rel": "x.mp3", "playlist": "", "mtime": 1, "index": 0}
+        self.assertEqual(genres.decide(song, g), (["Bassline"], "SoundCloud"))
+        self.assertEqual(genres.decide({"key": "y", "sc_tags": ["basshouse"]}, g)[0], ["Bassline"])
+        self.assertEqual(genres.decide({"key": "z", "title": "Wobble (Bassline Mix)"}, g)[0], ["Bassline"])
+        song["genres"] = genres.decide(song, g)[0]
+        self.assertIn("Bassline", [n for n, _ in dj.playlists([song], g)])
+        cfg = dict(layout.load(self.dir), mode="genre")
+        self.assertEqual(layout.folder(song["genres"], cfg), os.path.join(layout.EDM, "Bassline"))
+        g["songs"]["x"] = ["House"]  # his pick for that song
+        self.assertEqual(genres.decide(song, g), (["House"], "your pick"))
+
+    def test_words_for_a_genre_change_clear_and_move(self):
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "briddim, tearout"}))
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Dubstep", "words": "tearout"}))  # a word means one genre
+        g = genres.load(self.dir)
+        self.assertEqual(g["words"], {"Riddim": ["briddim"], "Dubstep": ["tearout"]})
+        self.assertEqual(genres.match("briddim", genres.table_of(g)), "Riddim")  # (built in: Dubstep)
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": ""}))
+        self.assertEqual(genres.load(self.dir)["words"], {"Dubstep": ["tearout"]})
+        self.assertTrue(app.dj_post("/api/dj/list", {"genre": "Jazz", "words": "swing"}))
+        self.assertTrue(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": ",".join("w%d" % i for i in range(21))}))
+        self.assertTrue(app.dj_post("/api/dj/list", {"add": "Bad", "words": "x" * 41}))
+        self.assertNotIn("Bad", genres.load(self.dir)["list"])  # nothing saved when its words are refused
+
+    def test_words_follow_a_rename_and_a_merge_and_go_with_a_delete(self):
+        app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "briddim"})
+        app.dj_post("/api/dj/list", {"genre": "Dubstep", "words": "tearout"})
+        app.dj_post("/api/dj/list", {"rename": "Riddim", "to": "Heavy"})
+        self.assertEqual(genres.load(self.dir)["words"]["Heavy"], ["briddim"])
+        app.dj_post("/api/dj/list", {"rename": "Heavy", "to": "dubstep"})  # merged
+        g = genres.load(self.dir)
+        self.assertEqual(g["words"], {"Dubstep": ["tearout", "briddim"]})
+        app.dj_post("/api/dj/list", {"remove": "Dubstep"})
+        self.assertEqual(genres.load(self.dir)["words"], {})
+
+    def test_delete_into_other(self):
+        """"Its songs to Other": a genre named Other is made for them, filed with the not-EDM songs."""
+        app.dj_post("/api/dj/genres", {"key": "a", "genres": ["Dubstep"]})
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "Dubstep", "to": "Other"}))
+        g = genres.load(self.dir)
+        self.assertEqual(g["songs"]["a"], ["Other"])
+        self.assertNotIn("Dubstep", g["list"])
+        self.assertFalse(layout.edm(["Other"], layout.load(self.dir)))
+        app.dj_post("/api/dj/genres", {"key": "c", "genres": ["Riddim"]})
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "Riddim", "to": "other"}))  # Other there: merged
+        self.assertEqual(genres.load(self.dir)["songs"]["c"], ["Other"])
+
+
 if __name__ == "__main__":
     unittest.main()

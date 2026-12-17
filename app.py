@@ -1314,7 +1314,7 @@ def state():
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
         "have": have, "buy": buy, "sameSong": same_song(), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
-        "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"],
+        "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"], "helper": dj.options(DIR)["helper"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
         "inboxWhy": {k: v.get("text", "") for k, v in freedl.load_json(DIR, freedl.WHY).items() if isinstance(v, dict)},
         "inboxFile": {k: os.path.basename(v["file"]) for k, v in freedl.load_json(DIR, freedl.WHY).items()
@@ -1841,7 +1841,7 @@ def dj_state():
         b = gone.setdefault(r["id"], {"id": r["id"], "where": r["where"], "n": 0, "name": r.get("name", ""), "when": r.get("when", "")})
         b["n"] += 1
     last = lambda *words: last_line(log, *words)
-    out = {"songs": songs, "list": g["list"], "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
+    out = {"songs": songs, "list": g["list"], "words": g.get("words", {}), "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
             "rekordboxSoon": _rb["file"],
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
@@ -2873,6 +2873,9 @@ def paste_goes_to(url, text):
     return "ask"
 
 
+OTHER_GENRE = "Other"  # where a deleted genre's songs can go (dj.html): a genre of that name, filed as not EDM
+
+
 def dj_post(path, body):
     """The DJ library page's buttons. Returns an error line, or None when done."""
     if path == "/api/dj/recognise":  # the AcoustID key for recognising songs by their sound; "" switches it off
@@ -2891,8 +2894,11 @@ def dj_post(path, body):
         usb, ids = str(body.get("usb", "")), body.get("lists")
         if usb not in friend.volumes():
             return "That USB isn't plugged in any more."
-        if not isinstance(ids, list) or not ids or len(ids) > 2000 or not all(
-                isinstance(i, str) and re.fullmatch(r"rb:(all|\d+)|tree:Contents|dir:[^\x00-\x1f]{1,400}", i) for i in ids):
+        if isinstance(ids, list) and len(ids) > 10000:
+            return "Up to 10,000 songs at a time: tick a playlist or folder for more."
+        if not isinstance(ids, list) or not ids or not all(
+                isinstance(i, str) and re.fullmatch(r"rb:(all|\d+)|tree:Contents|dir:[^\x00-\x1f]{1,400}|song:[0-9a-f]{10}", i)
+                for i in ids):
             return "Tick what to copy first."
         if friend.progress(DIR):
             return "A copy from another USB is still running."
@@ -3052,7 +3058,7 @@ def dj_post(path, body):
         return cloud_post(body)
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
-        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked"}:  # those are the free run's
+        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper"}:  # those are the free run's
             dj_run(0)
         return err
     if path == "/api/dj/dead-clear":  # Clear: rekordbox's rows whose song is gone for good leave it once it's closed
@@ -3222,6 +3228,12 @@ def dj_post(path, body):
         rest = [x for x in cfg["other"] if x.casefold() != was.casefold()]
         if len(rest) < len(cfg["other"]):
             layout.save(DIR, other=rest if merge else [*rest, genres.find(g, new)])
+        elif not merge and genres.norm(new) == genres.norm(OTHER_GENRE):  # deleted into "Other": not EDM
+            layout.save(DIR, other=[*cfg["other"], genres.find(g, new)])
+    elif path == "/api/dj/list" and "words" in body and not body.get("add"):  # the words that mean a genre
+        err = genres.set_words(g, str(body.get("genre") or ""), body.get("words"))
+        if err:
+            return err
     elif path == "/api/dj/list":  # your genre list: add one, or take one off (and off every track you gave it to)
         name = genre_name(body.get("add") or body.get("remove"))
         if not name:
@@ -3233,6 +3245,9 @@ def dj_post(path, body):
             if len(g["list"]) >= 60:
                 return "That's a lot of genres: take one off first."
             g["list"].append(name)
+            err = genres.set_words(g, name, body.get("words") or "")
+            if err:
+                return err
         else:
             genres.remove(g, name)
             cfg = layout.load(DIR)  # a later genre of the same name starts as EDM again

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Songs from another USB into this Mac's library: a friend's stick, or songs on your own USB that The Crate didn't
-put there. You pick playlists (the other USB's rekordbox library) or folders on the Library Manager page; each song
+put there. You pick playlists (the other USB's rekordbox library), folders, or single songs on the Library Manager
+page; each song
 is copied into the music folder on the Mac, where it is one of your songs like any other: safety-checked, listened
 to (tempo and key), given genres, written into every deck library and copied to your own USB, once, by usb.sh.
 What a rekordbox USB knows about a song comes along: the playlists it is in, and its analysis files (beat grid,
@@ -17,7 +18,7 @@ The other USB is only ever read: its library is read from a copy made on the Mac
 Also kept here: the songs you asked a better copy of (better.tsv; soulseek.py looks for them with the rest).
 Standard library only; reading a rekordbox library needs the private Python (dj-setup.sh). Without it, folders can
 still be copied."""
-import fcntl, json, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, zlib
+import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, zlib
 
 import place
 
@@ -271,10 +272,26 @@ def named(lib):
     return out, ours
 
 
+def song_id(path):
+    """A single song ticked on the page, by its place on that USB (short: thousands fit in one request)."""
+    return "song:" + hashlib.sha1(path.encode("utf-8", "surrogateescape")).hexdigest()[:10]
+
+
+def song_name(t):
+    """A song as the page lists it: "Artist - Title" from a rekordbox library, else its file name."""
+    if t.get("title"):
+        return f"{t['artist']} - {t['title']}" if t.get("artist") else t["title"]
+    return os.path.splitext(os.path.basename(t["path"]))[0]
+
+
 def pick(dir, vol, ids=None):
     """What a USB offers, or with ids only those: [(id, name, [track], kind)], each track {"path" (inside the USB),
-    "size", and for a rekordbox library its "anlz", "bpm", "key", "cues", "kbps"}. And the USB's own name."""
+    "size", and for a rekordbox library its "anlz", "bpm", "key", "cues", "kbps"}. And the USB's own name.
+    Songs ticked one by one (song_id) come as one more entry, "Songs you picked", taken only from what the USB
+    offers anyway."""
     base = os.path.join(root(), vol)
+    songs_ticked = {i for i in ids or () if i.startswith("song:")}
+    full = not ids or bool(songs_ticked)
     own = vol == (rows(dir, "usb.txt", 1) or [[""]])[0][0].strip()
     lib = library_of(dir, vol)
     out = []
@@ -291,16 +308,19 @@ def pick(dir, vol, ids=None):
             got = [ok[c] for c in lib["members"].get(i, []) if c in ok]
             if got and not (own and i in ours):
                 out.append(("rb:" + i, name, got, "playlist"))
-    elif os.path.isdir(os.path.join(base, "Contents")) and (not ids or "tree:Contents" in ids):
+    elif os.path.isdir(os.path.join(base, "Contents")) and (full or "tree:Contents" in ids):
         songs = tree(base, "Contents")
         if songs:
             out.append(("tree:Contents", "Everything rekordbox put on it", [{"path": "/" + s} for s in songs], "all"))
-    if not ids or any(i.startswith("dir:") for i in ids):
+    if full or any(i.startswith("dir:") for i in ids):
         for rel, songs in folders(base, own, not lib and not os.path.isdir(os.path.join(base, "Contents"))):
             out.append(("dir:" + rel, rel or "Loose songs on it",
                         [{"path": "/" + os.path.join(rel, s)} for s in songs], "folder"))
     if ids:
+        one_by_one = {t["path"]: t for _, _, tracks, _ in out for t in tracks if song_id(t["path"]) in songs_ticked}
         out = [o for o in out if o[0] in ids]
+        if one_by_one:  # ("all": no playlist of its own; each song still joins any ticked playlist it is in)
+            out.append(("songs", "Songs you picked", list(one_by_one.values()), "all"))
     return out, (lib or {}).get("name") or vol, own
 
 
@@ -318,7 +338,7 @@ def scan(dir, src):
     for vol in volumes():
         lists, name, own = pick(dir, vol)
         base = os.path.join(root(), vol)
-        shown = []
+        shown, songs = [], {}
         for i, title, tracks, kind in lists:
             size = 0
             for t in tracks:
@@ -330,10 +350,13 @@ def scan(dir, src):
                 size += t["size"]
             shown.append({"id": i, "name": title, "kind": kind, "count": len(tracks), "mb": round(size / 1e6),
                           "low": sum(low(os.path.splitext(t["path"])[1], t.get("kbps", 0)) for t in tracks)})
+            for t in tracks:  # every song once, to tick one by one
+                songs.setdefault(t["path"], {"id": song_id(t["path"]), "name": song_name(t), "mb": round(t["size"] / 1e6, 1)})
         if shown:
             older = not any(s["id"].startswith("rb:") for s in shown) and \
                 os.path.isfile(os.path.join(base, "PIONEER", "rekordbox", "export.pdb"))
             usbs.append({"usb": vol, "name": name, "own": own, "lists": shown, "older": older,
+                         "songs": sorted(songs.values(), key=lambda x: x["name"].casefold()),
                          "rekordbox": any(s["id"].startswith("rb:") for s in shown)})
     try:
         free = shutil.disk_usage(src if os.path.isdir(src) else os.path.dirname(src)).free

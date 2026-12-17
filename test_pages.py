@@ -490,6 +490,28 @@ class SmartOptions(unittest.TestCase):
         o = self.dj.options(self.tmp.name)
         self.assertEqual((o["smartCues"], o["smartAsked"], o["smartBars"]), ("all", True, True))
 
+    def test_helper_is_kept_in_the_options(self):
+        """Claude or Codex, picked once (index.html asks when both are installed): kept on the Mac, not only in
+        one browser; Options changes it; anything else is refused."""
+        self.assertEqual(self.dj.options(self.tmp.name)["helper"], "")
+        self.assertIsNone(self.dj.set_options(self.tmp.name, {"helper": "codex"}))
+        self.assertEqual(self.dj.options(self.tmp.name)["helper"], "codex")
+        self.assertIsNotNone(self.dj.set_options(self.tmp.name, {"helper": "gemini"}))
+        self.assertIsNotNone(self.dj.set_options(self.tmp.name, {"helper": True}))
+        self.assertEqual(self.dj.options(self.tmp.name)["helper"], "codex")
+        self.save({"helper": "someone"})
+        self.assertEqual(self.dj.options(self.tmp.name)["helper"], "")
+
+    def test_helper_choice_on_the_page(self):
+        """The only one installed is used without asking; with both, it asks once and the label names the pick."""
+        page = open(os.path.join(HERE, "index.html"), encoding="utf-8").read()
+        self.assertIn("const chosen = s => (s.agents || []).length === 1 ? s.agents[0]", page)
+        self.assertIn("'Which should do it?'", page)
+        self.assertIn("call('/api/dj/options', { helper: w })", page)
+        self.assertNotIn("localStorage.setItem('crateAgent'", page)
+        self.assertNotIn("'or Codex'", page)
+        self.assertIn("line('Helper',", open(os.path.join(HERE, "dj.html"), encoding="utf-8").read())
+
     def test_look_is_checked_before_it_is_saved(self):
         self.assertIsNotNone(self.dj.set_options(self.tmp.name, {"smartLook": {"Drop": {"color": "#123456"}}}))
         self.assertIsNone(self.dj.set_options(self.tmp.name, {"smartLook": {"Drop": {"name": "Peak"}}}))

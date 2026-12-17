@@ -37,6 +37,7 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "comment": True,     # ...and when a gate won't open without a comment, posts commentText (else skips it)
             "commentAsked": False}  # the comment choice was shown once (index.html asks at the first run)
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
+CHOICES = {"helper": ("claude", "codex")}  # Claude or Codex does the clicking (index.html); "" until picked
 
 
 def options(dir):
@@ -49,7 +50,8 @@ def options(dir):
             "smartCues": smartedit.mode(got.get("smartCues")),
             **({"smartAsked": True} if "smartCues" in got and "smartAsked" not in got else {}),  # chose before it asked
             "smartLook": smartedit.look(got.get("smartLook")) or {},
-            **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()}}
+            **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()},
+            **{k: got[k] if got.get(k) in v else "" for k, v in CHOICES.items()}}
 
 
 def set_options(dir, body):
@@ -65,6 +67,9 @@ def set_options(dir, body):
                 return "That isn't one of the options."
             if v == "new" and new[k] != "new":  # new songs: from now on
                 smartedit.queue(dir, {"op": "since"})
+        elif k in CHOICES:
+            if v not in CHOICES[k]:
+                return "That isn't one of the options."
         elif k == "smartLook":
             v = smartedit.look(v)
             if v is None:
