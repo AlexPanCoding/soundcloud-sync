@@ -9,6 +9,7 @@ from unittest import mock
 import dj, slskshare
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+open_ = open
 
 # What sockseek writes when people turn a download away (names made up).
 RUN_LOG = r"""[soulseek] Logging in as someone..
@@ -242,7 +243,7 @@ class Sharing(unittest.TestCase):
             self.assertEqual(int(f.read()), pid)
         with open(os.path.join(self.dir, slskshare.HOME, "slskd.yml")) as f:
             conf = json.load(f)
-        self.assertEqual(conf["shares"]["directories"], [os.path.realpath(self.music)])
+        self.assertEqual(conf["shares"]["directories"], [self.sh.share])  # (the safety-checked songs: links())
         self.assertNotIn("pw-for-test", json.dumps(conf))  # the password goes in slskd's environment only
         self.assertEqual(os.stat(os.path.join(self.dir, slskshare.HOME)).st_mode & 0o777, 0o700)
         self.logged_in = True
@@ -455,30 +456,170 @@ class Sharing(unittest.TestCase):
     def test_only_the_pinned_slskd_is_ever_started(self):
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home)
-        link = os.path.join(home, "bin", "slskd")
-        os.makedirs(os.path.dirname(link))
-        with mock.patch.object(slskshare, "SLSKD", link), \
-                mock.patch.object(slskshare.os.path, "expanduser", lambda x: x.replace("~", home)):
-            with open(link, "w") as f:
+        real = os.path.join(home, "crate-slskd", "slskd")
+        os.makedirs(os.path.dirname(real))
+        with open(real, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(real, 0o755)
+        with mock.patch.object(slskshare, "SLSKD", real):
+            self.assertFalse(slskshare.managed(real, self.dir))  # no fingerprint from the installer: never
+            with open(os.path.join(self.dir, slskshare.DIGEST), "w") as f:
+                f.write(hashlib.sha256(b"#!/bin/sh\n").hexdigest() + "\n")
+            self.assertTrue(slskshare.managed(real, self.dir))  # what soulseek-share.sh installed
+            with open(real, "a") as f:
+                f.write("echo changed\n")
+            self.assertFalse(slskshare.managed(real, self.dir))  # changed since: not ours any more
+            os.remove(real)
+            other = os.path.join(home, "other")
+            with open(other, "w") as f:
                 f.write("#!/bin/sh\n")
-            os.chmod(link, 0o755)
-            self.assertFalse(slskshare.managed(link))  # a program put there: not ours
-            os.remove(link)
-            with open(os.path.join(home, "f"), "w") as f:
-                f.write("#!/bin/sh\n")
-            os.chmod(os.path.join(home, "f"), 0o755)
-            os.symlink(os.path.join(home, "f"), link)
-            self.assertFalse(slskshare.managed(link))  # a link elsewhere: not ours
-            os.remove(link)
-            with open(os.path.join(HERE, "soulseek-share.sh")) as f:
-                ver = re.search(r"^SLSKD_VER=([\w.]+)", f.read(), re.M).group(1)
-            real = os.path.join(home, ".local", "share", "slskd-" + ver, "slskd")
-            os.makedirs(os.path.dirname(real))
-            with open(real, "w") as f:
-                f.write("#!/bin/sh\n")
-            os.chmod(real, 0o755)
-            os.symlink(real, link)
-            self.assertTrue(slskshare.managed(link))  # what soulseek-share.sh installs
+            os.chmod(other, 0o755)
+            os.symlink(other, real)
+            self.assertFalse(slskshare.managed(real, self.dir))  # a link, even to the same bytes: never
+            self.sh.binary = real
+            self.sh.step()
+            self.assertFalse(self.sh.running())
+            self.assertEqual(self.sh.state["state"], "missing")
+
+    def test_another_slskd_on_this_mac_is_never_touched(self):
+        with open(os.path.join(HERE, "soulseek-share.sh")) as f:
+            src = f.read()
+        self.assertNotIn(".local/bin/slskd", src)
+        self.assertNotIn("ln -s", src)
+        self.assertIn('V="$HOME/.local/share/crate-slskd-$SLSKD_VER"', src)
+        self.assertEqual(slskshare.SLSKD, os.path.expanduser(f"~/.local/share/crate-slskd-{slskshare._pinned()}/slskd"))
+        self.assertIn('rm -rf "$V"', src)  # (only its own folder)
+
+    def approve(self, *rels, scanned=True):
+        """Rows in safety-ok.tsv for these files as they are now (what safety.check writes)."""
+        with open(os.path.join(self.dir, "safety-ok.tsv"), "a") as f:
+            for rel in rels:
+                st = os.stat(os.path.join(self.music, rel))
+                f.write(f"{rel}\t{st.st_size}\t{int(st.st_mtime)}" + ("\t1" if scanned else "") + "\n")
+
+    def song(self, rel, data=b"ID3 a song"):
+        p = os.path.join(self.music, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def shared(self):
+        out = set()
+        for r, _, files in os.walk(self.sh.share):
+            out |= {os.path.relpath(os.path.join(r, f), self.sh.share) for f in files}
+        return out
+
+    def test_only_songs_the_safety_check_passed_are_shared(self):
+        for rel in ("ok.mp3", "Sub/ok.flac", "changed.mp3", "unchecked.mp3", "notes.txt"):
+            self.song(rel)
+        os.symlink(os.path.join(self.music, "ok.mp3"), os.path.join(self.music, "link.mp3"))
+        self.approve("ok.mp3", "Sub/ok.flac", "changed.mp3", "notes.txt")
+        with open(os.path.join(self.dir, "safety-ok.tsv"), "a") as f:  # a link with the song's own size and time
+            st = os.stat(os.path.join(self.music, "ok.mp3"))
+            f.write(f"link.mp3\t{st.st_size}\t{int(st.st_mtime)}\t1\n../outside.mp3\t1\t1\t1\n")
+        self.song("changed.mp3", b"ID3 something else now")  # changed after its check
+        with mock.patch("safety.CLAM", ["clamscan"]):
+            self.sh.step()
+        self.assertTrue(self.sh.running())
+        self.assertEqual(self.shared(), {"ok.mp3", "Sub/ok.flac"})
+        same = lambda rel: os.stat(os.path.join(self.sh.share, rel)).st_ino == os.stat(os.path.join(self.music, rel)).st_ino
+        self.assertTrue(same("ok.mp3") and same("Sub/ok.flac"))  # the same file: no room taken, never a copy
+        with open(os.path.join(self.dir, ".slskd", "slskd.yml")) as f:
+            self.assertEqual(json.load(f)["shares"]["directories"], [self.sh.share])  # never the music folder itself
+        # Thrown back to Quarantine: the safety check rewrites its list, and the share follows at once.
+        os.rename(os.path.join(self.music, "Sub/ok.flac"), os.path.join(self.dir, "quarantined.flac"))
+        with open(os.path.join(self.dir, "safety-ok.tsv")) as f:
+            rows = [r for r in f if not r.startswith("Sub/")]
+        with open(os.path.join(self.dir, "safety-ok.tsv"), "w") as f:
+            f.writelines(rows)
+        self.logged_in = True
+        with mock.patch("safety.CLAM", ["clamscan"]):
+            self.sh.step()
+        self.assertEqual(self.shared(), {"ok.mp3"})
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "quarantined.flac")))  # (only the link went)
+
+    def test_an_approval_from_before_the_virus_scanner_counts_only_without_one(self):
+        self.song("old.mp3")
+        self.approve("old.mp3", scanned=False)
+        with mock.patch("safety.CLAM", ["clamscan"]):
+            self.assertEqual(slskshare.approved(self.dir, self.music), [])
+        with mock.patch("safety.CLAM", []):
+            self.assertEqual([r for r, _ in slskshare.approved(self.dir, self.music)], ["old.mp3"])
+
+    def test_the_share_folder_is_never_the_music_folder(self):
+        with self.assertRaises(ValueError):
+            slskshare.links(self.dir, self.music, os.path.join(self.music, "Soulseek share"))
+        with self.assertRaises(ValueError):
+            slskshare.links(self.dir, self.music, self.music)
+
+    def test_slskd_is_ended_when_it_cant_be_watched(self):
+        real, made = subprocess.Popen, []
+        def popen(args, **kw):
+            if args[0] == "/bin/sh":  # the watcher: no process left to start one (or the disk full for its id)
+                raise OSError("Resource temporarily unavailable")
+            p = real(args, **kw)
+            made.append(p)
+            return p
+        with mock.patch.object(slskshare.subprocess, "Popen", popen):
+            with self.assertRaises(OSError):
+                self.sh.step()
+        self.assertEqual(len(made), 1)
+        made[0].wait(5)
+        self.assertIsNotNone(made[0].poll())  # ended, never left running unwatched
+        self.assertFalse(self.sh.running())
+        self.assertFalse(os.path.exists(os.path.join(self.dir, slskshare.PIDF)))
+        self.go()
+        with mock.patch("builtins.open", side_effect=lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+                        if str(a[0]).endswith(slskshare.PIDF) else open_(*a, **k)):
+            with self.assertRaises(OSError):
+                self.sh.step()
+        self.assertFalse(self.sh.running())
+
+    def test_the_daily_cap_leaves_room_for_the_last_look(self):
+        """What goes out between two counts and the stop never takes it past 5 GB."""
+        self.assertGreaterEqual(slskshare.MARGIN, slskshare.SPEED * 1024 * (30 + 60 + 10))
+        self.assertEqual(slskshare.limit(slskshare.DAILY), slskshare.DAILY - slskshare.MARGIN)
+        self.logged_in = True
+        self.sh.step()
+        self.uploads = [("a", slskshare.DAILY - slskshare.MARGIN)]
+        self.sh.counted = 0
+        self.sh.step()
+        self.assertFalse(self.sh.running())
+        self.assertEqual(self.sh.state["state"], "capped")
+
+    def test_slskd_not_answering_itself_never_counts_against_the_account(self):
+        answer = self.answer
+        self.answer = lambda path: (_ for _ in ()).throw(OSError("timed out")) if path == "server" else answer(path)
+        with mock.patch.object(slskshare, "NO_ANSWER", 0):
+            for _ in range(3):
+                self.go()
+                self.sh.step()
+                self.assertTrue(self.sh.running())
+                time.sleep(0.05)
+                self.sh.step()
+                time.sleep(0.05)
+                self.sh.step()
+                self.assertFalse(self.sh.running())  # stopped, and tried again later
+                self.assertEqual(self.sh.state["state"], "waiting")
+        self.assertEqual(slskshare.account(self.dir)["signin"], "")
+        self.assertNotIn("noanswer", json.dumps(slskshare._load(os.path.join(self.dir, slskshare.ACCOUNT), {})))
+
+    def test_a_sign_in_from_the_terminal_clears_an_earlier_refusal(self):
+        slskshare.note(self.dir, {"login": "refused"}, "signin")
+        self.assertEqual(slskshare.account(self.dir)["signin"], "refused")
+        subprocess.run([sys.executable, os.path.join(HERE, "slskshare.py"), "signedin", self.dir], check=True)
+        self.assertEqual(slskshare.account(self.dir)["signin"], "")
+        with open(os.path.join(HERE, "soulseek-login.sh")) as f:
+            src = f.read()
+        self.assertLess(src.index('slskshare.py" signedin'), src.index('echo "Signed in.'))
+        self.assertLess(src.index('slskshare.py" claim'), src.index('slskshare.py" signedin'))  # (still its turn)
+
+    def test_a_sync_takes_its_turn_before_reading_the_sign_in(self):
+        with open(os.path.join(HERE, "soulseek.sh")) as f:
+            src = f.read()
+        self.assertLess(src.index('slskshare.py" claim'), src.index("find-generic-password"))
+        self.assertLess(src.index("unclaim"), src.index("find-generic-password"))  # (and gives it back on any exit)
 
     def test_its_state_file_is_written_whole_and_private(self):
         self.sh.step()
@@ -591,7 +732,7 @@ class Sharing(unittest.TestCase):
         self.assertEqual(fourth.fails, 4)
 
     def test_stops_for_the_day_after_the_daily_cap(self):
-        sh = self.sh = self.sharer(daily=1000)
+        sh = self.sh = self.sharer(daily=1100)  # (stops at 990: limit())
         self.logged_in = True
         sh.step()
         self.assertTrue(sh.running())
@@ -609,7 +750,7 @@ class Sharing(unittest.TestCase):
         tomorrow = time.localtime(time.time() + 86400)
         self.assertEqual(time.localtime(sh.state["until"])[:3], tomorrow[:3])
         # The Crate started again: still done for today.
-        again = self.sharer(daily=1000)
+        again = self.sharer(daily=1100)
         again.not_before = 0
         again.step()
         self.assertFalse(again.running())
@@ -938,9 +1079,13 @@ class RealSlskd(unittest.TestCase):
         music = os.path.join(d, "Music")
         os.makedirs(os.path.join(music, "Sub"))
         os.makedirs(os.path.join(music, ".sockseek-staging"))
-        for f in ("a.mp3", "b.flac", "To Buy.txt", ".index.sldl", "Sub/c.wav", ".sockseek-staging/x.mp3"):
+        for f in ("a.mp3", "b.flac", "To Buy.txt", ".index.sldl", "Sub/c.wav", ".sockseek-staging/x.mp3", "new.mp3"):
             with open(os.path.join(music, f), "w") as fh:
                 fh.write("x")
+        with open(os.path.join(d, "safety-ok.tsv"), "w") as fh:  # (new.mp3: not checked yet, so not shared)
+            for f in ("a.mp3", "b.flac", "Sub/c.wav"):
+                st = os.stat(os.path.join(music, f))
+                fh.write(f"{f}\t{st.st_size}\t{int(st.st_mtime)}\t1\n")
         srv = FakeServer(mode)
         self.addCleanup(srv.close)
         sh = slskshare.Sharer(d, music, lambda: True, binary=os.environ["CRATE_SLSKD"],
