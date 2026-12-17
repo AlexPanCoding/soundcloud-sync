@@ -90,10 +90,11 @@ def bins(dest):
     return os.path.join(root, ".Trashes", str(os.getuid())), os.path.join(root, "Thrown back by The Crate")
 
 
-def trash(dest, p, d=None):
+def trash(dest, p, d=None, rel=None):
     """Into the USB's own Trash (what Finder shows as the Trash while the USB is in), or a folder of its own on the
     USB when that can't be made. Returns where it went, or "" when it couldn't be moved. d: the app folder, where
-    usbcopy.py notes that The Crate took it off (so a deck's row for it may go too)."""
+    usbcopy.py notes that The Crate took it off (so a deck's row for it may go too); rel: the song it was a spare copy
+    of, which stays (a deck's row for it goes to that song)."""
     name, ext = os.path.splitext(os.path.basename(p))
     for folder in bins(dest):
         try:
@@ -106,7 +107,7 @@ def trash(dest, p, d=None):
             shutil.move(p, to)
             if os.path.isfile(shadow(p)):
                 shutil.move(shadow(p), shadow(to))
-            usbcopy.trashed(d, dest, p)
+            usbcopy.trashed(d, dest, p, rel)
             return to
         except OSError:
             continue
@@ -678,6 +679,19 @@ def doubles(src, dest, rels, changed=(), d=None, left=None):
     usbcopy.pending(d, src, dest)  # (a swap's rename cut half way, anywhere on the USB: put back first)
     data = usbcopy.load(d) if d else None
     ours = lambda p: usbcopy.mine(d, dest, p, data)
+    went = []
+
+    def of(p, rel):  # rel, when the records prove the copy at p was that song's (else None: no name is proof)
+        if not d:
+            return None
+        if not went:
+            import dj
+            went.append(dj.moves(d, src))
+        n = lambda x: unicodedata.normalize("NFC", x or "")
+        r, hops = n(((usbcopy.entry(data, dest).get("files") or {}).get(usbcopy.inside(dest, p)) or {}).get("rel")), 0
+        while r and r != n(rel) and r in went[0] and hops < 20:
+            r, hops = went[0][r], hops + 1
+        return rel if r and r == n(rel) else None
     sums = usbcopy.retired_sums(d) if d else {}
     moves = rows(d, MOVES) if d else []
     left = set() if left is None else left
@@ -717,7 +731,7 @@ def doubles(src, dest, rels, changed=(), d=None, left=None):
                 if ext.lower() in AUDIO and same(other, stem) and not same(f, name) and \
                         size(os.path.join(src, at, f)) < 0 and size(os.path.join(dest, at, f)) >= 0 and \
                         ours(os.path.join(dest, at, f)):
-                    if trash(dest, os.path.join(dest, at, f), d):
+                    if trash(dest, os.path.join(dest, at, f), d, of(os.path.join(dest, at, f), rel)):
                         off += 1
                     else:
                         stuck += 1
@@ -725,7 +739,7 @@ def doubles(src, dest, rels, changed=(), d=None, left=None):
         for at, f in list(stems.get(layout.cf(stem), [])):  # the same, in the layout's folders
             if not same(f, name) and layout.cf(f) not in names and size(os.path.join(dest, at, f)) >= 0 and \
                     ours(os.path.join(dest, at, f)):
-                if trash(dest, os.path.join(dest, at, f), d):
+                if trash(dest, os.path.join(dest, at, f), d, of(os.path.join(dest, at, f), rel)):
                     off += 1
                 else:
                     stuck += 1
@@ -768,7 +782,7 @@ def tidy(d, src, dest):
                     rename(shadow(pa), shadow(pb))
                 usbcopy.moved(d, dest, pa, pb, b)
                 moved += 1
-            elif size(pb) == size(pa) and not trash(dest, pa, d):  # there twice: one is enough
+            elif size(pb) == size(pa) and not trash(dest, pa, d, b):  # there twice: one is enough
                 stuck += 1
         except OSError:
             stuck += 1

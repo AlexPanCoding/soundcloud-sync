@@ -2,6 +2,7 @@
 // songMenu(key, name, items): items() gives [{label, run, ask, hint, note}], built when the menu opens.
 //   ask: a line ("Move to Trash?") shown in the menu with Yes / Cancel before run, instead of the browser's confirm().
 //   note: a line of text only.  run may return a promise; its error is shown in the menu.
+//   form: [{name, label, value}] boxes shown in the menu with [yes] / Cancel; run gets {name: typed text}.
 // Keyboard: Enter/Space opens, arrows move, Escape closes (focus back on the ⋯), Tab or a click outside closes.
 (function () {
   const css = `
@@ -20,7 +21,13 @@
   .songmenu .row { display: flex; gap: 6px; padding: 2px 4px 4px; }
   .songmenu .row button { flex: 1; text-align: center; border: 1px solid var(--line); }
   .songmenu .row button.risky { border-color: #ff8a8a; }
-  .songmenu hr { border: 0; border-top: 1px solid var(--line); margin: 3px 2px; }`;
+  .songmenu hr { border: 0; border-top: 1px solid var(--line); margin: 3px 2px; }
+  .songmenu label { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; color: var(--dim); font-size: 12px; }
+  .songmenu input { font: inherit; font-size: 14px; color: var(--text); background: transparent; border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 8px; }
+  .songmenu form { width: 250px; max-width: 100%; }
+  .songmenu form .row button { white-space: nowrap; }
+  .songmenu input:focus-visible { outline: 2px solid var(--lib); outline-offset: 0; }`;
   document.head.appendChild(Object.assign(document.createElement('style'), { textContent: css }));
 
   let open = null;  // { key, btn, box }
@@ -49,7 +56,7 @@
       if (it === '-') { kids.push(mk('hr')); continue; }
       if (it.note) { kids.push(mk('div', { className: 'say', textContent: it.note })); continue; }
       kids.push(mk('button', { type: 'button', className: it.ask ? 'risky' : '', textContent: it.label, title: it.hint || '',
-        onclick: () => it.ask ? ask(box, it) : go(box, it) }));
+        onclick: () => it.form ? form(box, it) : it.ask ? ask(box, it) : go(box, it) }));
       kids[kids.length - 1].setAttribute('role', 'menuitem');
     }
     box.replaceChildren(...kids);
@@ -63,6 +70,19 @@
     box.replaceChildren(mk('div', { className: 'say', textContent: it.ask }), mk('div', { className: 'row' }, yes, no));
     place();
     no.focus();
+  }
+  function form(box, it) {  // a few words to type, then one button
+    const boxes = it.form.map(f => mk('input', { type: 'text', name: f.name, value: f.value || '', autocomplete: 'off', spellcheck: false }));
+    const yes = mk('button', { type: 'submit', textContent: it.yes || 'OK' });
+    const no = mk('button', { type: 'button', textContent: 'Cancel', onclick: () => close(true) });
+    const f = mk('form', { onsubmit: e => {
+      e.preventDefault();
+      const v = {}; it.form.forEach((x, i) => { v[x.name] = boxes[i].value.trim(); });
+      go(box, { run: () => it.run(v) });
+    } }, ...it.form.map((x, i) => mk('label', {}, x.label, boxes[i])), mk('div', { className: 'row' }, yes, no));
+    box.replaceChildren(f);
+    place();
+    boxes[0].focus(); boxes[0].select();
   }
   async function go(box, it) {
     items(box).forEach(b => { b.disabled = true; });
@@ -102,7 +122,8 @@
     if (!open) return;
     if (e.key === 'Escape') { e.preventDefault(); close(true); return; }
     if (!open.box.contains(document.activeElement)) return;
-    if (e.key === 'Tab') { close(); return; }
+    if (e.key === 'Tab') { if (!open.box.querySelector('form')) close(); return; }  // (a form: Tab moves between its boxes)
+    if (document.activeElement.tagName === 'INPUT') return;  // arrows and Home/End move in the text
     const all = items(open.box).filter(b => !b.disabled), i = all.indexOf(document.activeElement);
     const to = e.key === 'ArrowDown' ? (i + 1) % all.length : e.key === 'ArrowUp' ? (i - 1 + all.length) % all.length
       : e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : -1;

@@ -376,7 +376,7 @@
       <li><b>SoundCloud</b>: the artist's original file</li>
       <li><b>Free download links</b> in the description or behind the track's Free Download button</li>
       <li><b>The Downloads folder on your Mac</b>: anything you bought</li>
-      <li class="dl-only"><b>Soulseek</b>: download only, never shares your files</li>
+      <li class="dl-only"><b>Soulseek</b>: shares your music folder only while The Crate is open (you can turn it off)</li>
     </ol>
     <p class="dl-only">Not found? You get shop links. Spotify and Apple Music only stream, so those use steps 3 and 4.</p>
 
@@ -396,7 +396,7 @@
     <p class="dl-only">For SoundCloud only. It uses the sign-in already in your browser, and macOS keeps that locked. macOS has no smaller switch for that one folder, so it's called Full Disk Access. The Crate only reads the sign-in, and it only ever goes to SoundCloud.</p>
 
     <h3>What it uses</h3>
-    <p>Free, open-source tools on your Mac: <span class="dl-only"><b>yt-dlp</b> (SoundCloud), </span><span class="dl-only"><b>sockseek</b> (Soulseek), </span><b>ClamAV</b> (virus scan). No account, no AI, nothing uploaded.</p>
+    <p>Free, open-source tools on your Mac: <span class="dl-only"><b>yt-dlp</b> (SoundCloud), </span><span class="dl-only"><b>sockseek</b> (Soulseek), </span><b>ClamAV</b> (virus scan). No account, no AI. Nothing uploaded<span class="dl-only">, except your music folder's songs shared on Soulseek while The Crate is open (up to 5 GB a day)</span>.</p>
 
     <h3 class="dl-only">Why does it take so long?</h3>
     <p class="dl-only">Soulseek limits searches, so a big playlist takes a few hours the first time. After that, only new tracks.</p>
@@ -415,6 +415,8 @@
     <div class="note" id="startNote" role="status"></div>
   </section>
   <div class="alert" id="alert" role="alert" hidden></div>
+  <div class="alert good" id="slskNotice" role="status" hidden><span>The Crate now shares your music folder on Soulseek while it's open (songs only, up to 5 GB a day), so people share back. Keep it open.</span>
+    <button class="fix" id="slskSeenOk">Got it</button></div>
   <section class="usbask" id="usbAsk" aria-live="polite" hidden></section>
   <section class="strip" aria-live="polite">
     <div class="stat"><b id="nHave"><i class="skel"></i></b><small>On your Mac</small></div>
@@ -480,7 +482,7 @@
       <div class="help" id="hScpl" hidden>
         <p>Makes a <b>private</b> SoundCloud playlist from each folder you tick, named after it, or one for all (<b>Options</b>). Over 500 songs, it's split in parts.</p>
         <p>Claude or Codex finds each song in your Chrome and checks artist, title and length. Unsure ones wait for your look. Or do it yourself from the list.</p>
-        <p><b>Never:</b> uploads files, makes anything public or changes your USB. <b>Undo:</b> delete the playlist on SoundCloud.</p>
+        <p><b>Never:</b> uploads files to SoundCloud, makes anything public or changes your USB. <b>Undo:</b> delete the playlist on SoundCloud.</p>
       </div>
       <div class="row"><select id="scplUsb" aria-label="USB to make playlists from"></select><button class="act" id="scplGo">Make playlists</button></div>
       <div class="picks" id="scplPicks"></div>
@@ -497,11 +499,16 @@
         <button class="q" data-help="hSlsk" aria-expanded="false" aria-label="How Soulseek is used">?</button></div>
       <div class="help" id="hSlsk" hidden>
         <p>Every sync looks here for the songs SoundCloud won't give, lossless or 320 kbps only.</p>
-        <p><b>Never:</b> shares your files. It only downloads.</p>
+        <p><b>Shares</b> your music folder (songs only, 2 people at a time, up to 5 GB a day) while The Crate is open, so people share back. Never your USB or other folders.</p>
         <p>Your password stays in your Mac's Keychain. <b>Change</b> signs in as someone else.</p>
       </div>
       <div id="slskOk" hidden><span class="dot ok"></span>Signed in as <b id="slskName"></b>
         <button class="ghost" id="slskChange" style="margin-left:10px;padding:7px 14px;font-size:14px">Change</button></div>
+      <div id="slskShareBox" hidden>
+        <label class="note"><input type="checkbox" id="slskShare"> Share my music while The Crate is open<span id="slskShareState"></span></label>
+        <div class="note" id="slskAway" hidden><span class="dot warn"></span><span id="slskAwayText"></span>
+          <button class="ghost" id="slskAwayOn" style="margin-left:6px;padding:5px 12px;font-size:13px">Turn on sharing</button></div>
+      </div>
       <div id="slskForm"><div class="note" id="slskStatus" style="margin:0 0 10px"></div>
       <div class="row"><input id="slskUser" placeholder="Soulseek name" spellcheck="false" autocapitalize="off" autocomplete="off">
         <input id="slskPass" type="password" placeholder="Password" autocomplete="new-password">
@@ -689,6 +696,7 @@ function render(s) {
       : s.service === 'apple' ? (s.capped ? 'Apple Music shows only the first 300 songs. Split bigger playlists into parts of 300 or fewer.'
         : 'Apple Music playlists: up to 300 songs each.')
       : '', false, true);
+  for (const [k, v] of Object.entries(s.custom || {})) searchMemo.set(k, { ...searchMemo.get(k), ...v });
   paintSetup(s); last = s; draw(); paintStart(s); paintHelper(); scplLine(s);
   adoptOldPick(s);  // (an old browser pick saved once, whichever tab is open)
 }
@@ -712,7 +720,7 @@ function steps(s) {
     signin && { done: s.scLogin === 'ok', title: `Sign in to SoundCloud in ${bn}`,
       how: s.scLogin === 'checking' ? CHECKING : 'Originals need you signed in.',
       btn: 'Sign in to SoundCloud', link: true },
-    !NODL && { done: s.soulseekReady && !s.soulseekBad, title: 'Sign in to Soulseek (recommended)',
+    !NODL && { done: s.soulseekReady && !s.soulseekBad && !s.soulseekBlocked, title: 'Sign in to Soulseek (recommended)',
       how: 'Finds what the services won\'t give. Free.',
       btn: 'Go to Soulseek', go: to('slskUser') },
     { done: s.safety.virusScan, title: 'Virus scanner',
@@ -960,17 +968,38 @@ function why(t, s) {
   // Not found: said once above the list. A row only says so when it's the hopeful kind (a sharer was away).
   return /^On Soulseek/.test(t.why) ? ['near', '', 'Sharer away'] : ['', ''];
 }
-// ⋯ on a song still to get: "Don't get this song" by its link (ignore.py).
+// ⋯ on a song still to get: "Search with a different name" (searchname.py: kept, then searched now; the row shows how
+// it goes, searchPill) and "Don't get this song" by its link (ignore.py).
 const getMenu = t => t.link ? [songMenu('get:' + t.link, t.name, () => [
+  ...(NODL ? [] : [{ label: 'Search with a different name', yes: 'Search now',
+    form: [{ name: 'artist', label: 'Artist', value: t.artist || '' }, { name: 'title', label: 'Song', value: t.title || '' }],
+    run: v => call('/api/search-name', { link: t.link, artist: v.artist, title: v.title }).then(j => {
+      const e = $('slskUser');  // kept, but no Soulseek sign-in yet: one button to it
+      if (j && j.note) return toast(j.note, false, e && (() => { if (e.closest('details')) e.closest('details').open = true;
+        e.scrollIntoView({ block: 'center', behavior: 'smooth' }); e.focus({ preventScroll: true }); }), 'Sign in');
+      searchMemo.set(t.link, { state: 'queued', name: t.name }); draw(); }) }]),
   { label: 'Don\'t get this song', yes: 'Never get it', ask: 'Never download "' + t.name + '"? It comes off this list.',
     run: () => call('/api/song', { link: t.link, name: t.name, do: 'ignore' }).then(j => undoToast(j, 'Won\'t get ' + t.name, r => r.kind === 'skip' && r.link === t.link)) }])] : [];
+// After "Search with a different name": how its search goes (app.py "custom", searchname.status), on its row. The
+// result stays until the page closes.
+const searchMemo = new Map();
+function searchPill(link) {
+  const c = searchMemo.get(link); if (!c) return null;
+  const spin = () => el('span', { className: 'spin' });
+  const say = c.state === 'queued' ? [spin(), 'Waiting to search…']
+    : c.state === 'waiting' ? [spin(), 'Waiting to search… (Soulseek limit)']
+    : c.state === 'searching' ? [spin(), (c.mp3 ? 'Searching 320 MP3s…' : 'Searching…') + (c.m ? ` ${Math.min(c.n || 0, c.m)} of ${c.m} names` : '')]
+    : c.state === 'found' ? ['✓ Found: ' + c.file]
+    : ['Not found · tries again ' + (c.again || 'next sync')];
+  return el('span', { className: 'why ' + (c.state === 'found' ? 'act' : c.state === 'missing' ? 'far' : 'work') }, ...say);
+}
 // Undo after "Don't get this song" or "Wrong or bad file", and on the Skipped tab: one path (/api/unskip, skipped.py)
 const unskip = id => call('/api/unskip', { id });
-function toast(text, bad, undo) {
+function toast(text, bad, undo, label) {  // undo: its one button (label, else Undo)
   const t = $('toast'); clearTimeout(toast.t); clearTimeout(toast.u);
   t.textContent = ''; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = !text; if (!text) return;
   t.append(text);
-  if (undo) t.append(el('button', { className: 'ghost', onclick: () => { toast(''); undo(); } }, 'Undo'));
+  if (undo) t.append(el('button', { className: 'ghost', onclick: () => { toast(''); undo(); } }, label || 'Undo'));
   toast.t = setTimeout(() => { t.classList.add('out'); toast.u = setTimeout(() => { t.hidden = true; }, 600); }, bad ? 10000 : 8000);
 }
 // the row the press just made on the Skipped list (newest first), so its Undo takes back exactly that
@@ -1223,18 +1252,21 @@ function draw() {
   // ⋯ on a song still to get: "Don't get this song" by its link (ignore.py); its Undo: the toast, the Skipped tab, Options on /dj.
   const skipMenu = getMenu;
   const missRow = t => { const [k, txt, chip, by] = why(t, s), say = txt || chip || BY[by] || (s.inboxFile || {})[t.link];
-    const row = el('li', { className: 'shop' }, nameEl(t), ...(say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
+    // (a "Search with a different name" pill takes the explanation's place, never its buttons)
+    const pill = searchPill(t.link);
+    // set by Claude, Codex or you: who said so, and a way to take it back
+    const undo = BY[by] ? [el('button', { className: 'undo', title: 'Clear this, so the song counts as free again', onclick: () => call('/api/needs', { link: t.link, kind: '' }) }, 'Not right?')] : [];
+    // The file was turned away only for its length: one tap says it IS this song (still quality and safety checked)
+    const take = (s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }).catch(e => alert(e.message)) }, 'Use this file')] : [];
+    const row = el('li', { className: 'shop' }, nameEl(t), ...(pill ? [pill, ...undo, ...take] : say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
       ...(chip ? [el('b', { className: 'chip', textContent: chip })] : []), txt,
-      // set by Claude, Codex or you: who said so, and a way to take it back
-      ...(BY[by] ? [el('span', { className: 'by', textContent: ' · ' + (by === 'you' ? 'set by you' : 'checked by ' + BY[by]) }),
-        el('button', { className: 'undo', title: 'Clear this, so the song counts as free again', onclick: () => call('/api/needs', { link: t.link, kind: '' }) }, 'Not right?')] : []),
-      // The file was turned away only for its length: one tap says it IS this song (still quality and safety checked)
-      ...((s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }).catch(e => alert(e.message)) }, 'Use this file')] : []))] : []),
+      ...(BY[by] ? [el('span', { className: 'by', textContent: ' · ' + (by === 'you' ? 'set by you' : 'checked by ' + BY[by]) }), ...undo] : []),
+      ...take)] : []),
     ...shopLinks(t), ...skipMenu(t));
     if (t.why) row.title = t.why;
     return row; };
   const waitRow = t => el('li', { className: s.soulseekReady ? '' : 'shop' }, nameEl(t),
-    ...(t.state === 'queued' ? [el('span', { className: 'state' }, el('i', { className: 'dot' }), 'Next up')] : []),
+    ...(searchPill(t.link) ? [searchPill(t.link)] : t.state === 'queued' ? [el('span', { className: 'state' }, el('i', { className: 'dot' }), 'Next up')] : []),
     ...(s.soulseekReady ? [] : shopLinks(t)), ...skipMenu(t));
   const byTurn = l => l.sort((a, b) => (b.state === 'queued') - (a.state === 'queued'));
   const skipRow = r => { const x = unskipped.get(r.id), done = x && x.at !== Infinity;
@@ -1245,7 +1277,10 @@ function draw() {
             unskipped.set(r.id, { r, at: Infinity });
             unskip(r.id).then(() => { unskipped.set(r.id, { r, at: Date.now() }); draw(); setTimeout(draw, DONE_MS + 100); })
               .catch(x => { unskipped.delete(r.id); draw(); toast(x.message, true); }); } }, 'Undo')); };
-  const rows = view === 'skip' ? skip.map(skipRow) : view === 'wait' ? byTurn(wait).map(waitRow) : view === 'miss' ? missBy(miss, missView).map(missRow) : free.map(missRow);
+  // a song found by "Search with a different name" stays on top of Not found, with what came, until the page closes
+  const found = view === 'miss' ? [...searchMemo].filter(([k, c]) => c.state === 'found' && c.name && !s.buy.some(t => t.link === k))
+    .map(([k, c]) => el('li', {}, nameEl({ name: c.name }), searchPill(k))) : [];
+  const rows = view === 'skip' ? skip.map(skipRow) : view === 'wait' ? byTurn(wait).map(waitRow) : view === 'miss' ? [...found, ...missBy(miss, missView).map(missRow)] : free.map(missRow);
   const none = view === 'skip' ? (q ? 'No match.' : 'Nothing skipped.') : !s.buy.length ? 'Nothing left to get. Every track is on your Mac.' : q ? 'No match.'
     : view === 'wait' ? 'Nothing waiting: every track still to get has been searched.'
     : view === 'free' ? (s.running ? '' : 'No free links among the tracks still to get.') : 'Nothing here.';
@@ -1340,7 +1375,7 @@ function paintSetup(s) {
     : 'Copies when plugged in.', !cp && res && !res.ok);
 
   // Signed in and working: just the green status. Otherwise the reason and the sign-in boxes.
-  const slskGood = s.soulseekReady && !s.soulseekBad;
+  const slskGood = s.soulseekReady && !s.soulseekBad && !s.soulseekBlocked;
   $('slskOk').hidden = !slskGood || slskEdit;
   $('slskForm').hidden = slskGood && !slskEdit;
   $('slskName').textContent = s.soulseekUser || 'your account';
@@ -1349,8 +1384,22 @@ function paintSetup(s) {
     s.syncTime ? 'Auto sync ' + s.syncTime : 'Auto sync'].filter(Boolean).join(' · ');
   $('slskStatus').replaceChildren(el('span', { className: 'dot warn' }), document.createTextNode(
     s.soulseekBad ? 'Soulseek turned down the saved sign-in. Sign in again.'
+      : s.soulseekBlocked ? 'Soulseek can\'t sign in: your account may be blocked. Sign in with a new name.'
       : slskGood ? 'Signed in as ' + (s.soulseekUser || 'your account') + '. Sign in below to switch accounts.' : 'Not signed in yet.'));
   if (slskGood && slskEdit) $('slskStatus').firstChild.className = 'dot ok';
+  // Sharing while The Crate is open (slskshare.py): the switch, its one-time notice, and people who turned you away.
+  const sh = s.soulseekShare || {};
+  $('slskShareBox').hidden = !s.soulseekReady && !sh.on;  // (off always reachable, sign-in trouble or not)
+  $('slskShare').checked = !!sh.on;
+  $('slskShareState').textContent = !sh.on ? '' : ({ sharing: ' · sharing ' + (sh.files || 0).toLocaleString() + ' songs',
+    paused: ' · paused while Soulseek searches', starting: ' · starting', waiting: ' · trying again soon',
+    offline: ' · waiting for the internet', capped: ' · done for today (5 GB)',
+    kicked: ' · paused: another app signed in with your name', missing: ' · getting ready',
+    error: ' · stopped by a problem, trying again soon', refused: ' · Soulseek turned down your sign-in',
+    off: ' · not sharing right now' })[sh.state] || ' · not sharing right now';
+  $('slskNotice').hidden = NODL || !slskGood || !sh.on || !!sh.seen;  // once, before anything is shared
+  $('slskAway').hidden = !sh.turnedAway || !!sh.on;
+  $('slskAwayText').textContent = 'Soulseek: ' + (sh.turnedAway || 0) + ' people turned you away for not sharing.';
   $('foot').textContent = [s.lastRun && 'Last sync ' + s.lastRun, s.lastUsb && 'USB ' + s.lastUsb,
     NODL ? '' : s.soulseekReady ? s.lastSoulseek && 'Soulseek ' + s.lastSoulseek.replace(/^\S+ \S+\s+/, '')
       : 'Soulseek not set up yet (sign in above)',
@@ -1568,6 +1617,11 @@ $('slskSave').onclick = () => {
     .catch(e => say('slskNote', e.message, true)).finally(() => { $('slskSave').disabled = false; });
 };
 $('slskPass').onkeydown = e => { if (e.key === 'Enter') $('slskSave').click(); };
+const slskShareSet = body => call('/api/dj/options', body).then(tick)
+  .catch(e => { $('slskShareState').textContent = ' · ' + e.message; });
+$('slskShare').onchange = e => slskShareSet({ share: e.target.checked });
+$('slskSeenOk').onclick = () => slskShareSet({ shareSeen: true });
+$('slskAwayOn').onclick = () => slskShareSet({ share: true });
 $('url').onkeydown = e => { if (e.key === 'Enter') $('saveUrl').click(); };
 $('connect').onclick = () => {
   busy = true; $('connect').disabled = true; say('profNote', 'Reading your playlists. If your Mac asks, choose Always Allow.');

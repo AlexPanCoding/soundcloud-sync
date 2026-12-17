@@ -4,11 +4,13 @@
 Listens on 127.0.0.1 only. Every write checks the Host and Origin headers, so another website open
 in the browser cannot press the buttons.
 """
-import contextlib, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
+import contextlib, fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
 import aiff, club, covers, decklock, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
+import slskshare
+import searchname
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -501,37 +503,117 @@ def tools(which=("ytdlp.sh", "sockseek.sh")):
                 log.write(f"{time.strftime('%F %R')}  {t} PROBLEM: {e!r}\n")
 
 
+_slsk_try = {"at": 0.0}  # the last sign-in check (its own: _login further down is SoundCloud's)
+
+
 def soulseek_login(user, pw):
     """Checks a Soulseek name and password with one test search, then saves them in the Keychain.
-    Soulseek makes the account the first time a new name signs in. '' when saved, else the reason in plain words."""
+    Soulseek makes the account the first time a new name signs in. '' when saved, else the reason in plain words.
+    One try every 20 seconds at most (a server asked again and again turns you away), and sharing pauses for it:
+    Soulseek allows one sign-in per name at a time."""
+    if time.time() - _slsk_try["at"] < 20:
+        return "Wait a few seconds, then try again."
     if not user or not pw:
         return "Type a Soulseek name and a password."
-    if len(user) > 30 or len(pw) > 64 or any(c in user + pw for c in '"\\\n\r\t'):
+    if len(user) > 30 or len(pw) > 64 or not slskshare.usable(user, pw):
         return "Use a name up to 30 characters and a password up to 64, without quotes or backslashes."
     if not os.access(SOCKSEEK, os.X_OK):
         tools(("sockseek.sh",))  # a fresh Mac: get it now (about 30 MB), then go on
     if not os.access(SOCKSEEK, os.X_OK):
         return "The Soulseek downloader couldn't be installed yet. Check the internet, then try again."
-    try:  # sockseek takes the sign-in only as arguments; this Mac's own user is the only one who could see them
-        r = subprocess.run([SOCKSEEK, "Daft Punk - Around the World", "-s", "--print", "results", "--no-config",
-                            "--no-progress", "--user", user, "--pass", pw], capture_output=True, text=True, timeout=90)
+    # One sign-in per name: never while soulseek.sh (a sync's search) or soulseek-login.sh is signed in. BUSY is this
+    # check's own meanwhile, so neither starts during it.
+    if not _slsk_one.acquire(blocking=False):  # (another tab's check: the note below is this process's for both)
+        return "Soulseek is already checking a sign-in. Try again once it's done."
+    try:
+        return _soulseek_login(user, pw)
+    finally:
+        _slsk_one.release()
+
+
+_slsk_one = threading.Lock()
+
+
+def _soulseek_login(user, pw):
+    if not slskshare.claim(DIR, os.getpid()):
+        return "Soulseek is searching right now. Try again once it's done."
+    wait = slskshare.search_wait(DIR)
+    if wait:
+        slskshare.unclaim(DIR, os.getpid())
+        return f"Soulseek needs a short break between searches. Try again in {max(1, round(wait / 60))} min."
+    _slsk_try["at"] = time.time()
+    SHARE.hold()
+    saved = False
+    try:
+        problem = _slsk_check(user, pw)
+        if problem:
+            return problem
+        while subprocess.run(["security", "delete-generic-password", "-s", SLSK_SERVICE],
+                             capture_output=True).returncode == 0:
+            pass
+        # `security -i` reads the command from stdin, so the password never shows in a process list.
+        r = subprocess.run(["security", "-i"], input=f'add-generic-password -U -s {SLSK_SERVICE} -a "{user}" '
+                           f'-T /usr/bin/security -w "{pw}"\n', capture_output=True, text=True)
+        if r.returncode or r.stderr.strip():
+            return "The Mac's Keychain wouldn't save it. Try again."
+        _slsk["at"] = 0.0
+        slskshare.note(DIR, {"login": "ok"}, "signin")  # a sign-in Soulseek took: an earlier refusal no longer counts
+        saved = True
+        return ""
+    finally:
+        slskshare.unclaim(DIR, os.getpid())
+        SHARE.release(changed=saved)
+
+
+def _slsk_check(user, pw):
+    """The test search. The sign-in goes to sockseek in a settings file only this Mac's user can read (removed
+    after), never on its command line, where any program could see it."""
+    fd, conf = tempfile.mkstemp(prefix=".slsk-check-", suffix=".conf", dir=DIR)  # (made readable by this user only)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(f"username = {user}\npassword = {pw}\n")
+        slskshare.searched(DIR)  # (one search: the next sync's waits its turn after it)
+        r = subprocess.run([SOCKSEEK, "Daft Punk - Around the World", "-s", "--print", "results", "--config", conf,
+                            "--no-progress"], capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
         out = r.stdout + r.stderr
     except subprocess.TimeoutExpired:
         return "Soulseek didn't answer in time. Check the internet and try again."
-    if re.search(r"invalid ?pass|login failed|logged out|unauthor", out, re.I):
+    finally:
+        try:
+            os.remove(conf)
+        except OSError:
+            pass
+    out = slskshare.auth_text(out)  # (the results' file names can say anything)
+    if re.search(r"invalid ?pass|rejected login|logged out|unauthor", out, re.I):
         return "Soulseek said no: that name is taken with a different password. Try another name."
+    if slskshare.OFFLINE.search(out) or (re.search(r"login failed", out, re.I) and not slskshare.reachable()):
+        return "Couldn't reach Soulseek. Check the internet, then try again."
+    if re.search(r"login failed", out, re.I):  # no answer to the sign-in, the server reachable: a blocked name
+        return "Soulseek didn't answer that sign-in. Try again in a minute, or try another name."
     if re.search(r"error|exception", out, re.I):
         return "Couldn't reach Soulseek right now. Try again in a minute."
-    while subprocess.run(["security", "delete-generic-password", "-s", SLSK_SERVICE],
-                         capture_output=True).returncode == 0:
-        pass
-    # `security -i` reads the command from stdin, so the password never shows in a process list.
-    r = subprocess.run(["security", "-i"], input=f'add-generic-password -U -s {SLSK_SERVICE} -a "{user}" '
-                       f'-T /usr/bin/security -w "{pw}"\n', capture_output=True, text=True)
-    if r.returncode or r.stderr.strip():
-        return "The Mac's Keychain wouldn't save it. Try again."
-    _slsk["at"] = 0.0
     return ""
+
+
+def share_on():
+    """Sharing your music on Soulseek: on unless turned off (Options, "share"), and only in an edition with
+    Soulseek."""
+    return bool(EDITION["downloads"]) and dj.options(DIR).get("share", True)
+
+
+# Whether The Crate is open: its menu-bar app runs, or a page said so lately (POST /api/alive, from alive.js).
+# app.py itself runs all the time (launchd), so it never counts on its own.
+OPEN = slskshare.Open(os.environ.get("CRATE_APP"))
+
+
+def share_now():
+    """Share right now: turned on, its one-time notice seen (friends who got sharing in an update see it before
+    anything is shared), and The Crate open."""
+    return share_on() and bool(dj.options(DIR).get("shareSeen")) and OPEN()
+
+
+# slskd while The Crate is open (slskshare.py); started in main(). soulseek-share.sh gets it when it's missing.
+SHARE = slskshare.Sharer(DIR, SLSK, share_now, install=lambda: tools(("soulseek-share.sh",)), on=share_on)
 
 
 def sync_phase():
@@ -621,6 +703,7 @@ def version():
 
 
 VERSION = version()
+cloud.VERSION = VERSION  # (carried by a shared cue style)
 
 
 def update_check():
@@ -710,6 +793,7 @@ def sync_running():
 
 
 AGAIN = os.path.join(DIR, soulseek.AGAIN)
+ONLY = os.path.join(DIR, searchname.QUEUE)  # "Search with a different name": songs searched alone, first
 _again = {"on": False, "lock": threading.Lock()}
 
 
@@ -731,10 +815,12 @@ def search_again(new=True):
     def go():
         tries = 0
         try:
-            while os.path.exists(AGAIN):
+            while os.path.exists(AGAIN) or os.path.exists(ONLY):
                 if not sync_running():
                     if tries == 3:  # never a loop that starts it for ever: the next sync looks instead
-                        os.remove(AGAIN)
+                        for f in (AGAIN, ONLY):
+                            if os.path.exists(f):
+                                os.remove(f)
                         with open(os.path.join(DIR, "soulseek.log"), "a") as f:
                             f.write(time.strftime("%F %R") + "  Soulseek PROBLEM: the search for another copy "
                                     "couldn't start; the next sync looks for it\n")
@@ -750,6 +836,57 @@ def search_again(new=True):
         finally:
             _again["on"] = False
     threading.Thread(target=go, daemon=True).start()
+
+
+def search_name(body):
+    """Keeps the name you typed for a song still to get (searchname.save: every later pass searches by it) and searches
+    Soulseek for it now, alone and every way the name can be written, once a running sync or search is done.
+    Returns an error line, "" when the name is kept but there is no Soulseek sign-in yet, or None."""
+    link = str(body.get("link", ""))
+    if not EDITION["downloads"]:
+        return "This edition doesn't search Soulseek."
+    if not any(l.split("\t")[1:2] == [link] for l in read("to-buy.tsv").splitlines()):
+        return "That song isn't on the list any more."
+    err = searchname.save(DIR, link, body.get("artist", ""), body.get("title", ""))
+    if err:
+        return err
+    if not soulseek_ready():  # kept: searched by it once you're signed in (the reply says so, it isn't an error)
+        return ""
+    searchname.ask(DIR, link)
+    search_again(new=False)
+    return None
+
+
+_named = {"v": (None, None)}  # (what it was read for, what was read): one value, so threads never mix two
+
+
+def _custom():
+    """(searchname.status, link -> the name each song still to get is searched by) for state(); read again only when
+    one of the files they come from changed (searchname.INPUTS), or a half minute on (a result's hour ends)."""
+    key = [int(time.time() // 30)]
+    for f in searchname.INPUTS:
+        try:
+            st = os.stat(os.path.join(DIR, f))
+            key.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            key.append(None)
+    seen, got = _named["v"]
+    if seen != key:
+        named = soulseek.load_names(DIR)
+        names = {r[0]: (named[r[0]][:2] if r[0] in named else (soulseek.tidy(r[2]), soulseek.tidy(r[3])))
+                 for r in soulseek.to_get(DIR)}
+        got = (searchname.status(DIR), names)
+        _named["v"] = (key, got)
+    return got
+
+
+def custom_group(c, st, why, before):
+    """(state, why) of a song's row after "Search with a different name" (c: its searchname.status): it stays on the
+    tab it was pressed on while its search runs, its pill saying how it goes. One never looked for before stays on
+    Waiting (never on Getting now); one looked for before, or whose search is over, is on Not found."""
+    if c.get("state") in ("queued", "waiting", "searching") and not before and not why:
+        return "queued", ""
+    return "missing", why or "Not found yet."
 
 
 def soulseek_ready():
@@ -1265,11 +1402,18 @@ def state():
     running = bool(phase)
     prog = soulseek.progress(DIR, phase == "soulseek")
     buy, ls = [], links.load(DIR)
+    # "Search with a different name": the name each song is searched by (the form starts from it), and how a search
+    # asked for that way goes (its row shows it, and stays where it is meanwhile)
+    custom, names = _custom()
+    before = set(soulseek.load_missed(DIR)) | set(soulseek.strikes(DIR)) if custom else set()
     for line in read("to-buy.tsv").splitlines():
         name, link, free = (line.split("\t") + ["", ""])[:3]
         if name and link not in got:
             st, why = prog.get(link, ("missing", ""))
-            buy.append({"name": name, "link": link, "free": free, "state": st, "why": why,
+            if link in custom:
+                st, why = custom_group(custom[link], st, why, link in before)
+            artist, title = names.get(link) or searchname.guess(name)
+            buy.append({"name": name, "link": link, "free": free, "state": st, "why": why, "artist": artist, "title": title,
                         **({"needs": links.status(ls, link, free)} if re.match(r"https?://", free) else {})})
     if any("needs" in t for t in buy):
         check_links()
@@ -1281,6 +1425,8 @@ def state():
     usb = read("usb.txt")
     history = read("history.log").splitlines()
     slsklog = read("soulseek.log").splitlines()
+    slskacc = ({**slskshare.status(DIR, share_on()), "seen": dj.options(DIR)["shareSeen"]} if EDITION["downloads"]
+               else {"signin": "", "on": False})
     usblog = read("usb.log").splitlines()
     safelog = read("safety.log").splitlines()
     qdir = os.path.join(DIR, "Quarantine")
@@ -1316,7 +1462,7 @@ def state():
         "signIn": sign_in_status(browser()),
         "profile": acct.get("profile", ""), "browser": browser(),
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
-        "have": have, "buy": buy, "sameSong": same_song(), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
+        "have": have, "buy": buy, "custom": custom, "sameSong": same_song(), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"], "agent": dj.options(DIR)["helper"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
@@ -1333,7 +1479,8 @@ def state():
         "soulseekReady": soulseek_ready(), "soulseekUser": _slsk["user"],
         # the last run's sign-in was turned down (soulseek.sh logs "Soulseek PROBLEM" with the reason)
         "edition": EDITION,
-        "soulseekBad": bool(slsklog) and bool(re.search(r"PROBLEM.*(login|pass)", slsklog[-1], re.I)),
+        "soulseekBad": slskacc["signin"] == "refused", "soulseekBlocked": slskacc["signin"] == "blocked",
+        "soulseekShare": slskacc,
         "lastSoulseek": slsklog[-1] if slsklog else "",
         "lastRun": history[-1] if history else "", "lastUsb": usblog[-1] if usblog else "",
         # for the Get started list: the SoundCloud sign-in as last seen, the helper's switch, the virus scanner
@@ -1892,6 +2039,12 @@ def dj_state():
             s["twin"] = pairs[s["file"]]
         if s["file"] in back:
             s["merged"] = back[s["file"]]
+    kept = [r for r in gridedit.history(DIR) if r.get("why") == "older"]
+    olds = {k.get("rel") for k in kept}
+    for s in songs:  # an old rekordbox row's beat grid, kept when the row was folded into the song (its ⋯ menu)
+        r = gridedit.older(DIR, s["file"], kept) if s["file"] in olds else None
+        if r:
+            s["older"] = {"from": os.path.basename(r.get("from") or ""), "use": bool(r.get("bpm"))}
     off = naming.status(DIR, OUT, lib)  # a title and artist that look mixed up, or that The Crate put right
     for s in songs:
         if s["file"] in off:
@@ -2218,6 +2371,8 @@ def learn_go(more=False, quiet=0):
         if _learn_more.is_set() and learn_go(True, quiet):  # (marked as this one let go)
             return
         dj_run(0)
+        if cloud.status(DIR)["on"]:
+            _cloud_now.set()  # (what it learnt goes to the account, and shared if that's on)
     threading.Thread(target=go, daemon=True).start()
     return True
 
@@ -2335,17 +2490,22 @@ def grid_save(body):
             return "There's nothing to undo." if body.get("undo") else "This song's grid is the one it came with."
         dj_change("grid", 8)
         return None
+    was = None
+    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    if g and g.get("bpm"):
+        p = cueedit.grid(g, 0)
+        was = gridedit.from_page(p["bpm"], p["t0"], p["b0"]) if p else None
+    if body.get("older"):  # (the grid of an old rekordbox row folded into this song: gridedit.keep_older)
+        if gridedit.use_older(DIR, rel, was) is None:
+            return "There's no older beat grid for this song."
+        dj_run(8)
+        return None
     try:
         bpm, t0, b0 = float(body["bpm"]), float(body["t0"]), int(body.get("b0") or 1)
         if not (20 <= bpm <= 400 and 0 <= t0 < 36000 and 1 <= b0 <= 4):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return "That grid didn't come through. Load the song again."
-    was = None
-    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
-    if g and g.get("bpm"):
-        p = cueedit.grid(g, 0)
-        was = gridedit.from_page(p["bpm"], p["t0"], p["b0"]) if p else None
     try:
         gridedit.put(DIR, rel, *gridedit.from_page(bpm, t0, b0, shift), was=was)
     except ValueError as e:
@@ -3142,7 +3302,7 @@ def dj_post(path, body):
         return cloud_post(body)
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
-        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper"}:  # those are the free run's
+        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen"}:  # (not the decks'; "helper" is the free run's)
             dj_run(0)
         return err
     if path == "/api/dj/dead-clear":  # Clear: rekordbox's rows whose song is gone for good leave it once it's closed
@@ -3408,7 +3568,7 @@ def get_ready():
         steps = []  # the two quick starters first (each only sets off a timer or a process), then the slow reads
         if os.path.exists(dj.PY) and not os.path.exists(os.path.join(DIR, tempo.NOTE)):
             steps.append(("Preparing your decks…", lambda: dj_run(5)))  # the tempos never settled here (tempo.py)
-        if os.path.exists(AGAIN):  # a file thrown back just before the page restarted still gets its search
+        if os.path.exists(AGAIN) or os.path.exists(ONLY):  # a search asked for just before the page restarted still runs
             steps.append(("Reading your library…", lambda: search_again(new=False)))
         steps += [("Reading your library…", lambda: (_qfill(folder_songs(song_folders())), _qsave())),
                   ("Reading your library…", state), ("Preparing your decks…", dj_state)]
@@ -3426,6 +3586,7 @@ def get_ready():
 
 def main():
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # the port is open from here: pages get the loading screen
+    SHARE.clear_stale()  # (the port is ours: this is The Crate, so a slskd its earlier run left is ended now)
     threading.Thread(target=watch_downloads, daemon=True).start()
     threading.Thread(target=rekordbox_closes, daemon=True).start()
     try:  # changes that waited for your main USB, and it's plugged in now, or the Mac's own libraries never had: now
@@ -3441,6 +3602,8 @@ def main():
     threading.Thread(target=get_ready, daemon=True).start()
     if EDITION["app"] and EDITION["downloads"] and not os.environ.get("CRATE_NO_TOOLS"):
         threading.Thread(target=tools, daemon=True).start()  # a fresh Mac with the app: no installer ran
+    if EDITION["downloads"] and not os.environ.get("CRATE_NO_TOOLS"):
+        threading.Thread(target=SHARE.run, daemon=True).start()  # your music shared while The Crate is open
     server.serve_forever()
 
 
@@ -3507,6 +3670,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, f.read(), "image/svg+xml" if svg else "image/png")
         if self.path == "/api/state":
             return self.send(200, state())
+        if self.path == "/api/search-name":  # how each "Search with a different name" goes (searchname.status)
+            return self.send(200, searchname.status(DIR))
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
         if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js"):  # Check new downloads; the ⋯ menu beside
@@ -3742,6 +3907,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, {"error": "bad request"})
         if self.path.startswith("/m/api/"):  # The Crate on the iPhone (phone.py)
             return self.phone_post(body)
+        if self.path == "/api/alive":  # a page is open (alive.js: on opening, every minute, and as it closes)
+            if not isinstance(body, dict) or not isinstance(body.get("page"), str) or not body["page"]:
+                return self.send(400, {"error": "bad request"})
+            OPEN.beat(body["page"], gone=bool(body.get("gone")))
+            return self.send(200, {})
         if self.path == "/api/tour":  # the tour on one page was finished or skipped
             if not isinstance(body, dict) or not tour.mark(DIR, str(body.get("page", "")), *tour_facts()):
                 return self.send(400, {"error": "bad request"})
@@ -3751,6 +3921,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad request"})
             bad = review_post(body)
             return self.send(400, {"error": bad}) if bad else self.send(200, review_list())
+        if self.path == "/api/cloud/call":
+            return self.send(*cloud_call(body))
         if self.path.startswith("/api/dj/"):
             if not isinstance(body, dict):
                 return self.send(400, {"error": "bad request"})
@@ -4004,6 +4176,12 @@ class Handler(BaseHTTPRequestHandler):
             err = song_do(body)
             if err:
                 return self.send(400, {"error": err})
+        elif self.path == "/api/search-name":  # the ⋯ menu's "Search with a different name": kept, then searched now
+            err = search_name(body)
+            if err:
+                return self.send(400, {"error": err})
+            if err == "":
+                return self.send(200, {"note": "Saved. Sign in to Soulseek to search."})
         elif self.path == "/api/watch":
             link = str(body.get("link", ""))
             if link:
@@ -4391,11 +4569,45 @@ def cloud_post(body):
             cloud.ask(DIR)
         elif op == "give":  # (the administrator's Give $5 more)
             cloud.give(DIR, str(body.get("id") or ""))
+        elif op == "share":  # Options: share my cue style (off unless switched on; off takes out what was shared)
+            on = body.get("on") is True
+            if on:
+                with cloud.change(DIR) as c:
+                    c["share_cues"] = True
+                _cloud_now.set()  # (shared on the run, with its songs' genre group)
+            else:
+                cloud.share(DIR, False)
         else:
             return "bad request"
     except cloud.CloudError as e:
         return str(e)
     return None
+
+
+CLOUD_CALLS = {  # the bell and the administrator's panel on the Mac's page, through this Mac's cloud token
+    "inbox": lambda b: cloud.inbox(DIR),
+    "read": lambda b: cloud.read(DIR, b.get("id") if b.get("id") is not None else None),
+    "users": lambda b: cloud.admin_users(DIR),
+    "user": lambda b: cloud.admin_user(DIR, str(b.get("id") or "")),
+    "act": lambda b: cloud.admin_act(DIR, b),
+    "styles": lambda b: cloud.admin_styles(DIR),
+}
+
+
+def cloud_call(body):
+    """POST /api/cloud/call {call, ...}: (status, the cloud's answer). The cloud itself says who may (the panel: its
+    administrator only, 403 for anyone else)."""
+    f = CLOUD_CALLS.get(body.get("call")) if isinstance(body, dict) else None
+    if not f:
+        return 400, {"error": "bad request"}
+    if not cloud.token(DIR):
+        return 401, {"error": "Connect this Mac to the cloud first."}
+    try:
+        return 200, f(body)
+    except (TypeError, ValueError):
+        return 400, {"error": "bad request"}
+    except cloud.CloudError as e:
+        return (e.status or 503), {"error": str(e)}
 
 
 def picked_up(got):

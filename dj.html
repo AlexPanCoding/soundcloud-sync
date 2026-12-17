@@ -111,6 +111,32 @@
   #faq li { display: list-item; padding: 0; border: 0; }
   #faq li::marker { color: var(--dim); }
   #faq li b, #faq p b { color: var(--text); }
+  /* The bell (the cloud's messages for this account) and the administrator's panel: compact sheets. */
+  .bell { position: relative; padding: 9px 12px !important; line-height: 0; }
+  .bell svg { width: 18px; height: 18px; }
+  .bell .n { position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--hot); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+  dialog.sheet { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px 20px; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; }
+  dialog.sheet.wide { width: min(980px, calc(100vw - 32px)); }
+  dialog.sheet::backdrop { background: rgba(0, 0, 0, .65); }
+  .sheet .faqTop h2 { font-size: 19px; }
+  .msgs { list-style: none; margin: 10px 0 0; padding: 0; }
+  .msgs li { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); font-size: 14px; cursor: pointer; }
+  .msgs li.new { font-weight: 700; }
+  .msgs li.new::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hot); }
+  .msgs li span { flex: 1; }
+  .msgs li small { color: var(--dim); font-weight: 400; white-space: nowrap; }
+  .admTop { color: var(--dim); font-size: 13.5px; margin: 6px 0 10px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+  .admTop b { color: var(--text); }
+  .admWrap { overflow-x: auto; }
+  .adm { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .adm th { text-align: left; color: var(--dim); font-weight: 600; padding: 4px 8px 6px 0; white-space: nowrap; }
+  .adm td { padding: 6px 8px 6px 0; border-top: 1px solid var(--line); white-space: nowrap; }
+  .adm td.who { white-space: normal; max-width: 220px; overflow-wrap: anywhere; }
+  .adm td.who small { display: block; color: var(--dim); }
+  .adm .st-warned { color: var(--warn); } .adm .st-limited, .adm .st-paused { color: var(--bad); }
+  .adm button.mini, .sheet button.mini { padding: 3px 9px; font-size: 12.5px; }
+  .adm td.acts { display: flex; gap: 4px; }
+  .sheet input.confirm { width: 100%; margin: 8px 0; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
   /* Options: the same sheet, one line a switch. */
   dialog#opts { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 18px; padding: 26px 30px 22px; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; }
   dialog#opts::backdrop { background: rgba(0, 0, 0, .65); }
@@ -554,9 +580,11 @@
         <button id="tourOpen">Take the tour</button>
         <a id="faqLink" href="/faq">FAQ</a>
         <button id="optsOpen" aria-haspopup="dialog">Options</button>
+        <button id="adminOpen" aria-haspopup="dialog" hidden>Admin</button>
       </nav>
     </div>
     <div class="acts">
+      <button class="ghost bell" id="bell" aria-haspopup="dialog" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="n" id="bellN" hidden></span></button>
       <a class="ghost lib" href="/">&larr; The Crate</a>
       <span class="runAt"><button class="go" id="run">Update now</button><small id="decksSay">rekordbox · Engine · Serato</small></span>
     </div>
@@ -652,6 +680,24 @@
     <div class="faqTop"><h2 id="optsHead">Options</h2><button class="ghost" id="optsClose" aria-label="Close">&times;</button></div>
     <p class="lead">How Library Manager works for you. Change any of them, any time.</p>
     <div id="optList"></div>
+  </dialog>
+
+  <dialog id="inbox" class="sheet" aria-labelledby="inboxHead">
+    <div class="faqTop"><h2 id="inboxHead">Messages</h2><span><button class="ghost mini" id="inboxAll">Mark all read</button> <button class="ghost" id="inboxClose" aria-label="Close">&times;</button></span></div>
+    <ul class="msgs" id="msgs"></ul>
+  </dialog>
+  <dialog id="admin" class="sheet wide" aria-labelledby="adminHead">
+    <div class="faqTop"><h2 id="adminHead">Admin</h2><button class="ghost" id="adminClose" aria-label="Close">&times;</button></div>
+    <div class="admTop" id="admTop"></div>
+    <div class="admWrap"><table class="adm"><thead><tr><th>Account</th><th>Last active</th><th>Songs</th><th>GB</th><th>This month</th><th>Limit</th><th>Status</th><th></th></tr></thead><tbody id="admRows"></tbody></table></div>
+  </dialog>
+  <dialog id="admDel" class="sheet" aria-labelledby="admDelHead">
+    <div class="faqTop"><h2 id="admDelHead">Delete account</h2><button class="ghost" id="admDelClose" aria-label="Close">&times;</button></div>
+    <p id="admDelWhat"></p>
+    <input class="confirm" id="admDelIn" autocomplete="off" spellcheck="false" aria-label="Type the address to delete">
+    <p id="admDelEdWhat" hidden></p>
+    <input class="confirm" id="admDelEd" autocomplete="off" spellcheck="false" inputmode="numeric" aria-label="Type the number of phone edits to delete" hidden>
+    <button class="ghost mini" id="admDelGo" disabled>Delete account</button>
   </dialog>
 
   <div class="alert" id="alert" hidden></div>
@@ -1545,6 +1591,9 @@ function menu(song) {
     song.deep && { label: 'Make a 24-bit copy', hint: 'No difference you can hear. The original goes to the Trash; Undo brings it back.', yes: 'Make it',
       ask: 'Its 32-bit file goes to the Trash once the 24-bit AIFF is checked. Undo in this menu brings the original back.',
       run: () => post('/api/dj/aiff', { files: [song.file], deep: true }).then(ok => ok && say('Making a 24-bit copy. The original goes to the Trash; Undo is in the ⋯ menu.')) },
+    song.older && { note: 'Older beat grid kept (from ' + song.older.from + ')' },
+    song.older && song.older.use && { label: 'Use it', hint: 'The song plays on that grid everywhere; Undo in the Cue Editor brings this one back',
+      run: () => post('/api/dj/grid', { file: song.file, older: true }).then(ok => ok && say('The older beat grid goes on at the next update.')) },
     song.merged && undo('Made one', 'The other copy (' + song.merged.split('/').pop() + ') comes back from the Trash', '/api/dj/twins', { undo: song.merged }),
     song.back && undo('Now AIFF', 'The original comes back from the Trash', '/api/dj/aiff', { undo: [song.file] }),
     song.mp3back && undo('Now 320 MP3', 'The lossless original comes back from iCloud', '/api/dj/mp3', { undo: [song.file] }),
@@ -1646,6 +1695,7 @@ function unskel() {
 function draw() {
   if (!S) return;
   unskel();
+  drawBell();
   if (window.crateRbWait) crateRbWait(S.rbWait);
   const songs = S.songs, none = songs.filter(s => !s.genres.length && !s.apart).length, liked = songs.filter(s => s.liked).length;
   $('sAll').textContent = songs.length; $('sSorted').textContent = songs.filter(s => s.genres.length).length; $('sNone').textContent = none;
@@ -2212,6 +2262,8 @@ function drawOpts() {
   line('Cloud', K && (K.limited || K.warn) ? month : C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
     (C.on && C.note ? C.note : C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '.' + month + ' Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your songs on your phone, online and offline, with this Mac off. Sign in once: they go up by themselves while The Crate is open.'), cl);
+  if (C.connected) sw('Help improve auto cues: share my cue style (no songs or names)', '', !!C.share,
+    () => setOpt({ op: 'share', on: !C.share }, C.share ? 'Not shared. What was shared is deleted.' : 'Your cue style is shared at the next send.', '/api/dj/cloud'));
   // (the administrator's Mac: each request for more on one line, with its one button)
   if (C.connected) for (const q of C.asks || []) {
     const g = el('button', { className: 'ghost mini', textContent: 'Give $5 more' });
@@ -2352,6 +2404,89 @@ $('more').onclick = () => { shown += 80; draw(); };
 $('q').oninput = () => { shown = 80; picks.clear(); draw(); };
 $('sort').onchange = draw;
 $('faqOpen').onclick = () => $('faq').showModal();
+// The bell and the administrator's panel (cloud.py through /api/cloud/call, with this Mac's own cloud token; the
+// cloud itself says who may: the panel is its administrator's only, 403 for anyone else)
+async function cloudCall(body) {
+  const r = await fetch('/api/cloud/call', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => null);
+  if (!r.ok || !j) throw new Error((j && j.error) || 'The cloud didn\'t answer. Try again in a moment.');
+  return j;
+}
+const ago = t => { const s = Date.now() / 1000 - t; return !t ? '' : s < 3600 ? Math.max(1, Math.round(s / 60)) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : Math.round(s / 86400) + 'd'; };
+const gb = b => (b / 1e9).toFixed(b < 1e10 ? 1 : 0);
+const money = v => '$' + (Number.isInteger(v) ? v : Number(v).toFixed(2));
+// ("$5", "5" or "2.50": a number, or null; never 0 for something that isn't one)
+const dollars = v => { const t = String(v).trim().replace(/^\$\s*/, ''); return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null; };
+function drawBell() {
+  const C = (S && S.cloud) || {}, n = C.connected ? C.unread || 0 : 0;
+  $('bell').hidden = !C.connected; $('bellN').hidden = !n; $('bellN').textContent = n > 9 ? '9+' : n;
+  $('bell').setAttribute('aria-label', n ? n + ' new messages' : 'Messages');
+  $('adminOpen').hidden = !(C.connected && C.admin);
+}
+function setUnread(n) { if (S && S.cloud) S.cloud.unread = n; drawBell(); }
+async function openInbox() {
+  const box = $('msgs'); box.textContent = ''; if (!$('inbox').open) $('inbox').showModal();
+  let got; try { got = await cloudCall({ call: 'inbox' }); } catch (e) { box.append(el('li', { textContent: e.message })); return; }
+  setUnread(got.unread);
+  if (!got.messages.length) box.append(el('li', { textContent: 'No messages.' }));
+  for (const m of got.messages) {
+    const li = el('li', { className: m.read ? '' : 'new', tabIndex: 0 }, el('span', { textContent: m.text }), el('small', { textContent: ago(m.at) }));
+    const open = async () => { if (m.read) return; m.read = 1; li.className = ''; try { setUnread((await cloudCall({ call: 'read', id: m.id })).unread); } catch (e) { toast(e.message, true); } };
+    li.onclick = open; li.onkeydown = e => { if (e.key === 'Enter') open(); };
+    if (m.kind === 'ask' && m.from && S.cloud.admin) {
+      const g = el('button', { className: 'ghost mini', textContent: 'Give $5 more' });
+      g.onclick = async e => { e.stopPropagation(); g.disabled = true; try { await cloudCall({ call: 'act', op: 'give', id: m.from, ask: true }); g.textContent = 'Given'; open(); } catch (x) { g.disabled = false; toast(x.message, true); } };
+      li.append(g);
+    }
+    box.append(li);
+  }
+}
+$('bell').onclick = openInbox;
+$('inboxClose').onclick = () => $('inbox').close();
+$('inbox').onclick = e => { if (e.target === $('inbox')) $('inbox').close(); };
+$('inboxAll').onclick = async () => { try { setUnread((await cloudCall({ call: 'read' })).unread); openInbox(); } catch (e) { toast(e.message, true); } };
+
+function drawAdmin(P) {
+  const top = $('admTop'), rows = $('admRows'), M = P.month, st = P.styles || { n: 0, genres: {} };
+  top.textContent = ''; rows.textContent = '';
+  const ex = el('button', { className: 'ghost mini', textContent: 'Export' }); ex.disabled = !st.n;
+  ex.onclick = async () => { try { const j = await cloudCall({ call: 'styles' }); const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(j, null, 1)], { type: 'application/json' })), download: 'cue-styles.json' }); a.click(); URL.revokeObjectURL(a.href); } catch (e) { toast(e.message, true); } };
+  const g = Object.entries(st.genres || {}).map(([k, v]) => k + ' ' + v).join(', ');
+  top.append(el('span', {}, el('b', { textContent: money(M.usd) }), ' of ' + money(M.ceiling) + ' this month'),
+    el('span', {}, el('b', { textContent: M.users }), ' people'), el('span', {}, el('b', { textContent: gb(M.bytes) }), ' GB'),
+    el('span', {}, el('b', { textContent: st.n }), ' cue styles shared' + (g ? ' (' + g + ')' : '')), ex);
+  for (const u of P.users) {
+    const act = async (body, b) => { b.disabled = true; try { drawAdmin(await cloudCall({ call: 'act', id: u.id, ...body })); } catch (e) { b.disabled = false; toast(e.message, true); } };
+    const btn = (t, f) => { const b = el('button', { className: 'ghost mini', textContent: t }); b.onclick = () => f(b); return b; };
+    rows.append(el('tr', {},
+      el('td', { className: 'who' }, el('span', { textContent: u.name }), u.email && u.email !== u.name ? el('small', { textContent: u.email }) : ''),
+      el('td', { textContent: ago(u.last) }), el('td', { textContent: num(u.songs) }), el('td', { textContent: gb(u.bytes) }),
+      el('td', { textContent: money(u.usd) }), el('td', { textContent: money(u.cap) }),
+      el('td', { className: 'st-' + u.status, textContent: u.status }),
+      el('td', { className: 'acts' },
+        btn('Give $5', b => act({ op: 'give' }, b)),
+        btn('Limit', b => { const v = prompt('Monthly limit in $ for ' + u.name, u.cap); if (v === null || v.trim() === '') return; const usd = dollars(v); if (usd === null) return toast('A limit in dollars, like 5 or 2.50.', true); act({ op: 'limit', usd }, b); }),
+        btn(u.status === 'paused' ? 'Resume' : 'Pause', b => act({ op: u.status === 'paused' ? 'resume' : 'pause' }, b)),
+        btn('Delete account', b => askDelete(u, b)))));
+  }
+}
+async function askDelete(u, b) {
+  b.disabled = true;
+  let p; try { p = await cloudCall({ call: 'user', id: u.id }); } catch (e) { toast(e.message, true); b.disabled = false; return; }
+  b.disabled = false;
+  $('admDelWhat').textContent = p.text + ' Type ' + p.confirm + ' to delete.';
+  const i = $('admDelIn'), e2 = $('admDelEd'), go = $('admDelGo'); i.value = ''; e2.value = ''; go.disabled = true;
+  // (phone edits their Mac hasn't taken yet: lost with the account, so their number is typed too)
+  $('admDelEdWhat').hidden = e2.hidden = !p.edits;
+  $('admDelEdWhat').textContent = p.edits ? 'Their Mac hasn\'t taken ' + p.edits + ' phone edit' + (p.edits === 1 ? '' : 's') + ' yet. Type ' + p.edits + ' to delete them too.' : '';
+  i.oninput = e2.oninput = () => { go.disabled = i.value.trim().toLowerCase() !== p.confirm.toLowerCase() || (p.edits && e2.value.trim() !== String(p.edits)); };
+  go.onclick = async () => { go.disabled = true; try { drawAdmin(await cloudCall({ call: 'act', op: 'delete', id: u.id, confirm: i.value, edits: e2.value })); $('admDel').close(); toast('Deleted ' + p.confirm + '\'s account.'); } catch (e) { go.disabled = false; toast(e.message, true); } };
+  $('admDel').showModal(); i.focus();
+}
+$('adminOpen').onclick = async () => { $('admin').showModal(); try { drawAdmin(await cloudCall({ call: 'users' })); } catch (e) { $('admTop').textContent = e.message; } };
+$('adminClose').onclick = () => $('admin').close();
+$('admin').onclick = e => { if (e.target === $('admin')) $('admin').close(); };
+$('admDelClose').onclick = () => $('admDel').close();
 $('optsOpen').onclick = () => $('opts').showModal();
 $('optsClose').onclick = () => $('opts').close();
 $('opts').onclick = e => { if (e.target === $('opts')) $('opts').close(); };

@@ -241,11 +241,20 @@ def read_all(d, say=print):
     _state(d)
 
 
-def free_gb(path):
+def free_gb(path, d=None):
+    """Free room where path is, in GB, with what only The Crate's Soulseek share folder holds (songs already thrown
+    away: slskshare frees it at its next look) counted as free."""
     try:
-        return shutil.disk_usage(path).free / 1e9
+        free = shutil.disk_usage(path).free
     except OSError:
         return 0.0
+    if d:
+        try:
+            import slskshare
+            free += slskshare.held(d, os.stat(path).st_dev)
+        except (ImportError, OSError):
+            pass
+    return free / 1e9
 
 
 def _state(d, out=None, **extra):
@@ -296,7 +305,7 @@ def add(d, out, say=print):
         rows = []
     listed = {r.split("\t")[1] for r in rows if r.count("\t") >= 1}
     have, miss, now = playlists.got(d), soulseek.load_missed(d), time.time()
-    gb = free_gb(out if os.path.isdir(out) else os.path.expanduser("~"))
+    gb = free_gb(out if os.path.isdir(out) else os.path.expanduser("~"), d)
     floor = settings(d)["floorGb"]
     room = max(0, int((gb - floor) * 1000 / SONG_MB))
     clean = lambda v: re.sub(r"[\t\n]+", " ", str(v)).strip()

@@ -229,6 +229,7 @@ def put(d, dest, p, rel, data=None, mac=None, sig=None):
     if u is not None:
         s["files"][at]["ufs"] = u
     s["trashed"].pop(at, None)
+    s.get("for", {}).pop(at, None)
     s["off"].pop(nfc(rel), None)
     (s.get("swap") or {}).pop(at, None)
     return True
@@ -492,6 +493,7 @@ def moved(d, dest, a, b, rel=None):
         s = stick(data, dest)
         e = s["files"].pop(inside(dest, a), None)
         back = s["trashed"].pop(inside(dest, b), None)  # a song lives there again: no deck row there may go now
+        s.get("for", {}).pop(inside(dest, b), None)
         if e is None:
             if back is not None:
                 save(d, data)
@@ -576,8 +578,9 @@ def retired_sums(d):
     return out
 
 
-def trashed(d, dest, p):
-    """The Crate took the file at p off the USB (to its Trash): a deck's row for it may go."""
+def trashed(d, dest, p, rel=None):
+    """The Crate took the file at p off the USB (to its Trash): a deck's row for it may go. rel: the song it was a
+    spare copy of, which stays (usb_tidy: the same song twice, or as another kind of file): its rows go to that."""
     if not d:
         return
     with held(d):
@@ -586,12 +589,21 @@ def trashed(d, dest, p):
         at = inside(dest, p)
         s["files"].pop(at, None)
         s["trashed"][at] = int(time.time())
+        if rel:
+            s.setdefault("for", {})[at] = nfc(rel)
+        else:
+            s.get("for", {}).pop(at, None)
         save(d, data)
 
 
 def took(d, dest, at):
     """Did The Crate itself take the file at this place (inside dest) off the USB?"""
     return nfc(at) in entry(load(d), dest).get("trashed", {}) if d else False
+
+
+def took_for(d, dest, at):
+    """The song a file The Crate took off was a spare copy of (trashed(rel)), or ""."""
+    return (entry(load(d), dest).get("for") or {}).get(nfc(at), "") if d and at else ""
 
 
 def seed(d, dest, src, places):
@@ -743,6 +755,7 @@ def fresh(s, dest):
     hand"; the record then carries when this stick's folder was made."""
     if stale(s, dest):
         s["files"], s["trashed"], s["off"] = {}, {}, {}
+        s.pop("for", None)
     b = born(dest)
     if b is not None and (s["files"] or s["off"] or s["trashed"] or os.path.isdir(dest)):
         s["born"] = b

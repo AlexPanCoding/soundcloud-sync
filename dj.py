@@ -36,7 +36,9 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "fast": False,       # Soulseek: Best (lossless first, then a real 320 MP3) or Fast (320 MP3s only)
             "gates": True,       # free downloads: Claude follows, likes and reposts by clicking, without asking (app.py)
             "comment": True,     # ...and when a gate won't open without a comment, posts commentText (else skips it)
-            "commentAsked": False}  # the comment choice was shown once (index.html asks at the first run)
+            "commentAsked": False,  # the comment choice was shown once (index.html asks at the first run)
+            "share": True,       # Soulseek: your music folder shared while The Crate is open (slskshare.py)
+            "shareSeen": False}  # ...and its "Keep The Crate open" notice was shown once (index.html)
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
 CHOICES = {"helper": ("claude", "codex")}  # Claude or Codex does the clicking (index.html); "" until picked
 
@@ -286,6 +288,9 @@ def follow(dir, src):
     rename(CACHE)
     rename(tempo.NOTE)
     rename("grid-edits.json")  # (a beat grid you set, gridedit.py)
+    import gridedit  # (an old row's grid kept for Use it: with its song, never left on the old name)
+    gridedit.follow_older(dir, {old: new for new, old in [(n, o) for n, o in also if n in was] + list(was.items())},
+                          set(swapped))
     rename(recognise.FILE)
     rename(WRITTEN, inner=True)
     rename(keeplists.FILE)  # (the row and lists each song had: keeplists.py)
@@ -835,7 +840,7 @@ def _once(dir, src, volumes, usb, keep, stick):
     if stick:  # Serato's crates on the USB: small files of its own, beside the songs
         import serato
         try:
-            said = serato.write(stick, deck, deck_lists, dir)
+            said = serato.write(stick, deck, deck_lists, dir, src)
             if said:
                 log(dir, f'Serato on "{usb}": {said}')
         except Exception as e:
@@ -1015,6 +1020,49 @@ def renamed(dir, src):
     return out
 
 
+def moves(dir, src=None):
+    """renamed() inside the music folder src, {rel: rel} (NFC): a record written with full paths (Soulseek's
+    folder flattened) made relative to src, one outside it left out. With no src: the records as written."""
+    import unicodedata
+    n = lambda p: unicodedata.normalize("NFC", p)
+    root = n(os.path.join(src, "")) if src else ""
+    out = {}
+    for a, b in renamed(dir, "").items():
+        a, b = n(a), n(b)
+        if root:
+            a = a[len(root):] if a.startswith(root) else a if not os.path.isabs(a) else ""
+            b = b[len(root):] if b.startswith(root) else b if not os.path.isabs(b) else ""
+        if a and b:
+            out[a] = b
+    return out
+
+
+def steps(dir, src):
+    """What each step in renamed() was, {where it was: [how, shift, where the old file went]}: "moved" (the same
+    file), "converted" (another kind of file made from it; its old file went to the Trash or iCloud: where, as
+    written), "replaced" (a copy swapped in for a damaged one: the shift swap.py measured, ms on rekordbox's clock, or
+    None when it couldn't be measured). rekordbox.py moves an old row's cues by them (lag())."""
+    how = {"soulseek-moved.tsv": "moved", "dj-moved.tsv": "moved", "dj-converted.tsv": "converted",
+           "dj-replaced.tsv": "replaced"}
+    out = {}
+    for name in RECORDS:
+        for line in read(dir, name).splitlines():
+            r = (line.split("\t") + ["", ""])
+            old, new = r[0], r[1]
+            if not (old and new and old != new):
+                continue
+            shift, went = None, ""
+            if how[name] == "replaced":
+                try:
+                    shift = float(r[2]) if r[2].strip() else None
+                except ValueError:
+                    shift = None
+            elif how[name] == "converted":
+                went = r[2] if os.path.isabs(r[2]) else ""
+            out[os.path.join(src, old)] = [how[name], shift, went]
+    return out
+
+
 def coming(dir):
     """Files thrown back on the page ("Wrong or bad file") whose song is on the to-get list again: their old
     rekordbox rows wait for it rather than being listed for Clear. Full paths (usb-thrown.tsv: path, bytes;
@@ -1089,7 +1137,7 @@ def rekordbox(dir, src, songs, lists, leftover=()):
             hand.setdefault(l[0], l[1])
     leftover = [l[0] if isinstance(l, (list, tuple)) else l for l in leftover]
     job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked + list(leftover),
-           "handover": hand, "renamed": renamed(dir, src), "dead": os.path.join(dir, DEAD), "coming": coming(dir),
+           "handover": hand, "renamed": renamed(dir, src), "steps": steps(dir, src), "dead": os.path.join(dir, DEAD), "coming": coming(dir),
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
            "dir": dir, "facts": os.path.join(dir, twins.FACTS), "sure": twins.sure(dir, src),
            "twins": [g for g in hand if g in twinned]}
