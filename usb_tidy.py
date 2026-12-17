@@ -27,7 +27,7 @@ the decks' libraries were made from (usb.sh itself only ever adds):
 Only files inside DEST are ever touched; anything else on the USB is left alone. Run by usb.sh before it copies, and
 by dj.py before it writes the decks' libraries. Run on its own (usb.sh), it holds the decks' lock (decklock.py), so no
 swap is half made by another run while it looks. Standard library only."""
-import filecmp, os, shutil, subprocess, sys, time, unicodedata
+import filecmp, hashlib, os, shutil, subprocess, sys, time, unicodedata
 
 import usbcopy  # which files on the USB The Crate put there itself: only those are ever swapped, moved or taken off
 
@@ -342,36 +342,63 @@ def analyser():
                                                      "~/.local/share/crate-dj/venv/bin/python")) if os.path.exists(p)), "")
 
 
-def carry(old, new, rec=None):
-    """Serato's cues, loops and grid from the old copy's tag (the USB's) into the new one (the Mac's file). rec: the
-    copy record (usbcopy.put: "uf", "mf", the sums of Serato's frames in the USB's copy and in the Mac's file when it
-    was made). Which set goes on the USB is told by which side changed it since, never by the files' times (a cover
-    or a tag filled in on the Mac moves its time on and says nothing of Serato's cues):
-      the Mac's has none, or the USB's changed and the Mac's didn't (or neither did): the USB's carried in;
-      the USB's didn't change and the Mac's did (cues he set in Serato on the Mac): the Mac's kept, nothing carried;
-      both changed, or it can't be told (no record of them): False, so neither is dropped (the old copy stays, and
-      he is asked where he can be).
+def carry(old, new, rec=None, d=None, rel=None):
+    """Serato's cues, loops and grid from the old copy's tag (the USB's) into the new one (the Mac's file), frame by
+    frame (Serato keeps each in a frame of its own: "Serato Markers2" the cues and loops, "Serato BeatGrid",
+    "Serato Overview", "Serato Autotags", ...). rec: the copy record (usbcopy.put: "ufs", "mfs", each frame's sum in
+    the USB's copy and in the Mac's file when the copy was made; "uf", "mf" the whole set's, in a record from before).
+    Each frame's side is told by which side changed it since, never by the files' times (a cover or a tag filled in
+    on the Mac moves its time on and says nothing of Serato's cues):
+      a frame only one side holds: that side's, never dropped (the USB's carried in, the Mac's left in);
+      the same on both: nothing to do;
+      changed on the Mac only (cues he set in Serato on the Mac): the Mac's;
+      changed on the USB (cues set on a deck), or both changed: the USB's (the deck's are the newest), the Mac's one
+      kept in the history (d: SERATO_HISTORY), so neither is lost;
+      no record of either side's set at all: False, so neither is dropped (the old copy stays, he is asked).
     serato.carry needs mutagen: in the analyser's Python when this one hasn't it. None: nothing to carry; True:
     carried; False: they couldn't be, or neither may be dropped."""
     if not serato_in(old):
         return None
+    only = None  # (None: every frame of the old copy's: the new one holds none of Serato's)
     if serato_in(new):  # (the Mac's file has its own set)
-        fo, fn = frames(old), frames(new)
-        if fo == fn is not None:
+        uo, mn = usbcopy.serato_frames(old), usbcopy.serato_frames(new)
+        if uo is None or mn is None:
+            return False  # (frames that can't be told apart: neither dropped)
+        if uo == mn:
             return None
         rec = rec or {}
-        uo = usbcopy.serato_sum(old) if fo is not None else None
-        un = usbcopy.serato_sum(new) if fn is not None else None
-        usb_moved = uo is None or rec.get("uf") is None or uo != rec["uf"]
-        mac_moved = un is None or rec.get("mf") is None or un != rec["mf"]
-        if mac_moved and not usb_moved:
-            return None  # (the Mac's set is the one changed since: it is the one kept)
-        if mac_moved:
-            return False  # (both changed, or it can't be told: neither dropped)
+        ub, mb = rec.get("ufs"), rec.get("mfs")
+        if ub is None or mb is None:  # (a record from before each frame was noted: the whole set's sums)
+            if rec.get("uf") is None or rec.get("mf") is None:
+                return False  # (no record of them: it can't be told)
+            whole_u = usbcopy.serato_sum(old) != rec["uf"]
+            whole_m = usbcopy.serato_sum(new) != rec["mf"]
+        sum_ = lambda b: hashlib.sha256(b).hexdigest()[:16]  # noqa: E731 (as usbcopy.serato_sums)
+        only, lost = set(), {}
+        for k, u in uo.items():
+            m = mn.get(k)
+            if m is None:
+                only.add(k)  # (only the USB's copy holds it)
+                continue
+            if m == u:
+                continue
+            if ub is not None and mb is not None:
+                u_moved, m_moved = ub.get(k) != sum_(u), mb.get(k) != sum_(m)
+            else:
+                u_moved, m_moved = whole_u, whole_m
+            if m_moved and not u_moved:
+                continue  # (the Mac's is the one changed since: it is the one kept)
+            only.add(k)  # (the USB's: changed on a deck, both changed, or the USB's kept at the last swap)
+            if m_moved:
+                lost[k] = m
+        if not only:
+            return None
+        if lost and d:
+            history(d, rel or os.path.basename(old), lost)
     try:
         import serato
         try:
-            serato.carry(old, new)
+            serato.carry(old, new, only)
             return True
         except ImportError:
             pass
@@ -383,9 +410,37 @@ def carry(old, new, rec=None):
     import subprocess
     try:
         return subprocess.run([py, os.path.join(os.path.dirname(os.path.abspath(__file__)), "serato.py"), "carry",
-                               old, new], capture_output=True, timeout=120).returncode == 0
+                               old, new] + sorted(only or ()), capture_output=True, timeout=120).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+SERATO_HISTORY = "serato-history.json"
+HISTORY_KEEP = 300  # (rows kept: the oldest go first)
+
+
+def history(d, rel, lost):
+    """Serato frames of the Mac's file a swap put the USB's over (both sides changed them): kept in the app's folder
+    with the song and the time, newest last, so his Mac edit is never lost (put back by hand from here)."""
+    import base64, json
+    p = os.path.join(d, SERATO_HISTORY)
+    try:
+        with usbcopy.held(d):
+            try:
+                with open(p) as f:
+                    rows = json.load(f)
+                if not isinstance(rows, list):
+                    rows = []
+            except (OSError, ValueError):
+                rows = []
+            rows += [{"rel": rel, "frame": k, "data": base64.b64encode(v).decode(), "t": int(time.time())}
+                     for k, v in sorted(lost.items())]
+            tmp = p + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(rows[-HISTORY_KEEP:], f)
+            os.replace(tmp, p)
+    except OSError:
+        pass
 
 
 class Kept(OSError):
@@ -420,7 +475,7 @@ def put_in(dest, src_file, p, d=None, rel=None, keep=True):
     try:
         fresh()
         rec = usbcopy.entry(usbcopy.load(d), dest).get("files", {}).get(usbcopy.inside(dest, p)) if d else None
-        c = carry(p, tmp, rec if rec and usbcopy.matches(rec, p) else None)
+        c = carry(p, tmp, rec if rec and usbcopy.matches(rec, p) else None, d, rel)
         if c is False and keep:
             raise Kept("Serato's cues and grid in it couldn't be carried over")
         if c is False:  # (his press: without them; a transfer cut part way may have left the copy half written)
