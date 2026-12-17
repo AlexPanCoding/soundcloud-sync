@@ -101,6 +101,9 @@ LEAVE='test_.*|get\.sh|install\.sh|uninstall\.sh|crate-helper\.c|CLAUDE\.md|READ
 git ls-files --cached | grep -v / | grep -Ev "^($LEAVE)\$" | sort -u |
   while IFS= read -r f; do [ -f "$f" ] && cp -p "$f" "$C/Resources/crate/$f"; done
 chmod +x "$C/Resources/crate"/*.sh
+# The cloud's address (cloud/deploy.sh writes it; never in git, where it would be public): in the app, so a friend
+# only signs in.
+if [ -f cloud-url.txt ]; then cp -p cloud-url.txt "$C/Resources/crate/cloud-url.txt"; fi
 if [ "$EDITION" = friends ]; then
   print '{"app": true, "downloads": true}' >"$C/Resources/crate/edition.json"
   # Checked, not trusted: the friends' app has everything, Soulseek's scripts included.

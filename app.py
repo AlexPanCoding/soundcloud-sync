@@ -4063,6 +4063,10 @@ def cloud_loop():
     """The Crate cloud, when on: the phone's edits in and what changed out, half a minute after the app opens (so the
     library goes up while The Crate is open, nothing to press), then every 10 minutes or on "Send now"."""
     wait = CLOUD_FIRST
+    try:
+        cloud.find(DIR)  # (a git install: the cloud's address, published beside the releases, so nothing to paste)
+    except Exception:
+        pass
     while True:
         _cloud_now.wait(wait)
         wait = 600

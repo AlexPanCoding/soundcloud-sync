@@ -9,6 +9,7 @@ import hashlib
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,51 @@ def _default_url():
 
 
 URL = _default_url()
+# A git install has no cloud-url.txt (it is never in git: the address would be public there). It looks the address up
+# once where Michael publishes it after a deploy, beside the app's releases:
+#   gh release create cloud ../cloud-url.txt --repo MichaelTranB/soundcloud-sync --title "The Crate cloud" --notes ""
+# and keeps it in its own folder. (The Mac app has it inside: mac/build-app.sh copies it in.)
+RELEASE = "https://github.com/MichaelTranB/soundcloud-sync/releases/download/cloud/cloud-url.txt"
+KEPT = "cloud-url.txt"
+
+
+def _kept(dir):
+    try:
+        with open(os.path.join(dir, KEPT)) as f:
+            got = f.read(300).strip().rstrip("/")
+        return got if _published(got) else None
+    except OSError:
+        return None
+
+
+def _published(url):
+    return bool(re.fullmatch(r"https://[a-z0-9-]+(\.[a-z0-9-]+)+", url or ""))
+
+
+def find(dir, timeout=10):
+    """The cloud's address with nothing to paste: the one that came with the app, else the one looked up before, else
+    the published one (kept). None when there is none yet or no connection."""
+    if URL.startswith("https://"):
+        return URL
+    got = _kept(dir)
+    if got:
+        return got
+    try:
+        with urllib.request.urlopen(RELEASE, timeout=timeout) as r:  # (no token, no account: a public file)
+            got = r.read(300).decode("utf-8", "replace").strip().rstrip("/")
+    except Exception:
+        return None
+    if not _published(got):
+        return None
+    tmp = os.path.join(dir, KEPT + ".tmp")
+    with open(tmp, "w") as f:
+        f.write(got + "\n")
+    os.replace(tmp, os.path.join(dir, KEPT))
+    return got
+
+
+def _base(dir):
+    return load(dir).get("url") or _kept(dir) or URL
 BATCH = 20
 _lock = threading.Lock()   # one run at a time
 _conf = threading.RLock()  # cloud.json: every read-change-write under this (the run, the page and a connect)
@@ -124,7 +170,7 @@ _open = urllib.request.build_opener(_NoRedirect).open
 
 def api(dir, method, path, body=None, raw=None, url=None, auth=True, timeout=60):
     """One call to the cloud; its JSON answer, or CloudError with what the cloud said."""
-    base = (url or load(dir).get("url") or URL).rstrip("/")
+    base = (url or _base(dir)).rstrip("/")
     if not _address_ok(base):
         raise CloudError(400, "That isn't a cloud address.")
     req = urllib.request.Request(base + path, method=method)
@@ -156,7 +202,7 @@ def api(dir, method, path, body=None, raw=None, url=None, auth=True, timeout=60)
 
 def connect_start(dir, url=None, label=None):
     """A code to type on the cloud's page: {code, link}. The Mac then collects its token (connect_wait)."""
-    url = (url or load(dir).get("url") or URL).strip()
+    url = (url or load(dir).get("url") or find(dir) or URL).strip()
     u = urllib.parse.urlparse(url)
     url = f"{u.scheme}://{u.netloc}" if u.scheme and u.netloc else url.rstrip("/")  # (an invite link pasted whole: its site)
     if not _address_ok(url):
@@ -189,7 +235,7 @@ def connect_wait(dir, every=5):
                 return False
             got = {"error": str(e)}
         if got.get("token"):
-            if p.get("url") and p["url"] != (load(dir).get("url") or URL):  # another address: the old token never goes there
+            if p.get("url") and p["url"] != _base(dir):  # another address: the old token never goes there
                 _drop_token(dir)
                 with change(dir) as c:
                     c["url"] = p["url"]
@@ -225,7 +271,7 @@ def disconnect(dir):
 def status(dir):
     c = load(dir)
     p = c.get("pending") or {}
-    return {"connected": bool(token(dir)), "on": bool(c.get("on")) and bool(token(dir)), "url": c.get("url") or URL,
+    return {"connected": bool(token(dir)), "on": bool(c.get("on")) and bool(token(dir)), "url": c.get("url") or _kept(dir) or URL,
             "email": c.get("email", ""), "bytes": c.get("bytes", 0),
             "quota": c.get("quota", 0), "songs": len(c.get("sent") or {}), "error": c.get("error", ""),
             "note": "" if c.get("audio", True) else OFF,
