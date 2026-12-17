@@ -609,7 +609,7 @@ function paintAsk(u) {
   if (key === askWas) return;  // unchanged: leave the buttons be (a tap mid-redraw would be lost)
   askWas = key; box.hidden = !u || u.state === 'ok'; box.textContent = '';
   if (box.hidden) return;
-  const answer = yes => call('/api/usb/ok', { yes }).catch(e => say('usbNote', e.message, true));
+  const answer = yes => call('/api/usb/ok', { yes, id: u && u.id }).catch(e => say('usbNote', e.message, true));
   if (u.state === 'no') {
     const go = el('button', { textContent: 'Allow' }); go.onclick = () => answer(true);
     return box.append(el('span', { className: 'badge', textContent: 'Paused' }), el('h2', { textContent: '"' + u.name + '" is left alone' }),

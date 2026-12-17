@@ -1509,24 +1509,40 @@ def dj_problem(lines):
     return health
 
 
+def usb_mine():
+    """[(id, path)] of your main USB and each one you keep up to date that is plugged in, Main first (by id)."""
+    try:
+        main = usbroles.main_in(DIR)
+        out = [(usbroles.which(DIR, main)[0], main)] if main else []
+        return out + [(usbroles.which(DIR, p)[0], p) for _, p in usbroles.kept(DIR)]
+    except (OSError, ValueError):
+        return []
+
+
+def asked():
+    """(id, path, state) of the stick the page asks about: the first of yours waiting for your Go ahead, else Main
+    (or the first plugged in). ("", "", "") with none."""
+    sticks = [(i, at, usb_ask.state(DIR, at)) for i, at in usb_mine()]
+    return next((x for x in sticks if x[2] != "ok"), sticks[0]) if sticks else ("", "", "")
+
+
 def usb_asking():
-    """Where the chosen USB stands with "ask before changing a USB that has things on it" (usb_ask.py): None when it
-    isn't plugged in, else its state, and for the question itself what would change, in numbers."""
-    usb = read("usb.txt").strip()
-    at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)
-    if not usb or not os.path.isdir(at):
+    """Where your USBs stand with "ask before changing a USB that has things on it" (usb_ask.py): None when none is
+    plugged in; else the first one waiting for your Go ahead (Main or a kept one), or Main's own state, and for the
+    question itself what would change, in numbers."""
+    uid, at, s = asked()
+    if not at:
         return None
-    s = usb_ask.state(DIR, at)
-    return usb_ask.what(DIR, OUT, at) if s == "ask" else {"name": usb, "state": s, "content": usb_ask.content(at),
-                                                            "how": usb_ask.how(DIR, at)}
+    usb = os.path.basename(at)
+    return (usb_ask.what(DIR, OUT, at) if s == "ask" else {"name": usb, "state": s, "content": usb_ask.content(at),
+                                                         "how": usb_ask.how(DIR, at)}) | {"id": uid}
 
 
-def usb_answer(yes):
-    """Your answer to "this USB has things on it: may The Crate add to it?". A yes starts the copy. Returns an error
-    line, or None."""
-    usb = read("usb.txt").strip()
-    at = os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)
-    if not usb or not os.path.isdir(at):
+def usb_answer(yes, uid=None):
+    """Your answer to "this USB has things on it: may The Crate add to it?" for the stick the page showed (uid; Main
+    when none). A yes starts the copy. Returns an error line, or None."""
+    at = next((p for i, p in usb_mine() if i == uid), None) if uid else asked()[1]  # (no id: an older page's)
+    if not at or not os.path.isdir(at):
         return "That drive isn't plugged in."
     try:
         usb_ask.answer(DIR, at, bool(yes))
@@ -2808,7 +2824,7 @@ def fix_post(path, body):
     have = {s["rel"] for s in lib}
     names = lambda v: [r for r in (v if isinstance(v, list) else [v]) if isinstance(r, str) and r in have]
     if path == "/api/dj/usb-ok":  # the same answer as on the main page, from this page
-        return usb_answer(body.get("yes"))
+        return usb_answer(body.get("yes"), body.get("id"))
     if path == "/api/dj/cues":  # Undo: the cues the last run replaced go back (dj.py waits for a run in flight)
         try:
             r = subprocess.run([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cues-back"],
@@ -2992,7 +3008,7 @@ def dj_post(path, body):
             r = body["restore"] if isinstance(body["restore"], dict) else {}
             if not any(s["name"] == r.get("name") and any(x["id"] == r.get("day") and x["ok"] for x in s["snaps"]) for s in kept):
                 return "That backup is not on this Mac any more."
-            job = ["restore", DIR, at, OUT, r["name"], r["day"]]
+            job = ["restore", DIR, at, OUT, r["name"], r["day"], usbroles.which(DIR, at)[0]]  # (that very stick)
         elif not body.get("now"):
             return "Not something a backup can do."
         with open(os.path.join(DIR, "dj.log"), "a") as log:
@@ -3365,8 +3381,8 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # the port is open from here: pages get the loading screen
     threading.Thread(target=watch_downloads, daemon=True).start()
     threading.Thread(target=rekordbox_closes, daemon=True).start()
-    try:  # changes that waited for your main USB, and it's plugged in now: they go on it now (autodecks.py)
-        if autodecks.load(DIR).get("n") and usbroles.main_in(DIR):
+    try:  # changes that waited for your main USB, and it's plugged in now, or the Mac's own libraries never had: now
+        if autodecks.load(DIR).get("n") and usbroles.main_in(DIR) or autodecks.mac_due(DIR):
             dj_run(5)
     except Exception as e:
         dj.log(DIR, f"DECKS PROBLEM: the waiting changes weren't looked at ({e!r})"[:300])
@@ -3771,7 +3787,7 @@ class Handler(BaseHTTPRequestHandler):
             if name:
                 subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True)
         elif self.path == "/api/usb/ok":  # your answer to "this USB has things on it: may The Crate add to it?"
-            bad = usb_answer(body.get("yes"))
+            bad = usb_answer(body.get("yes"), body.get("id"))
             if bad:
                 return self.send(400, {"error": bad})
         elif self.path == "/api/eject":
@@ -4094,10 +4110,8 @@ def usb_role(body):
     elif x["in"]:
         if usb_copy() or rebuilding():
             return "Wait for the copy to finish first."
-        try:
+        try:  # (only its role: a stick with things on it still waits for your Go ahead, asked on the page)
             usbroles.set_role(DIR, at, role, uid=x["id"])
-            if role != "off":  # your press is the Go ahead for this stick too (usb_ask.py)
-                usb_ask.answer(DIR, at, True)
         except (OSError, ValueError) as e:
             return f"Couldn't use that USB ({e})."
         if role != "off":
@@ -4165,12 +4179,25 @@ def sync_fix_usb():
     dj_run(0)
 
 
+def rebuild_cut():
+    """A rebuild cut short after its erase: the stick has a new volume id the roles don't know yet, so it is found
+    where the rebuild left it (rebuild.resume proves it is that very disk before anything goes back). Else ""."""
+    import rebuild
+    try:
+        cut = rebuild.going(DIR)
+    except rebuild.Refused:
+        return ""
+    vol = os.environ.get("VOLUMES") or "/Volumes"
+    names = [*(cut or {}).get("mounts", []), (cut or {}).get("shown") or "", read("usb.txt").strip()] if cut else []
+    return next((os.path.join(vol, n) for n in names if n and os.path.isdir(os.path.join(vol, n))), "")
+
+
 def rebuild_start(go=False, name="", songs=None):
     """Rebuild this USB (rebuild.py): first only its check, which makes everything safe and changes nothing on the
     USB; then, on the one confirm button naming that very USB and its songs, the erase and the putting back. Never
     by itself. Returns an error line, or None."""
     import rebuild
-    at = usb_plugged()
+    at = usb_plugged() or rebuild_cut()
     if not at:
         return "Plug the USB in first."
     if rebuilding():

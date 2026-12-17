@@ -554,6 +554,11 @@ def run(job):
     if not songs:
         return []
     problems, lines, closers = [], [], []
+    if usb and os.path.isdir(usb):  # (checked again here, just before its libraries open: the stick the run started
+        import usbroles  # on, by its id; the songs' analysis before this can take a long while)
+        if not usbroles.guard(dir, usb, "The beat grids", role="keep" if follow else "main"):
+            problems.append("the USB isn't the one this run started on any more, so its grids were left alone")
+            usb = job["usb"] = ""
     is_open = job.get("is_open") or cues.running
     places, dats = [], {}
     mp, extra = mac_place(job, songs, problems, is_open)

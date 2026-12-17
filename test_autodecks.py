@@ -133,7 +133,8 @@ class Pending(Folders):
             self.assertNotIn('autodecks.py" done', f.read())
         with open(os.path.join(HERE, "dj.py"), encoding="utf-8") as f:
             src = f.read()
-        self.assertIn("autodecks.result(dir, gen, ok=not keep and ready,", src)
+        self.assertIn("autodecks.result(dir, gen, ok=ready,", src)
+        self.assertIn("ready = ready and not keep and usbroles.allowed(dir, stick, volumes, \"main\")", src)
         self.assertLess(src.index("if stick and not usb_ask.ready(dir, stick):"), src.index("ready = bool(stick)"))
         autodecks.mark(self.dir, "cue")
         autodecks.finish(self.dir, 0, "", rb_open=False)  # (a good run that didn't say Main took them)
@@ -144,7 +145,7 @@ class Pending(Folders):
     def test_waiting_changes_run_when_the_crate_starts_with_main_in(self):
         with open(os.path.join(HERE, "app.py"), encoding="utf-8") as f:
             src = f.read()
-        self.assertIn('if autodecks.load(DIR).get("n") and usbroles.main_in(DIR):', src)
+        self.assertIn('if autodecks.load(DIR).get("n") and usbroles.main_in(DIR) or autodecks.mac_due(DIR):', src)
 
 
 class RekordboxOpen(Folders):
@@ -388,6 +389,28 @@ class RestoreGuard(unittest.TestCase):
         usbroles.set_role(self.dir, self.new, "main")  # (the page: a new stick a backup goes onto becomes Main)
         self.assertNotIn("PROBLEM", backup.restore(self.dir, self.new, self.src, "Lexar", got["id"]))
 
+    def test_a_backup_goes_back_only_on_the_stick_you_pressed_it_for(self):
+        backup.save(self.dir, place="mac")
+        got = backup.run(self.dir, self.usb, self.src)
+        ids = {os.path.realpath(self.new): "N-1"}
+        with mock.patch.dict(os.environ, {"CRATE_UUIDS": json.dumps(ids)}):
+            usbroles.set_role(self.dir, self.new, "main")
+            before = sorted(os.listdir(self.new))
+            said = backup.restore(self.dir, self.new, self.src, "Lexar", got["id"], "N-0")  # (pressed for another)
+            self.assertIn("another USB is plugged in under its name", said)
+            real = backup.run
+
+            def swapped(*a, **k):  # (while what's on it now is kept: another stick in under its name)
+                out = real(*a, **k)
+                os.environ["CRATE_UUIDS"] = json.dumps({os.path.realpath(self.new): "N-2"})
+                return out
+            with mock.patch.object(backup, "run", swapped):
+                said = backup.restore(self.dir, self.new, self.src, "Lexar", got["id"], "N-1")
+            self.assertIn("another USB is plugged in under its name", said)
+        self.assertEqual(sorted(os.listdir(self.new)), before)
+        src = open(os.path.join(HERE, "app.py"), encoding="utf-8").read()
+        self.assertIn('r["day"], usbroles.which(DIR, at)[0]]', src)
+
 
 class MainOnly(Folders):
     """Main is known by its id, never by its name: a kept stick plugged in under Main's last name is not Main."""
@@ -502,6 +525,186 @@ class AppMainOnly(MainOnly):
         said = self.app.dj_post("/api/dj/backup", {"restore": {"name": "Lexar", "day": "x"}})
         self.assertIn("different USB from your main", said)
         self.assertEqual(usbroles.load(self.dir)["sticks"]["BBBB-2222"]["role"], "keep")
+
+
+class SameStickThroughout(MainOnly):
+    """Every check in a run is for the stick it started on, by its id and its role (usbroles.pin): one swapped in
+    under the same name meanwhile, or a kept one under Main's name, gets nothing of Main's."""
+
+    def cli(self, *a):
+        return subprocess.run([sys.executable, os.path.join(HERE, "usbroles.py"), *a], capture_output=True, text=True,
+                              env=dict(os.environ))
+
+    def test_usb_sh_asks_for_the_role_it_copies_as(self):
+        p = self.swap()  # (the kept stick under Main's name: a Main copy refused, a kept one fine)
+        self.assertNotEqual(self.cli("ok", self.dir, p, "The copy", "main").returncode, 0)
+        self.assertEqual(self.cli("ok", self.dir, p, "The copy", "keep").stdout.strip(), "BBBB-2222")
+        self.assertEqual(self.cli("same", self.dir, p, "BBBB-2222", "keep").returncode, 0)
+        self.assertNotEqual(self.cli("same", self.dir, p, "BBBB-2222", "main").returncode, 0)
+        sh = open(os.path.join(HERE, "usb.sh"), encoding="utf-8").read()
+        self.assertIn('ok "$DIR" "$DEST" "The copy" "$ROLE"', sh)
+        self.assertIn('export CRATE_USB_ID="$USBID" CRATE_USB_ROLE="$ROLE"', sh)
+        self.assertLess(sh.index("unset CRATE_USB_ID CRATE_USB_ROLE"), sh.index('ok "$DIR" "$DEST"'))
+
+    def test_a_pinned_run_never_writes_on_another_stick(self):
+        with usbroles.pin("AAAA-1111", "main"):
+            self.assertTrue(usbroles.allowed(self.dir, self.main))
+            self.assertFalse(usbroles.allowed(self.dir, self.kept))  # (kept, but not the one this run is for)
+            p = self.swap()
+            self.assertFalse(usbroles.allowed(self.dir, p))
+        self.assertNotIn(usbroles.PIN, os.environ)
+        self.assertTrue(usbroles.allowed(self.dir, p, role="keep"))
+
+    def test_mains_name_never_makes_another_stick_main(self):
+        import usb_ask
+        rec = usbroles.load(self.dir)
+        rec["sticks"].pop("AAAA-1111")
+        usbroles.save(self.dir, rec)
+        usb_ask.save(self.dir, {"note-main": {"yes": True, "name": "Lexar", "kinds": usb_ask.KINDS}})
+        self.unplug("Lexar")
+        self.plug("Lexar", "DDDD-4444")  # (a stranger under its name; the one you allowed left its note)
+        usbroles.migrate(self.dir)
+        self.assertNotIn("DDDD-4444", usbroles.load(self.dir)["sticks"])
+
+    def test_an_unreadable_record_never_starts_over(self):
+        with open(os.path.join(self.dir, usbroles.FILE), "w") as f:
+            f.write("{half")
+        self.unplug("Lexar")
+        self.plug("Lexar", "DDDD-4444")
+        rec = usbroles.migrate(self.dir)
+        self.assertTrue(rec.get("bad"))
+        self.assertFalse(usbroles.allowed(self.dir, os.path.join(self.vol, "Lexar")))
+        with open(os.path.join(self.dir, usbroles.FILE)) as f:
+            self.assertEqual(f.read(), "{half")  # (left as it was for a look, never replaced)
+
+    def test_undo_for_cues_is_mains_alone(self):
+        import dj
+        self.swap()
+        got = []
+        with mock.patch.object(dj, "cues", lambda dir, src, stick, usb, **k: got.append(stick)), \
+                mock.patch.object(dj.usb_ask, "ready", lambda *a: True):
+            dj.cues_back(self.dir, self.dir, self.vol)
+        self.assertEqual(got, [""])
+
+    def test_beat_grids_check_the_stick_again(self):
+        import gridedit
+        p = self.swap()
+        gridedit.put(self.dir, "a.wav", 128, 40)
+        places = []
+        with mock.patch.object(gridedit, "mac_place", lambda *a: (None, None)), \
+                mock.patch.object(gridedit, "usb_place", lambda *a: places.append("usb")), \
+                mock.patch.object(gridedit, "engine_place", lambda *a: places.append("engine")), \
+                mock.patch.object(gridedit, "serato_place", lambda *a: places.append("serato")):
+            said = gridedit.run({"dir": self.dir, "src": self.dir, "usb": p, "is_open": lambda: False,
+                                 "songs": [{"rel": "a.wav"}]})
+        self.assertEqual(places, [])
+        self.assertTrue(any(l.startswith("PROBLEM") and "left alone" in l for l in said))
+
+    def test_a_repair_after_the_long_reads_checks_the_stick_again(self):
+        import health
+        src = open(os.path.join(HERE, "health.py"), encoding="utf-8").read()
+        self.assertIn('"the USB isn\'t the one this check read any more" if gone()', src)
+        self.assertIn("not gone() and usb_ask.ready(dir, usb)", src)
+
+    def test_a_kept_sticks_cue_state_is_under_its_id(self):
+        import dj
+        jobs = []
+
+        def run(cmd, input=None, **k):
+            jobs.append(json.loads(input))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(dj, "PY", sys.executable), mock.patch.object(dj.subprocess, "run", run):
+            dj.cues(self.dir, self.dir, self.kept, "Lexar 1", rels=[], follow=True)
+            self.unplug("Lexar 1")
+            again = self.plug("Lexar 2", "BBBB-2222")  # (the same stick under another mount name)
+            dj.cues(self.dir, self.dir, again, "Lexar 2", rels=[], follow=True)
+        self.assertEqual([j["label"] for j in jobs], ["BBBB-2222", "BBBB-2222"])
+
+    def test_a_library_that_couldnt_take_the_cues_is_a_problem(self):
+        import dj
+        out = "PROBLEM: the USB's rekordbox couldn't take the cues: locked\ncues: 3 set\n"
+        with mock.patch.object(dj, "PY", sys.executable), \
+                mock.patch.object(dj.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, out, "")):
+            dj.cues(self.dir, self.dir, self.main, "Lexar", rels=[])
+        self.assertIn("CUES PROBLEM", self.log())
+        self.assertEqual(autodecks.problems(self.log()), "the USB's rekordbox couldn't take the cues: locked")
+        import cues
+        self.assertTrue(any(w in "Engine on the USB couldn't take the cues: x" for w in cues.FAILS))
+
+    def test_a_kept_run_never_touches_mains_waiting_counts(self):
+        import waiting
+        waiting.begin(self.dir, "Lexar")
+        waiting.put(self.dir, "cues", 4)
+        with mock.patch.dict(os.environ, {"CRATE_USB_ROLE": "keep"}):
+            waiting.put(self.dir, "cues", 0)
+        self.assertEqual(waiting.load(self.dir)["parts"]["cues"], 4)
+
+    def test_mains_changes_wait_when_it_was_swapped_mid_run(self):
+        import dj
+        autodecks.mark(self.dir)
+        pins = []
+
+        def convert(*a, **k):  # (the songs take a while: Main out, the kept one in under its name)
+            pins.append(os.environ.get(usbroles.PIN))
+            self.swap()
+        quiet = dict(follow=None, better=None, analyse=None, place=None, grids=None, settle=None, smart_due=False,
+                     cues=None, rekordbox=False, playlists=[], rekordbox_usb=None, library=[],
+                     seen={})
+        with mock.patch.multiple(dj, convert=convert, **{k: (lambda *a, v=v, **k: v) for k, v in quiet.items()}), \
+                mock.patch.multiple(dj.usb_ask, ready=lambda *a: True), \
+                mock.patch.multiple(dj.fold, move=lambda *a: ""), \
+                mock.patch.multiple(dj.usb_tidy, tidy=lambda *a: (), say=lambda *a: ""), \
+                mock.patch.multiple(dj.friend, prune=lambda *a: None), \
+                mock.patch.multiple(dj.removed, follow=lambda *a: None, off_usb=lambda *a: set(), kept=lambda *a: []), \
+                mock.patch.multiple(dj.recognise, key=lambda *a: ""), \
+                mock.patch("engine.write", lambda *a: ""), mock.patch("serato.write", lambda *a: ""):
+            dj.once(self.dir, self.dir, self.vol, usb="Lexar", keep=False)
+        self.assertEqual(pins, ["AAAA-1111"])
+        self.assertNotIn(usbroles.PIN, os.environ)
+        self.assertEqual(autodecks.load(self.dir)["n"], 1)  # (still waiting for Main)
+        self.assertFalse(autodecks.mac_due(self.dir))  # (the Mac's own libraries had them)
+
+
+class MacOnStart(Folders):
+    def test_the_macs_own_update_resumes_after_a_restart(self):
+        autodecks.mark(self.dir)
+        self.assertTrue(autodecks.mac_due(self.dir))  # (the page restarted in the minute before its run)
+        autodecks.result(self.dir, None, ok=False)  # (a kept stick's run: not the Mac's)
+        self.assertTrue(autodecks.mac_due(self.dir))
+        autodecks.result(self.dir, autodecks.gen(self.dir), ok=False)  # (Main away: the Mac's libraries had it)
+        self.assertTrue(autodecks.load(self.dir)["n"])
+        self.assertFalse(autodecks.mac_due(self.dir))
+        src = open(os.path.join(HERE, "app.py"), encoding="utf-8").read()
+        self.assertIn("usbroles.main_in(DIR) or autodecks.mac_due(DIR):", src)
+
+
+class AskEachStick(AppMainOnly):
+    def test_choosing_a_role_is_not_the_go_ahead(self):
+        import usb_ask
+        with open(os.path.join(self.kept, "theirs.mp3"), "wb") as f:
+            f.write(b"x")
+        with mock.patch.object(self.app.subprocess, "Popen"):
+            self.assertIsNone(self.app.usb_role({"id": "BBBB-2222", "role": "keep"}))
+        self.assertEqual(usb_ask.state(self.dir, self.kept), "ask")
+        with mock.patch.object(self.app, "OUT", self.dir):
+            asking = self.app.usb_asking()
+        self.assertEqual((asking["id"], asking["state"]), ("BBBB-2222", "ask"))
+        with mock.patch.object(self.app.subprocess, "Popen"):
+            self.assertIsNone(self.app.usb_answer(True, "BBBB-2222"))
+        self.assertEqual(usb_ask.state(self.dir, self.kept), "ok")
+        self.assertEqual(self.app.usb_answer(True, "EEEE-5555"), "That drive isn't plugged in.")
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        self.assertIn("post('/api/dj/usb-ok', { yes, id: u && u.id })", page)
+
+    def test_a_rebuild_cut_short_after_its_erase_can_be_pressed_again(self):
+        import rebuild
+        self.unplug("Lexar")
+        back = self.plug("Lexar 1 1", "NEW-ID")  # (erased: a new id the roles don't know, under another name)
+        with mock.patch.object(rebuild, "going", lambda d: {"shown": "Lexar", "mounts": ["Lexar 1 1"]}):
+            self.assertEqual(self.app.usb_plugged(), "")
+            self.assertEqual(self.app.rebuild_cut(), back)
+        with mock.patch.object(rebuild, "going", lambda d: None):
+            self.assertEqual(self.app.rebuild_cut(), "")
 
 
 class EveryPass(Folders):

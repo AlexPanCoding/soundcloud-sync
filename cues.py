@@ -1704,6 +1704,9 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0):
 FOLLOW, LABEL = False, ""
 
 
+FAILS = ("couldn't take the cues", "couldn't be read", "couldn't be put in")  # (a write that didn't happen)
+
+
 def serato_name(usb):
     """What a USB's Serato copies are noted under in the songs' state: a USB you keep up to date by its id (LABEL),
     never Main's mark under the same name, so neither one's cues are taken for given to the other."""
@@ -2184,6 +2187,7 @@ if __name__ == "__main__":
     import usbroles  # cues go only on your main USB or one you keep up to date (by its id, never its name)
     if job.get("usb") and not usbroles.guard(job["dir"], job["usb"], "The cues"):
         job["usb"] = ""
+        print("PROBLEM: the USB isn't the one this run started on any more, so its cues were left alone")
     if job.get("undo"):
         print(undo(job["dir"], job["src"], job.get("usb") or ""))
     else:
@@ -2194,6 +2198,9 @@ if __name__ == "__main__":
         if job.get("usb"):  # (songs whose cues wait for rekordbox to close: waiting.py)
             import waiting
             waiting.put(job["dir"], "cues", got.get("heldSongs", 0))
+        for p in got.get("problems") or []:  # (a library that couldn't take them: dj.py says CUES PROBLEM)
+            if any(w in p for w in FAILS):
+                print("PROBLEM: " + p.replace("\n", " ")[:300])
         if got["line"]:
             print(got["line"])
         for u in got["unmapped"][:20]:

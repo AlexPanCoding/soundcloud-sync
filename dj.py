@@ -721,6 +721,14 @@ def once(dir, src, volumes, usb=None, keep=None):
     keep = os.environ.get("CRATE_USB_KEEP") == "1" if keep is None else keep
     usb = usbroles.target(dir, volumes) if usb is None else usb
     stick = os.path.join(volumes, usb) if usb and os.path.isdir(os.path.join(volumes, usb)) else ""
+    uid = usbroles.which(dir, stick, volumes)[0] if stick else ""
+    # Every check in this run, and in each program it starts, is for this very stick (usbroles.pin): one swapped in
+    # under its name while the songs were converted or analysed is left alone
+    with usbroles.pin(uid, ("keep" if keep else "main") if uid else ""):
+        return _once(dir, src, volumes, usb, keep, stick)
+
+
+def _once(dir, src, volumes, usb, keep, stick):
     # Main's run is for Main itself (by its id): a USB you keep up to date that's under Main's last name is not it
     if stick and not usbroles.guard(dir, stick, "The deck update", volumes, role="keep" if keep else "main"):
         stick = ""
@@ -835,8 +843,10 @@ def once(dir, src, volumes, usb=None, keep=None):
                      f"waiting for rekordbox to close): {still or 'none'}")
     # How the USB's part went: Main's changes count as done only once Main itself took them all, with no writer
     # saying a problem (autodecks.py); a USB you keep up to date only says a problem
+    # (and Main is still here, the same stick, still yours to change: else what it was due stays waiting)
+    ready = ready and not keep and usbroles.allowed(dir, stick, volumes, "main") and usb_ask.ready(dir, stick)
     try:
-        autodecks.result(dir, gen, ok=not keep and ready, why=autodecks.problems("\n".join(SAID[start:])))
+        autodecks.result(dir, gen, ok=ready, why=autodecks.problems("\n".join(SAID[start:])))
     except OSError as e:
         log(dir, f"DECKS PROBLEM: {e!r}"[:300])
     here = os.path.dirname(os.path.abspath(__file__))
@@ -1177,7 +1187,8 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
     job = {"dir": dir, "src": src, "usb": stick, **({"undo": True} if undo else {"rels": rels, "smart": smart,
                                                                                    "keep": keep, "bars": bars,
                                                                                    "look": look or {}}),
-           **({"follow": True, "label": usb + "#" + usbroles.info(stick, os.path.dirname(stick))["id"][-8:]} if follow and stick else {})}
+           # (a kept stick's cue state is under its id alone: the same stick under "Lexar 1" one day is still it)
+           **({"follow": True, "label": usbroles.info(stick, os.path.dirname(stick))["id"]} if follow and stick else {})}
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
@@ -1188,8 +1199,12 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
     if r.returncode:
         log(dir, f'CUES PROBLEM {where}: ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
         return "The cues couldn't be read. Nothing was changed."
-    if r.stdout.strip():
-        log(dir, ("cues put back: " if undo else "cues: ") + r.stdout.strip().splitlines()[-1][:300])
+    out = r.stdout.strip().splitlines()
+    for p in (l for l in out if l.startswith("PROBLEM:")):  # (a library that couldn't take them: never "done")
+        log(dir, f"CUES PROBLEM {where}: " + p[8:].strip()[:300])
+    out = [l for l in out if not l.startswith("PROBLEM:")]
+    if out:
+        log(dir, ("cues put back: " if undo else "cues: ") + out[-1][:300])
     return None
 
 
@@ -1197,13 +1212,18 @@ def cues_back(dir, src, volumes):
     """The page's Undo for cues: the last run's replaced cues go back. Waits for a run in flight to finish first."""
     usb = usbroles.main_name(dir, volumes)
     stick = os.path.join(volumes, usb) if usb and os.path.isdir(os.path.join(volumes, usb)) else ""
-    if stick and not (usbroles.guard(dir, stick, "Putting the cues back", volumes) and usb_ask.ready(dir, stick)):
-        stick = ""
-    try:
-        with decklock.held(os.path.join(dir, ".dj.lock"), exclusive=True, what="Putting the cues back"):
-            return cues(dir, src, stick, usb, undo=True)
-    except decklock.Busy as e:
-        return f"Putting the cues back couldn't start: {e.why}"
+    uid = usbroles.which(dir, stick, volumes)[0] if stick else ""
+    with usbroles.pin(uid, "main" if uid else ""):  # (Main alone, by its id: a kept stick under its name never)
+        if stick and not (usbroles.guard(dir, stick, "Putting the cues back", volumes, role="main")
+                          and usb_ask.ready(dir, stick)):
+            stick = ""
+        try:
+            with decklock.held(os.path.join(dir, ".dj.lock"), exclusive=True, what="Putting the cues back"):
+                if stick and not usbroles.allowed(dir, stick, volumes, "main"):  # (still that one, after the wait)
+                    stick = ""
+                return cues(dir, src, stick, usb, undo=True)
+        except decklock.Busy as e:
+            return f"Putting the cues back couldn't start: {e.why}"
 
 
 def seen(dir, src, songs, stick):

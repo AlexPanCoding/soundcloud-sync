@@ -2229,7 +2229,7 @@ function drawOpts() {
 // A USB that already has things on it: nothing on it is changed until you say so here (usb_ask.py).
 function drawAsk() {
   const u = S.usbAsk, box = $('usbAsk'), ok = $('usbOk');
-  const answer = yes => post('/api/dj/usb-ok', { yes });
+  const answer = yes => post('/api/dj/usb-ok', { yes, id: u && u.id });
   box.hidden = !u || u.state === 'ok'; box.textContent = '';
   ok.hidden = !u || u.state !== 'ok' || !u.content; ok.textContent = '';
   if (!ok.hidden) ok.append('"' + u.name + (u.how ? '" already had The Crate\'s songs on it, so it wasn\'t asked about. '

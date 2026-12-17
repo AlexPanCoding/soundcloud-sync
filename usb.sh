@@ -35,12 +35,17 @@ kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
 # alone (said in dj.log, and the page asks what it is). Its id is kept here: before anything on it is changed (after
 # the backup, which can wait minutes) it is checked again, so a stick swapped in under the same name meanwhile is left
 # alone too (same(), below).
-USBID="$(python3 "$DIR/usbroles.py" ok "$DIR" "$DEST" "The copy")" || {
-  echo "$(date '+%F %R')  USB \"$NAME\" plugged in isn't your main USB or one you keep up to date: left alone" >> "$DIR/usb.log"
+# A run for Main is for Main alone (a USB you keep up to date that is under Main's last name is not it: the kept
+# run takes it), and the other way round. Every program this run starts checks that very stick again (CRATE_USB_ID).
+unset CRATE_USB_ID CRATE_USB_ROLE  # (never one a program that started this one had)
+ROLE=main; [ -n "$KEEP" ] && ROLE=keep
+USBID="$(python3 "$DIR/usbroles.py" ok "$DIR" "$DEST" "The copy" "$ROLE")" || {
+  echo "$(date '+%F %R')  USB \"$NAME\" plugged in isn't your $([ -n "$KEEP" ] && echo "USB you keep up to date" || echo "main USB"): left alone" >> "$DIR/usb.log"
   exit 0
 }
+export CRATE_USB_ID="$USBID" CRATE_USB_ROLE="$ROLE"
 same() {
-  python3 "$DIR/usbroles.py" same "$DIR" "$DEST" "$USBID" && return 0
+  python3 "$DIR/usbroles.py" same "$DIR" "$DEST" "$USBID" "$ROLE" && return 0
   echo "$(date '+%F %R')  USB \"$NAME\" changed while it waited (another stick under its name): left alone" >> "$DIR/usb.log"
   exit 0
 }

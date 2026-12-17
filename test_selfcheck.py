@@ -546,6 +546,29 @@ class Rebuild(unittest.TestCase):
         got.pop("new since.mp3")
         self.assertEqual(got, before)
 
+    def test_main_stays_main_through_an_erase_cut_short(self):
+        import usbroles
+        env = mock.patch.dict(os.environ, {"CRATE_UUIDS": json.dumps({os.path.realpath(self.usb): "V-1"})})
+        env.start()
+        self.addCleanup(env.stop)
+        usbroles.set_role(self.dir, self.usb, "main")
+        self.rebuild.check(self.dir, self.usb, self.src)
+        real = self.rebuild.erase
+
+        def erase(plan):  # (a new volume id, and the Mac goes off before the roles hear of it)
+            back = real(plan)
+            os.environ["CRATE_UUIDS"] = json.dumps({os.path.realpath(self.usb): "V-2"})
+            return back
+        with mock.patch.object(self.rebuild, "erase", erase), \
+                mock.patch.object(usbroles, "rekey", mock.Mock(side_effect=KeyboardInterrupt)), \
+                self.assertRaises(KeyboardInterrupt):
+            self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None)
+        self.assertEqual(self.rebuild.going(self.dir)["was"], "V-1")
+        self.assertEqual(usbroles.which(self.dir, self.usb)[1], "")  # (not known by its new id yet)
+        self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
+        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertEqual(usbroles.which(self.dir, self.usb), ("V-2", "main"))
+
     def test_a_second_press_never_runs_two(self):
         self.rebuild.check(self.dir, self.usb, self.src)
         with self.rebuild.alone(self.dir) as got:  # (the first press, still going)

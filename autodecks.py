@@ -6,7 +6,8 @@ of dj.py's runs for Main says how it went (result()): its changes count as done 
 One run at a time is dj.py's own lock (.dj.lock, .dj-again).
 
 decks-pending.json: {"gen": changes ever made, "acked": the last one Main has, "n": gen - acked (waiting), "last":
-when the last one came, "running": {"at"}, "fail": {"at", "why"}, "done": when the USB last got everything, "rb":
+when the last one came, "running": {"at"}, "fail": {"at", "why"}, "done": when the USB last got everything, "mac": the last change the
+Mac's own libraries had, "rb":
 rekordbox was open on the last run}. Each run acks only the changes made before it started (gen then), so one made
 during a run, or by another run going at once, stays waiting.
 CLI: `autodecks.py run DIR OUT` (one update, then what it left), `mark DIR KIND`."""
@@ -97,11 +98,20 @@ def result(dir, upto, ok, why=""):
     """A deck run's word on the USB's part (dj.once): a problem a writer said is shown; else, when it was Main's run
     and Main itself took it (plugged in, its OK given), the changes made before it started are done. upto: gen() at
     its start (None: a USB you keep up to date, which never acks Main's)."""
+    if upto is not None:  # (the Mac's own libraries took these, whatever the USB did: mac_due)
+        change(dir, lambda rec: rec.update(mac=max(int(rec.get("mac") or 0), int(upto))))
     if why:
         return change(dir, lambda rec: rec.update(fail={"at": time.time(), "why": why[:200]}))
     if ok and upto is not None:
         return done(dir, upto)
     return load(dir)
+
+
+def mac_due(dir):
+    """A change the Mac's own DJ libraries haven't had yet (the page restarted in the minute before its run): the
+    update runs at start-up even without your main USB. A record from before this: its waiting ones, Main or not."""
+    rec = load(dir)
+    return _gen(rec) > int(rec.get("mac", _acked(rec)) or 0)
 
 
 def problems(text):

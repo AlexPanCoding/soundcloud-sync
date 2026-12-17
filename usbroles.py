@@ -105,14 +105,19 @@ def read(dir, name):
 
 
 def load(dir):
+    """The record. One that is there but can't be read is "bad": no stick is allowed by it, and no first-run choice
+    by name (migrate) starts over on top of it."""
     try:
         with open(os.path.join(dir, FILE)) as f:
             rec = json.load(f)
         if isinstance(rec, dict) and isinstance(rec.get("sticks"), dict):
+            rec.pop("bad", None)
             return rec
+    except FileNotFoundError:
+        return {"sticks": {}}
     except (OSError, ValueError):
         pass
-    return {"sticks": {}}
+    return {"sticks": {}, "bad": True}
 
 
 _held = threading.local()
@@ -142,7 +147,7 @@ def locked(dir):
 
 
 def save(dir, rec):
-    path = os.path.join(dir, FILE)
+    path, rec = os.path.join(dir, FILE), {k: v for k, v in rec.items() if k != "bad"}
     with locked(dir):
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
@@ -168,18 +173,50 @@ def migrate(dir, vol=None):
     (or while its id can't be read) nothing is written to any stick. A stick you already gave a role (kept, or left
     alone) is never made Main this way: only your press does that. Returns the record."""
     rec = load(dir)
-    if main_id(rec):
+    if main_id(rec) or rec.get("bad"):
         return rec
     name = read(dir, "usb.txt")
     at = os.path.join(base(vol), name) if name else ""
-    if name and os.path.isdir(at):
+    if name and os.path.isdir(at) and not other(dir, name, at):
         i = info(at, vol)
         with locked(dir):
             rec = load(dir)
-            if i["id"] and not main_id(rec) and i["id"] not in rec["sticks"]:
+            if i["id"] and not main_id(rec) and not rec.get("bad") and i["id"] not in rec["sticks"]:
                 rec["sticks"][i["id"]] = {"name": name, "role": "main", "size": i["size"], "seen": time.time()}
                 save(dir, rec)
     return rec
+
+
+def other(dir, name, at):
+    """The stick at AT is not the one you allowed under NAME before (usb-ok.json: the note The Crate left on that
+    one, .thecrate): it isn't made Main by its name; the page asks what it is."""
+    import usb_ask
+    ok = usb_ask.load(dir)
+    mine = {i for i, r in ok.items() if isinstance(r, dict) and r.get("yes") and str(r.get("name") or "") == name}
+    return bool(mine) and usb_ask.mark(at) not in mine
+
+
+PIN, PIN_ROLE = "CRATE_USB_ID", "CRATE_USB_ROLE"  # (the stick a run started on, and as what: every check in it)
+
+
+@contextlib.contextmanager
+def pin(uid, role):
+    """Every check from here on (in this run and the programs it starts) is for this very stick, by its id: one
+    swapped in under its name meanwhile is left alone, however long the run took to get there."""
+    old = {k: os.environ.get(k) for k in (PIN, PIN_ROLE)}
+    for k, v in ((PIN, uid), (PIN_ROLE, role)):
+        if v:
+            os.environ[k] = v
+        else:
+            os.environ.pop(k, None)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def known(dir, path):
@@ -207,6 +244,10 @@ def allowed(dir, path, vol=None, role=None):
     stick on the volumes is never allowed (its id unread: never by its name alone); only a folder off them (a test,
     a local folder) is, under usb.txt's name when one is chosen."""
     if not path:
+        return False
+    role = role or os.environ.get(PIN_ROLE) or None
+    want = os.environ.get(PIN, "")
+    if want and which(dir, path, vol)[0] != want:  # (pinned: only the stick the run started on)
         return False
     rec = migrate(dir, vol)
     if not rec["sticks"]:
@@ -445,9 +486,10 @@ if __name__ == "__main__":
         if not guard(d, sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "The copy", role=role):
             sys.exit(3)
         print(which(d, sys.argv[3])[0])
-    elif cmd == "same":
+    elif cmd == "same":  # (and as what it started: main or keep)
         uid, role = which(d, sys.argv[3])
-        sys.exit(0 if uid and uid == sys.argv[4] and role in ("main", "keep") else 3)
+        want = sys.argv[5] if len(sys.argv) > 5 else ""
+        sys.exit(0 if uid and uid == sys.argv[4] and (role == want if want else role in ("main", "keep")) else 3)
     elif cmd == "touch":
         touch(d, sys.argv[3])
     elif cmd == "set":
