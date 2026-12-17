@@ -596,3 +596,16 @@ class DecksFold(unittest.TestCase):
 
     def test_the_question_mark_never_shuts_the_fold(self):
         self.assertIn("if (fold) { e.preventDefault(); if (!fold.open) { fold.open = true;", self.page)
+
+
+class UsbButtons(unittest.TestCase):
+    """New USB puts a backup on a fresh stick; Repair USB checks and fixes the one plugged in. Every note says which."""
+    def test_each_note_names_the_button_that_does_it(self):
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        self.assertIn("plug in a new one and press New USB", page.replace("Plug", "plug"))
+        self.assertIn("'New USB puts back the backup from '", page)
+        self.assertNotRegex(page, r"press Repair[:'\s]|'Repair puts")
+        self.assertIn("textContent: 'Repair USB', disabled: !S.usbIn || !!doing || !!S.busy }", page)
+        src = open(os.path.join(HERE, "backup.py"), encoding="utf-8").read()
+        self.assertNotIn("Repair on the Library Manager page", src)
+        self.assertEqual(src.count("New USB on the Library Manager page puts"), 2)
