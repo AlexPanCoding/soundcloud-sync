@@ -2,6 +2,7 @@
 # The Crate cloud on Michael's own Cloudflare account, in one command (DEPLOY.md):
 #   ./deploy.sh                 make or update everything, print the address
 #   ./deploy.sh invite "Sam"    a one-time invite link for a friend (14 days)
+#   ./deploy.sh invite --admin  the administrator's own (admin.txt's address: sees requests for more, gives more)
 #   ./deploy.sh users           who has an account
 #   ./deploy.sh block <name>    stop an account signing in, by invite name or email (unblock undoes it)
 #   ./deploy.sh status          the Workers plan, who can reach R2, this month's R2 use and bill, each account's cost
@@ -75,9 +76,31 @@ case "${1:-deploy}" in deploy|status) plan_check "${1:-deploy}" ;; esac
 # 1c. R2 reached only through The Crate's Worker, which counts every call (src/spend.js): no public r2.dev address,
 # no custom domain, no other Worker bound to the bucket, no API token with R2 rights; Standard storage only (the free
 # amounts are Standard's; Infrequent Access has none). Read-only calls; refuses to go on otherwise.
+token_pages() {  # token_pages <path>: one line, the R2-right tokens' names tab-separated ("-": none), or "?" if any page fails
+  local page=1 all="" out
+  while :; do
+    out=$(cf_get "$1?page=$page&per_page=50" "$CRATE_CF_READ_TOKEN" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+      let j; try { j = JSON.parse(s); } catch { return console.log("?"); }
+      if (!j.success || !Array.isArray(j.result) || j.result.some(t => !Array.isArray(t.policies))) return console.log("?");
+      const r2 = j.result.filter(t => t.status !== "disabled" && t.policies.some(p => (p.permission_groups || []).some(g => /R2/i.test(g.name || "")))).map(t => t.name || t.id);
+      const i = j.result_info || {}, more = i.total_pages ? i.page < i.total_pages : j.result.length === 50;
+      console.log((more ? "more" : "last") + "\t" + r2.join("\t"))})')
+    [ "${out%%$'\t'*}" = "?" ] || [ -z "$out" ] && { echo "?"; return; }
+    all+="${out#*$'\t'}"$'\t'
+    [ "${out%%$'\t'*}" = more ] || break
+    page=$((page + 1)); [ $page -le 40 ] || { echo "?"; return; }
+  done
+  all=$(tr -s '\t' <<<"$all"); all="${all#$'\t'}"; all="${all%$'\t'}"
+  echo "${all:--}"
+}
 r2_check() {  # r2_check [status]: deploy refuses on a problem; status lists it and goes on
   local bad=() out names
-  W r2 bucket list 2>&1 | grep -Eq "(^|[[:space:]])$BUCKET([[:space:]]|\$)" || { echo "R2: no bucket \"$BUCKET\" yet."; return 0; }
+  # (a list that failed is not an empty one: deploy stops on it; status says it and goes on)
+  out=$(W r2 bucket list 2>&1) || { say_or_die "${1:-deploy}" "Couldn't list this account's R2 buckets: $out"; return 0; }
+  if ! grep -Eq "(^|[[:space:]])$BUCKET([[:space:]]|\$)" <<<"$out"; then
+    [ "${1:-}" = status ] && { echo "R2: no bucket \"$BUCKET\" yet."; return 0; }
+    die "R2: the bucket \"$BUCKET\" isn't in this account's list, so it can't be checked: run again."
+  fi
   out=$(W r2 bucket dev-url get "$BUCKET" 2>&1) || die "Couldn't read $BUCKET's r2.dev setting: $out"
   grep -q "Public access via the r2.dev URL is disabled" <<<"$out" ||
     bad+=("its public r2.dev address is on: dashboard > R2 > $BUCKET > Settings > Public Development URL > Disable")
@@ -105,14 +128,11 @@ r2_check() {  # r2_check [status]: deploy refuses on a problem; status lists it 
   fi
   # API tokens with R2 rights (the S3 way in): readable only with CRATE_CF_READ_TOKEN (API Tokens Read)
   local tokens=""
-  [ -n "${CRATE_CF_READ_TOKEN:-}" ] && tokens=$( { cf_get "user/tokens" "$CRATE_CF_READ_TOKEN"; echo; cf_get "accounts/$CLOUDFLARE_ACCOUNT_ID/tokens" "$CRATE_CF_READ_TOKEN"; } |
-    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-      let read = 0, r2 = [];
-      for (const line of s.split("\n").filter(Boolean)) { let j; try { j = JSON.parse(line); } catch { continue; }
-        if (!j.success) continue; read++;
-        for (const t of j.result) if (t.status !== "disabled" && (t.policies || []).some(p => (p.permission_groups || []).some(g => /R2/i.test(g.name || ""))))
-          r2.push(t.name || t.id); }
-      console.log(read ? [...new Set(r2)].join(", ") || "none" : "?")})')
+  # (both lists, every page of each, each token with its policies: one missing or unreadable is "?", never "none")
+  [ -n "${CRATE_CF_READ_TOKEN:-}" ] && tokens=$(token_pages "user/tokens"; token_pages "accounts/$CLOUDFLARE_ACCOUNT_ID/tokens")
+  [ -n "$tokens" ] && tokens=$(node -e 'const lines = process.argv[1].split("\n").filter(Boolean);
+      console.log(lines.length !== 2 || lines.includes("?") ? "?" :
+        [...new Set(lines.flatMap(l => l === "-" ? [] : l.split("\t")))].join(", ") || "none")' -- "$tokens")
   case "${tokens:-?}" in
     none) echo "R2 API tokens: none" ;;
     "?") bad+=("couldn't list API tokens, to see none has R2 rights: run with CRATE_CF_READ_TOKEN (a read-only token with API Tokens Read)") ;;
@@ -156,10 +176,16 @@ sql() { W d1 execute "$DB" --remote -c "$GEN" --json --command "$1"; }
 case "${1:-deploy}" in
   invite)
     write_gen
-    label=$(printf '%s' "${2:-friend}" | tr -cd 'A-Za-z0-9 ._@-' | cut -c1-60)
+    label=$(printf '%s' "${2:-friend}" | tr -cd 'A-Za-z0-9 ._@-' | cut -c1-60) email=NULL
+    if [ "${2:-}" = --admin ]; then  # (ADMIN is admin.txt's address, checked by write_gen: letters, digits, ._+-@ only)
+      lo=$(printf '%s' "$ADMIN" | tr 'A-Z' 'a-z')
+      sql "SELECT id FROM users WHERE email = '$lo'" | grep -q '"id"' &&
+        die "$lo already has an account: it is the administrator's. Sign in with it."
+      label=admin email="'$lo'"
+    fi
     code=$(openssl rand -base64 33 | tr '+/' '-_' | tr -d '=\n')
     hash=$(printf '%s' "$code" | shasum -a 256 | cut -d' ' -f1)
-    sql "INSERT INTO invites (hash, label, created, expires) VALUES ('$hash', '$label', unixepoch(), unixepoch() + 14 * 86400)" >/dev/null
+    sql "INSERT INTO invites (hash, label, created, expires, email) VALUES ('$hash', '$label', unixepoch(), unixepoch() + 14 * 86400, $email)" >/dev/null
     url=$(cat ../cloud-url.txt 2>/dev/null || echo "https://<your cloud>")
     printf '\nInvite for %s (one use, 14 days):\n%s/join?c=%s\n' "$label" "$url" "$code"
     exit 0 ;;

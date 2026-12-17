@@ -135,7 +135,7 @@ export async function spend(env, who, a, b, at = new Date()) {
   const all = (c, d) => `(SELECT coalesce(sum(${d ? `CASE WHEN day = ?5 THEN ${c} END` : c}), 0) FROM spend WHERE period = ?1 AND who <> '*')`;
   const cap = 'coalesce((SELECT cap_usd FROM users WHERE id = ?2), ?7)', bytes = 'coalesce((SELECT bytes_used FROM users WHERE id = ?2), 0)';
   const today = c => `CASE WHEN day = excluded.day THEN ${c} ELSE 0 END`;
-  const row = await env.DB.prepare(`INSERT INTO spend (period, who, a, b, day, da, db, peak)
+  const take = () => env.DB.prepare(`INSERT INTO spend (period, who, a, b, day, da, db, peak)
         SELECT ?1, ?2, ?3, ?4, ?5, ?3, ?4, ${bytes}
         WHERE ${open} AND NOT coalesce((SELECT paused FROM users WHERE id = ?2), 0) AND ${all('a')} + ?3 <= ?10 AND ${all('b')} + ?4 <= ?11
           AND ${all('da', 1)} + ?3 <= ?12 AND ${all('db', 1)} + ?4 <= ?13
@@ -145,7 +145,10 @@ export async function spend(env, who, a, b, at = new Date()) {
       WHERE ${today('da')} + excluded.da <= ?8 AND ${today('db')} + excluded.db <= ?9
         AND ${costSql('max(peak, excluded.peak)', 'a + excluded.a', 'b + excluded.b', at)} <= ${cap}
       RETURNING a`).bind(month, who, a, b, day, null, limits(env).perUser, B.dayA, B.dayB, B.a, B.b, B.allA, B.allB).first();
-  return row ? null : why(env, who, a, b, at);
+  if (await take()) return null;
+  // refused: never an R2 call without its count. The read says why; when it sees no reason (a halt lifted between the
+  // two, or a cost a hair over the limit in one and not the other) the count is tried once more, then refused
+  return await why(env, who, a, b, at) || (await take() ? null : limited(env, at));
 }
 
 /** Why `a`, `b` more calls for this account would be refused now (the answer to give), or null: one read. */
@@ -172,6 +175,9 @@ export async function hold(env, who, at = new Date()) {
   const no = await why(env, who, 1, 0, at);
   return no ? (await no.json()).error : null;
 }
+
+/** The answer an upload from this account would get now, or null: one read, before anything is reserved for it. */
+export const refusal = (env, who, at = new Date()) => why(env, who, 1, 0, at);
 
 /**
  * The cron (wrangler.toml [triggers], every 5 minutes): reads the month's counts and the space kept, apart from the
