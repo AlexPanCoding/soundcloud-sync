@@ -366,28 +366,42 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         if st.get("email"):
             c["account"] = st["email"]
 
-    # 1. the phone's edits made in the cloud, merged here as phone.sync does for the phone itself
+    # 1. the phone's edits made in the cloud, merged here as phone.sync does for the phone itself. One for a song not
+    # on this Mac now (deleted, or not back yet) is kept (held) and tried again each run: never dropped.
     seq, changed = int(load(dir).get("seq") or 0), False
+    held = [e for e in load(dir).get("held") or [] if isinstance(e, dict)]
     while True:
         got = api(dir, "GET", f"/api/mac/edits?since={seq}")
         edits = got.get("edits") or []
-        if edits:
-            batch = [{k: e.get(k) for k in ("id", "f", "t", "base", "pads", "mem")} for e in edits]
+        if edits or held:
+            batch = held + [{k: e.get(k) for k in ("id", "f", "t", "base", "pads", "mem")} for e in edits]
+            bad = set()
             try:
                 res = phone.sync(dir, batch, current, keyed)
+                bad = set(res.get("bad") or [])
             except Exception:  # one odd edit never holds up the rest: each on its own, a bad one logged and passed
                 res = {"files": []}
                 for e in batch:
                     try:
-                        res["files"] += phone.sync(dir, [e], current, keyed).get("files") or []
+                        one = phone.sync(dir, [e], current, keyed)
+                        res["files"] += one.get("files") or []
+                        bad |= set(one.get("bad") or [])
                     except Exception as err:
                         _log(dir, f"CLOUD PROBLEM: a phone edit to {e.get('f')!r} could not be read ({err!r}); passed over")
             changed = changed or bool(res.get("files"))
-            seq = max(e["seq"] for e in edits)
+            was = {e["id"] for e in held}
+            held = [e for e in batch if e.get("id") in bad]
+            for e in held:
+                if e["id"] not in was:
+                    _log(dir, f"cloud: a phone edit to {e.get('f')!r} is kept until that song is on this Mac again")
+            if edits:
+                seq = max(e["seq"] for e in edits)
             with change(dir) as c:
                 if not token(dir):
                     return changed
-                c["seq"] = seq
+                if len(held) > 2000:
+                    _log(dir, f"CLOUD PROBLEM: {len(held) - 2000} held phone edits over 2000 let go (oldest first)")
+                c["seq"], c["held"] = seq, held[-2000:]
         # reviews: the newer of the two wins (a taken-back review comes as minus its time)
         seen = phone.reviewed(dir)
         for rel, t in (got.get("reviews") or {}).items():

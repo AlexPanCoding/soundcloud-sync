@@ -172,8 +172,10 @@ def _write(dir, data):
     os.replace(tmp, os.path.join(dir, EDITS))
 
 
-def queue(dir, rel, base, want):
-    """Your edit of one song's pads ({key: cue or None}, rekordbox's clock), kept until a cues.py run takes it."""
+def queue(dir, rel, base, want, when=None):
+    """Your edit of one song's pads ({key: cue or None}, rekordbox's clock), kept until a cues.py run takes it.
+    when: when the edit was really made (a phone's, made offline a while ago): the slots it changes keep that time,
+    so a deck's change made after it still wins (else now)."""
     with _lock(dir):
         data = _read(dir)
         old = data.get(rel) or {}
@@ -186,7 +188,15 @@ def queue(dir, rel, base, want):
         # a waiting edit a run already carried part of the way: its slots go again even when you put them back
         # (Undo), so a library that took it gets yours back
         touch = set(old.get("touch") or []) | (set(changed(old)) if old.get("tried") else set())
-        data[rel] = {"base": first, "cues": want, "t": time.time(), **({"touch": sorted(touch)} if touch else {})}
+        now, times = time.time(), dict(old.get("times") or {})
+        for k in set(want) | set(base):
+            if cues.clean(want.get(k)) != cues.clean(base.get(k)):
+                if when:
+                    times[k] = min(float(when), now)
+                else:
+                    times.pop(k, None)
+        data[rel] = {"base": first, "cues": want, "t": now, **({"touch": sorted(touch)} if touch else {}),
+                     **({"times": times} if times else {})}
         _write(dir, data)
 
 

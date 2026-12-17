@@ -167,12 +167,19 @@ async function editTx(fn) {
 }
 const editsFor = async f => (await all('edits')).filter(e => e.f === f);
 
+// An edit's time is the server's clock (the phone's put right by the skew last seen), and each one is later than the
+// one before it on this phone (the queue's own order is the counter): a phone clock set wrong never makes an old edit
+// win, nor a new one lose.
+let skew = 0;
+const stamp = rows => Math.max((Date.now() + skew) / 1000, ...rows.map(e => (e.t || 0) + 0.001));
 // (a Mac asleep or away over Tailscale never answers: after a while it counts as not there, never a hang)
 async function api(path, body, wait = 20000) {
   const ac = new AbortController(), timer = setTimeout(() => ac.abort(), wait);
   try {
     const r = await fetch(API + path, {signal: ac.signal, ...(body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {})});
     if (r.status === 401) location.href = API + '/signin?next=/m/';  // (the cloud: signed out)
+    const at = Date.parse(r.headers.get('Date') || '');  // (the phone's clock against the server's: edits are dated by it)
+    if (at) { const d = at - Date.now(); skew = Math.abs(d) < 2000 ? 0 : d; put('kv', skew, 'skew').catch(() => {}); }
     if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status); e.status = r.status; throw e; }
     return await r.json();
   } catch (e) { if (e.name === 'AbortError') e.slow = true; throw e; }  // (slow: no answer in time, maybe still there)
@@ -213,14 +220,14 @@ async function syncNow() {
 
 // ---- the list ----------------------------------------------------------------------------------------------------
 // the songs come from the Mac over Tailscale, or from The Crate cloud (it says so: cloud: true)
-let HOME = 'the Mac';
+let HOME = 'the Mac', listAt = 0;  // (listAt: when the song list last came fresh)
 const cap = w => w[0].toUpperCase() + w.slice(1);
 let songs = [], view = [], likedName = 'Liked Songs', taken = {}, idx = -1, cur = null;
 let lists = null;  // the decks' playlists in their order, songs in each list's order (as the Cue Editor's box; kept for offline)
 const needs = s => s.smart && !s.ok;
 async function loadSongs() {
   let d = null;
-  try { d = await api('/m/api/songs'); await put('kv', d, 'songs'); online(true); }
+  try { d = await api('/m/api/songs'); await put('kv', d, 'songs'); online(true); listAt = Date.now(); }
   catch (e) { d = await kv('songs', null); online(false); }
   songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) { HOME = 'the cloud'; costNote(); }
   const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
@@ -572,11 +579,11 @@ $('#menu').onclick = e => {
 async function change(fn) {
   const was = {pads: clone(cur.pads), mem: clone(cur.mem)}, song = cur;
   fn(); drawPads(); draw();
-  const f = cur.s.f, t = Date.now() / 1000, pads = clone(cur.pads), mem = clone(cur.mem),
+  const f = cur.s.f, pads = clone(cur.pads), mem = clone(cur.mem),
     first = {pads: clone(cur.cues.pads), mem: clone(cur.cues.mem || [])};
   try {
     await editTx((s, rows) => {
-      const q = rows.filter(e => e.f === f), last = q[q.length - 1];
+      const q = rows.filter(e => e.f === f), last = q[q.length - 1], t = stamp(rows);
       if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1}));
       else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
     });
@@ -605,12 +612,17 @@ async function send() {
       await api('/m/api/review', {f, ok}).catch(e => { if (e.status !== 404) throw e; });
       const now = await kv('reviews', {}); if (now[f] === ok) { delete now[f]; await put('kv', now, 'reviews'); }
     }
-    const q = await editTx((s, rows) => { for (const e of rows) if (!e.sent) { e.sent = true; s.put(e); } return rows; });
+    const here = new Set(songs.map(x => x.f));  // (an edit held for a song gone: sent again once the song is back)
+    const q = await editTx((s, rows) => rows.filter(e => {
+      if (e.sent || (e.held && (!here.has(e.f) || e.held >= listAt))) return e.sent;  // (tried once a fresh list)
+      e.sent = true; s.put(e); return true; }));
     if (Object.keys(rv).length || q.length) talked = true;
     if (q.length) {
       const r = await api('/m/api/sync', {edits: q.map(({id, f, t, base, pads, mem}) => ({id, f, t, base, pads, mem}))});
-      const gone = new Set([...r.done, ...r.bad]);
-      await editTx((s, rows) => { for (const e of rows) if (gone.has(e.id)) s.delete(e.n); });  // by id: never a newer one
+      const done = new Set(r.done), bad = new Set(r.bad);
+      await editTx((s, rows) => { for (const e of rows) {  // by id: never a newer one
+        if (done.has(e.id)) s.delete(e.n);
+        else if (bad.has(e.id)) s.put(Object.assign(e, {sent: false, held: Date.now()})); } });  // (never dropped: kept here)
       for (const [f, cues] of Object.entries(r.packs || {})) {
         const p = await get('packs', f); if (p) { p.cues = cues; await put('packs', p); }
         if (cur && cur.s.f === f) { cur.cues = cues; cur.pack.cues = cues;
@@ -619,7 +631,7 @@ async function send() {
       const name = f => (songs.find(s => s.f === f) || {t: f}).t;
       const ns = await kv('notices', []);
       for (const c of r.conflicts) ns.push({id: c.id, key: c.key, f: c.f, mine: c.mine, t: name(c.f)});
-      for (const e of q) if (r.bad.includes(e.id)) ns.push({id: e.id, f: e.f, bad: true, t: name(e.f)});
+      for (const e of q) if (r.bad.includes(e.id) && !ns.some(n => n.bad && n.f === e.f)) ns.push({id: e.id, f: e.f, bad: true, t: name(e.f)});
       await put('kv', ns, 'notices'); notes();
       if (r.undo.length) toast('Cues sent to ' + HOME + '.', 'Undo', async () => {
         try { for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); } toast('Put back.'); }
@@ -640,7 +652,7 @@ $('#help').onclick = () => $('#helpBox').showModal(); $('#helpOk').onclick = () 
 async function notes() {
   const ns = await kv('notices', []), hint = !(await kv('usbHint', false));  // (said once, at the first run)
   $('#notes').innerHTML = (hint ? `<div class="note"><span class="grow">${USBLINE}</span><button data-hint>OK</button></div>` : '') + ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
-      ? `Cues on “${esc(n.t)}” couldn't reach ${HOME} (song gone?).`
+      ? `Cues on “${esc(n.t)}” are kept on this phone until the song is back on ${HOME}.`
       : `${n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too: kept the ${n.mine ? "phone's" : "Mac's"} (newer).`}</span>
       ${n.bad ? '' : `<button data-swap="${i}">Swap</button>`}<button data-x="${i}" aria-label="Dismiss">✕</button></div>`).join('');
 }
@@ -753,6 +765,7 @@ setInterval(async () => { if (document.hidden) return;
   keepCues(); fill(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {scope: '/m/'}).catch(() => {});
 (async () => {
+  skew = await kv('skew', 0);
   await loadSongs(); refreshNet(); notes(); flush(); fill();
   const f = decodeURIComponent(location.hash.slice(1));
   if (f) { let i = view.findIndex(s => s.f === f);

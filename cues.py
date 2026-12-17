@@ -1410,8 +1410,11 @@ def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t):
         later = [p for p in there if p.cues(rel).get(key) is not None
                  and p.cues(rel).get(key) != bases.setdefault(p.name, {}).get(key)
                  and p.cues(rel).get(key) != (project(p.kind, key, now, rel) if now else None)
-                 and p.time(rel, key) > edit.get("t", 0)]
-        if later:
+                 and p.time(rel, key) > (edit.get("times") or {}).get(key, edit.get("t", 0))]
+        if later:  # the newer one stays; yours is kept in this run's history, so Undo puts it back (never dropped)
+            if want is not None:
+                kept = max(later, key=lambda p: (p.time(rel, key), RANK.get(p.kind, 0))).cues(rel).get(key)
+                hist.append({"rel": rel, "key": key, "place": "page", "old": want, "new": kept, "lost": True})
             continue
         if want is None:
             truth.pop(key, None)
@@ -1744,6 +1747,23 @@ def merge(rel, places, truth, bases, hist, held=None, hold=None):
     return writes, brought
 
 
+def drift(rel, places, truth, writes=None, done=None, skip=()):
+    """After a run, each place that was there should hold the shared cues (as it can hold them): returns
+    [(place name, key, what it holds, what it should)] for any that don't. writes/done: this run's writes and the
+    places they went through to (counted as held now); skip: keys not expected anywhere yet (held, smart ones)."""
+    out = []
+    for p in places:
+        have = p.cues(rel)
+        if have is None or not p.writable:
+            continue
+        have = {**have, **((writes or {}).get(p.name, {}).get(rel, {}) if done is None or p.name in done else {})}
+        for key, v in sorted(truth.items()):
+            want = project(p.kind, key, v, rel) if v else None
+            if want is not None and key not in skip and clean(have.get(key)) != clean(want):
+                out.append((p.name, key, have.get(key), want))
+    return out
+
+
 def apply(places, usb, writes, backups, problems, is_open):
     """Writes each place's changes ({place name: {rel: {key: cue}}}); returns the names whose write went through."""
     done = set()
@@ -2020,6 +2040,19 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                      lambda rel, more: smart_own(rel, songs.get(rel) or {}, places,
                                                  state["tracks"].get(rel, {}).get("truth", {}), more), want)
         done |= {m[1] for m in marks if m[1].startswith("serato@")}
+        try:  # every place here now holds the same cues: any that doesn't is said (and put right next run)
+            off = {rel: drift(rel, [p for p in places if p.name in done or p.name not in writes],
+                              state["tracks"].get(rel, {}).get("truth") or {}, writes, done,
+                              {k for (r, k) in (h for h in held if isinstance(h, tuple)) if r == rel}
+                              | set(holds.get(rel) or {}))
+                   for rel in rels}
+            off = {rel: d for rel, d in off.items() if d}
+            if off:
+                problems.append(f"cues differ between places on {len(off)} song{'s' * (len(off) != 1)}: "
+                                "put right on the next run")
+                _drift_log(dir, off)
+        except Exception as e:  # (the check never stops a run)
+            problems.append(f"the cue check couldn't run ({e!r})")
         sfail = set()
         pad_serato(dir, usb, rels, state["tracks"], lambda rel: state["tracks"].get(rel, {}).get("truth") or {},
                    force, songs, problems, sfail, state.setdefault("seratoLater", {}), holds)
@@ -2047,10 +2080,11 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                     t.pop(p.name, None)
             if not t["truth"] and len(t) == 1:
                 state["tracks"].pop(rel)
-        hist = [h for h in hist if h["place"] in done and h["key"] in writes[h["place"]].get(h["rel"], {})]
+        hist = [h for h in hist if h.get("lost") or h["place"] in done and h["key"] in writes[h["place"]].get(h["rel"], {})]
         sent = {}
         for h in hist:
-            sent[h["place"]] = sent.get(h["place"], 0) + 1
+            if not h.get("lost"):
+                sent[h["place"]] = sent.get(h["place"], 0) + 1
         if hist or old_truth:
             runs = load(os.path.join(dir, "cues-history.json"), [])
             runs.append({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "usb": os.path.basename(usb), "changes": hist,
@@ -2075,6 +2109,15 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     return {"line": said, "in": brought, "out": sent, "unmapped": unmapped, "waiting": len(waiting),
             "held": len(held), "heldSongs": len({h[0] if isinstance(h, tuple) else h for h in held}),
             "problems": problems, "smart": smartcues.counts(data)}
+
+
+def _drift_log(dir, off):
+    if not dir:
+        return
+    with open(os.path.join(dir, "cues-drift.log"), "a") as f:
+        for rel, d in off.items():
+            for name, key, have, want in d:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {rel} {key} {name}: {have!r} not {want!r}\n")
 
 
 def smart_undone(edits, writes, done):
@@ -2126,9 +2169,23 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
     places, closers, _ = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, budget=0)
     try:
         writes, left = {}, []
+        lost = {}  # an edit that lost to a newer one in a library: Undo puts it in wherever the newer one still is
+        for c in last["changes"]:
+            if c.get("lost") and c["old"] is not None:
+                lost[(c["rel"], c["key"])] = c["old"]
+                for p in places:
+                    if p.cues(c["rel"]) is None or project(p.kind, c["key"], c["new"], c["rel"]) is None:
+                        continue
+                    if p.cues(c["rel"]).get(c["key"]) == project(p.kind, c["key"], c["new"], c["rel"]):
+                        if p.writable:
+                            writes.setdefault(p.name, {}).setdefault(c["rel"], {})[c["key"]] = \
+                                project(p.kind, c["key"], c["old"], c["rel"])
+                        else:
+                            left.append(c)
+                continue
         for c in last["changes"]:
             p = next((p for p in places if p.name == c["place"]), None)
-            if c["old"] is None:
+            if c["old"] is None or c.get("lost") or (c["rel"], c["key"]) in lost:  # (a lost edit's own Undo wins)
                 continue
             if p is None or not p.writable or p.cues(c["rel"]) is None:
                 left.append(c)
@@ -2139,6 +2196,8 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
         state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
         for rel, truth in last.get("truth", {}).items():
             state["tracks"].setdefault(rel, {})["truth"] = truth
+        for (rel, key), v in lost.items():
+            state["tracks"].setdefault(rel, {"truth": {}}).setdefault("truth", {})[key] = v
         for name in done:
             for rel, keys in writes[name].items():
                 state["tracks"].setdefault(rel, {"truth": {}}).setdefault(name, {}).update(keys)
