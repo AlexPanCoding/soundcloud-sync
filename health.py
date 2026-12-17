@@ -516,10 +516,11 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     cache.save()
     safe_ = None
 
-    def cleared(f):  # (a Mac file goes on the USB only once it passed the safety check: safety-ok.tsv, as usb.sh)
+    def cleared(f):  # (a Mac file goes on the USB only once it passed the safety check: safety-ok.tsv, as usb.sh;
+        # only as the very file it passed, its size and time as noted then)
         nonlocal safe_
         if safe_ is None:
-            safe_ = set(usb_tidy.checked(dir, src))  # (read once a run, only when a USB copy may be swapped)
+            safe_ = usb_tidy.approved(dir, src)  # (read once a run, only when a USB copy may be swapped)
         return os.path.relpath(f, src) in safe_
     for p in mac_songs + usb_songs:
         if p not in played:
