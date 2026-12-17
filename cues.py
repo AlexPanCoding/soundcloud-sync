@@ -1312,7 +1312,7 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
     if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
         return
     import layout, place, serato, seratoswap, smartedit
-    name = "serato@" + os.path.basename(usb.rstrip("/"))
+    name = serato_name(usb)
     folder = place.folder(usb, dir)
     there = layout.places(folder, rels)
     for rel in rels:
@@ -1538,7 +1538,7 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
     hold: {rel: {key: cue}} (smart_pending): old smart cues not to be put on a copy that hasn't got them."""
     failed = set() if failed is None else failed
     hold = hold or {}
-    here = ("serato@" + os.path.basename(usb.rstrip("/"))
+    here = (serato_name(usb)
             if usb and os.path.isfile(os.path.join(usb, "_Serato_", "database V2")) else None)
     extra = {}
     if later is not None:
@@ -1674,7 +1674,7 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0):
     MP3s not timed yet (Undo: none, only what's kept)."""
     places, closers, waiting = [], [], []
     shut = not is_open()
-    label = os.path.basename((usb or "").rstrip("/"))
+    label = LABEL or os.path.basename((usb or "").rstrip("/"))
     try:
         db = mac_open(mac_db)
         closers.append(db.close)
@@ -1709,6 +1709,28 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0):
     return places, closers, waiting
 
 
+# A USB you keep up to date as well as your main one only follows (dj.cues: follow): what is on it is never taken
+# for an edit, so an older stick can't bring an old cue back. Its own bases are kept under its id (LABEL), apart
+# from any other stick with its name.
+FOLLOW, LABEL = False, ""
+
+
+FAILS = ("couldn't take the cues", "couldn't be read", "couldn't be put in")  # (a write that didn't happen)
+
+
+def serato_name(usb):
+    """What a USB's Serato copies are noted under in the songs' state: a USB you keep up to date by its id (LABEL),
+    never Main's mark under the same name, so neither one's cues are taken for given to the other."""
+    return "serato@" + (LABEL or os.path.basename((usb or "").rstrip("/")))
+
+
+def undoable(hist):
+    """What Undo takes back from this run: all of it, but from a USB you keep up to date's run only the Mac's part
+    (its own places are under its id, never what Undo with Main in reads; Main's cue put back reaches it after). An
+    edit of yours that lost to a newer one stays in any run: it is kept nowhere else, so Undo can still put it back."""
+    return [h for h in hist if h["place"] == "mac" or h.get("lost")] if FOLLOW else hist
+
+
 def merge(rel, places, truth, bases, hist, held=None, hold=None):
     """One song: works out the newest value of every cue slot and what each place must get. Returns
     ({place name: {key: cue}} to write, {place name: number of slots it brought in}). hold ({key: cue},
@@ -1724,7 +1746,7 @@ def merge(rel, places, truth, bases, hist, held=None, hold=None):
         for p in there:
             v, base = p.cues(rel).get(key), bases.setdefault(p.name, {}).get(key)
             should = project(p.kind, key, now, rel) if now else None
-            if v is not None and v != base and v != should:
+            if v is not None and v != base and v != should and not (FOLLOW and p.kind != "mac"):
                 edits.append((p.time(rel, key), RANK[p.kind], p, v, base if base is not None else should))
         if edits:
             new = dict(now or {})
@@ -2097,6 +2119,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         for h in hist:
             if not h.get("lost"):
                 sent[h["place"]] = sent.get(h["place"], 0) + 1
+        hist = undoable(hist)
         if hist or old_truth:
             runs = load(os.path.join(dir, "cues-history.json"), [])
             runs.append({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "usb": os.path.basename(usb), "changes": hist,
@@ -2233,6 +2256,11 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
 if __name__ == "__main__":
     job = json.load(sys.stdin)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import usbroles  # cues go only on your main USB or one you keep up to date (by its id, never its name)
+    if job.get("usb") and not usbroles.guard(job["dir"], job["usb"], "The cues"):
+        job["usb"] = ""
+        print("PROBLEM: the USB isn't the one this run started on any more, so its cues were left alone")
+    FOLLOW, LABEL = bool(job.get("follow")), str(job.get("label") or "")  # (undo reads under the same label)
     if job.get("undo"):
         print(undo(job["dir"], job["src"], job.get("usb") or ""))
     else:
@@ -2242,6 +2270,9 @@ if __name__ == "__main__":
         if job.get("usb"):  # (songs whose cues wait for rekordbox to close: waiting.py)
             import waiting
             waiting.put(job["dir"], "cues", got.get("heldSongs", 0))
+        for p in got.get("problems") or []:  # (a library that couldn't take them: dj.py says CUES PROBLEM)
+            if any(w in p for w in FAILS):
+                print("PROBLEM: " + p.replace("\n", " ")[:300])
         if got["line"]:
             print(got["line"])
         for u in got["unmapped"][:20]:

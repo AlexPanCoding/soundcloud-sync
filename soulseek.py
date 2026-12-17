@@ -433,6 +433,8 @@ def prepare(d, slsk):
                     continue
                 except Exception as e:  # never silent: the copy is still replaced, the log says what wasn't carried
                     said = f"its cues weren't carried over ({e!r})"[:200]
+                import usbcopy  # (its bytes noted as The Crate's: the USB's copy of it follows, usb_tidy.proven)
+                usbcopy.retire(d, path, os.path.relpath(path, slsk))
                 if trash(d, path, "replaced by the original"):
                     swap.done(d, slsk, path, originals[norm(name)])
                     print(f"replaced by the original: {os.path.basename(path)}" + (f"; its {said}" if said else ""))
