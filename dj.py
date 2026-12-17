@@ -851,6 +851,8 @@ def _once(dir, src, volumes, usb, keep, stick):
     o = options(dir)  # (each yours to switch off on the page)
     if (stick and (o["cues"] or o["smartCues"] != "off")) or smart_due(dir, src, songs, o["smartCues"], o["smartBars"],
                                                                                  o["smartLook"], bool(stick)):
+        if stick and o["smartCues"] != "off":  # (before smart cues are worked out again once: your cues taught first)
+            relearn(dir, src, songs)
         cues(dir, src, stick, usb, [s["rel"] for s in songs], smart=o["smartCues"], keep=o["cues"],
              bars=o["smartBars"], look=o["smartLook"], follow=keep)  # last: every
         # library has its songs by now. Without the USB, only while smart cues have songs or edits to do
@@ -1232,7 +1234,7 @@ def smart_due(dir, src, songs, how="all", bars=None, look=None, usb=False):
     lib = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
     if data.get("held") and os.path.isfile(lib):
         return True
-    if usb and any(smartedit.upgrade(data["songs"].get(s["rel"]) or {}) and os.path.isfile(os.path.join(src, s["rel"]))
+    if usb and any(smartedit.due(data["songs"].get(s["rel"]) or {}) and os.path.isfile(os.path.join(src, s["rel"]))
                    for s in songs):  # (cued before the downbeat fix, with the USB in: cues.smart_start; a song whose
         # file is gone waits for it)
         return True
@@ -1247,6 +1249,47 @@ def smart_due(dir, src, songs, how="all", bars=None, look=None, usb=False):
         return bool(songs)
     return any(smartedit.wanted(data, s["rel"], how, os.path.join(src, s["rel"]))
                for s in todo)
+
+
+LEARN_TRIES = 3  # (relearn: runs that may try a Learn that failed, per VERSION)
+
+
+def relearn(dir, src, songs):
+    """Once per smartedit.VERSION, before the songs whose smart cues are still as The Crate put them are worked out
+    again (smartedit.redo_due): Learn runs on its own (cuelearn.py: the songs you marked, and every song with cues
+    you set yourself), so they get your style. Quietly nothing when the private Python isn't there; a Learn that
+    fails is said in dj.log, isn't noted as done ("for": only cuelearn.run notes it, when it learnt), and is tried
+    again at the next runs while a redo is still due, TRIES times at most; the redo goes on with the settings there
+    are."""
+    import cuelearn
+    got = cuelearn.load(dir)
+    if not os.path.exists(PY) or got.get("for") == smartedit.VERSION or \
+            (got.get("failed") or {}).get(str(smartedit.VERSION), 0) >= LEARN_TRIES:
+        return
+    data = smartedit.load(dir)
+    if not any(smartedit.redo_due(data["songs"].get(s["rel"]) or {}) for s in songs):
+        return
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        r = subprocess.run([PY, os.path.join(here, "cuelearn.py"), "learn", dir, src], capture_output=True,
+                           text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        r = None
+    got = cuelearn.load(dir)
+    if r is None or r.returncode or got.get("for") != smartedit.VERSION:  # (not learnt, or its style not: counted,
+        # so it isn't tried at every run for ever)
+        got.pop("for", None)
+        failed = got.setdefault("failed", {})
+        failed[str(smartedit.VERSION)] = failed.get(str(smartedit.VERSION), 0) + 1
+        cuelearn.save(dir, got)
+        log(dir, "LEARN PROBLEM: " + ("took over 15 minutes and was stopped" if r is None else
+                                      (r.stderr.strip().splitlines() or ["its style wasn't learnt"])[-1][:300])
+            + "; smart cues go by the settings there are")
+        return
+    try:
+        log(dir, "Learnt from your cues: " + json.loads(r.stdout)["line"][:300])
+    except (ValueError, KeyError, TypeError):
+        pass
 
 
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False):

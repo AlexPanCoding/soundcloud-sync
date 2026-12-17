@@ -124,7 +124,7 @@ class Smart(unittest.TestCase):
                          sorted(f"mem:{ms}" for ms in (20000, 90000, 120000, 150000, 200000)))
         self.assertEqual([cues.importance({"label": x}) for x in ("Drop", "Build-up", "Drop 1 Hit", "Intro",
                                                                   "Breakdown 1", "Start", "Drop 1", "Drop 2", None)],
-                         [1, 2, 7, 8, 6, 0, 1, 3, 8])
+                         [1, 2, 9, 8, 6, 0, 1, 3, 8])  # (a Drop hit last)
         put = []
         ided = [dict(p, id=f"p{n}") for n, p in enumerate(pts)]
         add, _ = cues.smart_fill(ided, mine, lambda s: int(s * 1000), 1875, memory=True, put=put)
@@ -203,6 +203,22 @@ class Smart(unittest.TestCase):
         marks = []
         cues.smart_serato(d, src, usb, ["a.wav", "b.wav", "c.wav"], data, marks, problems)
         self.assertEqual(marks, [])  # this USB is done: a cue taken out in Serato isn't put back
+        a = data["songs"]["a.wav"]  # a redo's new part (fill): not with smart cues off, then with them on
+        a["points"] = a["points"] + [{"id": "9", "s": 6.0, "label": "Outro"}]
+        a["fill"], a["rev"] = ["9"], a.get("rev", 0) + 1
+        cues.smart_serato(d, src, usb, ["a.wav"], data, marks, problems, refill=False)
+        self.assertEqual(sorted(v["name"] for v in serato.cues(os.path.join(folder, "a.wav")).values()),
+                         ["Drop", "Intro"])
+        cues.smart_serato(d, src, usb, ["a.wav"], data, marks, problems)  # (switched on: nothing else changed)
+        self.assertEqual(sorted(v["name"] for v in serato.cues(os.path.join(folder, "a.wav")).values()),
+                         ["Drop", "Intro", "Outro"])
+        cues.smart_mark(data, marks, {m[1] for m in marks})
+        marks, read = [], serato.cues
+        serato.cues = lambda f: self.fail("read again")  # (in: the next runs leave this copy be)
+        try:
+            cues.smart_serato(d, src, usb, ["a.wav"], data, marks, problems)
+        finally:
+            serato.cues = read
 
     def test_held_without_rekordbox(self):
         """With rekordbox's library missing or unreadable, worked-out songs stay waiting for it."""
@@ -556,6 +572,27 @@ class Aim(unittest.TestCase):
         got.update(bars=True, done=True, lead=0, look={}, looks=have["looks"])
         deck = {"hot:A": {"ms": 0, "name": "Open (1.1)"}, "hot:C": {"ms": 45000, "name": "Peak (25.1)"}}
         self.assertEqual(cues.smart_ours(got, "usb", "a.mp3", deck), {"hot:A": "0", "hot:C": None})
+
+    def test_the_old_drop_pad_goes_to_the_drop_not_its_hit(self):
+        """The old Drop snapped back a bar onto its line, with a Drop Hit where it was: the Drop keeps the old Drop's
+        pad (the Hit, nearer, takes only a spare one) (Codex)."""
+        have = {"points": [{"id": "0", "s": 0.0, "label": "Intro"}, {"id": "1", "s": 34.0, "label": "Drop"}],
+                "bar": 2.0, "done": True, "lead": 0}
+        got = {"points": [{"s": 0.0, "label": "Intro"}, {"s": 32.0, "label": "Drop"}, {"s": 34.0, "label": "Drop Hit"}],
+               "bar": 2.0, "lead": 0}
+        got = smartcues.remap(have, got)
+        self.assertEqual({p["label"]: p["id"] for p in got["points"]}["Drop"], "1")
+        self.assertEqual({p["label"]: p["id"] for p in got["points"]}["Drop Hit"], "2")
+
+    def test_a_drop_heard_only_where_yours_is_still_loses_one(self):
+        """Old Drops at 17 and 49, the one at 17 yours; a fresh look hears only 17: that's a drop lost, so the
+        untouched Drop at 49 stays (Codex)."""
+        bar = 2.0
+        have = {"points": [{"id": "0", "s": 16 * bar, "label": "Drop"}, {"id": "1", "s": 48 * bar, "label": "Drop"}],
+                "bar": bar, "done": True, "lead": 0, "down": 0.0}
+        got = {"points": [{"s": 16 * bar, "label": "Drop"}], "bar": bar, "lead": 0, "down": 0.0}
+        out = smartcues.rerun(have, got, lock={"0"})
+        self.assertIn(("1", 48 * bar), {(p["id"], p["s"]) for p in out["points"]})
 
     def test_build_up_is_rekordbox_colour_32(self):
         """Build-up's colour is exactly rekordbox's hot cue colour 32, in the app and on the page."""
@@ -956,7 +993,8 @@ class Upgrade(unittest.TestCase):
 
     def test_all_taken_off_counts_as_none_placed(self):
         data = {"songs": {"a.mp3": {"points": [{"s": 10.0, "label": "Drop", "id": "d", "was": [[9.2, "Drop (5.3)"]]}],
-                                    "bar": 1.875, "moved": True, "put": ["d"], "placed": 1, "v": 3}}}
+                                    "bar": 1.875, "moved": True, "put": ["d"], "placed": 1, "v": 3,
+                                    "re": smartedit.VERSION}}}  # (moved just now: redone)
         self.assertTrue(cues.smart_clear(data, {"a.mp3": [10.5]}))
         self.assertEqual((data["songs"]["a.mp3"]["put"], data["songs"]["a.mp3"]["placed"]), ([], 0))
 

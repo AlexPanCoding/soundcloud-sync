@@ -11,7 +11,7 @@ first downbeat.
 Settings learnt here are this Mac's own (smart-learn.json); Reset puts back the built-in ones. The marks, the
 settings and the last result need only the standard library (the page's server reads them); learning itself runs
 on The Crate's own python: `python3 cuelearn.py learn <The Crate's folder> <music folder>`."""
-import bisect, json, os, re, sys, time
+import bisect, json, math, os, re, sys, time
 
 FILE = "smart-learn.json"
 PROGRESS = "smart-learn-progress.json"  # how far a Learn has got, for the page: {"step", "done", "total"}
@@ -26,7 +26,7 @@ CHOICES = {
     "names": ["all", "ends", "none"], "cuts": ["rb", "both"], "snap": [0.0, 1.0],
     "on8": [0.7, 0.5, 1.0], "on4": [1.3, 99.0], "on16": [0.7, 0.4], "gap": [4, 8],
     "kick_drop": [99.0, 3.0, 4.0], "drop_bass": [3.0, 4.5], "drop_loud": [2.5, 4.0],
-    "intro": ["first", "entry"], "outro": [0, 8], "grid": ["phrase", "free"], "full": [3.0, 2.0, 4.5],
+    "intro": ["first", "entry"], "outro": [0, 8], "grid": ["phrase"], "full": [3.0, 2.0, 4.5],
 }
 
 
@@ -148,9 +148,12 @@ def held_out(examples, start=None):
 
 def style(names):
     """How you name your cues, from their names: {"number": "Drop 1" for a first drop, "bars": the bar after the
-    name ("Drop 1 (37.1)"), "start": a "1.1 Bars" cue on the first downbeat}. None where your cues don't say."""
+    name ("Drop 1 (37.1)"), "start": a "1.1 Bars" cue on the first downbeat, "nine": an Intro on 9.1}. None where
+    your cues don't say."""
     parts = [n for n in names if n and kinds(n) & PARTS]
-    out = {"number": None, "bars": None, "start": None}
+    out = {"number": None, "bars": None, "start": None, "nine": None}
+    if any(kinds(n) == {"Intro"} and re.search(r"\(?\s*9\.1\s*\)?\s*$", n) for n in parts):
+        out["nine"] = True
     if parts:
         numbered = [n for n in parts if re.search(r"(intro|up|drop|down|outro)\s*1\b", n, re.I)]
         out["number"] = len(numbered) * 2 >= sum(1 for n in parts if re.search(r"drop|build", n, re.I)) > 0 or None
@@ -187,30 +190,41 @@ def tag(st):
     return json.dumps({k: st[k] for k in sorted(st)}, sort_keys=True) if st else ""
 
 
-def learn(dir, examples, names, rels=()):
-    """Learns from the marked songs: examples [(analysed song, truth)], names: all their cue names. Saves the
-    settings (when they beat the ones in use) and the naming style; returns the line for the page (kept as last)."""
+def learn(dir, examples, names, rels=(), split=None, habit="", count=None):
+    """Learns from your songs: examples [(analysed song, truth)], names: all their cue names. Saves the settings
+    (when they beat the ones in use) and the naming style; returns the line for the page (kept as last). split:
+    (songs you marked, other songs with your cues), for the line; habit: habits(), said too. count: the songs
+    once each, for the cues counted in the line (examples has a marked song WEIGHT times)."""
     import smartcues
     now = {**smartcues.STEP, **step(dir)}
     before = total(examples, now)
     new, after = fit(examples, step(dir), lambda done, most: progress(dir, "Trying settings", done, most))
     kept = merit(after) > merit(before)
+    if count is not None:  # (said as they are: each song once)
+        before, after = total(count, now), total(count, {**smartcues.STEP, **new})
     n = before["n"]
     if not n:
         line = "No part cues (Intro, Build-up, Drop, Breakdown, Outro) on the marked songs yet"
     elif not kept:
         line = f"Already as good as it gets on these songs: {before['hit']} of {n} of your cues right"
     else:
-        line = (f"Learnt from {len(examples)} songs: {before['hit']} → {after['hit']} of your {n} cues right. "
+        line = (f"Learnt from {len(count if count is not None else examples)} songs: {before['hit']} → {after['hit']} of your {n} cues right. "
                 "Songs not cued yet get your style")
+    if split and n:
+        line = (f"From {split[0]} song{'s' * (split[0] != 1)} you marked and {split[1]} more with your cues"
+                f"{': ' + habit if habit else ''}. " + line.split(": ", 1)[-1] if kept else
+                f"From {split[0]} song{'s' * (split[0] != 1)} you marked and {split[1]} more with your cues"
+                f"{': ' + habit if habit else ''}. " + line)
     data = load(dir)  # (read again: songs marked or unmarked while it learnt stay so)
     if kept:
         data["step"] = {k: v for k, v in new.items() if v != smartcues.STEP[k]}
     data["style"] = {k: v for k, v in style(names).items() if v is not None}
     data["style_at"] = int(time.time())  # (when the style itself last changed: the cloud's newest-wins goes by it)
     data.pop("style_from", None)  # (learnt here, from these songs: cloud.sync_shared may share it)
-    data["last"] = {"before": before, "after": after if kept else before, "songs": len(examples),
+    data["last"] = {"before": before, "after": after if kept else before, "songs": len(set(rels)) or len(examples),
                     "at": int(time.time()), "line": line, "from": list(rels) if n else []}  # (from: the songs it learnt from)
+    if split:
+        data["last"].update(marked=split[0], more=split[1], habits=habit)
     save(dir, data)
     return line
 
@@ -242,11 +256,21 @@ def marked(dir):
 
 
 def mark(dir, rel, on=True):
-    """Marks a song to learn from (on) or takes the mark off."""
+    """Marks a song to learn from (on), or takes the mark off: "Don't learn from this song", so it stays out of
+    Learn's other songs too (never) until it's marked again."""
     data = load(dir)
     got = [r for r in data.get("songs") or [] if isinstance(r, str) and r != rel]
     data["songs"] = sorted(got + [rel]) if on else got
+    never = [r for r in data.get("never") or [] if isinstance(r, str) and r != rel]
+    data["never"] = never if on else sorted(never + [rel])
+    if not data["never"]:
+        data.pop("never")
     save(dir, data)
+
+
+def never(dir):
+    """The songs you said not to learn from (mark(rel, False))."""
+    return [r for r in load(dir).get("never") or [] if isinstance(r, str)]
 
 
 def code(color):
@@ -277,18 +301,22 @@ def examples(src, rels, pssi, mine, tick=None, used=None):
             continue
         if used is not None:
             used.append(rel)
-        out.append((song, truth([(c["ms"] / 1000, c.get("name") or "", code(c.get("color"))) for c in have],
-                                song["at"])))
+        tru = truth([(c["ms"] / 1000, c.get("name") or "", code(c.get("color"))) for c in have], song["at"])
+        for t, c in zip(tru, have):  # (where you keep each kind, and its colour: shape())
+            t["pad"], t["color"] = c.get("pad"), c.get("color")
+        out.append((song, tru))
         names += [c.get("name") or "" for c in have]
     return out, names
 
 
 def reset(dir):
-    """Back to the built-in settings and names (the marked songs stay marked)."""
+    """Back to the built-in settings and names (the marked songs stay marked); style.json too, as an empty style
+    newer than the account's copy, so that one can't bring the old style back."""
     data = load(dir)
     data.pop("step", None), data.pop("style", None), data.pop("last", None), data.pop("style_from", None)
     data["style_at"] = int(time.time())  # (a reset is a change too: it reaches the account and the other Macs)
     save(dir, data)
+    save_style(dir, {})
 
 
 def pssi_of(src, rels):
@@ -334,32 +362,414 @@ def yours(dir, rel):
     ours = [(p["s"], smartedit.forms(song, p["s"], smartedit.shown(song, p)))
             for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)]
     out = []
-    for c in shown.values():
+    for k, c in shown.items():
         if not isinstance(c, dict) or not isinstance(c.get("ms"), (int, float)):
             continue
         if any(abs(c["ms"] / 1000 - s) < 0.01 and c.get("name") in names for s, names in ours):
             continue
-        out.append(c)
+        out.append(dict(c, pad=k))
     return out
 
 
+WEIGHT = 3  # a song you marked counts as this many of the others with cues of yours
+
+
+def others(dir, skip=()):
+    """Every other song with cues you set yourself that mark a part (Intro, Build-up, Drop, Breakdown, Outro, by
+    name or colour): {rel: [your cues]}, from the cues every deck shares (cues-state.json; rekordbox's own when cues
+    aren't kept in step). A cue The Crate put (smartedit.placed, as it put it or as you set it on the page) is left
+    out, in the song or in another copy of it (the same name, another format: the decks share their cues)."""
+    import cues, dj, smartedit
+    try:
+        with open(os.path.join(dir, "cues-state.json")) as f:
+            tracks = json.load(f).get("tracks") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    songs = smartedit.load(dir).get("songs") or {}
+    side = "truth" if dj.options(dir)["cues"] else "alone"
+    stem = lambda r: os.path.splitext(os.path.basename(r))[0].lower()  # noqa: E731
+    twins = {}
+    for r in songs:
+        twins.setdefault(stem(r), []).append(r)
+    out = {}
+    for rel, t in tracks.items():
+        have = (t or {}).get(side) or {}
+        if rel in skip or not isinstance(have, dict) or not have:
+            continue
+        crate = set()
+        for r in [rel] + [r for r in twins.get(stem(rel), []) if r != rel]:
+            if isinstance(songs.get(r), dict):
+                crate |= set(cues.smart_ours(songs[r], "mac", rel, have))
+        mine = [dict(c, pad=k) for k, c in have.items() if k not in crate and isinstance(c, dict)
+                and isinstance(c.get("ms"), (int, float))]
+        if any(kinds(c.get("name"), code(c.get("color"))) & PARTS for c in mine):
+            out[rel] = mine
+    return out
+
+
+def habits(examples):
+    """What your cues do, in a few words: where your Intro cue sits and how far before its Drop a Build-up starts
+    (the most common, each counted once per song), e.g. "Intro 9.1, Build-up 8 bars before its Drop"."""
+    import collections
+    intro, ups = collections.Counter(), collections.Counter()
+    for _, tru in examples:
+        mine = sorted(tru, key=lambda t: t["bar"])
+        b = next((t["bar"] for t in mine if "Intro" in t["kinds"]), None)
+        if b is not None:
+            intro[round(b)] += 1
+        for i, t in enumerate(mine):
+            if "Drop" in t["kinds"]:
+                up = [u for u in mine[:i] if "Build-up" in u["kinds"]]
+                if up and 0 < t["bar"] - up[-1]["bar"] <= 32:
+                    ups[round(t["bar"] - up[-1]["bar"])] += 1
+    out = []
+    if intro:
+        out.append(f"Intro {intro.most_common(1)[0][0]}.1")
+    if ups:
+        out.append(f"Build-up {ups.most_common(1)[0][0]} bars before its Drop")
+    return ", ".join(out)
+
+
+ORDER = ("Start", "Intro", "Build-up", "Drop", "Hit", "Breakdown", "Outro")  # (the only names a style carries)
+
+
+def shape(examples):
+    """Your cueing habits in bars and part names only (no song, no file, no sound): how many songs keep every cue 8
+    (or 16) bars apart on the lines from 1.1 ("lines", "eight" of "songs"), the names in the order you use them, the
+    bar each part's first cue sits on most often, Build-up to Drop, the Intro's bar and the bars the Outro leaves,
+    whether you mark where a fake drop really hits ("hit": songs), and the pad and colour each part goes on."""
+    import collections
+    head = lambda t: next((k for k in ORDER if k in t["kinds"]), None)  # noqa: E731
+    eight = sixteen = four = hit = cues = on8 = 0
+    seqs, at, up, intro, outro, pads, colors = (collections.Counter(), {}, collections.Counter(), collections.Counter(),
+                                                collections.Counter(), {}, {})
+    for song, tru in examples:
+        mine = sorted((t for t in tru if head(t)), key=lambda t: t["bar"])
+        if not mine:
+            continue
+        lined = [t["bar"] - 1 for t in mine if head(t) not in ("Hit", "Start")]
+        gaps = [b - a for a, b in zip(lined, lined[1:])]
+        cues += len(lined)
+        on8 += sum(abs(((x + 4) % 8) - 4) < 0.15 for x in lined)  # (on bar 1, 9, 17...: 1+8k)
+        on = lambda r: lined and all(abs(((x - r + 4) % 8) - 4) < 0.15 for x in lined)  # noqa: E731
+        if len(lined) >= 2 and on(0):
+            eight += 1
+            sixteen += all(abs(g - 16 * round(g / 16)) < 0.15 for g in gaps)
+        elif len(lined) >= 2 and on(4):
+            four += 1
+        drops = [t["bar"] for t in mine if head(t) == "Drop"]
+        if any(head(t) == "Hit" for t in mine) or any(0.9 < t["bar"] - d < 3.1 and head(t) == "Drop" and
+                                                       abs((t["bar"] - 1) % 8) > 0.15 for t in mine for d in drops):
+            hit += 1
+        seqs[tuple(dict.fromkeys(head(t) for t in mine))] += 1
+        for k in set(map(head, mine)):
+            at.setdefault(k, collections.Counter())[round(next(t["bar"] for t in mine if head(t) == k))] += 1
+        for i, t in enumerate(mine):
+            if head(t) == "Drop":
+                ups = [u["bar"] for u in mine[:i] if head(u) == "Build-up"]
+                if ups and 0 < t["bar"] - ups[-1] <= 32:
+                    up[round(t["bar"] - ups[-1])] += 1
+            if head(t) == "Intro":
+                intro[round(t["bar"])] += 1
+            if head(t) == "Outro" and song.get("F") is not None and len(song["F"]):
+                outro[int(round(len(song["F"]) + 1 - t["bar"]))] += 1
+            if t.get("pad") and str(t["pad"]).startswith("hot:"):
+                pads.setdefault(head(t), collections.Counter())[str(t["pad"])[4:]] += 1
+            if isinstance(t.get("color"), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", t["color"]):
+                colors.setdefault(head(t), collections.Counter())[t["color"].lower()] += 1
+    n = sum(seqs.values())
+    top = lambda c: c.most_common(1)[0][0] if c else None  # noqa: E731
+    return {"songs": n, "eight": eight, "sixteen": sixteen, "four": four, "cues": cues, "on8": on8,
+            "lines": 8 if n and (eight + four) * 2 > n else None, "hit": hit,
+            "names": list(top(seqs) or ()), "at": {k: top(c) for k, c in at.items()},
+            "build_to_drop": top(up), "intro": top(intro), "outro_left": top(outro),
+            "pads": {k: top(c) for k, c in pads.items()}, "colors": {k: top(c) for k, c in colors.items()}}
+
+
+def said(sh):
+    """A shape() in a few words, for the page and the report."""
+    if not sh or not sh.get("songs"):
+        return ""
+    n = sh["songs"]
+    out = [(f"{sh['on8']} of your {sh['cues']} cues sit on 8-bar lines (bar 1, 9, 17...); " if sh.get("cues") else "")
+           + f"cues every 8 bars: {'yes' if sh.get('lines') == 8 else 'no'}, every cue on them in {sh['eight'] + sh['four']}"
+           f" of {n} songs" + (f" ({sh['four']} 4 bars on)" if sh.get("four") else "")]
+    if sh.get("sixteen"):
+        out.append(f"every 16 in {sh['sixteen']}")
+    if sh.get("intro"):
+        out.append(f"Intro {sh['intro']}.1")
+    if sh.get("build_to_drop"):
+        out.append(f"Build-up {sh['build_to_drop']} bars before its Drop")
+    if sh.get("outro_left"):
+        out.append(f"Outro {sh['outro_left']} bars from the end")
+    out.append(f"marks the real hit of a fake drop in {sh.get('hit', 0)} of {n}")
+    return ", ".join(out)
+
+
+# ---- genre groups: a style for each, one overall for a group with too few songs of yours ------------------------
+GROUPS = {"bass": ("Dubstep", "Riddim", "Midtempo", "Future Bass", "Trap", "Drum & Bass"),
+          "house": ("House", "Bass House", "UK Garage", "Techno", "Trance", "Electro", "Funk & Disco"),
+          "hiphop": ("Hip Hop", "R&B")}  # (anything else, or no genre: "open", open format)
+MIN_GROUP = 5  # cued songs a group needs for a style of its own
+
+
+def group(genre):
+    """The genre group a song's main genre is in: "bass", "house", "hiphop" or "open"."""
+    g = (genre or "").strip().lower()
+    return next((k for k, v in GROUPS.items() if any(g == x.lower() for x in v)), "open")
+
+
+# words in a genre, tag, playlist or folder name that say a group ("bass house" is house: checked first); "open":
+# a genre that isn't club music. "Electro", "Dance", "Electronic" say nothing ("Electro/Dubstep" is a bass song)
+WORDS = (("house", ("bass house", "house", "techno", "garage", "trance", "disco", "nu disco", "hardstyle")),
+         ("bass", ("dubstep", "riddim", "brostep", "tearout", "deathstep", "midtempo", "future bass", "melodic bass",
+                   "bass music", "color bass", "trap", "drum & bass", "drum and bass", "dnb", "d&b", "jungle",
+                   "bass")),
+         ("hiphop", ("hip hop", "hip-hop", "hiphop", "rap", "r&b", "rnb", "drill")),
+         ("open", ("pop", "rock", "country", "latin", "reggaeton", "indie", "jazz", "soul", "classical", "bollywood",
+                   "k-pop", "afrobeat", "reggae", "folk", "acoustic", "alternative", "metal", "punk", "soundtrack")))
+
+
+def said_group(text):
+    """The group a genre, tag or name says, else None."""
+    t = " " + re.sub(r"[^a-z0-9&+-]+", " ", (text or "").lower()) + " "
+    for g, words in WORDS:
+        if any(f" {w} " in t for w in words):
+            return g
+    return None
+
+
+def song_group(s):
+    """A song's genre group by what it says and how it sounds, or None when that's unclear: its main genre (or the
+    one guessed for a Liked Song not filed yet) counts 3, each other genre and tag 1, its playlist or folder 2; with
+    none of those, half-time 138-152 BPM (69-76) is a bass song. A tie is unclear."""
+    import collections
+    votes = collections.Counter()
+    main = ((s.get("genres") or []) + (s.get("guess") or []) + [""])[0]
+    for text, w in [(main, 3)] + [(x, 1) for x in [*(s.get("genres") or [])[1:], *re.split(r"[/;,]", s.get("tag_genre") or ""),
+                                                    s.get("sc_genre") or "", *(s.get("sc_tags") or []),
+                                                    *(s.get("mb_genres") or [])]] + \
+                   [(x, 2) for x in [s.get("playlist") or "", *(s.get("lists") or []), *os.path.dirname(s.get("rel") or "").split(os.sep)]]:
+        g = said_group(text)
+        if g:
+            votes[g] += w
+    if not votes:
+        bpm = float(s.get("bpm") or 0)
+        if 138 <= bpm <= 152 or 69 <= bpm <= 76:
+            votes["bass"] += 1
+    top = votes.most_common(2)
+    return top[0][0] if top and (len(top) < 2 or top[0][1] > top[1][1]) else None
+
+
+def groups_of(dir, src):
+    """{rel: genre group} for every song in the library (song_group); a song whose group is unclear goes in the
+    library's own main group (most of a DJ's songs are one sound: never one genre assumed for every library), "open"
+    when no song says. {} when the library can't be read."""
+    import collections
+    try:
+        import dj
+        lib = dj.library(dir, src)
+    except Exception:
+        return {}
+    said = {s["rel"]: song_group(s) for s in lib}
+    main = collections.Counter(g for g in said.values() if g).most_common(1)
+    return {r: g or (main[0][0] if main else "open") for r, g in said.items()}
+
+
+# ---- style.json: the style learnt, small and portable (version, bars and part names only) --------------------------
+STYLE = "style.json"
+CLOUD = "style-cloud.json"  # (where the account's copy is put when it comes down: the newer one wins)
+STYLE_VERSION = 1
+_FLAGS = ("number", "bars", "start", "nine")
+_NUMS = ("songs", "eight", "sixteen", "four", "cues", "on8", "lines", "hit", "build_to_drop", "intro", "outro_left")
+_HEX = re.compile(r"#[0-9a-f]{6}")
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def _part(d):
+    """One style ({"step", "flags", "shape", "songs"}) with only its known keys, each a number, a flag, one of the
+    settings' own choices, a part name (ORDER), a pad letter or a colour: nothing else can get in."""
+    d = d if isinstance(d, dict) else {}
+    st, fl, sh = (d.get(k) if isinstance(d.get(k), dict) else {} for k in ("step", "flags", "shape"))
+    per = lambda m, ok: {k: v for k, v in (m if isinstance(m, dict) else {}).items() if k in ORDER and ok(v)}  # noqa: E731
+    shape = {k: _num(sh.get(k)) for k in _NUMS}
+    shape.update(names=[n for n in (sh.get("names") if isinstance(sh.get("names"), list) else []) if n in ORDER][:len(ORDER)],
+                 at=per(sh.get("at"), lambda v: _num(v) is not None),
+                 pads=per(sh.get("pads"), lambda v: v in tuple("ABCDEFGH")),
+                 colors=per(sh.get("colors"), lambda v: isinstance(v, str) and bool(_HEX.fullmatch(v))))
+    return {"step": {k: v for k, v in st.items() if k in CHOICES and not isinstance(v, bool) and
+                     isinstance(v, (int, float, str)) and v in CHOICES[k]},
+            "flags": {k: v for k, v in fl.items() if k in _FLAGS and isinstance(v, bool)},
+            "shape": shape, "songs": _num(d.get("songs"))}
+
+
+def clean(sty):
+    """style.json's style, allow-listed: the overall style and each genre group's (_part), and the songs counted in
+    each group; no other key, and no text but the settings' choices and part names (a song, path or email can't)."""
+    sty = sty if isinstance(sty, dict) else {}
+    named = (*GROUPS, "open")
+    groups, counts = (sty.get(k) if isinstance(sty.get(k), dict) else {} for k in ("groups", "counts"))
+    return {"all": _part(sty.get("all")), "groups": {g: _part(v) for g, v in groups.items() if g in named},
+            "counts": {g: _num(v) for g, v in counts.items() if g in named and _num(v) is not None}}
+
+
+def save_style(dir, sty, at=None):
+    """Writes style.json: {"version", "updated" (seconds), "style": {"all": {...}, "groups": {group: {...}}}}."""
+    doc = {"version": STYLE_VERSION, "updated": int(at if at is not None else time.time()), "style": clean(sty)}
+    tmp = os.path.join(dir, STYLE + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(doc, f, indent=1, sort_keys=True)
+    os.replace(tmp, os.path.join(dir, STYLE))
+    return doc
+
+
+def _style_ok(doc):
+    return isinstance(doc, dict) and isinstance(doc.get("style"), dict) and \
+        isinstance(doc.get("version"), int) and 0 < doc["version"] <= STYLE_VERSION and \
+        isinstance(doc.get("updated"), (int, float))
+
+
+def load_style(dir, cloud=None):
+    """The style in use: style.json, or the account's copy (cloud: its document, or style-cloud.json the cloud
+    worker leaves) when that one is newer, which then becomes this Mac's style.json too. None when there is none."""
+    docs = []
+    for name in (STYLE, CLOUD):
+        try:
+            with open(os.path.join(dir, name)) as f:
+                docs.append((name, json.load(f)))
+        except (OSError, ValueError):
+            pass
+    if cloud is not None:
+        docs.append(("cloud", cloud))
+    docs = [(w, d) for w, d in docs if _style_ok(d)]
+    if not docs:
+        return None
+    where, best = max(docs, key=lambda wd: (wd[1]["updated"], wd[0] == STYLE))
+    if where != STYLE:
+        best = save_style(dir, best["style"], best["updated"])
+    return {**best, "style": clean(best["style"])}  # (only what a style holds, whoever wrote the file)
+
+
+def summary(dir):
+    """The style with nothing of you in it, to pool with other DJs' (the cloud worker sends it): the version, when,
+    and for all songs and each genre group the songs counted and the habits in bars and part names."""
+    doc = load_style(dir)
+    if not doc:
+        return None
+    sty = clean(doc["style"])
+    return {"version": doc["version"], "updated": doc["updated"], "all": sty["all"], "groups": sty["groups"]}
+
+
+def styled(dir, rel=None):
+    """(step, flags) for a song: its genre group's when that group had enough songs of yours, else the overall
+    style; from style.json, else smart-learn.json as before it."""
+    doc = load_style(dir)
+    if doc:
+        sty = doc["style"]
+        g = (load(dir).get("group_of") or {}).get(rel) if rel else None
+        pick = (sty.get("groups") or {}).get(g) or sty.get("all") or {}
+        st = {k: v for k, v in (pick.get("step") or {}).items() if k in CHOICES and v in CHOICES[k]}
+        return st, dict(pick.get("flags") or {})
+    data = load(dir)
+    return step(dir), dict(data.get("style") or {})
+
+
+def group_more(dir, src, rels):
+    """smart-learn.json's "group_of", with the songs added since the last Learn put in their genre group too (read
+    once, when one is missing: groups_of), so a new song gets its group's style. Returns {rel: group}."""
+    data = load(dir)
+    of = data.get("group_of") or {}
+    missing = [r for r in rels if r not in of]
+    if not missing or not ((load_style(dir) or {}).get("style") or {}).get("groups"):
+        return of
+    more = groups_of(dir, src)
+    if not more:
+        return of
+    data = load(dir)  # (afresh: a mark or a Learn made while the library was read stays)
+    of = data.get("group_of") or {}
+    of.update({r: more.get(r) for r in missing if r not in of})  # (None: not in the library; the overall style)
+    data["group_of"] = of
+    save(dir, data)
+    return of
+
+
+def restyle(dir, src, marked_ex, more_ex):
+    """After a Learn: the style for all songs and for each genre group with MIN_GROUP songs of yours or more (its
+    settings fitted on its own songs, starting from the overall ones), written to style.json; which group each
+    song is in kept in smart-learn.json ("group_of", this Mac's own), with the songs counted in each."""
+    import collections
+    of = groups_of(dir, src)
+    data = load(dir)
+    every = [(ex, r, WEIGHT) for ex, r in marked_ex] + [(ex, r, 1) for ex, r in more_ex]
+    flags = lambda exs: {k: v for k, v in style([t["name"] for _, tru in exs for t in tru]).items() if v is not None}  # noqa: E731
+    base = {k: v for k, v in (data.get("step") or {}).items()}
+    sty = {"all": {"step": base, "flags": dict(data.get("style") or {}), "shape": shape([ex for ex, _, _ in every]),
+                   "songs": len(every)}, "groups": {}}
+    count = collections.Counter(of.get(r, "open") for _, r, _ in every)
+    for g, n in count.items():
+        mine = [ex for ex, r, _ in every if of.get(r, "open") == g]
+        sty["counts"] = dict(count)
+        if n < MIN_GROUP:
+            continue
+        weighted = [ex for ex, r, w in every if of.get(r, "open") == g for _ in range(w)]
+        import smartcues
+        now = {**smartcues.STEP, **base}
+        new, after = fit(weighted, base)
+        st = {k: v for k, v in new.items() if v != smartcues.STEP.get(k)} if merit(after) > merit(total(weighted, now)) else base
+        sty["groups"][g] = {"step": st, "flags": {**sty["all"]["flags"], **flags(mine)}, "shape": shape(mine), "songs": n}
+    sty["counts"] = dict(count)
+    data = load(dir)
+    data["group_of"] = of
+    data.setdefault("last", {})["shape"] = said(sty["all"]["shape"])
+    data["last"]["groups"] = dict(count)
+    save(dir, data)
+    save_style(dir, sty)
+    return sty
+
+
 def run(dir, src):
-    """Learn: the marked songs, read and analysed, teach the setter (learn). Returns the line for the page."""
+    """Learn: the songs you marked, and every other song with cues you set yourself (others(); a marked song counts
+    WEIGHT times), read and analysed, teach the setter (learn). Returns the line for the page."""
+    import smartedit
     rels = [r for r in marked(dir) if os.path.isfile(os.path.join(src, r))]
-    if not rels:
+    more = {r: c for r, c in others(dir, set(marked(dir)) | set(never(dir))).items()
+            if os.path.isfile(os.path.join(src, r))}
+    every = rels + sorted(more)
+    if not every:
         line = "Mark songs you cued the way you want first (Cue Editor: Learn on a song)"
     else:
-        progress(dir, "Reading your songs", 0, len(rels))
-        took = []
-        got, names = examples(src, rels, pssi_of(src, rels), lambda rel: yours(dir, rel),
-                              lambda done, most: progress(dir, "Reading your songs", done, most), took)
-        progress(dir, "Reading your songs", len(rels), len(rels))
-        if not got:
-            line = "None of the marked songs has cues of yours to learn from yet"
+        progress(dir, "Reading your songs", 0, len(every))
+        took, also = [], []
+        pssi = pssi_of(src, every)
+        got, names = examples(src, rels, pssi, lambda rel: yours(dir, rel),
+                              lambda done, most: progress(dir, "Reading your songs", done, len(every)), took)
+        got2, names2 = examples(src, sorted(more), pssi, lambda rel: more[rel],
+                                lambda done, most: progress(dir, "Reading your songs", len(rels) + done, len(every)),
+                                also)
+        progress(dir, "Reading your songs", len(every), len(every))
+        if not got and not got2:
+            line = "None of the songs has cues of yours to learn from yet"
         else:
-            return learn(dir, got, names, took)
+            line = learn(dir, got * WEIGHT + got2, names + names2, took + also, (len(took), len(also)),
+                         habits(got + got2), got + got2)
+            try:
+                restyle(dir, src, list(zip(got, took)), list(zip(got2, also)))
+            except Exception as e:  # (the settings are learnt all the same; the page says why the style isn't)
+                data = load(dir)
+                data.setdefault("last", {})["style_error"] = f"{type(e).__name__}: {e}"[:200]
+                save(dir, data)
+                print(f"STYLE PROBLEM: {e}", file=sys.stderr)
+                return line  # (not noted as learnt for this VERSION: dj.relearn tries again)
+            data = load(dir)
+            data["for"] = smartedit.VERSION  # (dj.relearn: once per VERSION, only once it learnt)
+            save(dir, data)
+            return line
     data = load(dir)
     data["last"] = {**(data.get("last") or {}), "line": line, "at": int(time.time())}
+    data["for"] = smartedit.VERSION  # (nothing to learn from: not a failure, not tried again for this VERSION)
     save(dir, data)
     return line
 
