@@ -3,7 +3,7 @@
 // link (deploy.sh invite) or an address in INVITES.
 // Only SHA-256 hashes of tokens are kept; every session names its user and nothing else.
 import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
-import {meter, meterWords} from './spend.js';
+import {ASKED, isAdmin, meter, meterWords, openAsks} from './spend.js';
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10, INVITE_DAYS = 14;
 const enc = new TextEncoder();
@@ -392,10 +392,25 @@ export async function deviceToken(req, env) {
 // Only a signed-in browser connects a Mac (a Mac's own token never approves another).
 export async function linkPage(req, env, user) {
   if (!user || user.kind !== 'web') return new Response(null, {status: 302, headers: {Location: '/signin?next=/link'}});
-  const m = await meter(env, user.id);  // (this month's cost against its limit; the limit's one button writes to the administrator)
+  const m = await meter(env, user.id);  // (this month's cost against its limit, and its one button: Ask for more)
+  const asks = isAdmin(env, user) ? await openAsks(env) : null;  // (the administrator: the requests, each with its answer)
   return page('Your crate', `<p>Signed in${user.email ? ` as <b>${esc(user.email)}</b>` : ''}. <a href="/m/">Open your songs</a></p>
-    <p class="${m.warn ? 'warn' : 'small'}" id="cost">${esc(meterWords(m))}</p>${m.limited && m.mailto
-      ? `<a class="btn" href="mailto:${esc(m.mailto)}?subject=${encodeURIComponent('The Crate: my monthly limit')}">Email</a>` : ''}
+    <p class="${m.warn ? 'warn' : 'small'}" id="cost">${esc(meterWords(m))}</p>
+    <button class="btn" id="ask" type="button"${m.asked ? ' disabled' : ''}>${m.asked ? ASKED : 'Ask for more'}</button>
+    ${asks ? asks.map(a => `<p class="small"><span>${esc(a.line)}</span>
+      <button class="btn" type="button" data-give="${esc(a.id)}">Give $5 more</button></p>`).join('') : ''}
+    <script>
+    const post = (u, b) => fetch(u, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b || {})})
+      .then(r => r.json()).catch(() => ({}));
+    document.getElementById('ask').onclick = async e => {
+      const b = e.target, r = await post('/api/ask');
+      if (r.ok) { b.textContent = r.text; b.disabled = true; }
+    };
+    for (const b of document.querySelectorAll('[data-give]')) b.onclick = async () => {
+      const r = await post('/api/admin/give', {id: b.dataset.give});
+      b.parentNode.textContent = r.ok ? 'Given: $' + r.cap + ' a month now.' : (r.error || 'Try again.');
+    };
+    </script>
     <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code.</p>
     <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
     <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>

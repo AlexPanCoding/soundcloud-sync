@@ -20,9 +20,21 @@ export const CEILING = {
   usd: 10,               // the whole account's R2 bill in a month, at most (ACCOUNT_USD)
   a: 800_000,            // Class A (put, list) a month, every account together (free: 1,000,000)
   b: 8_000_000,          // Class B (get, head) a month, every account together (free: 10,000,000)
-  dayA: 25_000,          // one account in one day (x 31 days = 775,000: one account alone can't use up a month)
-  dayB: 250_000,         // (x 31 = 7,750,000)
+  dayA: 6_000,           // one account in one day (an upload: one; a song's first sync is three)
+  dayB: 15_000,          // (a play, a cover: one)
+  allA: 8_000,           // every account together in one day: x 31 = 248,000, and D1's rows (below)
+  allB: 20_000,          // (x 31 = 620,000)
 };
+// The other two parts are free plans that refuse past their daily limits (never bill); the day's R2 budget is held
+// well inside them, so one busy day never uses them up for everyone (limits.test.mjs checks the sums):
+// D1 Free: 100,000 rows written and 5,000,000 read a day; Workers Free: 100,000 requests a day
+// (developers.cloudflare.com/d1/platform/pricing, /workers/platform/limits, read Dec 2026).
+export const D1_FREE = {writes: 100_000, reads: 5_000_000};
+export const WORKERS_FREE = {requests: 100_000};
+// rows D1 writes for one counted call, the most (spend.test.mjs measures them): an upload (its space, its row, the
+// count, the row marked there) and a read (the count); requests: a play is two (/play, then its /media address)
+export const WRITES = {upload: 6, read: 1};
+export const REQUESTS = {upload: 1, read: 2};
 // songs off: waveforms (about 20 KB a song) and playlists only, well inside the free 10 GB-month, 1M and 10M
 export const SMALL = {gb: 5, account: 1, a: 300_000, b: 3_000_000};
 
@@ -65,11 +77,12 @@ export function limits(env) {
     perUser: Math.min(num(env.PER_USER_USD, 5), usd)};
 }
 
-/** R2 operations allowed: a month for every account together, a day for each account. */
+/** R2 operations allowed: a month and a day for every account together (a, b; allA, allB), a day for each account. */
 export function budget(env) {
   const off = !limits(env).audio, a = off ? SMALL.a : CEILING.a, b = off ? SMALL.b : CEILING.b;
   return {a: Math.floor(under(env.OPS_A_MONTH, a)), b: Math.floor(under(env.OPS_B_MONTH, b)),
-    dayA: Math.floor(under(env.OPS_A_DAY, CEILING.dayA)), dayB: Math.floor(under(env.OPS_B_DAY, CEILING.dayB))};
+    dayA: Math.floor(under(env.OPS_A_DAY, CEILING.dayA)), dayB: Math.floor(under(env.OPS_B_DAY, CEILING.dayB)),
+    allA: Math.floor(under(env.OPS_A_ALL_DAY, CEILING.allA)), allB: Math.floor(under(env.OPS_B_ALL_DAY, CEILING.allB))};
 }
 
 /** The cron's watch (spend.js) stops the cloud at this share of any budget, the space or ACCOUNT_USD. */

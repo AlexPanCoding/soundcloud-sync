@@ -66,17 +66,29 @@ accounts carry on) and every screen says:
 
 > You've reached this month's limit. The app's administrator is covering your costs for now. To extend it, email <address>.
 
-with one button, **Email**, that opens a message to that address. The address comes from `admin.txt` (one line, kept
-out of git because this repo is public); without it the message says "ask the app's administrator" and has no button.
+with one button, **Ask for more**: one press keeps a request in D1 (one a day), nothing is sent anywhere, and the
+button reads "Sent. Michael will get back to you." The address comes from `admin.txt` (one line, kept out of git
+because this repo is public); `deploy.sh` refuses without it, since it also names the administrator (`ADMIN_EMAIL`):
+the one account that sees the requests. In that account's Crate, on the Mac and the phone, each request is one line
+("Jordan asked for more · $4.90 of $5 · 31.2 GB · 1,240 songs · limit reached") with one button, **Give $5 more**,
+which does what `./deploy.sh extend` does and closes the request; the Mac's 10-minute cloud check shows a macOS
+notification for each new one. Those calls check `ADMIN_EMAIL` on the server: anyone else gets 403.
 `./deploy.sh extend <email or invite name> <usd>` raises one account's month (up to $10; `default` puts it back); it
-works at once. Five accounts at $5 each would pass $10, so the per-account limit is fairness: the account-wide caps
+works at once and closes that account's request; `./deploy.sh status` lists open requests first. Five accounts at $5 each would pass $10, so the per-account limit is fairness: the account-wide caps
 below are what hold the bill.
 
 What holds the whole account under $10, even with every account hijacked overnight:
 
-- **Counted before every R2 call** (`src/spend.js`): the month's writes and reads for everyone, each account's day
-  (25,000 writes, 250,000 reads) and its month in dollars, and the space for everyone, in one D1 step; past any of them
-  R2 isn't called.
+- **Counted before every R2 call** (`src/spend.js`): the month's writes and reads for everyone, the day's for
+  everyone (8,000 writes, 20,000 reads: a month of days stays under the month), each account's day (6,000 writes,
+  15,000 reads) and its month in dollars, in one D1 row write; past any of them R2 isn't called. Those day caps also
+  keep D1 (100,000 rows written a day) and Workers (100,000 requests a day) on their free plans with room to spare.
+- **Files and their count never part**: an upload's row is "on its way" until its file is in R2; tidying and an
+  account's delete leave those be (a delete keeps them counted for a day), and a put that finds its row or account
+  gone deletes its own file. The phone's media links stay the same all day, so its browser keeps them.
+- **The audit**: each watch lists a few pages of the bucket and adds up files D1 doesn't count (an hour old or more);
+  past 300 MB uploads pause for everyone ("full for now"), each file is logged, nothing is deleted, and only
+  `./deploy.sh start` lifts it, once looked at.
 - **The watch** (a Cron Trigger, every 5 minutes, separate from any request): it works out the month's bill so far
   (space at its peak, plus writes and reads past the free amounts); past 90% of `ACCOUNT_USD`, of the month's writes or
   of the space, uploads pause for everyone ("takes nothing new until <the 1st>: what's already there still plays");
@@ -84,9 +96,9 @@ What holds the whole account under $10, even with every account hijacked overnig
 - **By hand**: `./deploy.sh stop` makes the whole cloud rest (no R2 call at all) until `./deploy.sh start`.
 - **Only the Worker reaches R2**: `deploy.sh` checks, and refuses to go on otherwise, that the bucket's public r2.dev
   address is off, no custom domain is on it, no other Worker is bound to it, it stores in Standard (Infrequent Access
-  has no free amount), and no API token has R2 rights. Wrangler's sign-in can't list API tokens: it says so loudly
-  unless `CRATE_CF_READ_TOKEN` (a read-only token with API Tokens Read and Billing Read) is set. By hand: dashboard >
-  **R2 > Manage API tokens** lists none.
+  has no free amount), no API token has R2 rights, and the plan is Workers Free. Wrangler's sign-in can't list API
+  tokens or read the plan, so `deploy.sh` refuses without `CRATE_CF_READ_TOKEN` (a read-only token with API Tokens
+  Read and Billing Read); `./deploy.sh status` says the same as PROBLEM lines.
 - **A $1 budget alert** is set on the account (Billing > Billable Usage > budget alert): an email the moment anything
   at all is billed.
 - `./deploy.sh status` shows the Workers plan, the R2 checks, the cloud's state (open, taking nothing new, resting,

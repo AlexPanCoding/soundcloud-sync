@@ -4,7 +4,7 @@ import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import {start, signIn, connectMac, sha} from './harness.mjs';
-import {limits, budget, bill, storageGb, CEILING, SMALL, GB} from '../src/limits.js';
+import {limits, budget, bill, storageGb, CEILING, SMALL, GB, D1_FREE, WORKERS_FREE, WRITES, REQUESTS} from '../src/limits.js';
 import {spend, watch, restingUntil} from '../src/spend.js';
 
 let env;
@@ -25,8 +25,8 @@ async function upload(mac, data, kind = 'cover') {
   return {s, r};
 }
 const bytes = async id => (await env.db.prepare('SELECT bytes_used n FROM users WHERE id = ?').bind(id).first()).n;
-const month = async () => await env.db.prepare("SELECT a, b FROM spend WHERE who = '*' AND period = ?")
-  .bind(new Date().toISOString().slice(0, 7)).first();
+const month = async () => await env.db.prepare(`SELECT coalesce(sum(a), 0) a, coalesce(sum(b), 0) b FROM spend
+    WHERE who <> '*' AND period = ?`).bind(new Date().toISOString().slice(0, 7)).first();
 
 test('the ceilings: songs on by default, every account together under $10 a month; vars lower but never raise', () => {
   const on = limits({});
@@ -40,9 +40,10 @@ test('the ceilings: songs on by default, every account together under $10 a mont
   assert.equal(limits({PER_USER_USD: '3'}).perUser, 3);
   const off = limits({TOTAL_GB: '0', MAX_GB: '150'});
   assert.deepEqual(off, {audio: false, bytes: SMALL.account * GB, songs: 20000, total: SMALL.gb * GB, usd: 10, perUser: 5});
-  assert.deepEqual(budget({}), {a: 800_000, b: 8_000_000, dayA: 25_000, dayB: 250_000});
-  assert.deepEqual(budget({TOTAL_GB: '0'}), {a: 300_000, b: 3_000_000, dayA: 25_000, dayB: 250_000});
-  assert.deepEqual(budget({OPS_A_MONTH: '9000000', OPS_B_DAY: '10'}), {a: 800_000, b: 8_000_000, dayA: 25_000, dayB: 10});
+  const day = {dayA: 6_000, dayB: 15_000, allA: 8_000, allB: 20_000};
+  assert.deepEqual(budget({}), {a: 800_000, b: 8_000_000, ...day});
+  assert.deepEqual(budget({TOTAL_GB: '0'}), {a: 300_000, b: 3_000_000, ...day});
+  assert.deepEqual(budget({OPS_A_MONTH: '9000000', OPS_B_DAY: '10', OPS_A_ALL_DAY: '1e9'}), {a: 800_000, b: 8_000_000, ...day, dayB: 10});
   // the worst month (DEPLOY.md): every account full all of a 31-day month (R2 bills the daily peak averaged over 30
   // days), at $0.0185 (the dearest rate, from Jan 1 2027), and the operations' whole budget, inside the free amounts
   const at = new Date('2027-01-15T00:00:00Z'), worst = bill({peak: on.total, a: CEILING.a, b: CEILING.b}, at);
@@ -51,8 +52,14 @@ test('the ceilings: songs on by default, every account together under $10 a mont
   assert.equal(bill({peak: SMALL.gb * GB, a: SMALL.a, b: SMALL.b}, at), 0);  // (songs off: $0)
   for (const usd of [1, 2.5, 5, 10]) assert.ok(bill({peak: storageGb(usd) * GB}, at) <= usd, `$${usd}`);
   assert.ok(CEILING.a < 1_000_000 && CEILING.b < 10_000_000);
-  // one account maxing out every day of a 31-day month still stays inside the month's budget
-  assert.ok(CEILING.dayA * 31 <= CEILING.a && CEILING.dayB * 31 <= CEILING.b);
+  // every account together maxing out every day of a 31-day month still stays inside the month's budget, and one
+  // account's day inside everyone's
+  assert.ok(CEILING.allA * 31 <= CEILING.a && CEILING.allB * 31 <= CEILING.b);
+  assert.ok(CEILING.dayA <= CEILING.allA && CEILING.dayB <= CEILING.allB);
+  // the day's R2 budget used up in full stays well inside D1 Free's rows written and Workers Free's requests a day
+  // (both refuse past them: one busy day must not take the cloud down for everyone)
+  assert.ok(CEILING.allA * WRITES.upload + CEILING.allB * WRITES.read <= 0.7 * D1_FREE.writes);
+  assert.ok(CEILING.allA * REQUESTS.upload + CEILING.allB * REQUESTS.read <= 0.5 * WORKERS_FREE.requests);
   const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
   assert.doesNotMatch(toml, /^TOTAL_GB = /m);  // (songs on: bounded by ACCOUNT_USD)
   assert.equal(/^MAX_GB = "([\d.]+)"/m.exec(toml)[1], '200');
@@ -131,11 +138,12 @@ test('past the month budget: "resting until the 1st", no R2 call; reads, cues an
   for (const k of up) assert.equal(await env.bucket.get(`u/${id}/${k}`), null);
 });
 
-test('the month rolls over at UTC midnight on the 1st; the day cap at UTC midnight; old rows go', async () => {
-  const e = {DB: env.db, OPS_A_MONTH: '2', OPS_A_DAY: '5', OPS_B_MONTH: '100', OPS_B_DAY: '100'};
+test('the month rolls over at UTC midnight on the 1st; the day caps at UTC midnight; old rows go', async () => {
+  const e = {DB: env.db, BUCKET: env.bucket, OPS_A_MONTH: '2', OPS_A_DAY: '5', OPS_B_MONTH: '100', OPS_B_DAY: '100'};
   const dec31 = new Date('2031-12-31T23:59:00Z'), jan1 = new Date('2032-01-01T00:00:30Z');
-  await env.db.prepare("INSERT INTO spend (period, who, a, b) VALUES ('2031-10', '*', 9, 9), ('2031-10-04', 'u1', 9, 9)").run();
+  await env.db.prepare("INSERT INTO spend (period, who, a, b) VALUES ('2031-10', '*', 0, 0), ('2031-10', 'u1', 9, 9)").run();
   assert.equal(await spend(e, 'u1', 1, 0, new Date('2031-12-01T00:00:00Z')), null);
+  await watch(e, new Date('2031-12-01T00:00:00Z'));  // (the cron lets rows older than last month go)
   assert.equal(await env.db.prepare("SELECT count(*) n FROM spend WHERE period LIKE '2031-10%'").first().then(r => r.n), 0);
   assert.equal(await spend(e, 'u2', 1, 0, dec31), null);
   const full = await spend(e, 'u3', 1, 0, dec31);
@@ -149,17 +157,68 @@ test('the month rolls over at UTC midnight on the 1st; the day cap at UTC midnig
   // the account's own cap, then the next day
   const f = {...e, OPS_A_MONTH: '100', OPS_A_DAY: '2'};
   assert.equal(await spend(f, 'u4', 2, 0, jan1), null);
-  assert.equal((await spend(f, 'u4', 1, 0, jan1)).status, 429);
+  const tired = await spend(f, 'u4', 1, 0, jan1);
+  assert.equal(tired.status, 429);
+  assert.match((await tired.json()).error, /share of the cloud for today/);
   assert.equal(await spend(f, 'u4', 1, 0, new Date('2032-01-02T00:00:01Z')), null);
-  assert.equal((await env.db.prepare("SELECT a FROM spend WHERE period = '2032-01' AND who = '*'").first()).a, 5);
+  assert.deepEqual({...(await env.db.prepare("SELECT a, day, da FROM spend WHERE period = '2032-01' AND who = 'u4'").first())},
+    {a: 3, day: '2032-01-02', da: 1});
+  // every account together: the day's budget (allA), whoever's it is, then the next day
+  const g = {...e, OPS_A_MONTH: '100', OPS_A_ALL_DAY: '4'};
+  const jan3 = new Date('2032-01-03T10:00:00Z');
+  for (const who of ['v1', 'v2', 'v3', 'v4']) assert.equal(await spend(g, who, 1, 0, jan3), null);
+  const spent = await spend(g, 'v5', 1, 0, jan3);
+  assert.equal(spent.status, 503);
+  assert.equal((await spent.json()).error, "The Crate's cloud has done all it can for today. It is back tomorrow.");
+  assert.equal(Number(spent.headers.get('Retry-After')), 14 * 3600);
+  assert.equal(await spend(g, 'v5', 1, 0, new Date('2032-01-04T00:00:01Z')), null);
+  assert.equal((await env.db.prepare("SELECT sum(a) a FROM spend WHERE period = '2032-01' AND who <> '*'").first()).a, 10);
   assert.equal(await spend(e, 'u5', 0, 0, jan1), null);  // (nothing counted: no write)
+  assert.equal(await env.db.prepare("SELECT count(*) n FROM spend WHERE who = 'u5'").first().then(r => r.n), 0);
 });
+
+test('one row written per counted call (D1 Free: 100,000 a day), and an upload within WRITES.upload', async () => {
+  const at = new Date('2034-05-05T05:00:00Z'), e = {DB: counting(env.db)};
+  assert.equal(await spend(e, 'r1', 1, 0, at), null);
+  assert.equal(await spend(e, 'r1', 0, 1, at), null);
+  assert.equal(await spend(e, 'r2', 1, 0, at), null);
+  assert.equal(e.DB.written, 3);
+  // a whole upload (its space, its row, its count, its row marked there): the rows D1 wrote for it
+  const {mac} = await user('rows@example.com');
+  const w = await env.db.prepare('SELECT 1').run();
+  const before = await rowsWritten(), x = await upload(mac, 'rows-1');
+  assert.equal(x.r.status, 200);
+  assert.ok(await rowsWritten() - before <= WRITES.upload + 1, `${await rowsWritten() - before} rows`);  // (+1: its session seen)
+  assert.ok(w);
+});
+// a D1 that adds up the rows each statement wrote (meta.rows_written), as D1's daily limit counts them
+function counting(db) {
+  const c = {written: 0};
+  const wrap = st => new Proxy(st, {get(t, k) {
+    if (k === 'bind') return (...a) => wrap(t.bind(...a));
+    if (k === 'run' || k === 'first' || k === 'all') return async (...a) => {
+      const r = await (k === 'first' ? t.run() : t[k](...a));
+      c.written += r.meta.rows_written || 0;
+      return k === 'first' ? (r.results[0] ?? null) : r;
+    };
+    return t[k];
+  }});
+  return new Proxy(db, {get(t, k) {
+    if (k === 'written') return c.written;
+    if (k === 'prepare') return sql => wrap(t.prepare(sql));
+    return t[k];
+  }});
+}
+// every row D1 wrote since the test began: sqlite counts them for us (total_changes) only per connection, so the
+// spend rows the upload made are read back instead: the users, blobs and spend rows it touched
+const rowsWritten = async () => (await env.db.prepare(`SELECT (SELECT coalesce(sum(a + b), 0) FROM spend WHERE who <> '*')
+    + (SELECT count(*) FROM blobs) * 3 AS n`).first()).n;
 
 test('the watch: at 90% of reads the cloud rests, of writes or space it takes nothing new; a stop by hand stays', async () => {
   const at = new Date('2033-03-10T12:00:00Z'), e = {DB: env.db, BUCKET: env.bucket, TOTAL_GB: '500', OPS_A_MONTH: '100', OPS_B_MONTH: '100'};
   await env.db.prepare("DELETE FROM spend WHERE period = '2033-03'").run();
-  const set = (a, b) => env.db.prepare(`INSERT INTO spend (period, who, a, b) VALUES ('2033-03', '*', ?1, ?2)
-      ON CONFLICT (period, who) DO UPDATE SET a = ?1, b = ?2`).bind(a, b).run();
+  const set = (a, b) => env.db.batch([env.db.prepare("DELETE FROM spend WHERE period = '2033-03' AND who <> '*'"),
+    env.db.prepare("INSERT INTO spend (period, who, a, b) VALUES ('2033-03', 'x', ?1, ?2)").bind(a, b)]);
   const halt = () => env.db.prepare('SELECT mode, why FROM halt').first();
   await set(89, 89);
   assert.equal((await watch(e, at)).mode, null);
@@ -173,7 +232,7 @@ test('the watch: at 90% of reads the cloud rests, of writes or space it takes no
   assert.equal(no.status, 503);
   assert.match((await no.json()).error, /takes nothing new until April 1: what's already there still plays/);
   assert.equal(await spend(g, 'w1', 0, 1, at), null);
-  assert.equal((await env.db.prepare("SELECT a, b FROM spend WHERE period = '2033-03-10' AND who = 'w1'").first()).a, 0);
+  assert.deepEqual({...(await env.db.prepare("SELECT a, b FROM spend WHERE period = '2033-03' AND who = 'w1'").first())}, {a: 0, b: 1});
   await set(0, 95);
   assert.equal((await watch(e, at)).mode, 'resting');
   assert.equal((await spend(g, 'w1', 0, 1, at)).status, 503);
@@ -181,7 +240,8 @@ test('the watch: at 90% of reads the cloud rests, of writes or space it takes no
   await set(0, 0);
   await env.db.prepare("INSERT INTO orphans (key, size) VALUES ('gone/x', ?)").bind(0.9 * 500e9).run();
   const n = 0.9 * 500e9 + await kept();
-  assert.deepEqual(await watch(e, at), {mode: 'readonly', a: 0, b: 0, bytes: n, peak: n, usd: 8.44, orphans: 1});
+  const w = await watch(e, at);
+  assert.deepEqual({...w, audit: undefined}, {mode: 'readonly', a: 0, b: 0, bytes: n, peak: n, usd: 8.44, orphans: 1, audit: undefined});
   assert.deepEqual(await halt(), {mode: 'readonly', why: 'space'});
   assert.equal(await env.db.prepare('SELECT count(*) n FROM orphans').first().then(r => r.n), 0);  // (let go: deletes are free)
   assert.equal((await watch(e, at)).mode, null);  // (and the space is back)
@@ -207,14 +267,14 @@ const kept = async () => (await env.db.prepare('SELECT coalesce(sum(bytes_used),
 
 test("a deleted account's files stay counted until R2 has let them go", async () => {
   const {mac, id, web} = await user('orphan@example.com');
-  await env.db.prepare("DELETE FROM spend WHERE who = '*'").run();  // (the month's budget fresh again)
+  await env.db.prepare('DELETE FROM spend').run();  // (the month's budget fresh again)
   await env.db.prepare("INSERT INTO orphans (key, size) VALUES ('u/someone/big', 532e9 - 1000 - ?)").bind(await kept()).run();
   const big = await upload(mac, 'x'.repeat(2000));  // (the cloud's 532 GB, with the orphan in it)
   assert.equal(big.r.status, 413);
   assert.equal(big.r.data.error, 'Your cloud space is full.');
   await env.db.prepare('DELETE FROM orphans').run();
   const {s, r} = await upload(mac, 'fits');
-  assert.equal(r.status, 200);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.notEqual(await env.bucket.get(`u/${id}/${s}`), null);
   assert.equal((await web('/api/account/delete', {method: 'POST'})).status, 200);
   assert.equal(await env.bucket.get(`u/${id}/${s}`), null);

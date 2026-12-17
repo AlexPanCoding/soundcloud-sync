@@ -60,28 +60,22 @@ plan_check() {
   })')
   case "$verdict" in
     paid:*)
-      [ "${CRATE_ALLOW_PAID:-}" = 1 ] && { echo "WARNING: Workers Paid (${verdict#paid:}): it bills past its allowance."; return 0; }
-      die "Refusing: this account is on Workers Paid (${verdict#paid:}), which bills past its allowance; Workers Free
-never does. Dashboard > Workers & Pages > Plans > Free, then run again (CRATE_ALLOW_PAID=1 overrides)." ;;
+      say_or_die "$1" "Refusing: this account is on Workers Paid (${verdict#paid:}), which bills past its allowance; Workers
+Free never does. Dashboard > Workers & Pages > Plans > Free, then run again." ;;
     free) echo "Workers plan: Free (past its daily limits it refuses requests, never bills)" ;;
-    *) cat >&2 <<'WARN'
-
-  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-  !! Couldn't read this account's Workers plan.                                                       !!
-  !! It must be Workers FREE: dashboard > Workers & Pages > Plans. Workers Paid bills past its limits. !!
-  !! For a sure answer: CRATE_CF_READ_TOKEN=<read-only token with Billing Read> ./deploy.sh status    !!
-  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-
-WARN
-       ;;
+    *) say_or_die "$1" "Refusing: couldn't read this account's Workers plan, and it must be Workers Free (Workers Paid
+bills past its limits). Run with CRATE_CF_READ_TOKEN=<a read-only token with Billing Read and API Tokens Read>
+(dashboard > My Profile > API Tokens > Create Token > Custom: Account > Billing > Read, User > API Tokens > Read)." ;;
   esac
 }
-case "${1:-deploy}" in deploy|status) plan_check ;; esac
+# deploy refuses; status says it as a PROBLEM line and goes on (it only reads)
+say_or_die() { [ "$1" = status ] && { echo "PROBLEM $2" >&2; return 0; }; die "$2"; }
+case "${1:-deploy}" in deploy|status) plan_check "${1:-deploy}" ;; esac
 
 # 1c. R2 reached only through The Crate's Worker, which counts every call (src/spend.js): no public r2.dev address,
 # no custom domain, no other Worker bound to the bucket, no API token with R2 rights; Standard storage only (the free
 # amounts are Standard's; Infrequent Access has none). Read-only calls; refuses to go on otherwise.
-r2_check() {
+r2_check() {  # r2_check [status]: deploy refuses on a problem; status lists it and goes on
   local bad=() out names
   W r2 bucket list 2>&1 | grep -Eq "(^|[[:space:]])$BUCKET([[:space:]]|\$)" || { echo "R2: no bucket \"$BUCKET\" yet."; return 0; }
   out=$(W r2 bucket dev-url get "$BUCKET" 2>&1) || die "Couldn't read $BUCKET's r2.dev setting: $out"
@@ -121,15 +115,12 @@ r2_check() {
       console.log(read ? [...new Set(r2)].join(", ") || "none" : "?")})')
   case "${tokens:-?}" in
     none) echo "R2 API tokens: none" ;;
-    "?") cat >&2 <<'WARN'
-
-  !! Couldn't list API tokens (that needs CRATE_CF_READ_TOKEN, a read-only token with API Tokens Read).
-  !! Check by hand: dashboard > R2 > Manage API tokens lists none, and My Profile > API Tokens has none with R2 rights.
-
-WARN
-       ;;
+    "?") bad+=("couldn't list API tokens, to see none has R2 rights: run with CRATE_CF_READ_TOKEN (a read-only token with API Tokens Read)") ;;
     *) bad+=("API tokens with R2 rights reach it without counting: $tokens (dashboard > R2 > Manage API tokens > delete)") ;;
   esac
+  if [ ${#bad[@]} -gt 0 ] && [ "${1:-}" = status ]; then
+    printf 'PROBLEM %s\n' "${bad[@]}" >&2; return 0
+  fi
   if [ ${#bad[@]} -gt 0 ]; then
     printf '\nRefusing: R2 can be reached around The Crate'"'"'s Worker, which is what keeps it free:\n' >&2
     printf '  - %s\n' "${bad[@]}" >&2
@@ -146,17 +137,18 @@ write_gen() {
   [ -n "$id" ] || die "No D1 database \"$DB\" yet: run ./deploy.sh first."
   INV=$( [ -f invites.txt ] && grep -v '^\s*#' invites.txt | tr '\n,' '  ' | tr -s ' ' || true)
   # the administrator's address on the limit message (admin.txt, gitignored: this repo is public)
+  # and who the administrator is (that account alone sees the requests for more, with Give $5 more)
   ADMIN=$( [ -f admin.txt ] && grep -v '^\s*#' admin.txt | tr -d ' \r' | grep -m1 . || true)
-  [ -n "$ADMIN" ] || echo "Note: no admin.txt, so the limit message says \"ask the app's administrator\" with no email button. Fix: echo you@example.com > cloud/admin.txt" >&2
+  [ -n "$ADMIN" ] || die "No admin.txt: the administrator's email (on the limit message, and the account that sees requests for more). Fix: echo you@example.com > cloud/admin.txt"
   node -e '
     const fs = require("fs"), [id, inv, admin] = process.argv.slice(1);
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error("odd database id " + id);
     if (!/^[A-Za-z0-9@._+\- ]*$/.test(inv)) throw new Error("invites.txt: addresses only, one a line");
-    if (admin && !/^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(admin)) throw new Error("admin.txt: one email address");
+    if (!/^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(admin)) throw new Error("admin.txt: one email address");
     let s = fs.readFileSync("wrangler.toml", "utf8")
       .replace(/^database_id = .*$/m, `database_id = "${id}"`)
       .replace(/^workers_dev = false$/m, "workers_dev = true")
-      .replace(/^INVITES = .*$/m, m => `INVITES = "${inv.trim()}"` + (admin ? `\nADMIN_EMAIL = "${admin}"` : ""));
+      .replace(/^INVITES = .*$/m, m => `INVITES = "${inv.trim()}"\nADMIN_EMAIL = "${admin}"`);
     fs.writeFileSync("wrangler.deploy.toml", "# Made by deploy.sh from wrangler.toml: edit that, not this.\n" + s);' "$id" "$INV" "$ADMIN"
 }
 sql() { W d1 execute "$DB" --remote -c "$GEN" --json --command "$1"; }
@@ -201,17 +193,20 @@ case "${1:-deploy}" in
       val=$usd
     fi
     sql "UPDATE users SET cap_usd = $val WHERE id IN $who_sql" >/dev/null
+    sql "UPDATE asks SET closed = unixepoch() WHERE user_id IN $who_sql AND closed IS NULL" >/dev/null  # (their request answered)
     echo "$e: $([ "$val" = NULL ] && echo "back to the usual limit (PER_USER_USD) from now." || echo "\$$usd a month from now (it can upload and play again at once).")"
     echo "(Every account together still stays under ACCOUNT_USD: the watch pauses uploads for everyone at 90%.)"; exit 0 ;;
   status)
     write_gen
-    r2_check
+    r2_check status
     m=$(date -u +%Y-%m) d=$(date -u +%Y-%m-%d)
-    month=$(sql "SELECT a, b, peak FROM spend WHERE period = '$m' AND who = '*'")
+    asks=$(sql "SELECT who, usd, cap, bytes, songs, limited, day FROM asks WHERE closed IS NULL ORDER BY at DESC LIMIT 50")
+    month=$(sql "SELECT coalesce(sum(a), 0) AS a, coalesce(sum(b), 0) AS b,
+                 (SELECT peak FROM spend WHERE period = '$m' AND who = '*') AS peak FROM spend WHERE period = '$m' AND who <> '*'")
     costs=$(sql "SELECT coalesce(u.email, u.id) AS account, u.bytes_used, u.cap_usd, coalesce(s.peak, 0) AS peak,
                  coalesce(s.a, 0) AS a, coalesce(s.b, 0) AS b FROM users u LEFT JOIN spend s ON s.who = u.id AND s.period = '$m'")
-    today=$(sql "SELECT coalesce(u.email, s.who) AS account, s.a, s.b FROM spend s LEFT JOIN users u ON u.id = s.who
-                 WHERE s.period = '$d' ORDER BY s.a + s.b DESC LIMIT 20")
+    today=$(sql "SELECT coalesce(u.email, s.who) AS account, s.da AS a, s.db AS b FROM spend s LEFT JOIN users u ON u.id = s.who
+                 WHERE s.period = '$m' AND s.day = '$d' AND s.who <> '*' ORDER BY s.da + s.db DESC LIMIT 20")
     space=$(sql "SELECT (SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans) AS bytes")
     halt=$(sql "SELECT mode, why FROM halt")
     real=$(W r2 bucket info "$BUCKET" --json 2>/dev/null | tr -d '\n' || true)
@@ -220,8 +215,12 @@ case "${1:-deploy}" in
       import {limits, budget, bill, cost, WATCH, WARN} from "./src/limits.js";
       const vars = {}, toml = readFileSync("wrangler.toml", "utf8"), at = toml.indexOf("[vars]");
       for (const m of toml.slice(at).matchAll(/^([A-Z_]+) = "([^"]*)"/gm)) vars[m[1]] = m[2];
-      const [month, today, space, halt, costs] = process.argv.slice(1, 6).map(s => JSON.parse(s)[0].results);
+      const [month, today, space, halt, costs, asks] = [...process.argv.slice(1, 6), process.argv[7]].map(s => JSON.parse(s)[0].results);
       let real = {}; try { real = JSON.parse(process.argv[6].slice(process.argv[6].indexOf("{"))); } catch {}
+      // first: who asked for more (./deploy.sh extend <them> <usd>, or Give $5 more in your own Crate)
+      for (const q of asks) console.log(`ASKED ${q.who} asked for more (${q.day}) · $${q.usd.toFixed(2)} of $${q.cap} · ${(q.bytes / 1e9).toFixed(1)} GB · ${q.songs} songs${q.limited ? " · limit reached" : ""}`);
+      if (halt[0] && halt[0].why === "mismatch")
+        console.log("PROBLEM R2 holds files D1 does not count (the watch logs each): uploads are paused. Look, then ./deploy.sh start.");
       const B = budget(vars), L = limits(vars), m = month[0] || {a: 0, b: 0}, n = x => x.toLocaleString("en-US");
       const pct = (x, of) => of ? ` (${(100 * x / of).toFixed(1)}%)` : "";
       const gb = x => (x / 1e9).toFixed(2) + " GB";
@@ -241,7 +240,7 @@ case "${1:-deploy}" in
       console.log(`\nEach account this month (its limit: PER_USER_USD, or ./deploy.sh extend):`); console.table(rows.slice(0, 30));
       if (warned.length) console.log(`PROBLEM ${warned.length} account(s) past 80% of their limit: ${warned.map(r => r.account + " " + r[""]).join(", ")}`);
       if (today.length) { console.log(`\nToday, each account (cap ${n(B.dayA)} writes, ${n(B.dayB)} reads):`); console.table(today); }
-    ' "$month" "$today" "$space" "$halt" "$costs" "$real"
+    ' "$month" "$today" "$space" "$halt" "$costs" "$real" "$asks"
     exit 0 ;;
   stop)
     write_gen
@@ -250,7 +249,7 @@ case "${1:-deploy}" in
     echo "Stopped: the cloud makes no R2 call at all until ./deploy.sh start (the phone shows \"resting for now\")."; exit 0 ;;
   start)
     write_gen
-    sql "DELETE FROM halt WHERE mode = 'stopped'" >/dev/null
+    sql "DELETE FROM halt WHERE mode = 'stopped' OR why = 'mismatch'" >/dev/null
     echo "Started. (The spending watch still holds it if a budget is past 90%: ./deploy.sh status.)"; exit 0 ;;
   deploy) ;;
   *) die "Use: ./deploy.sh [invite <name> | users | block <email> | unblock <email> | extend <email> <usd> | status | stop | start]" ;;

@@ -218,7 +218,7 @@ def disconnect(dir):
         pass
     _drop_token(dir)
     with change(dir) as c:  # (seq and account stay: connecting this account again takes no edit twice)
-        for k in ("on", "pending", "email", "sent", "media", "skip"):
+        for k in ("on", "pending", "email", "sent", "media", "skip", "wait", "full", "asks", "asks_seen"):
             c.pop(k, None)
 
 
@@ -229,7 +229,8 @@ def status(dir):
             "email": c.get("email", ""), "bytes": c.get("bytes", 0),
             "quota": c.get("quota", 0), "songs": len(c.get("sent") or {}), "error": c.get("error", ""),
             "note": "" if c.get("audio", True) else OFF,
-            "cost": c.get("cost"),  # (this month's estimate against the account's limit: {usd, cap, warn, limited})
+            "cost": c.get("cost"),  # (this month's estimate against the account's limit: {usd, cap, warn, limited, asked})
+            "asks": c.get("asks") or [],  # (the administrator only: who asked for more, each with Give $5 more)
             "last": c.get("last", 0), "busy": _lock.locked(),
             "code": p.get("code") if p and time.time() < p.get("until", 0) else ""}
 
@@ -265,6 +266,43 @@ def _cover(path):
         return None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def ask(dir):
+    """Ask for more: one press keeps the request in the cloud for its administrator (one a day). Its words back."""
+    r = api(dir, "POST", "/api/mac/ask", {})
+    with change(dir) as c:
+        if isinstance(c.get("cost"), dict):
+            c["cost"] = {**c["cost"], "asked": True}
+    return r.get("text") or ""
+
+
+def give(dir, id, usd=5):
+    """The administrator's Give $5 more: the account's monthly limit raised (as ./deploy.sh extend) and its request
+    closed. The new limit back."""
+    r = api(dir, "POST", "/api/mac/admin/give", {"id": id, "usd": usd})
+    with change(dir) as c:
+        c["asks"] = r.get("asks") or []
+    return r.get("cap")
+
+
+def _notify(dir, asks):
+    """A macOS notification for each request for more not seen before (the administrator's Mac, on its 10-minute
+    check). Shown once each; a notification that can't be shown is logged, never stops the run."""
+    seen = list(load(dir).get("asks_seen") or [])
+    new = [a for a in asks if isinstance(a, dict) and f"{a.get('id')}:{a.get('day')}" not in seen]
+    for a in new:
+        line = str(a.get("line") or "Someone asked for more")[:200]
+        q = lambda t: '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'  # (an AppleScript string)
+        try:
+            subprocess.run(["osascript", "-e", f"display notification {q(line)} with title {q('The Crate')}"],
+                           timeout=10, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            _log(dir, f"CLOUD PROBLEM: a notification could not be shown ({e!r})")
+    if new:
+        with change(dir) as c:
+            c["asks_seen"] = (seen + [f"{a.get('id')}:{a.get('day')}" for a in new])[-200:]
+    return len(new)
 
 
 def _upload(dir, have, data, kind):
@@ -316,9 +354,12 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
             return False
-        c.update(email=st.get("email", ""), bytes=st.get("bytes", 0), quota=st.get("quota", 0))
+        c.update(email=st.get("email", ""), bytes=st.get("bytes", 0), quota=st.get("quota", 0), cost=st.get("cost"),
+                 asks=st.get("asks") or [])
         if st.get("email"):
             c["account"] = st["email"]
+    if st.get("asks"):
+        _notify(dir, st["asks"])
 
     # 1. the phone's edits made in the cloud, merged here as phone.sync does for the phone itself
     seq, changed = int(load(dir).get("seq") or 0), False
@@ -354,12 +395,23 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         if len(edits) < 500:
             break
 
+    # The account at its limit, or the cloud resting or full for everyone: nothing is sent until that's over (no
+    # uploads, no details, no tidying: each would only be refused again, every 10 minutes, and counted).
+    if st.get("hold"):
+        with change(dir) as c:
+            if token(dir):
+                c["error"] = st["hold"]
+        return changed
+
     # 2. what changed here goes up, a few songs at a time
     have, server = set(st.get("blobs") or []), st.get("songs") or {}
     listing = songs()
     rows = listing.get("songs") or []
     c = load(dir)
     sent, media, skip = dict(c.get("sent") or {}), dict(c.get("media") or {}), dict(c.get("skip") or {})
+    # songs whose details went up while their sound waited for room: not sent again until they change, but one a run
+    # tries, to find out if there's room now
+    wait, was_full, probe = dict(c.get("wait") or {}), bool(c.get("full")), False
     here = {r["f"] for r in rows}
     gone = [rel for rel in server if rel not in here]
     if gone:  # (first: their places count toward the account's songs)
@@ -392,6 +444,10 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         k = skip.get(rel) or []
         if len(k) == 2 and k[0] == h and time.time() < k[1]:
             continue  # refused for this very version a little while ago
+        if was_full and wait.get(rel) == h and server.get(rel) == h:
+            if probe:
+                continue
+            probe = True
         if rel not in server and room is not None:
             if room <= 0:
                 waits += 1
@@ -409,13 +465,13 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                 if m.get("sig") != sig or m.get("stale") or (audio and m.get("aac") not in have and m.get("big") != sig):
                     m = {"sig": sig}
                     try:
-                        w = x["wave"]() if callable(x.get("wave")) else None
+                        w = x["wave"]() if callable(x.get("wave")) and not rest else None
                         if w is not None:
                             m["wave"] = _upload(dir, have, json.dumps(w).encode(), "wave")
-                        pic = _cover(x["path"]) if audio and not full else None
+                        pic = _cover(x["path"]) if audio and not full and not rest else None
                         if pic and len(pic) < 4 << 20:
                             m["cover"] = _upload(dir, have, pic, "cover")
-                        if audio and not full and not (prev.get("big") == sig):
+                        if audio and not full and not rest and not (prev.get("big") == sig):
                             got = phone.aac(x["path"])
                             if got:
                                 tmp, out = got
@@ -459,16 +515,19 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             if s["f"] in bad:
                 skip[s["f"]] = [s["hash"], time.time() + SKIP_DAYS * 86400]
                 _log(dir, f"cloud: {s['f']!r} refused ({bad[s['f']]})")
-            elif not m.get("stale") and (s.get("aac") or not full or m.get("big") or not audio):
+            elif not m.get("stale") and (s.get("aac") or not full or m.get("big") or not audio) and not rest:
                 sent[s["f"]] = s["hash"]
                 skip.pop(s["f"], None)
+                wait.pop(s["f"], None)
+            else:
+                wait[s["f"]] = s["hash"]  # (its details are up; its sound waits)
         with change(dir) as c:
             if not token(dir):
                 return changed
-            c.update(sent=sent, media=media, skip=skip)
+            c.update(sent=sent, media=media, skip=skip, wait=wait)
 
     # 3. the decks' playlists (the phone's filter), when they changed
-    if lists:
+    if lists and not rest:
         try:
             got = lists()
             h = _sha(json.dumps(got, sort_keys=True).encode())
@@ -482,7 +541,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
 
     try:
-        api(dir, "POST", "/api/mac/gc", {})
+        if not rest:
+            api(dir, "POST", "/api/mac/gc", {})
     except CloudError as e:
         if e.status not in (429, 503):
             raise
@@ -491,7 +551,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     with change(dir) as c:
         if not token(dir):
             return changed
-        c.update(sent=sent, media=media, bytes=st.get("bytes", 0), quota=st.get("quota", 0), audio=audio, cost=st.get("cost"),
+        c.update(sent=sent, media=media, wait={k: v for k, v in wait.items() if k in here}, full=full and not rest,
+                 bytes=st.get("bytes", 0), quota=st.get("quota", 0), audio=audio, cost=st.get("cost"), asks=st.get("asks") or [],
                  error=rest or ("Your cloud space is full: songs without room go up without their sound." if full else ""))
     return changed
 
