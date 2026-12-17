@@ -205,6 +205,9 @@ class Page(unittest.TestCase):
         self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "bass, tearout"}))
         g = genres.load(self.dir)
         self.assertEqual(g["words"], {"Riddim": ["bass", "tearout"]})
+        self.assertIsNone(app.dj_post("/api/dj/list", {"genre": "Riddim", "words": "bass, tearout, bassmusic"}))
+        g = genres.load(self.dir)
+        self.assertEqual(genres.match("bass music", genres.table_of(g)), "Riddim")  # (too broad, but yours)
         for spelling in ("tearout", "Tear Out", "tear-out"):
             self.assertEqual(genres.match(spelling, genres.table_of(g)), "Riddim", spelling)
 

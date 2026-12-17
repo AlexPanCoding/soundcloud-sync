@@ -219,7 +219,8 @@ def match(raw, table):
     """The genre on your list a raw label means, or None."""
     n = norm(raw)
     if n in BROAD:
-        return (table.get(YOURS) or {}).get(n)
+        yours = table.get(YOURS) or {}
+        return yours.get(n) or yours.get(n.replace("-", ""))
     if not n:
         return None
     return table.get(n) or table.get(n.replace("-", "")) or table.get(n.replace("&", "and"))
