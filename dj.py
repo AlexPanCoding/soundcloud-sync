@@ -568,7 +568,9 @@ def run(dir, src, volumes="/Volumes", wait=False):
     """One at a time. A run asked for while another is going is not lost: it leaves a note (.dj-again) and the one
     in flight goes round once more when it's done, so an edit made mid-run still reaches the decks. With wait, this
     one stays until that is done (the USB must not be ejected under a library being written). No wait is forever
-    (decklock.WAIT): one that runs out leaves its note for the next run, says so in dj.log and returns False."""
+    (decklock.WAIT): one that runs out says so in dj.log, returns False and hands its run on (decklock.hand_off):
+    whatever held the libraries (a USB backup, a health step) starts it as it lets go, unless a deck run went round
+    for its note meanwhile."""
     again = os.path.join(dir, ".dj-again")
     open(again, "w").close()
     path = os.path.join(dir, ".dj.lock")
@@ -581,7 +583,11 @@ def run(dir, src, volumes="/Volumes", wait=False):
         try:
             lock = decklock.acquire(path, exclusive=True, what="A deck run")
         except decklock.Busy:
-            return False
+            decklock.hand_off(dir, src, volumes)
+            try:  # (it may have been let go just before the note was there: then nobody else would see it)
+                lock = decklock.acquire(path, exclusive=True, wait=0)
+            except decklock.Busy:
+                return False
     try:
         while os.path.exists(again):
             os.remove(again)

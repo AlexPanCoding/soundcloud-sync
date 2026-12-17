@@ -765,7 +765,9 @@ def say(names):
 
 def run(dir, usb, src, keep="", fail=None):
     """One backup of the USB, when anything on it changed since the last one. Returns that backup's note. fail: a
-    list that gets the reason when what is on the USB now could not be kept (restore() then changes nothing)."""
+    list that gets the reason when what is on the USB now could not be kept (restore() then changes nothing).
+    Raises decklock.Busy when another run held the locks past their whole wait and there is no fail list (the
+    plug-in's backup: usb.sh then changes nothing on the USB, exit 75)."""
     os.makedirs(os.path.join(dir, ROOT), exist_ok=True)
     # One at a time; a second one waits and then finds nothing left to do. No deck library is written while it is
     # read (dj.py's lock, shared: dj.py waits until the backup is done), so a backup never holds a library from half
@@ -775,10 +777,11 @@ def run(dir, usb, src, keep="", fail=None):
         hold.enter_context(decklock.held(os.path.join(dir, ".backup.lock"), exclusive=True, what="A USB backup",
                                          by="another backup was still going"))
         hold.enter_context(decklock.held(os.path.join(dir, ".dj.lock"), what="A USB backup"))
-    except decklock.Busy as e:
+    except BaseException as e:  # (an open that failed lets go of what was had too)
         hold.close()
-        if fail is not None:
-            fail.append(e.why)
+        if not isinstance(e, decklock.Busy) or fail is None:
+            raise
+        fail.append(e.why)
         return None
     with hold:
         try:
@@ -1448,8 +1451,10 @@ def restore(dir, usb, src, name, day):
         hold.enter_context(decklock.held(os.path.join(dir, ".backup.lock"), exclusive=True, what="Repairing a USB",
                                          by="a USB backup was still going"))
         hold.enter_context(decklock.held(os.path.join(dir, ".dj.lock"), exclusive=True, what="Repairing a USB"))
-    except decklock.Busy as e:
+    except BaseException as e:
         hold.close()
+        if not isinstance(e, decklock.Busy):
+            raise
         return f'BACKUP PROBLEM: "{shown}" was not repaired: {e.why}. Nothing on it was changed.'
     with hold:
         try:
@@ -1618,7 +1623,10 @@ if __name__ == "__main__":
         if len(a) in (4, 5) and a[0] == "run":
             # Backup "Off" in Options: no backup at plug-in; "Back up now" on the page ("now") still makes one, on this Mac
             if os.path.isdir(a[2]) and (load(a[1])["place"] != "off" or a[4:] == ["now"]):
-                run(a[1], a[2], a[3])
+                try:
+                    run(a[1], a[2], a[3])
+                except decklock.Busy:
+                    sys.exit(75)  # (said in dj.log: usb.sh changes nothing on the USB before a backup, and tries again)
                 after(a[1], a[2], a[3])
         elif len(a) == 4 and a[0] == "songs":
             songs(a[1], a[2], a[3])

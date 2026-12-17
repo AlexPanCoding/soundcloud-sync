@@ -230,5 +230,145 @@ class NeverForever(Base):
         self.assertIn("another run held the library", dj.cues_back(self.dir, self.t, self.t))
 
 
+class Threads(Base):
+    def test_another_thread_never_shares_this_threads_hold(self):
+        import decklock, threading
+        got = []
+        with decklock.held(self.lock):  # (a step reading here)
+            def writer():
+                try:
+                    decklock.acquire(self.lock, exclusive=True, wait=0)
+                    got.append("wrote under a read hold")
+                except decklock.Busy:
+                    got.append("waited")
+            t = threading.Thread(target=writer)
+            t.start()
+            t.join()
+        self.assertEqual(got, ["waited"])
+        self.assertTrue(other(self.lock, fcntl.LOCK_EX))
+
+
+class HandedOn(Base):
+    """A deck run that gave up while a USB backup (or a health step) held the libraries is started when that one
+    lets go, and only when no deck run went round for its note meanwhile (it used to sit in .dj-again for nobody)."""
+
+    def hold_in_thread(self, exclusive=False):
+        import decklock, threading
+        took, let_go, done = threading.Event(), threading.Event(), threading.Event()
+
+        def holder():
+            token = decklock.acquire(self.lock, exclusive=exclusive)
+            took.set()
+            let_go.wait(10)
+            if exclusive:  # (a deck run: it goes round for the note)
+                if os.path.exists(os.path.join(self.dir, ".dj-again")):
+                    os.remove(os.path.join(self.dir, ".dj-again"))
+            decklock.release(token)
+            done.set()
+        threading.Thread(target=holder, daemon=True).start()
+        took.wait(10)
+        return let_go, done
+
+    def test_a_backup_letting_go_starts_the_deck_run_that_gave_up(self):
+        import decklock, dj
+        let_go, done = self.hold_in_thread()  # (a backup: shared)
+        with mock.patch.object(decklock, "start") as start, \
+                mock.patch.object(dj, "once", lambda *a: self.fail("wrote under the backup")):
+            self.assertIs(dj.run(self.dir, "/music", "/Vols", wait=True), False)
+            self.assertTrue(os.path.exists(os.path.join(self.dir, ".dj-handoff")))
+            start.assert_not_called()
+            let_go.set()
+            done.wait(10)
+        start.assert_called_once_with(os.path.realpath(self.dir), "/music", "/Vols")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".dj-handoff")))
+
+    def test_a_deck_run_that_went_round_for_it_needs_no_second(self):
+        import decklock, dj
+        let_go, done = self.hold_in_thread(exclusive=True)
+        with mock.patch.object(decklock, "start") as start, mock.patch.object(dj, "once", lambda *a: None):
+            self.assertIs(dj.run(self.dir, "/music", "/Vols", wait=True), False)
+            let_go.set()
+            done.wait(10)
+        start.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".dj-handoff")))
+
+    def test_one_that_got_the_lock_after_all_runs_and_leaves_no_note(self):
+        import decklock, dj
+        ran = []
+        with mock.patch.object(decklock, "start") as start, mock.patch.object(dj, "once", lambda *a: ran.append(1)), \
+                mock.patch.object(decklock, "_take", side_effect=[False, False, True]):
+            self.assertIsNone(dj.run(self.dir, "/music", "/Vols", wait=True))
+        self.assertEqual(ran, [1])
+        start.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".dj-handoff")))
+
+    def test_the_start_is_a_deck_run_of_its_own(self):
+        import decklock
+        with mock.patch("subprocess.Popen") as popen:
+            decklock.start(self.dir, "/music", "/Vols")
+        cmd, kw = popen.call_args[0][0], popen.call_args[1]
+        self.assertEqual(cmd[1:], [os.path.join(HERE, "dj.py"), self.dir, "/music"])
+        self.assertTrue(kw["start_new_session"])
+        self.assertEqual(kw["env"]["VOLUMES"], "/Vols")
+
+
+class PlugInBackup(Base):
+    """At plug-in the backup comes first: one that couldn't start stops the whole copy (exit 75) before anything on
+    the USB is changed, so the gig's cues and history are always kept before the libraries are written."""
+
+    def setUp(self):
+        super().setUp()
+        import backup
+        self.usb = os.path.join(self.t, "Stick")
+        os.makedirs(self.usb)
+        with open(os.path.join(self.dir, backup.SET), "w") as f:
+            f.write('{"place": "mac"}')  # (never iCloud Drive from a test)
+
+    def test_the_backup_exits_75_when_the_libraries_stay_held(self):
+        self.stuck()
+        env = dict(os.environ, CRATE_LOCK_WAIT="0.3")
+        r = subprocess.run([sys.executable, os.path.join(HERE, "backup.py"), "run", self.dir, self.usb, self.t],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn("A USB backup couldn't start", self.said())
+        self.assertEqual(os.listdir(self.usb), [])
+
+    def test_without_a_fail_list_busy_is_raised(self):
+        import backup, decklock
+        self.stuck()
+        with self.assertRaises(decklock.Busy):
+            backup.run(self.dir, self.usb, self.t)
+
+    def test_an_open_that_fails_lets_go_of_the_backup_lock(self):
+        import backup, decklock
+        real = decklock.held
+
+        def held(path, *a, **kw):
+            if path.endswith(".dj.lock"):
+                raise PermissionError("no")
+            return real(path, *a, **kw)
+        with mock.patch.object(decklock, "held", held), self.assertRaises(PermissionError):
+            backup.run(self.dir, self.usb, self.t)
+        self.assertTrue(other(os.path.join(self.dir, ".backup.lock"), fcntl.LOCK_EX))
+
+    def test_usb_sh_stops_before_it_changes_anything(self):
+        # (usb.sh itself isn't run from a test: it could reach a real drive. Its order is read instead.)
+        with open(os.path.join(HERE, "usb.sh")) as f:
+            sh = f.read()
+        at = sh.index('backup.py" run')
+        stop = sh.index("exit 75 ;;", at)
+        for later in ('"$DIR/usb_ask.py" check', '"$DIR/place.py" move', '"$DIR/usb_tidy.py"', "rsync -a --ignore",
+                      '"$DIR/dj.py" "$DIR"'):
+            self.assertLess(stop, sh.index(later), later)
+        branch = sh[at:stop]
+        self.assertIn("75)", branch)
+        self.assertIn("keep it plugged in", branch)
+        held = sh[sh.index('if [ -n "$HELD" ]; then'):]
+        held = held[:held.index("\n  fi\n")]
+        self.assertIn("keep it plugged in", held)
+        self.assertNotIn("Glass", held)
+        self.assertIn('[ "$DJ" = 75 ]', sh)
+
+
 if __name__ == "__main__":
     unittest.main()

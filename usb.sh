@@ -18,7 +18,26 @@ DEST="${VOLUMES:-/Volumes}/$NAME"
 [ -d "$DEST" ] || { echo "$(date '+%F %R')  USB \"$NAME\" not plugged in; will copy when it is" >> "$DIR/usb.log"; exit 0; }
 # First, before anything on it is changed: what your decks saved on it since last time (hot cues, playlists, history)
 # is copied to this Mac (backup.py: it only reads the USB), so a USB that goes wrong can be put back as it was.
+# (75: another run held the decks' libraries, or another backup, past its whole wait, said in dj.log. Nothing on the
+# USB is changed before its backup, so this copy stops here and starts again by itself a minute later, for up to an
+# hour: one waiting start at a time, .usb-retry.)
 python3 "$DIR/backup.py" run "$DIR" "$DEST" "$SRC" 2>>"$DIR/dj.log"
+case $? in
+  0) ;;
+  75)
+    TRIES=${CRATE_USB_TRY:-0} RETRY="${CRATE_USB_RETRY-60}"
+    if [ "$TRIES" -ge 60 ] || [ -z "$RETRY" ] || [ "$RETRY" = 0 ]; then
+      echo "$(date '+%F %R')  USB \"$NAME\": not backed up, so nothing on it was changed: another run held the decks' libraries the whole time. Press Copy Now, or plug it in again." >> "$DIR/usb.log"
+      exit 75
+    fi
+    [ "$TRIES" = 0 ] && echo "$(date '+%F %R')  USB \"$NAME\": waiting for another run to finish before its backup; nothing on it was changed yet. It tries again every minute." >> "$DIR/usb.log"
+    [ "$TRIES" = 0 ] && [ -z "$VOLUMES" ] && osascript -e "display notification \"Waiting for another run before backing up $NAME: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
+    OTHER="$(cat "$DIR/.usb-retry" 2>/dev/null)"  # (one start waiting already, not this one itself: no second)
+    { [ "$OTHER" != "$$" ] && kill -0 "$OTHER" 2>/dev/null; } || \
+      CRATE_USB_TRY=$((TRIES + 1)) python3 -c 'import subprocess, sys; print(subprocess.Popen(["/bin/zsh", "-c", "sleep \"$1\"; exec \"$2\"", "usb.sh", sys.argv[1], sys.argv[2]], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$RETRY" "$0" >"$DIR/.usb-retry"
+    exit 75 ;;
+  *) echo "$(date '+%F %R')  USB \"$NAME\": its backup stopped with a problem (said in dj.log); the copy goes on" >> "$DIR/usb.log" ;;
+esac
 # A USB that already has things on it is changed only after your OK on the page (usb_ask.py): until then nothing on
 # it is touched. An empty one needs no asking, and neither does one The Crate was already copying to before it asked.
 python3 "$DIR/usb_ask.py" check "$DIR" "$DEST" || {
@@ -88,9 +107,16 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   [ -n "$MID" ] && [ "$NEW" -gt 0 ] && touch "$DIR/.usb-mid"  # tracks went on mid-sync: the last copy ejects
   # The decks' libraries (dj.py): the tracks now on the USB join its Engine DJ library, and rekordbox on this Mac
   # catches up. Before any eject, and not back until it's written. A sync does the listening itself, at its end.
-  # (75: another run held the libraries past its whole wait, said in dj.log: no eject under that run)
-  HELD=""
-  [ -z "$MID" ] && { VOLUMES="${VOLUMES:-/Volumes}" python3 "$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log" || HELD=1; }
+  # (75: another run held the libraries past its whole wait, said in dj.log: no eject under that run, and the deck
+  # run starts by itself as that run lets go: decklock.hand_off. Any other stop is said here and the eject goes on.)
+  HELD="" DJ=0
+  [ -z "$MID" ] && { VOLUMES="${VOLUMES:-/Volumes}" python3 "$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log"; DJ=$?; }
+  if [ "$DJ" = 75 ]; then
+    HELD=1
+    echo "$(date '+%F %R')  USB \"$NAME\": its decks' libraries update once another run lets go of them; not ejected" >> "$DIR/usb.log"
+  elif [ "$DJ" != 0 ]; then
+    echo "$(date '+%F %R')  USB \"$NAME\": its decks' libraries update stopped with a problem (exit $DJ, said in dj.log)" >> "$DIR/usb.log"
+  fi
   # The USB's own lossless songs (outside The Crate's folder) become 320 MP3s too, in the background, with their
   # playlists, cues and analysis kept (usb_mp3.py: each original kept in iCloud Drive before it leaves the USB). Only
   # while "Keep MP3 copies" is on and the USB stays in after the copy.
@@ -109,10 +135,14 @@ fi
 # New tracks landed: say so, and eject the USB only if "Eject" is ticked on the page (off unless chosen).
 if [ -n "$MID" ]; then
   [ "$NEW" -gt 0 ] && [ -z "$VOLUMES" ] && osascript -e "display notification \"$NEW new on $NAME so far. Still syncing: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
-elif { [ "$NEW" -gt 0 ] || [ -e "$DIR/.usb-mid" ]; } && [ -z "$VOLUMES" ]; then
+elif { [ "$NEW" -gt 0 ] || [ -e "$DIR/.usb-mid" ] || [ -n "$HELD" ]; } && [ -z "$VOLUMES" ]; then
   rm -f "$DIR/.usb-mid"
   [ "$NEW" = 0 ] && MSG="All $TOTAL tracks on $NAME." || { [ "$NEW" = 1 ] && MSG="1 new track on $NAME." || MSG="$NEW new tracks on $NAME."; }
-  if [ -e "$DIR/usb-eject.txt" ] && [ -z "$HELD" ]; then
+  if [ -n "$HELD" ]; then  # (not done yet: no eject and not the done sound)
+    osascript -e "display notification \"$MSG Its decks' libraries are still updating: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
+    exit 0
+  fi
+  if [ -e "$DIR/usb-eject.txt" ]; then
     sync; diskutil eject "$DEST" >/dev/null 2>&1 && { MSG="$MSG Safe to unplug."; echo "$(date '+%F %R')  ejected \"$NAME\"" >> "$DIR/usb.log"; }
   fi
   osascript -e "display notification \"$MSG\" with title \"The Crate\" sound name \"Glass\"" 2>/dev/null
