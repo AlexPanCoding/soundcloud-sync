@@ -93,6 +93,42 @@ class Searched(unittest.TestCase):
         p = song(self.slsk, "track01.flac")
         self.assertEqual(self.record(("Adele", "Hello")), {self.ONE: "track01.flac"})
 
+    def peer(self, label, remote):
+        """sockseek's line for what it got: the peer's file the search brought (soulseek.sources)."""
+        with open(os.path.join(self.d, "soulseek-run.log"), "w") as f:
+            f.write(f"[001] SongJob: succeeded: {label}: somepeer\\{remote}\n")
+
+    def test_accents_written_or_not_are_the_same_word(self):
+        tsv(self.d, "to-buy.tsv", ["Shawn Mendes - Señorita", self.ONE, "", "185"])
+        tsv(self.d, soulseek.SEARCHED, [self.ONE, "Shawn Mendes", "Señorita", 1], [self.ONE, "Shawn Mendes", "Senorita", 0])
+        self.peer("Shawn Mendes - Senorita", "Music\\Shawn Mendes\\Shawn Mendes - Senorita.mp3")
+        p = song(self.slsk, "Shawn Mendes - Senorita.mp3")
+        index(self.slsk, (p, "Shawn Mendes", "Senorita"))
+        self.assertEqual(self.record(("Shawn Mendes", "Senorita")), {self.ONE: "Shawn Mendes - Senorita.mp3"})
+        self.assertEqual(self.thrown, [])
+        self.assertTrue(soulseek.named_on("RÜFÜS DU SOL", ["Rufus Du Sol - Innerbloom.flac"]))
+        self.assertTrue(soulseek.titled("Señorita", ["Senorita.mp3"]))
+        self.assertEqual(soulseek.words("Señorita"), {"senorita"})
+
+    def test_an_accented_artist_found_by_the_title_alone(self):
+        tsv(self.d, "to-buy.tsv", ["Rosalía - Despechá", self.ONE, "", "185"])
+        tsv(self.d, soulseek.SEARCHED, [self.ONE, "Rosalía", "Despechá", 1], [self.ONE, "", "Despechá", 0])
+        self.peer("Despechá", "Music\\Rosalia\\Motomami\\05 Despechá.flac")
+        p = song(self.slsk, "Despechá.flac")
+        index(self.slsk, (p, "", "Despechá"))
+        self.assertEqual(self.record(("Rosalia", "Despechá")), {self.ONE: "Despechá.flac"})
+        self.assertEqual(self.thrown, [])
+        self.assertFalse(soulseek.named_on("Calvin Harris", ["Calvin Klein - Hello.mp3"]))
+
+    def test_a_title_with_no_word_to_read_is_not_thrown_back_for_it(self):
+        """"童話" searched the other way round: nothing to check its title by, so the other checks decide."""
+        tsv(self.d, "to-buy.tsv", ["Mili - 童話", self.ONE, "", ""])
+        tsv(self.d, soulseek.SEARCHED, [self.ONE, "Mili", "童話", 1], [self.ONE, "童話", "Mili", 0])
+        p = song(self.slsk, "track01.flac")
+        index(self.slsk, (p, "童話", "Mili"))
+        self.assertEqual(self.record(("Mili", "童話")), {self.ONE: "track01.flac"})
+        self.assertEqual(self.thrown, [])
+
     def test_an_artist_ending_in_one_letter_is_not_joined_to_the_title(self):
         import audio
         p = song(self.slsk, "x.mp3")
@@ -261,6 +297,16 @@ globalThis.fetch = async url => {
   console.log(JSON.stringify({ n: tunes.songs.length }));
 })();""")
         self.assertEqual(got, {"n": 100})
+
+    def test_every_ask_uses_the_search_its_list_was_made_from(self):
+        """Typed during the search's pause: Show more and Select all still ask with the words of the list shown."""
+        with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
+            page = f.read()
+        body = page[page.index("const key = [u.usb, u.songs, find"):page.index("const one = [...tickedSongs]")]
+        for call in ("lookSongs(u.usb, all, find, key, 0)", "lookSongs(u.usb, all, find, key, page.songs.length)",
+                     "allSongs(u.usb, all, find,"):
+            self.assertIn(call, body)
+        self.assertNotRegex(body, r"(lookSongs|allSongs)\([^)]*songFind")
 
     def test_select_all_for_a_usb_closed_meanwhile_ticks_nothing(self):
         got = self.run_js(r"""

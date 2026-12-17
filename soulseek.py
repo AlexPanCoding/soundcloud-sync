@@ -646,7 +646,7 @@ def locked(d, name=".to-buy.lock"):
 
 def words(s):
     """The words that tell songs apart: lower case, no accents, 3 letters or more, no filler."""
-    s = unicodedata.normalize("NFKD", str(s or "")).lower()
+    s = "".join(c for c in unicodedata.normalize("NFKD", str(s or "")) if not unicodedata.combining(c)).lower()
     return {w for w in re.findall(r"[a-z0-9]{3,}", s)} - FILLER
 
 
@@ -658,7 +658,9 @@ def spelled(s):
 
 
 def _toks(s, spell=True):
-    return re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", spelled(s) if spell else str(s or "")).lower())
+    """The words of s, accents off ("Señorita" is "senorita", "RÜFÜS" is "rufus"), lower case."""
+    s = unicodedata.normalize("NFKD", spelled(s) if spell else str(s or ""))
+    return re.findall(r"[a-z0-9]+", "".join(c for c in s if not unicodedata.combining(c)).lower())
 
 
 def _seen(text):
@@ -1373,7 +1375,8 @@ def record(d, slsk):
                 # found by a search whose title wasn't the song's (title and artist the other way round: sockseek may
                 # then have asked for the artist's name alone, and with no length to check, any song of theirs would
                 # do): the song's own title must be on the peer's file name or in its title tag
-                if not why and not ok and p != own and by[p][1] and \
+                # (a title with no word to read, "童話": nothing to check it by, the other checks only)
+                if not why and not ok and p != own and by[p][1] and _toks(title) and \
                         not (set(_toks(title)) - FILLER) & set(_toks(by[p][1])) and not titled(
                         title, [at[1].replace("\\", "/").rsplit("/", 1)[-1], inside(p)[2]]):
                     why = f"{title} isn't named on it"[:160]

@@ -1981,7 +1981,7 @@ function draw() {
     // beside a rekordbox library)
     const all = every && ticked.has(every.id), many = all ? u.outside : u.songs, find = songFind.trim().toLowerCase();
     const key = [u.usb, u.songs, find, all ? 1 : 0].join('\n'), selKey = [u.usb, find, all ? 1 : 0].join('\n');
-    if (many && key !== tunesKey) { tunesKey = key; lookSongs(u.usb, all, songFind, key, 0); }
+    if (many && key !== tunesKey) { tunesKey = key; lookSongs(u.usb, all, find, key, 0); }  // (find: what key was made from)
     const page = tunes && tunes.key === key ? tunes : null;
     if (many) {
       const q = el('input', { id: 'songFind', type: 'search', value: songFind, placeholder: 'Search its ' + num(many) + ' songs' });
@@ -1990,8 +1990,8 @@ function draw() {
       const allShown = !!selAll && selAll.key === selKey;
       const sel = link(allShown ? 'Clear' : 'Select all' + (find && page ? ' ' + num(page.total) : ''), async () => {
         if (allShown) { selAll.ids.forEach(([id]) => tickedSongs.delete(id)); selAll = null; return draw(); }
-        const r = await allSongs(u.usb, all, songFind,
-          () => [openUsb, songFind.trim().toLowerCase(), every && ticked.has(every.id) ? 1 : 0].join('\n') === selKey);
+        const r = await allSongs(u.usb, all, find,
+          () => [openUsb, find, every && ticked.has(every.id) ? 1 : 0].join('\n') === selKey);
         if (r === null) return;
         if (!r) return say('The songs on "' + u.usb + '" couldn\'t be read. Try again.', true);
         r.ids.forEach(([id, mb, a]) => tickedSongs.set(id, { mb, all: a })); selAll = { key: selKey, ids: r.ids }; draw();
@@ -2006,7 +2006,7 @@ function draw() {
       if (page && page.total > page.songs.length) { const m = link('Show ' + num(Math.min(100, page.total - page.songs.length)) + ' more', async () => {
         if (songBusy) return;
         songBusy = true;
-        try { await lookSongs(u.usb, all, songFind, key, page.songs.length); } finally { songBusy = false; }
+        try { await lookSongs(u.usb, all, find, key, page.songs.length); } finally { songBusy = false; }
       }); m.className = 'more'; ot.append(m); }
       if (page && !page.total) ot.append(el('small', { className: 'none', textContent: 'No song matches.' }));
     }
