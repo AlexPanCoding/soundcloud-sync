@@ -1743,19 +1743,26 @@ def health_fix(body):
             err = rebuild_start()
             if err:
                 said.append(err)
+                continue
+            i["fix"], i["act"], i["do"] = "fixable", "wait", "Checking the USB first: nothing on it is changed yet."
+            i["own"] = True  # (its own run, rebuild.py: no deck run for it)
             continue
-        elif a == "newusb":  # (the page's Repair this USB: everything onto a new stick)
+        elif a == "newusb":  # (the page opens Repair this USB itself: everything onto a new stick)
+            said.append("Pick the new USB under Repair this USB.")
             continue
         i["fix"], i["act"] = "fixable", "wait"
         i["do"] = "On its way: rekordbox is asked to quit, then The Crate puts it right." if a in (
             "quit", "clear", "mac") and rb_running() else i.get("do") or "On its way." if a in (
             "rbrestore", "rbopen") else "On its way."
     done = [i for i in items if i.get("act") == "wait"]
+    alone = [i.pop("own", False) for i in done]
     if not done:
         return next((x for x in said if x), "That can't be put right from here.")
     h["acts"] = health.acts([i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
                              and i["act"] != "wait"])
     health.write(os.path.join(DIR, "health.json"), h)
+    if all(alone):
+        return None
     if quit and rb_running():  # (rekordbox_closes runs the decks and the check once it has closed)
         dj_post("/api/dj/rekordbox-quit", {})  # (as the Quit rekordbox banner: rekordbox_closes runs the rest)
     else:
@@ -1883,7 +1890,7 @@ def dj_state():
             "lastSerato": last("Serato on", "SERATO PROBLEM"),
             # another USB with songs on it: the page asks what's on each (/api/dj/usbs) only when this list changes
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
-            "health": health_state(), "rbDead": rb_dead(),
+            "health": health_state(), "rbDead": rb_dead(), "usbCopy": usb_copy(),
             "others": friend.volumes(), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "problem": dj_problem(log[-6:])}
     out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
@@ -4081,11 +4088,17 @@ def rebuild_start(go=False, name="", songs=None):
     if rebuilding():
         return None
     st = rebuild.state(DIR)
+    if st.get("stage") == "starting":  # (a second press of the confirm: the first one is already on its way)
+        return None
+    if usb_copy():
+        return "A copy to the USB is still going: try again once it's done."
     if go and (st.get("stage") != "ready" or st.get("usb") != os.path.basename(at) or name != st.get("usb")
                or songs != st.get("songs")):
         return "Check the USB again first: it isn't the one that was made safe."
     if not go and st.get("stage") == "securing" and time.time() - (st.get("at") or 0) < 3600:
         return None
+    if go:  # (the ready state is used up before the start: a double press never starts two)
+        rebuild.say(DIR, **{k: v for k, v in st.items() if k != "at"} | {"stage": "starting"})
     subprocess.Popen([sys.executable, os.path.join(DIR, "rebuild.py"), "go" if go else "check", DIR, at, OUT],
                      start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)

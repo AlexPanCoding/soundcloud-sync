@@ -5,10 +5,12 @@
   Mac's goes in its place with no question asked (the Frostbite case: the same size and length, its first 384
   audio frames the very bytes of the Mac's, then a damaged stretch). Proven when both last the same within SLACK
   (50 ms) and their audio frames (ffmpeg's framemd5 of the packets as stored, nothing decoded) are identical from
-  the start up to the first damaged one, at least MATCH (10 s) of them. Anything less is not proven: the health check
+  the start up to the damage itself (where the USB copy stops playing, within REACH), at least MATCH (10 s) of them.
+  Two edits with the same intro part before the damage: not proven. Anything less is not proven: the health check
   keeps it as a plain item with its one button.
 
-  wear(): newly damaged songs per USB, per plug-in (.usb-in, written by usb.sh when the USB appears). More than
+  wear(): newly damaged songs per USB (key(): the id The Crate left on that stick), per plug-in (.usb-in: this mount
+  of it, mount_id(), written by usb.sh: `selfcheck.py plug DIR USB`). More than
   MANY at once, or new damage on two separate plug-ins within WINDOW: "This USB may be failing", with Rebuild this
   USB (rebuild.py). New damage within AFTER plug-ins of a rebuild: "This USB's memory is wearing out. Use a new USB."
 
@@ -17,6 +19,7 @@ import json, os, subprocess, time
 
 SLACK = 0.05
 MATCH = 10.0
+REACH = 1.0
 MANY = 3
 AFTER = 3
 WINDOW = 60 * 86400
@@ -72,7 +75,13 @@ def same_recording(usb, mac, tool, secs):
     if x is None or y is None or abs(x - y) > SLACK:
         return False
     a, b = frames(usb, tool), frames(mac, tool)
-    return bool(a and b) and matched(a, b) >= MATCH
+    if not (a and b):
+        return False
+    same = matched(a, b)
+    if same < MATCH:
+        return False
+    end = stops_at(usb, tool)  # (the frames must agree right up to the damage, not part before it)
+    return end is not None and same >= end - REACH
 
 
 def stops_at(path, tool):
@@ -191,10 +200,54 @@ def wear(dir, name, damaged, mended=(), now=None):
 
 
 def rebuilt(dir, name, stamp):
-    """A rebuild just put everything back on the USB (rebuild.py): a fresh start for its count, and the plug-in
-    after it is watched (wear's "worn")."""
+    """A rebuild just put everything back on the USB (rebuild.py): a fresh start for its count, and the plug-ins
+    after it are watched (wear's "worn"). The damage it already had stays known: put back byte for byte, a song
+    that was damaged before is not new damage."""
     data = _read(dir)
     s = _stick(data, name)
-    s["plug"], s["stamp"], s["known"], s["rebuilt"] = s["plug"] + 1, stamp, [], s["plug"] + 1
+    s["plug"], s["stamp"], s["rebuilt"] = s["plug"] + 1, stamp, s["plug"] + 1
     s["hits"] = {}
     _write(dir, data)
+
+
+def key(dir, usb):
+    """The stick its wear is kept under: the id The Crate left on it (usb_ask.py), so a new stick that carries on an
+    old one's backups (backup.named) starts afresh; its backups' name for one with no id yet."""
+    import usb_ask
+    i = usb_ask.mark(usb)
+    if i:
+        return "id:" + i
+    import backup
+    return backup.named(dir, usb)
+
+
+def mount_id(usb):
+    """This mount of the USB: the number of its mount point's own folder in /Volumes (macOS makes that folder anew
+    on every mount, so plugged out and in again between two looks is a new one). "" when it isn't there."""
+    parent, name = os.path.split(os.path.normpath(usb))
+    try:
+        with os.scandir(parent) as it:
+            for e in it:
+                if e.name == name:
+                    return str(e.inode())
+    except OSError:
+        pass
+    return ""
+
+
+def plug(dir, usb):
+    """usb.sh's mark of this plug-in (.usb-in), the same for every run on one mount; True when it is a new one."""
+    now = mount_id(usb)
+    if not now or now == plugged(dir):
+        return False
+    tmp = os.path.join(dir, PLUG + ".tmp")
+    with open(tmp, "w") as f:
+        f.write(now)
+    os.replace(tmp, os.path.join(dir, PLUG))
+    return True
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] == ["plug"]:
+        plug(sys.argv[2], sys.argv[3])
