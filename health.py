@@ -172,11 +172,16 @@ class Cache:
         if [st.st_size, st.st_mtime_ns, st.st_ino] != k:
             return None
         if not keep(got):
+            with self.lock:  # (what a run before kept is no longer believed: read again next run)
+                e = self.d.get(path)
+                if e:
+                    e.pop(what, None)
             return got
         with self.lock:
             e = self.d.get(path)
             if not e or not same(e.get("k"), k):
                 e = self.d[path] = {"k": k, "t": now}
+            e["t"] = now  # (read just now)
             e[what] = got
             self.n += 1
             if self.n % 50 == 0:
@@ -538,10 +543,11 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 played[p] = UNSURE if again is None else again
     safe_ = None
 
-    def cleared(f):  # (a Mac file goes on the USB only once it passed the safety check: safety-ok.tsv, as usb.sh)
+    def cleared(f):  # (a Mac file goes on the USB only once it passed the safety check: safety-ok.tsv, as usb.sh;
+        # only as the very file it passed, its size and time as noted then)
         nonlocal safe_
         if safe_ is None:
-            safe_ = set(usb_tidy.checked(dir, src))  # (read once a run, only when a USB copy may be swapped)
+            safe_ = usb_tidy.approved(dir, src)  # (read once a run, only when a USB copy may be swapped)
         return os.path.relpath(f, src) in safe_
     for p in mac_songs + usb_songs:
         if p not in played:
@@ -984,8 +990,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 continue
             at = selfcheck.stops_at(p, tool) if tool else None
             row["what"] = f"stops playing at {selfcheck.clock(at)}" if at else "doesn't play through"
-            if i.get("act") and i["act"] != "wait" and i.get("fix") != "fixed":
-                row["act"] = i["act"]
+            row["of"] = i  # (its button once the buttons are settled, below)
             broken.append(row)
     if usb and not read_only:
         try:
@@ -1006,23 +1011,33 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     for i in rep.items:  # what a fix only waits on gets the button that lets it happen
         if i["fix"] == "fixable" and "act" not in i:
             i["act"] = "run" if not said or read_only else "quit" if said == "rekordbox is open" else "goahead"
+    for row in broken:  # (each damaged song's own button: the very one its item on the card has)
+        i = row.pop("of")
+        if i.get("act") and i["act"] != "wait" and i.get("fix") != "fixed":
+            row["act"] = i["act"]
     left = sorted((i for i in rep.items if i["fix"] != "fixed"), key=lambda i: i["fix"] != "ask")  # (his taps first:
                                                                                                   # never past the cap)
     if said == "rekordbox is open" and rep.counts["fixed"]:
         said = "rekordbox is open, so only analysis files were put right"
     try:  # (what a past run already logged and is still broken: on the card, not in the banner again)
         with open(os.path.join(dir, "health.json")) as f:
-            known = {tuple(k) for k in json.load(f).get("said") or []}
-    except (OSError, ValueError):
-        known = set()
+            before = json.load(f)
+        known = {tuple(k) for k in before.get("said") or []}
+        fulls = before.get("full") if isinstance(before.get("full"), dict) else {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        known, fulls = set(), {}
+    stamp = int(time.time())
+    if usb and full and not read_only:  # (each USB's last full check, read afresh: app.usb_weekly's week counts from it,
+        fulls = fulls | {usb_name: stamp}  # and rebuild.tidy lets what a rebuild held go only after one)
     press = [i for i in left if i.get("act") and i["act"] != "wait"]  # (a note, or a fix under way, isn't a problem)
     now = {(i["part"], i["where"]) for i in press}
     new = [i for i in press if (i["part"], i["where"]) not in known]
-    out = {"at": int(time.time()), "usb": usb_name if usb else "", "readOnly": said, "counts": rep.counts,
+    out = {"at": stamp, "usb": usb_name if usb else "", "readOnly": said, "counts": rep.counts,
            "parts": rep.parts, "items": left[:LIST] + [i for i in rep.items if i["fix"] == "fixed"][:LIST],
            "left": len(left), "more": max(0, len(left) - LIST), "acts": acts(press),
            "said": sorted(map(list, known & now if read_only else now)), "gig": gig(rep.items, usb, usb_name),
-           "songs": rep.parts.get("Songs on the USB", [0, 0])[0], "fixedSongs": fixed, "damaged": broken}
+           "songs": rep.parts.get("Songs on the USB", [0, 0])[0], "fixedSongs": fixed, "damaged": broken,
+           "full": fulls}
     # One prompt per plug-in at most, and only for what it couldn't put right by itself: the damaged songs left, or
     # a USB that keeps getting them (Rebuild this USB), or one worn out after a rebuild (Use a new USB)
     if usb and not read_only and (broken or worn):
