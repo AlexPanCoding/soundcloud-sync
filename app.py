@@ -3525,8 +3525,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, dj_state())
         if self.path == "/api/review":  # Check new downloads: maybe the wrong file, and names to tidy
             return self.send(200, review_list())
-        if self.path == "/api/dj/usbs":  # what each other plugged-in USB offers to copy
+        if self.path == "/api/dj/usbs":  # what each other plugged-in USB offers to copy (its songs as counts)
             return self.send(200, friend.scan(DIR, OUT))
+        if self.path.split("?")[0] == "/api/dj/usbs/songs":  # one page of its songs: the ones the page shows
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
+            try:
+                start, n = int(q.get("from") or 0), int(q.get("n") or friend.SONGS_PAGE)
+            except ValueError:
+                start, n = 0, friend.SONGS_PAGE
+            return self.send(200, friend.songs(DIR, q.get("usb", ""), q.get("q", "")[:200], q.get("outside") == "1",
+                                               start, n, q.get("ids") == "1"))
         if self.path.split("?")[0] == "/api/dj/layout":  # what a USB layout would do, before it is picked
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             return self.send(200, layout_plan((q.get("mode") or [""])[0]))

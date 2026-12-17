@@ -42,8 +42,23 @@ class Songs(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def listed(self):
+        with mock.patch.object(friend, "volumes", lambda d="": ["Friend"]):
+            return {s["name"]: s["id"] for s in friend.songs(self.dir, "Friend", n=1000)["songs"]}
+
+    def test_the_page_gets_counts_then_only_the_songs_it_shows(self):
+        """A friend's USB with thousands of songs: the look at what's plugged in sends counts, never every song, and
+        each page of the list is asked for by itself (searched, n at a time; every id only for Select all)."""
         u = next(u for u in friend.scan(self.dir, self.music)["usbs"] if u["usb"] == "Friend")
-        return {s["name"]: s["id"] for s in u["songs"]}
+        self.assertEqual((u["songs"], u["outside"]), (4, 4))
+        self.assertNotIn("Kaine", json.dumps(friend.scan(self.dir, self.music)))
+        with mock.patch.object(friend, "volumes", lambda d="": ["Friend"]):
+            two = friend.songs(self.dir, "Friend", n=2)
+            self.assertEqual((two["total"], [t["name"] for t in two["songs"]]), (4, ["Kaine - Lands", "Loose"]))
+            self.assertNotIn("ids", two)
+            found = friend.songs(self.dir, "Friend", "CROWD mija", ids=True)
+            self.assertEqual([t["name"] for t in found["songs"]], ["Mija - Crowd"])
+            self.assertEqual([i for i, _, _ in found["ids"]], [found["songs"][0]["id"]])
+            self.assertEqual(friend.songs(self.dir, "Gone")["total"], 0)  # (only a USB plugged in now)
 
     def test_every_song_is_listed_once_by_name(self):
         songs = self.listed()
@@ -92,9 +107,11 @@ class Songs(unittest.TestCase):
                                 "bpm": 128, "key": "8A", "anlz": "", "title": "Lands", "artist": "Kaine"}}}
         with mock.patch.object(friend, "library_of", lambda d, v: lib):
             u = next(u for u in friend.scan(self.dir, self.music)["usbs"] if u["usb"] == "Friend")
-            outside = sorted(s["name"] for s in u["songs"] if not s.get("all"))
+            self.assertEqual((u["songs"], u["outside"]), (4, 3))
+            with mock.patch.object(friend, "volumes", lambda d="": ["Friend"]):
+                outside = [s["name"] for s in friend.songs(self.dir, "Friend", outside=True)["songs"]]
             self.assertEqual(outside, ["Loose", "Mija - Crowd", "Rl Grime - Core"])
-            sid = next(s["id"] for s in u["songs"] if s["name"] == "Kaine - Lands")
+            sid = self.listed()["Kaine - Lands"]
             got, _, _ = friend.pick(self.dir, "Friend", ["dir:House", sid])
         one = next(tracks for i, _, tracks, _ in got if i == "songs")
         self.assertEqual((one[0]["bpm"], one[0]["key"], one[0]["cues"]), (128, "8A", [{"ms": 1000}]))
@@ -123,7 +140,8 @@ class Page(unittest.TestCase):
 
     def test_the_page_sends_song_ids(self):
         page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8").read()
-        self.assertIn("lists: [...picked.map(l => l.id), ...one.map(t => t.id)]", page)
+        self.assertIn("lists: [...picked.map(l => l.id), ...one.map(([id]) => id)]", page)
+        self.assertIn("fetch('/api/dj/usbs/songs?' + new URLSearchParams(", page)  # (one page of songs at a time)
         self.assertIn("if (!await post('/api/dj/copy', body))", page)
         self.assertIn("const picked = all ? [every, ...u.lists.filter(l => l.kind !== 'playlist' && l !== every && ticked.has(l.id))]", page)  # the ticks stay when it is refused
         self.assertIn("'Select all'", page)
