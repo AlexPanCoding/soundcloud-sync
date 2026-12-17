@@ -187,8 +187,15 @@ def rebuilding(dir, usb):
         with open(os.path.join(dir, REBUILD_HOLD, os.path.basename(g["held"]), "plan.json")) as f:
             plan = json.load(f)
         names = {n for n in (plan.get("shown"), plan.get("volume"), *(g.get("mounts") or ())) if isinstance(n, str)}
+        its = plan.get("mark") if isinstance(plan.get("mark"), str) else ""
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return True
+    # (The Crate's own id on it, once it is back: that very stick, whatever it was renamed to in Finder since)
+    try:
+        if its and mark(usb) == its:
+            return True
+    except (OSError, ValueError, TypeError):
+        pass
     name = os.path.basename(os.path.normpath(usb))
     # (macOS mounts it again as "NAME 1" when another volume holds its name: that is it too)
     return name in names or re.sub(r" \d+$", "", name) in names

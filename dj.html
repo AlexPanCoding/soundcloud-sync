@@ -903,8 +903,9 @@ let picks = new Set();        // the songs ticked in the list (their files)
 let look = new Set();         // songs whose "which one is it?" candidates are open
 let inList = [];              // the songs in the list right now (what "Select all" ticks)
 let ranAt = 0;  // when Update now was pressed: its result shows once the check after it is in
-let fixUsb = location.hash === '#repair', fixPick = '', fixFrom = '';  // "New USB" is open, and the backup picked in it ("USB name\nbackup")
-// (fixFrom: Use a new USB: the worn-out stick whose backup goes on a new one, never back onto that same stick)
+let fixUsb = location.hash === '#repair', fixPick = '', fixFrom = '', fixBak = '';  // "New USB" is open, and the backup picked in it ("USB name\nbackup")
+// (fixFrom: Use a new USB: the worn-out stick, by the name it is plugged in under, so its backup never goes back onto
+// that same stick; fixBak: that stick's own backup, by the name backup.named keeps for it across renames)
 let jobs = { aiff: false, details: false, naming: false };  // which of the list's jobs was running at the last look
 let checking = new Map();     // songs whose name is being checked or written right now: what the row says meanwhile
 // The to-do lists among the pills: each shows only while it has songs.
@@ -922,7 +923,7 @@ let saidAt = 0;
 // each problem's own one button (health.ACTS, sent as H.labels): it does the fix, never "go and look"
 // ("goahead": the USB's own Go ahead, as on its card; "shop": its Bandcamp search opens, and the row is marked done;
 // "newusb": New USB opens, for the new stick)
-const newUsb = () => { fixUsb = true; fixPick = ''; fixFrom = S.usb; $('moreUsb').open = true; draw(); $('backup').scrollIntoView({ block: 'center' }); };
+const newUsb = () => { fixUsb = true; fixPick = ''; fixFrom = S.usb; fixBak = (S.backup && S.backup.mine) || S.usb; $('moreUsb').open = true; draw(); $('backup').scrollIntoView({ block: 'center' }); };
 const fixOne = i => i.act === 'goahead' ? post('/api/dj/usb-ok', { yes: true }).then(ok => ok && say('Go ahead given: The Crate brings this USB up to date now.'))
   : i.act === 'newusb' ? newUsb()
   : (i.act === 'shop' && window.open('https://bandcamp.com/search?q=' + encodeURIComponent(i.name || ''), '_blank', 'noopener'),
@@ -955,10 +956,10 @@ function usbAlert(H) {
       : R.stage === 'failed' ? [el('span', { textContent: R.why }), btn('Rebuild this USB', rebuild)]
       : R.stage === 'starting' ? spin('Starting the rebuild of ' + name + '.')
       : R.stage === 'done' ? [el('span', { textContent: R.why })]
-      : R.resume ? [btn('Put everything back on ' + name + ' (' + num(R.songs) + ' songs)', () => post('/api/dj/rebuild', { go: true, usb: R.usb, songs: R.songs })
+      : R.resume ? [btn('Put everything back on ' + name + ' (' + num(R.songs) + ' songs)', () => post('/api/dj/rebuild', { go: true, usb: R.usb, songs: R.songs, token: R.token, mode: 'resume' })
           .then(ok => ok && say('Putting everything back on ' + name + '. Keep it plugged in.'))),
         el('span', { className: 'warnLine', textContent: 'Everything it had is safe on this Mac: it goes back on, then it is checked.' })]
-      : [btn('Erase and rebuild ' + name + ' (' + num(R.songs) + ' songs)', () => post('/api/dj/rebuild', { go: true, usb: R.usb, songs: R.songs })
+      : [btn('Erase and rebuild ' + name + ' (' + num(R.songs) + ' songs)', () => post('/api/dj/rebuild', { go: true, usb: R.usb, songs: R.songs, token: R.token, mode: 'erase' })
           .then(ok => ok && say('Rebuilding ' + name + '. Keep it plugged in.'))),
         el('span', { className: 'warnLine', textContent: 'This erases the USB and puts everything back. There\'s no undo.' })];
   } else if (P) {
@@ -1858,6 +1859,9 @@ function draw() {
   // mine: this USB's own, kept under the name it has now or an old one (renamed, or it took over from another USB)
   const good = B.sticks.flatMap(s => s.snaps.filter(x => x.ok && ((x.libs || []).length || x.songs)).map(x => ({ name: s.name, mine: s.name === ours, day: x.id, when: x.when, libs: x.libs || [], songs: x.songs || 0 })))
     .sort((a, b) => b.mine - a.mine || b.when - a.when);
+  // (target: the main USB this page shows, by its id: a restore goes onto that very stick or nowhere, never onto
+  // another one chosen as main since, in another tab, before this page caught up)
+  const target = ((S.sticks || []).find(x => x.role === 'main') || {}).id || '';
   const stickName = '"' + S.usb + '"', bkRow = (dot, say, sub) => bk.append(el('div', { className: 'row' }, dot, el('div', {}, say, sub || '')));
   bk.hidden = !S.usb; bk.textContent = '';
   bk.append(el('h2', {}, 'Backup & repair', el('small', { textContent: '' }), ask('backup', 'How backup and repair work')),
@@ -1873,7 +1877,7 @@ function draw() {
     const back = good.find(g => g.mine && g.day === hurt.day) || good.find(g => g.mine);  // (only its own: never another USB's)
     const sm = el('small', {}, back ? 'Its last good backup is from ' + at(back.when) + '.  ' : 'There is no good backup of it yet.  ');
     if (back) sm.append(el('button', { className: 'ghost mini', textContent: 'Put back the last good backup', disabled: !S.usbIn,
-      onclick: async () => { if (await post('/api/dj/backup', { restore: { name: back.name, day: back.day } })) say('Putting the backup back on ' + stickName + '. Keep it plugged in.'); } }), '  ');
+      onclick: async () => { if (await post('/api/dj/backup', { restore: { name: back.name, day: back.day }, target })) say('Putting the backup back on ' + stickName + '. Keep it plugged in.'); } }), '  ');
     sm.append(link('It\'s fine', () => post('/api/dj/backup', { fine: mine.name })));
     bkRow(el('span', { className: 'dot warn' }), stickName + ' looks damaged: ' + (hurt.why || 'its library could not be read') + '.', sm);
   }
@@ -1905,14 +1909,14 @@ function draw() {
       : up.why === 'room' ? 'more go once these are up, so this Mac keeps its room' : up.why === 'unread' ? 'some could not be read: tried again at the next backup' : up.left && !mine.going ? 'they carry on at the next backup' : ''].filter(Boolean).join(' · ') }));
   const now = el('button', { className: 'ghost mini', textContent: 'Back up now', disabled: !S.usbIn || !!doing }), fixB = el('button', { className: 'ghost mini', textContent: 'New USB', disabled: !S.usbIn || !!doing });
   now.onclick = async () => { if (await post('/api/dj/backup', { now: true })) say('Backing up ' + stickName + '.'); };
-  fixB.onclick = () => { fixUsb = true; fixPick = ''; fixFrom = ''; draw(); };
+  fixB.onclick = () => { fixUsb = true; fixPick = ''; fixFrom = ''; fixBak = ''; draw(); };
   if (!fixUsb) bk.append(el('div', { className: 'acts' }, now, good.length ? fixB : ''));
   else if (fixFrom && (fixFrom === S.usb || !S.usbIn)) {  // (the worn-out stick is still the one chosen: nothing to put back onto yet)
     const no = el('button', { className: 'ghost mini', textContent: 'Cancel' });
-    no.onclick = () => { fixUsb = false; fixFrom = ''; draw(); };
-    bk.append(el('div', { className: 'acts' }, 'Plug in the new USB and choose it as your USB: then the backup of "' + fixFrom + '" goes on it.', no));
+    no.onclick = () => { fixUsb = false; fixFrom = ''; fixBak = ''; draw(); };
+    bk.append(el('div', { className: 'acts' }, 'Plug in the new USB and choose it as your USB: then the backup of "' + (fixBak || fixFrom) + '" goes on it.', no));
   } else {
-    const first = fixFrom ? good.find(g => g.name === fixFrom) : hurt && hurt.day ? good.find(g => g.mine && g.day === hurt.day) : null, key = g => g.name + '\n' + g.day;
+    const first = fixFrom ? good.find(g => g.name === (fixBak || fixFrom)) : hurt && hurt.day ? good.find(g => g.mine && g.day === hurt.day) : null, key = g => g.name + '\n' + g.day;
     if (!good.some(g => key(g) === fixPick)) fixPick = key(first || good[0]);
     const sel = el('select', {}, ...good.map(g => el('option', { value: key(g), textContent: at(g.when) + (g.mine ? '' : ' ("' + g.name + '")') + ' · ' + g.libs.concat(g.songs ? [g.songs.toLocaleString() + (g.songs === 1 ? ' song' : ' songs')] : []).join(', '), selected: key(g) === fixPick })));
     sel.setAttribute('aria-label', 'Which backup'); sel.onchange = () => { fixPick = sel.value; draw(); };
@@ -1920,8 +1924,8 @@ function draw() {
     // already kept are never uploaded again
     const pick = good.find(g => key(g) === fixPick), takes = pick && !pick.mine && (!mine || mine.snaps.length <= 1);
     const yes = el('button', { className: 'mini', textContent: 'Put it back' }), no = el('button', { className: 'ghost mini', textContent: 'Cancel' });
-    yes.onclick = async () => { const [name, day] = fixPick.split('\n'); fixUsb = false; fixFrom = ''; if (await post('/api/dj/backup', { restore: { name, day } })) say('Putting the backup back on ' + stickName + '. Keep it plugged in.'); else draw(); };
-    no.onclick = () => { fixUsb = false; fixFrom = ''; draw(); };
+    yes.onclick = async () => { const [name, day] = fixPick.split('\n'); fixUsb = false; fixFrom = ''; fixBak = ''; if (await post('/api/dj/backup', { restore: { name, day }, target })) say('Putting the backup back on ' + stickName + '. Keep it plugged in.'); else draw(); };
+    no.onclick = () => { fixUsb = false; fixFrom = ''; fixBak = ''; draw(); };
     bk.append(el('div', { className: 'acts' }, 'Put back the backup from', sel, 'onto ' + stickName + '?', yes, no),
       el('small', { textContent: 'What is on the USB now is backed up first. Nothing else on it is touched.'
         + (takes ? ' It then takes over from "' + pick.name + '": its backups carry on, and nothing is uploaded again.' : '') }));

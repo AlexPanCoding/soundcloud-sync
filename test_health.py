@@ -554,6 +554,28 @@ class Health(unittest.TestCase):
         with open(os.path.join(self.dir, "health.json")) as f:
             self.assertEqual(json.load(f)["full"], h["full"])  # (a quick or read-only check doesn't count)
 
+    def test_a_check_that_couldnt_read_a_usb_file_is_neither_full_nor_gig_ready(self):
+        on = os.path.join(self.crate, "a.wav")
+        song(on)
+        real = health.decode
+        def cut(p, t=None):  # (the stick pulled out as that song was read)
+            if p == on:
+                raise OSError("gone")
+            return real(p, t)
+        with mock.patch.object(health, "decode", cut):
+            self.go(full=True)
+        with open(os.path.join(self.dir, "health.json")) as f:
+            h = json.load(f)
+        self.assertEqual(h["full"], {})  # (never counted as its full check: rebuild.tidy, app.usb_weekly)
+        self.assertFalse(h["gig"]["ready"])
+        self.assertEqual(h["uid"], "")
+        self.go(full=True)  # (read whole next time: as before)
+        with open(os.path.join(self.dir, "health.json")) as f:
+            h = json.load(f)
+        self.assertEqual(h["full"], {"Stick": h["at"]})
+        self.assertTrue(h["gig"]["ready"])
+        self.assertTrue(h["uid"])
+
     def test_a_failure_an_older_check_kept_is_looked_at_again(self):
         song(os.path.join(self.src, "a.wav"))
         p = os.path.join(self.src, "a.wav")
@@ -614,6 +636,9 @@ class Health(unittest.TestCase):
 
 
 
+HERE_H = os.path.dirname(os.path.abspath(__file__))
+
+
 def rd(path):
     with open(path) as f:
         return f.read()
@@ -642,6 +667,31 @@ class Banner(unittest.TestCase):
     def health(self, *items):
         with open(os.path.join(self.dir, "health.json"), "w") as f:
             json.dump({"items": list(items)}, f)
+
+    def test_the_syncs_last_copy_asked_during_the_usb_check_runs_after_it(self):
+        import app
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Stick\n")
+        started, busy = [], [True]
+        real_isdir = os.path.isdir
+        with mock.patch.object(app, "usb_copy", lambda: busy[0]), mock.patch.object(app, "usb_plugged", lambda: True), \
+                mock.patch.object(app, "sync_running", lambda: False), \
+                mock.patch.object(app.os.path, "isdir", lambda p: p == "/Volumes/Stick" or real_isdir(p)), \
+                mock.patch.object(app.subprocess, "Popen", lambda a, **k: started.append(k.get("env") or {})):
+            open(os.path.join(self.dir, ".usb-again"), "w").close()  # (usb.sh: CRATE_FINAL hit its one-at-a-time guard)
+            app.usb_follow()
+            self.assertEqual(started, [])  # (the copy and its check still run: never two at once)
+            busy[0] = False
+            app.usb_follow()
+            self.assertEqual([e.get("CRATE_FINAL") for e in started], ["1"])  # (it runs now, as the sync's last)
+            self.assertFalse(os.path.exists(os.path.join(self.dir, ".usb-again")))
+            app.usb_follow()
+            self.assertEqual(len(started), 1)  # (once)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "usb.sh"), encoding="utf-8") as f:
+            sh = f.read()
+        guard = sh[sh.index('STATE="$DIR/.usb-copy"'):]
+        self.assertLess(guard.index('touch "$DIR/.usb-again"'), guard.index("exit 0"))  # (kept, never lost)
+        self.assertIn('[ ! -e "$DIR/.usb-again" ]; }; then', sh)  # (no eject while it waits)
 
     HL = ("2026-12-15 17:08:52 HEALTH PROBLEM: 18 newly broken (rekordbox on the USB lists a song that isn't there: "
           "Volumes/Lexar/SoundCloud Sync/No genre yet/Billy Gillies - DNA (Loving You) [feat. Hannah Boleyn] "
@@ -719,10 +769,10 @@ class Banner(unittest.TestCase):
             for line, (go, do) in lines.items():
                 p = app.plain("2026-12-15 10:00 " + line)
                 self.assertEqual((p["go"], p["do"]), (go, do), line)
-            self.assertEqual(p["label"], app.DOES[do], line)
-            for raw in ("PROBLEM", "/", "@ 0x", "see Health check", "Errno", "Error"):
-                self.assertNotIn(raw, p["say"], line)
-            self.assertNotIn("(", p["say"].replace("(Mix)", "").replace("(b)", ""), line)
+                self.assertEqual(p["label"], app.DOES[do], line)  # (each line's own: inside the loop)
+                for raw in ("PROBLEM", "/", "@ 0x", "see Health check", "Errno", "Error"):
+                    self.assertNotIn(raw, p["say"], line)
+                self.assertNotIn("(", p["say"].replace("(Mix)", "").replace("(b)", ""), line)
         self.assertEqual(app.plain("2026-12-15 10:00 USB CUES PROBLEM: Song (Mix).mp3: x")["say"],
                          "Some cue edits didn't reach your USB: \u201cSong (Mix)\u201d")
         self.assertEqual(app.plain("2026-12-15 10:00 MP3 PROBLEM: x")["say"], "A song didn't become a 320 MP3")
@@ -863,6 +913,72 @@ class Banner(unittest.TestCase):
             with mock.patch.object(app, "dj_state", lambda: {"problem": this}):
                 self.assertIsNone(app.problem_fix({"line": this}))
         self.assertEqual(sent, [{"restore": {"name": "Lexar", "day": "d1"}}])
+
+    def test_another_sticks_damage_line_never_hides_an_older_problem(self):
+        import app
+        deck = "2026-12-15 10:00 ENGINE PROBLEM: the USB's Engine library is locked"
+        other = '2026-12-15 10:05 BACKUP PROBLEM: "Lexar 2" looks damaged (exportLibrary.db)'
+        this = other.replace('"Lexar 2"', '"Lexar"')
+        with mock.patch.object(app, "backup_name_now", lambda: "Lexar"):
+            self.assertEqual(app.dj_problem([deck, other]), deck)  # (the deck's problem still shows)
+            self.assertEqual(app.dj_problem([other]), "")
+            self.assertEqual(app.dj_problem([deck, this]), this)  # (that very stick's: as before)
+
+    def test_a_name_another_sticks_backups_own_is_no_proof_of_the_stick(self):
+        import app
+        at = os.path.join(self.dir, "Lexar")
+        os.makedirs(at)
+        names = {"ids": {"id-of-the-old-one": "Lexar"}, "names": {}}
+        with mock.patch.object(app, "usb_plugged", lambda: at), mock.patch.object(app.backup, "named", lambda d, u: "Lexar"), \
+                mock.patch.object(app.backup, "names", lambda d: names), mock.patch.object(app.usb_ask, "mark", lambda u: ""):
+            self.assertEqual(app.backup_name_now(), "")  # (a new stick of that name, not allowed yet: no alert)
+            line = '2026-12-15 10:00 BACKUP PROBLEM: "Lexar" looks damaged (exportLibrary.db)'
+            self.assertIsNone(app.plain(line))
+            with mock.patch.object(app.usb_ask, "mark", lambda u: "id-of-the-old-one"):
+                self.assertEqual(app.backup_name_now(), "Lexar")  # (that very stick, by its own id)
+            names["ids"] = {}
+            self.assertEqual(app.backup_name_now(), "Lexar")  # (no other stick claims the name: as before)
+
+    def test_both_repair_buttons_put_back_the_same_backup(self):
+        import app
+        sent = []
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Lexar")
+        os.makedirs(os.path.join(self.dir, "Lexar"))
+        st = lambda d, at="": {"mine": "Lexar", "sticks": [{"name": "Lexar", "repair": {"day": "d1", "why": "x"},
+                               "snaps": [{"id": "d2", "ok": True, "libs": ["rekordbox"]},
+                                         {"id": "d1", "ok": True, "libs": ["rekordbox"]}]}]}
+        with mock.patch.dict(os.environ, {"VOLUMES": self.dir}), mock.patch.object(app.backup, "status", st), \
+                mock.patch.object(app, "backup_name_now", lambda: "Lexar"), \
+                mock.patch.object(app, "dj_post", lambda p, b: sent.append(b)):
+            self.assertIsNone(app.repair_usb(name="Lexar"))
+        self.assertEqual(sent, [{"restore": {"name": "Lexar", "day": "d1"}}])  # (the pinned one, as the page's row)
+        with open(os.path.join(HERE_H, "dj.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn("good.find(g => g.mine && g.day === hurt.day) || good.find(g => g.mine)", page)
+
+    def test_a_restore_goes_only_onto_the_stick_the_page_showed(self):
+        import app
+        usb = os.path.join(self.dir, "Lexar")
+        os.makedirs(usb)
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("Lexar")
+        started = []
+        st = lambda d, at="": {"mine": "Lexar", "sticks": [{"name": "Lexar", "snaps": [{"id": "d1", "ok": True}]}]}
+        with mock.patch.dict(os.environ, {"VOLUMES": self.dir}), mock.patch.object(app.backup, "status", st), \
+                mock.patch.object(app, "usb_plugged", lambda: usb), mock.patch.object(app.backup, "progress", lambda d: None), \
+                mock.patch.object(app.usbroles, "which", lambda d, p, v=None: ("id-new-main", "main")), \
+                mock.patch.object(app.subprocess, "Popen", lambda a, **k: started.append(a) or mock.Mock()):
+            restore = {"restore": {"name": "Lexar", "day": "d1"}}
+            self.assertIn("changed", app.dj_post("/api/dj/backup", restore | {"target": "id-old-main"}))
+            self.assertIn("changed", app.dj_post("/api/dj/backup", restore | {"target": ""}))
+            self.assertEqual(started, [])  # (nothing written on the stick chosen since)
+            self.assertIsNone(app.dj_post("/api/dj/backup", restore | {"target": "id-new-main"}))
+        self.assertEqual(started[0][-1], "id-new-main")
+        with open(os.path.join(HERE_H, "dj.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertEqual(page.count("post('/api/dj/backup', { restore: {"), 2)
+        self.assertEqual(page.count("}, target })"), 2)  # (each restore the page sends names its stick)
 
     def test_one_problem_on_the_health_card_has_its_own_button(self):
         import app

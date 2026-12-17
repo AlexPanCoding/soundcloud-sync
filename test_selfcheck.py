@@ -445,6 +445,10 @@ class Rebuild(unittest.TestCase):
     def erases(self):
         return [c for c in self.calls if c[1] == "eraseVolume"]
 
+    def go(self, **kw):
+        """His confirm, pressed on the button the last check readied (its token)."""
+        return self.rebuild.go(self.dir, self.usb, self.src, token=self.rebuild._state(self.dir).get("token") or "", **kw)
+
     def going(self):
         return os.path.exists(os.path.join(self.dir, self.rebuild.HOLD, self.rebuild.GOING))
 
@@ -457,6 +461,18 @@ class Rebuild(unittest.TestCase):
         out.pop(".Spotlight-V100/store.db", None)
         return out
 
+    def test_the_confirm_goes_only_with_the_plan_it_was_shown_for(self):
+        self.rebuild.check(self.dir, self.usb, self.src)
+        first = self.rebuild._state(self.dir)["token"]
+        self.rebuild.check(self.dir, self.usb, self.src)  # (another check since: a new plan, a new token)
+        self.assertNotEqual(self.rebuild._state(self.dir)["token"], first)
+        for token in (first, ""):
+            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started"), token=token))
+            self.assertEqual(self.erases(), [])
+            self.rebuild.check(self.dir, self.usb, self.src)
+        self.assertTrue(self.go(sh=lambda d: None))
+        self.assertEqual(len(self.erases()), 1)
+
     def test_the_round_trip_puts_every_byte_back(self):
         before = self.everything()
         plan = self.rebuild.check(self.dir, self.usb, self.src)
@@ -465,7 +481,7 @@ class Rebuild(unittest.TestCase):
         self.assertEqual([c[1] for c in self.calls if c[0] == self.rebuild.DISKUTIL][-1], "info")  # (the check erases nothing)
         self.assertEqual(self.everything(), before)
         started = []
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=started.append))
+        self.assertTrue(self.go(sh=started.append))
         self.assertIn([self.rebuild.DISKUTIL, "eraseVolume", "ExFAT", "LEXAR", "disk9s1"], self.calls)
         self.assertEqual(self.everything(), before)  # (songs, rekordbox, Engine, Serato, history: byte for byte)
         self.assertEqual(started, [self.dir])  # (then the plug-in copy and the full check)
@@ -476,7 +492,7 @@ class Rebuild(unittest.TestCase):
     def test_fat32_stays_fat32(self):
         self.fs = "msdos"
         self.rebuild.check(self.dir, self.usb, self.src)
-        self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None)
+        self.go(sh=lambda d: None)
         self.assertIn([self.rebuild.DISKUTIL, "eraseVolume", "MS-DOS FAT32", "LEXAR", "disk9s1"], self.calls)
 
     def test_songs_only_the_usb_has_are_on_this_mac_before_the_erase(self):
@@ -492,7 +508,7 @@ class Rebuild(unittest.TestCase):
         st = self.rebuild.state(self.dir)
         self.assertEqual(st["stage"], "refused")
         self.assertIn(why, st["why"])
-        self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertFalse([c for c in self.calls if c[1] == "eraseVolume"])
 
     def test_refused_when_the_backup_fails(self):
@@ -536,7 +552,7 @@ class Rebuild(unittest.TestCase):
         before = self.everything()
         self.rebuild.check(self.dir, self.usb, self.src)
         with mock.patch.object(self.rebuild, "sha", sha):
-            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+            self.assertFalse(self.go(sh=lambda d: None))
         st = self.rebuild.state(self.dir)
         self.assertEqual(st["stage"], "failed")
         self.assertIn("Free/Not from the library.mp3", st["why"])
@@ -548,7 +564,7 @@ class Rebuild(unittest.TestCase):
         backups = self.backups
         self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
         self.assertTrue(self.rebuild.state(self.dir)["resume"])
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual((self.backups, len(self.erases())), (backups, 1))
         self.assertEqual(self.everything(), before)
         self.assertFalse(self.going())
@@ -561,7 +577,7 @@ class Rebuild(unittest.TestCase):
         def crash(*a):  # (the Mac goes off half way through putting it back)
             raise KeyboardInterrupt
         with mock.patch.object(self.rebuild, "put_back", crash), self.assertRaises(KeyboardInterrupt):
-            self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None)
+            self.go(sh=lambda d: None)
         st = self.rebuild.state(self.dir)
         self.assertEqual(st["stage"], "failed")
         self.assertIn("press Rebuild this USB again", st["why"])
@@ -578,7 +594,7 @@ class Rebuild(unittest.TestCase):
         self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
         self.assertEqual((read(plan), self.backups), (kept, backups))  # (never planned again)
         with mock.patch.object(self.rebuild, "put_back", real):
-            self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+            self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(len(self.erases()), 1)
         got = self.everything()
         got.pop("new since.mp3")
@@ -600,11 +616,11 @@ class Rebuild(unittest.TestCase):
         with mock.patch.object(self.rebuild, "erase", erase), \
                 mock.patch.object(usbroles, "rekey", mock.Mock(side_effect=KeyboardInterrupt)), \
                 self.assertRaises(KeyboardInterrupt):
-            self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None)
+            self.go(sh=lambda d: None)
         self.assertEqual(self.rebuild.going(self.dir)["was"], "V-1")
         self.assertEqual(usbroles.which(self.dir, self.usb)[1], "")  # (not known by its new id yet)
         self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(usbroles.which(self.dir, self.usb), ("V-2", "main"))
 
     def test_main_stays_main_through_an_erase_the_record_never_heard_of(self):
@@ -621,30 +637,30 @@ class Rebuild(unittest.TestCase):
             os.environ["CRATE_UUIDS"] = json.dumps({os.path.realpath(self.usb): "V-2"})
             raise KeyboardInterrupt
         with mock.patch.object(self.rebuild, "erase", erase), self.assertRaises(KeyboardInterrupt):
-            self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None)
+            self.go(sh=lambda d: None)
         self.assertFalse(self.rebuild.going(self.dir)["erased"])
         self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(usbroles.which(self.dir, self.usb), ("V-2", "main"))
 
     def test_a_second_press_never_runs_two(self):
         self.rebuild.check(self.dir, self.usb, self.src)
         with self.rebuild.alone(self.dir) as got:  # (the first press, still going)
             self.assertTrue(got)
-            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+            self.assertFalse(self.go(sh=lambda d: self.fail("started")))
             self.assertIsNone(self.rebuild.check(self.dir, self.usb, self.src))
         self.assertFalse(self.erases())
 
     def test_erased_under_its_own_name_when_its_backups_go_by_another(self):
         with mock.patch.object(self.backup, "named", lambda d, u: "LEXAR 2"):
             self.rebuild.check(self.dir, self.usb, self.src)
-            self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+            self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(self.erases(), [[self.rebuild.DISKUTIL, "eraseVolume", "ExFAT", "LEXAR", "disk9s1"]])
 
     def test_another_device_before_the_erase_is_refused(self):
         self.rebuild.check(self.dir, self.usb, self.src)
         self.disk["DeviceIdentifier"] = "disk7s1"  # (plugged out and in: another device now)
-        self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertIn("isn't the disk that was made safe", self.rebuild.state(self.dir)["why"])
         self.disk["DeviceIdentifier"] = "disk9s1"
         real = self.rebuild.secure
@@ -655,14 +671,14 @@ class Rebuild(unittest.TestCase):
             return plan
         self.rebuild.check(self.dir, self.usb, self.src)
         with mock.patch.object(self.rebuild, "secure", swapped):
-            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+            self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertFalse(self.erases())
         self.assertFalse(self.going())
 
     def test_another_disk_after_the_erase_gets_nothing(self):
         self.rebuild.check(self.dir, self.usb, self.src)
         self.after_erase = {"VolumeUUID": "V-2", "DiskUUID": "D-OTHER"}
-        self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         st = self.rebuild.state(self.dir)
         self.assertEqual(st["stage"], "failed")
         self.assertIn("another disk came up", st["why"])
@@ -675,7 +691,7 @@ class Rebuild(unittest.TestCase):
                 f.write(data)
         os.makedirs(os.path.join(self.usb, "Sets", "Empty"))
         self.rebuild.check(self.dir, self.usb, self.src)
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(read(os.path.join(self.usb, "Free", "._Mine.mp3")), b"\xff\xfbMINE too")
         self.assertTrue(os.path.isdir(os.path.join(self.usb, "Sets", "Empty")))
         self.assertFalse(os.path.exists(os.path.join(self.usb, "._apple")))  # (macOS's own sidecar: left out)
@@ -689,7 +705,7 @@ class Rebuild(unittest.TestCase):
                 f.write(b"\xff\xfbNEW TAGS" * 400)
             return real(plan)
         with mock.patch.object(self.rebuild, "erase", erase):
-            self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+            self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(read(os.path.join(self.usb, "SoundCloud Sync", "Frostbite.mp3")),
                          self.files["SoundCloud Sync/Frostbite.mp3"])
 
@@ -700,7 +716,7 @@ class Rebuild(unittest.TestCase):
         with open(p, "wb") as f:
             f.write(new)
         os.utime(p, (T0, T0))
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(read(p), new)
 
     def crash_in(self, name, after=False):
@@ -712,14 +728,14 @@ class Rebuild(unittest.TestCase):
                 real(*a)
             raise KeyboardInterrupt
         with mock.patch.object(self.rebuild, name, crash), self.assertRaises(KeyboardInterrupt):
-            self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started"))
+            self.go(sh=lambda d: self.fail("started"))
 
     def test_an_erase_macos_refused_puts_nothing_back_and_says_nothing_was_erased(self):
         import usb_ask
         before = self.everything()
         self.rebuild.check(self.dir, self.usb, self.src)
         self.erase_fails = b"Unmount of disk9s1 failed"
-        self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         st = self.rebuild.state(self.dir)
         self.assertEqual(st["stage"], "refused")
         self.assertIn("Unmount of disk9s1 failed", st["why"])
@@ -746,7 +762,7 @@ class Rebuild(unittest.TestCase):
         self.assertIn("nothing on it was erased", st["why"])
         self.assertEqual(self.backups, backups + 1)  # (what changed: backed up afresh)
         self.assertFalse(self.going())
-        self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertEqual(read(pdb), b"NEWER" * 600)
         self.assertFalse(self.erases())
 
@@ -779,12 +795,12 @@ class Rebuild(unittest.TestCase):
             f.write(b"twin")
         self.assertIsNone(self.rebuild.check(self.dir, self.usb, self.src))
         self.assertIn("plug that USB in", self.rebuild.state(self.dir)["why"])
-        self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertEqual(os.listdir(self.usb), ["twin.mp3"])
         os.remove(os.path.join(self.usb, "twin.mp3"))
         self.disk = mine  # (the very one: the volume id its erase gave it)
         self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(self.everything(), before)
 
     def test_an_empty_stick_with_no_proof_of_its_erase_needs_its_own_id(self):
@@ -801,7 +817,7 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(self.everything(), {})
         self.serial = "SER-1"
         self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(self.everything(), before)
 
     def test_only_a_removable_drive_is_ever_erased(self):
@@ -816,7 +832,7 @@ class Rebuild(unittest.TestCase):
             self.disk |= {"Removable": False, "Ejectable": False}
             return plan
         with mock.patch.object(self.rebuild, "secure", inside):
-            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+            self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertIn("removable drive", self.rebuild.state(self.dir)["why"])
         self.assertFalse(self.erases())
         self.assertFalse(self.going())
@@ -826,14 +842,14 @@ class Rebuild(unittest.TestCase):
         self.rebuild.check(self.dir, self.usb, self.src)
         self.remount = self.usb + " 1"
         with mock.patch.object(self.rebuild, "MOUNT_WAIT", 3), mock.patch.object(self.rebuild.time, "sleep", id):
-            self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+            self.assertTrue(self.go(sh=lambda d: None))
         self.usb = self.remount
         self.assertEqual(self.everything(), before)
 
     def test_a_second_press_after_it_is_done_keeps_its_status(self):
         self.rebuild.check(self.dir, self.usb, self.src)
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
-        self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertTrue(self.go(sh=lambda d: None))
+        self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertEqual(self.rebuild.state(self.dir)["stage"], "checking")
         self.assertEqual(len(self.erases()), 1)
 
@@ -847,7 +863,7 @@ class Rebuild(unittest.TestCase):
             self.disk = self.disk | {"DiskUUID": "D-OTHER", "VolumeUUID": "V-OTHER"}
             return got
         with mock.patch.object(self.rebuild, "changed", replugged):
-            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+            self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertEqual(self.erases(), [])
         self.assertIn("another disk", self.rebuild.state(self.dir)["why"])
         self.assertFalse(self.going())
@@ -859,7 +875,7 @@ class Rebuild(unittest.TestCase):
         self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
         self.assertTrue(self.rebuild.state(self.dir)["resume"])  # (the page offers only Put everything back)
         os.remove(os.path.join(self.dir, self.rebuild.HOLD, self.rebuild.GOING))  # (its record gone meanwhile)
-        self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertIn("check it again first", self.rebuild.state(self.dir)["why"])
         self.assertEqual(len(self.erases()), 1)  # (never a second erase he didn't confirm)
 
@@ -869,7 +885,7 @@ class Rebuild(unittest.TestCase):
         self.rebuild._write(os.path.join(self.dir, self.rebuild.HOLD, self.rebuild.GOING),
                             {"held": "LEXAR", "erased": True})  # (a record turning up after his confirm was offered)
         before = self.everything()
-        self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertIn("check it again first", self.rebuild.state(self.dir)["why"])
         self.assertEqual((self.erases(), self.everything()), ([], before))
 
@@ -884,7 +900,7 @@ class Rebuild(unittest.TestCase):
         with mock.patch.object(self.rebuild, "every", every):
             self.assertFalse(self.rebuild.check(self.dir, self.usb, self.src))
             self.assertIn("would be one file on this Mac", self.rebuild.state(self.dir)["why"])
-            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+            self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertEqual(self.erases(), [])
 
     def test_another_disk_in_its_place_mid_restore_gets_nothing(self):
@@ -900,13 +916,13 @@ class Rebuild(unittest.TestCase):
                     os.remove(m)
             return real(p)
         with mock.patch.object(self.rebuild, "sha", sha):
-            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+            self.assertFalse(self.go(sh=lambda d: None))
         self.assertTrue(swapped)
         self.assertEqual(self.everything(), {})  # (not one file written onto what's there now)
         self.assertEqual(self.rebuild.state(self.dir)["stage"], "failed")
         self.assertTrue(self.going())  # (what's held stays, for a put-back onto that very stick)
         self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(self.everything(), before)
 
     def test_a_restore_never_touches_a_file_of_his_named_like_its_scratch(self):
@@ -921,19 +937,46 @@ class Rebuild(unittest.TestCase):
         for n, data in mine.items():
             with open(os.path.join(self.usb, n), "wb") as f:
                 f.write(data)
-        self.assertEqual(self.rebuild.put_back(self.dir, plan, missing=True), [])
+        that = self.rebuild.info(self.usb)["disk"]
+        self.assertEqual(self.rebuild.put_back(self.dir, plan, missing=True, expect=that), [])
         for n, data in mine.items():  # (only what it lacked went back: his files, whatever their names, as they were)
             self.assertEqual(read(os.path.join(self.usb, n)), data)
         self.assertEqual(read(os.path.join(self.usb, "b.mp3")), b"HELD b.mp3")
         os.remove(os.path.join(self.usb, "b.mp3"))
-        self.assertEqual(self.rebuild.put_back(self.dir, plan), [])
+        self.assertEqual(self.rebuild.put_back(self.dir, plan, expect=that), [])
         self.assertEqual(read(os.path.join(self.usb, "b.mp3.crate-part")), b"his too")
         self.assertEqual(read(os.path.join(self.usb, "a.mp3")), b"HELD a.mp3")
         self.assertEqual([n for n in os.listdir(self.usb) if n.startswith((".crate-rebuild-", ".crate-part"))], [])  # (no scratch file or mark of its own left behind)
 
+    def held_plan(self):
+        hold = os.path.join(self.dir, self.rebuild.HOLD, "X", "files")
+        os.makedirs(hold)
+        with open(os.path.join(hold, "a.mp3"), "wb") as f:
+            f.write(b"HELD a")
+        files = {"a.mp3": (6, T0 * 10**9, self.rebuild.sha(os.path.join(hold, "a.mp3")), None)}
+        return {"held": "X", "usb": self.usb, "files": files, "dirs": ["Empty"]}
+
+    def test_a_restore_puts_nothing_on_another_disk_mounted_in_its_place(self):
+        plan, that = self.held_plan(), dict(self.rebuild.info(self.usb)["disk"])
+        before = set(os.listdir(self.usb))
+        self.disk |= {"DiskUUID": "D-OTHER", "VolumeUUID": "V-OTHER"}  # (another stick at that very path now)
+        self.assertEqual(self.rebuild.put_back(self.dir, plan, expect=that), ["a.mp3", "Empty/"])
+        self.assertEqual(set(os.listdir(self.usb)), before)  # (not even its mark)
+        self.assertEqual(self.rebuild.put_back(self.dir, plan), ["a.mp3", "Empty/"])  # (nothing proven: nothing)
+        self.disk |= {"DiskUUID": that["DiskUUID"], "VolumeUUID": that["VolumeUUID"]}
+        self.assertEqual(self.rebuild.put_back(self.dir, plan, expect=that), [])
+        self.assertTrue(os.path.isdir(os.path.join(self.usb, "Empty")))
+
+    def test_a_folder_that_wont_go_back_is_said(self):
+        plan, that = self.held_plan(), self.rebuild.info(self.usb)["disk"]
+        with open(os.path.join(self.usb, "Empty"), "wb") as f:  # (a file of his where the folder goes)
+            f.write(b"his")
+        self.assertEqual(self.rebuild.put_back(self.dir, plan, expect=that), ["Empty/"])
+        self.assertEqual(read(os.path.join(self.usb, "Empty")), b"his")
+
     def test_what_a_rebuild_put_back_stays_held_until_a_full_check(self):
         self.rebuild.check(self.dir, self.usb, self.src)
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         held = os.path.join(self.dir, self.rebuild.HOLD, "LEXAR")
         self.assertTrue(os.path.isfile(os.path.join(held, "plan.json")))  # (the only copy till the stick is read)
         self.assertFalse(self.going())
@@ -942,9 +985,15 @@ class Rebuild(unittest.TestCase):
         with open(os.path.join(self.dir, "health.json"), "w") as f:  # (a quick check: what it read may be cached)
             json.dump({"at": int(now), "usb": "LEXAR", "gig": {"usb": "LEXAR", "ready": True}, "full": {}}, f)
         self.assertEqual(self.rebuild.tidy(self.dir, now + 60), [])
+        import usbroles
+        for uid in ("", "path:/another/LEXAR"):  # (another stick of that name checked gig ready: never proof)
+            with open(os.path.join(self.dir, "health.json"), "w") as f:
+                json.dump({"at": int(now), "usb": "LEXAR", "gig": {"usb": "LEXAR", "ready": True},
+                           "full": {"LEXAR": int(now)}, "uid": uid}, f)
+            self.assertEqual(self.rebuild.tidy(self.dir, now + 60), [])
         with open(os.path.join(self.dir, "health.json"), "w") as f:  # (its full check, every file read afresh)
             json.dump({"at": int(now), "usb": "LEXAR", "gig": {"usb": "LEXAR", "ready": True},
-                       "full": {"LEXAR": int(now)}}, f)
+                       "full": {"LEXAR": int(now)}, "uid": usbroles.info(self.usb)["id"]}, f)
         self.assertEqual(len(self.rebuild.tidy(self.dir, now + 60)), 1)
         self.assertFalse(os.path.exists(held))
 
@@ -953,12 +1002,12 @@ class Rebuild(unittest.TestCase):
         self.rebuild.check(self.dir, self.usb, self.src)
         self.remount = self.usb + " 1"  # (another drive is called LEXAR now: usb.sh would check that one)
         with mock.patch.object(self.rebuild, "MOUNT_WAIT", 3), mock.patch.object(self.rebuild.time, "sleep", id):
-            self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+            self.assertTrue(self.go(sh=lambda d: self.fail("started")))
         st = self.rebuild.state(self.dir)
         self.assertEqual(st["stage"], "done")
         self.assertIn('"LEXAR 1"', st["why"])
         self.assertIn("plug this USB out and in again", st["why"])
-        self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+        self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertEqual(self.rebuild.state(self.dir)["stage"], "done")  # (a second press keeps it)
         self.usb = self.remount
         self.assertEqual(self.everything(), before)
@@ -988,9 +1037,10 @@ class Rebuild(unittest.TestCase):
                 json.dump({"at": now + 60, "full": {"LEXAR": now + 60}} | h, f)
             self.assertEqual(self.rebuild.tidy(self.dir, now + 120), [])
             self.assertTrue(os.path.isdir(held))
-        with open(health, "w") as f:  # (that USB's full check found it gig ready)
+        import usbroles
+        with open(health, "w") as f:  # (that USB's full check found it gig ready: that very stick, by its id)
             json.dump({"at": now + 60, "usb": "LEXAR", "gig": {"usb": "LEXAR", "ready": True}, "items": [],
-                       "full": {"LEXAR": now + 60}}, f)
+                       "full": {"LEXAR": now + 60}, "uid": usbroles.info(self.usb)["id"]}, f)
         got = self.rebuild.tidy(self.dir, now + 120)
         self.assertEqual(len(got), 1)
         self.assertTrue(os.path.isfile(os.path.join(got[0], "plan.json")))  # (in the Trash, never deleted)
@@ -1011,7 +1061,7 @@ class Rebuild(unittest.TestCase):
             self.disk = self.disk | {"DiskUUID": "D-OTHER", "VolumeUUID": "V-OTHER"}
             return real(*a)
         with mock.patch.object(self.rebuild, "secure", swapped):
-            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+            self.assertFalse(self.go(sh=lambda d: self.fail("started")))
         self.assertIn("another disk", self.rebuild.state(self.dir)["why"])
         self.assertFalse(self.erases())
         self.assertFalse(self.going())
@@ -1038,7 +1088,7 @@ class Rebuild(unittest.TestCase):
             self.rebuild.check(self.dir, self.usb, self.src)
             with mock.patch.object(self.rebuild, "secure", meanwhile), \
                     mock.patch.object(usb_tidy, "decks_open", lambda: set(opened)):
-                self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+                self.assertFalse(self.go(sh=lambda d: self.fail("started")))
             self.assertIn(why, self.rebuild.state(self.dir)["why"])
             self.assertFalse(self.erases())
             self.assertFalse(self.going())
@@ -1058,7 +1108,7 @@ class Rebuild(unittest.TestCase):
             self.assertEqual(st["stage"], "refused")
             self.assertIn("can't be read", st["why"])
             self.assertEqual((read(plan), self.backups), (kept, backups))  # (never planned again over it)
-            self.assertFalse(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: self.fail("started")))
+            self.assertFalse(self.go(sh=lambda d: self.fail("started")))
             self.assertEqual(len(self.erases()), 1)
 
     def test_a_resume_after_its_erase_never_overwrites_what_changed_since(self):
@@ -1071,7 +1121,7 @@ class Rebuild(unittest.TestCase):
         os.remove(os.path.join(self.usb, "Free", "Not from the library.mp3"))
         self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
         self.assertTrue(self.rebuild.state(self.dir)["missing"])
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(read(pdb), b"NEWER" * 600)
         got = self.everything()
         got.pop("PIONEER/rekordbox/export.pdb"), before.pop("PIONEER/rekordbox/export.pdb")
@@ -1094,9 +1144,9 @@ class Rebuild(unittest.TestCase):
                 raise KeyboardInterrupt
             return real(a, b, *k, **kw)
         with mock.patch.object(self.rebuild.shutil, "copyfile", cut), self.assertRaises(KeyboardInterrupt):
-            self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None)
+            self.go(sh=lambda d: None)
         self.assertTrue(self.rebuild.check(self.dir, self.usb, self.src))
-        self.assertTrue(self.rebuild.go(self.dir, self.usb, self.src, sh=lambda d: None))
+        self.assertTrue(self.go(sh=lambda d: None))
         self.assertEqual(self.everything(), before)  # (that file whole, and no half copy left beside it)
 
     def test_a_remount_cut_short_still_holds_off_copies(self):
@@ -1127,6 +1177,23 @@ class Rebuild(unittest.TestCase):
 
 class CutShortHoldsOff(unittest.TestCase):
     """While a rebuild of a USB is cut short (its going.json), no copy or deck run writes to it."""
+
+    def test_a_stick_renamed_since_is_still_held_off_by_its_own_id(self):
+        import place, rebuild, usb_ask
+        tmp = tempfile.mkdtemp(prefix="crate-going-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        dir, renamed, other = os.path.join(tmp, "app"), os.path.join(tmp, "GIG STICK"), os.path.join(tmp, "OTHER")
+        for d in (dir, renamed, other):
+            os.makedirs(d)
+        rebuild._write(os.path.join(dir, rebuild.HOLD, "LEXAR", "plan.json"),
+                       {"shown": "LEXAR", "volume": "LEXAR", "files": {}, "mark": "crate-id-1"})
+        rebuild._write(os.path.join(dir, rebuild.HOLD, rebuild.GOING), {"held": "LEXAR", "erased": True})
+        for at, i in ((renamed, "crate-id-1"), (other, "crate-id-2")):  # (its .thecrate put back, then renamed)
+            os.makedirs(place.folder(at))
+            place.noted(place.folder(at), i, [])
+        self.assertTrue(usb_ask.rebuilding(dir, renamed))
+        self.assertFalse(usb_ask.ready(dir, renamed))
+        self.assertFalse(usb_ask.rebuilding(dir, other))  # (another stick, its own id: goes on)
 
     def test_nothing_writes_to_a_usb_whose_rebuild_was_cut_short(self):
         import rebuild, usb_ask
@@ -1200,22 +1267,28 @@ class PageSide(unittest.TestCase):
         import rebuild
         self.assertIsNone(self.app.rebuild_start())
         self.assertEqual(self.started[-1][2:4], ["check", self.dir])
-        rebuild.say(self.dir, stage="ready", usb="LEXAR", songs=12)
-        self.assertIn("Check the USB again", self.app.rebuild_start(True, "OTHER", 12))
-        self.assertIn("Check the USB again", self.app.rebuild_start(True, "LEXAR", 11))
-        self.assertIsNone(self.app.rebuild_start(True, "LEXAR", 12))
+        rebuild.say(self.dir, stage="ready", usb="LEXAR", songs=12, token="t-1")
+        self.assertIn("Check the USB again", self.app.rebuild_start(True, "OTHER", 12, "t-1", "erase"))
+        self.assertIn("Check the USB again", self.app.rebuild_start(True, "LEXAR", 11, "t-1", "erase"))
+        # (a button shown for another check, of a same-named stick with as many songs: its token isn't this plan's)
+        self.assertIn("Check the USB again", self.app.rebuild_start(True, "LEXAR", 12, "t-0", "erase"))
+        self.assertIn("Check the USB again", self.app.rebuild_start(True, "LEXAR", 12))
+        self.assertIn("Check the USB again", self.app.rebuild_start(True, "LEXAR", 12, "t-1", "resume"))  # (not that)
+        self.assertEqual(self.started[-1][2], "check")
+        self.assertIsNone(self.app.rebuild_start(True, "LEXAR", 12, "t-1", "erase"))
         self.assertEqual(self.started[-1][2], "go")
+        self.assertEqual(self.started[-1][-1], "t-1")  # (rebuild.go checks it again under its lock)
         n = len(self.started)
         self.assertEqual(rebuild.state(self.dir)["stage"], "starting")  # (the ready state used up before the start)
-        self.assertIsNone(self.app.rebuild_start(True, "LEXAR", 12))  # (a double press)
+        self.assertIsNone(self.app.rebuild_start(True, "LEXAR", 12, "t-1", "erase"))  # (a double press)
         self.assertIsNone(self.app.rebuild_start())
         self.assertEqual(len(self.started), n)
 
     def test_no_rebuild_while_a_copy_to_the_usb_runs(self):
         import rebuild
-        rebuild.say(self.dir, stage="ready", usb="LEXAR", songs=12)
+        rebuild.say(self.dir, stage="ready", usb="LEXAR", songs=12, token="t-1")
         with mock.patch.object(self.app, "usb_copy", lambda: {"pid": 1}):
-            self.assertIn("A copy to the USB is still going", self.app.rebuild_start(True, "LEXAR", 12))
+            self.assertIn("A copy to the USB is still going", self.app.rebuild_start(True, "LEXAR", 12, "t-1", "erase"))
             self.assertIn("A copy to the USB is still going", self.app.rebuild_start())
         self.assertEqual(self.started, [])
 
@@ -1276,6 +1349,9 @@ class PageSide(unittest.TestCase):
             page = f.read()
         new = re.search(r"const newUsb = \(\) => \{(.*?)\};", page).group(1)
         self.assertIn("fixFrom = S.usb", new)  # (the worn-out stick noted)
+        self.assertIn("fixBak = (S.backup && S.backup.mine) || S.usb", new)  # (and its backup, by backup.named's name)
+        self.assertIn("good.find(g => g.name === (fixBak || fixFrom))", page)  # (that backup picked, even renamed)
+        self.assertNotIn("good.find(g => g.name === fixFrom)", page)
         self.assertIn("$('moreUsb').open = true", new)  # (where another USB is chosen: open)
         form = page[page.index("if (!fixUsb) bk.append"):page.index("Put back the backup from")]
         self.assertIn("fixFrom && (fixFrom === S.usb || !S.usbIn)", form)  # (no Put it back until another is chosen)

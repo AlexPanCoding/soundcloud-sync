@@ -104,7 +104,12 @@ python3 "$DIR/usb_ask.py" check "$DIR" "$DEST" || {
 # One copy at a time (a sync, a plugged-in drive and the Copy Now button can all start one). While it runs,
 # .usb-copy says how far it is ("pid stage new-tracks", then "keep NAME" for a kept stick's) and .usb-progress lists each file copied: the page shows both.
 STATE="$DIR/.usb-copy"
-kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null && exit 0
+if kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null; then
+  # (the sync's last copy, asked while another copy or its full check still runs: kept for later, never lost. That
+  # run doesn't eject while it waits, and app.usb_follow runs it as soon as that run is done: .usb-again)
+  [ -n "$CRATE_FINAL" ] && [ -z "$KEEP" ] && touch "$DIR/.usb-again"
+  exit 0
+fi
 # (a kept stick's copy marks itself "keep": the page's copy line, its result and .usb-done are Main's alone)
 echo "$$ checking 0${KEEP:+ keep $NAME}" >"$STATE"; : >"$DIR/.usb-progress"
 trap 'rm -f "$STATE" "$DIR/.usb-err"' EXIT
@@ -232,7 +237,7 @@ elif { [ "$NEW" -gt 0 ] || [ -e "$DIR/.usb-mid" ] || [ -n "$HELD" ]; } && [ -z "
     osascript -e "display notification \"$MSG Its decks' libraries are still updating: keep it plugged in.\" with title \"The Crate\"" 2>/dev/null
     exit 0
   fi
-  if [ -e "$DIR/usb-eject.txt" ]; then
+  if [ -e "$DIR/usb-eject.txt" ] && { [ -n "$KEEP" ] || [ ! -e "$DIR/.usb-again" ]; }; then  # (a copy waits: .usb-again)
     sync; diskutil eject "$DEST" >/dev/null 2>&1 && { MSG="$MSG Safe to unplug."; echo "$(date '+%F %R')  ejected \"$NAME\"" >> "$DIR/usb.log"; }
   fi
   osascript -e "display notification \"$MSG\" with title \"The Crate\" sound name \"Glass\"" 2>/dev/null

@@ -1646,10 +1646,15 @@ def dj_problem(lines):
             "SERATO": "Serato on", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
             "COPY": "USB copy from", "BACKUP": "backup: ", "USB MP3": "USB MP3: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "'}
     health = ""  # (the health check's line is said only when no deck's own problem stands: it never hides one)
+    ours = []  # (backup_name_now, asked once and only for a damaged-USB line)
     for i in range(len(lines) - 1, -1, -1):
         if "PROBLEM" in lines[i]:
             m = re.search(r"((?:REKORDBOX |USB )?[A-Z0-9]+) PROBLEM", lines[i])
             after = fine.get(m.group(1)) if m else None
+            if m and m.group(1) == "BACKUP" and "looks damaged" in lines[i]:
+                ours = ours or [backup_name_now()]
+                if not damaged_stick(lines[i]) or damaged_stick(lines[i]) != ours[0]:
+                    continue  # (about another stick, not plugged in now: never shown, and never hides an older one)
             if not (after and any(after in l and "PROBLEM" not in l for l in lines[i + 1:])):
                 if m and m.group(1) == "HEALTH":
                     health = health or lines[i]
@@ -1966,9 +1971,16 @@ def repair_usb(where="", checked=None, name=None):
     if (checked is not None and checked != usb) or (where and not os.path.realpath(where).startswith(
             os.path.realpath(at) + os.sep)):
         return "That was found on another USB: plug that one in and check again."
-    mine = name or backup.status(DIR, at)["mine"]
-    snap = next((x for st in backup.status(DIR, at)["sticks"] if st["name"] == mine for x in st["snaps"] if x["ok"]),
-                None)
+    got = backup.status(DIR, at)
+    mine = name or got["mine"]
+    # (the same backup the page's own button puts back: the one kept for this repair when it was first seen damaged
+    # (backup.py's "repair": a later backup that looked sound may hold libraries the copy made anew, without your cues),
+    # else the newest good one with a library or songs in it, else the newest good one)
+    st = next((st for st in got["sticks"] if st["name"] == mine), None) or {}
+    oks = [x for x in st.get("snaps") or () if x.get("ok")]
+    pin = (st.get("repair") or {}).get("day") if isinstance(st.get("repair"), dict) else None
+    snap = next((x for x in oks if pin and x["id"] == pin), None) or \
+        next((x for x in oks if x.get("libs") or x.get("songs")), None) or (oks[0] if oks else None)
     return dj_post("/api/dj/backup", {"restore": {"name": mine, "day": snap["id"]}}) if snap else \
         "There is no good backup of this USB on this Mac to put back."
 
@@ -1987,7 +1999,14 @@ def backup_name_now():
     itself), else "". A damaged-USB alert shows, and its button works, only for that stick."""
     at = usb_plugged()
     try:
-        return backup.named(DIR, at) if at else ""
+        if not at:
+            return ""
+        name = backup.named(DIR, at)
+        # (a stick with no id of The Crate's on it yet goes by its name, and a name is no proof: one another stick's
+        # backups are kept under (by that stick's id) may be that other one's alert. Nothing is offered then)
+        if not usb_ask.mark(at) and any(backup.key(v) == backup.key(name) for v in backup.names(DIR)["ids"].values()):
+            return ""
+        return name
     except (OSError, ValueError):
         return ""
 
@@ -3202,7 +3221,12 @@ def dj_post(path, body):
             r = body["restore"] if isinstance(body["restore"], dict) else {}
             if not any(s["name"] == r.get("name") and any(x["id"] == r.get("day") and x["ok"] for x in s["snaps"]) for s in kept):
                 return "That backup is not on this Mac any more."
-            job = ["restore", DIR, at, OUT, r["name"], r["day"], usbroles.which(DIR, at)[0]]  # (that very stick)
+            uid = usbroles.which(DIR, at)[0]
+            # (the page's own press names the stick it showed, by its id: another chosen as main since, in another
+            # tab, is never written. repair_usb, here on this Mac, checks its stick itself)
+            if "target" in body and (not uid or body["target"] != uid):
+                return "Your main USB changed since this page showed it: look again, and nothing on it was changed."
+            job = ["restore", DIR, at, OUT, r["name"], r["day"], uid]  # (that very stick)
         elif not body.get("now"):
             return "Not something a backup can do."
         with open(os.path.join(DIR, "dj.log"), "a") as log:
@@ -3356,7 +3380,8 @@ def dj_post(path, body):
     if path == "/api/dj/usb-role":  # Use as main, Also keep up to date, Ignore; in Options a role changed or Forget
         return usb_role(body)
     if path == "/api/dj/rebuild":  # Rebuild this USB: its check, then (go) the confirm button's erase and put back
-        return rebuild_start(bool(body.get("go")), str(body.get("usb") or ""), body.get("songs"))
+        return rebuild_start(bool(body.get("go")), str(body.get("usb") or ""), body.get("songs"),
+                             str(body.get("token") or ""), str(body.get("mode") or ""))
     if path == "/api/dj/problem-fix":  # the banner's one button, for any PROBLEM line (plain() says what it does)
         return problem_fix(body)
     if path == "/api/dj/health-get":  # "Get a good copy" on a song of his the health check found doesn't play through
@@ -4295,8 +4320,13 @@ def usb_follow():
         if not newer("safety-ok.tsv", ".usb-done"):
             return
         env = None
-    elif (usb_result(read("usb.log").splitlines()) or {}).get("mid"):
-        env = {**os.environ, "CRATE_FINAL": "1"}  # the sync ended without its last copy (stopped, or an older sync.sh)
+    elif os.path.exists(again := os.path.join(DIR, ".usb-again")) or \
+            (usb_result(read("usb.log").splitlines()) or {}).get("mid"):
+        # the sync ended without its last copy (stopped, an older sync.sh, or asked while the USB's copy or full check
+        # still ran: usb.sh's .usb-again): it runs now
+        with contextlib.suppress(OSError):
+            os.remove(again)
+        env = {**os.environ, "CRATE_FINAL": "1"}
     else:
         return
     subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True, env=env,
@@ -4425,10 +4455,11 @@ def rebuild_cut():
     return next((os.path.join(vol, n) for n in names if n and os.path.isdir(os.path.join(vol, n))), "")
 
 
-def rebuild_start(go=False, name="", songs=None):
+def rebuild_start(go=False, name="", songs=None, token="", mode=""):
     """Rebuild this USB (rebuild.py): first only its check, which makes everything safe and changes nothing on the
-    USB; then, on the one confirm button naming that very USB and its songs, the erase and the putting back. Never
-    by itself. Returns an error line, or None."""
+    USB; then, on the one confirm button naming that very USB, its songs, the plan it was shown for (token: each
+    check's own) and what it does (mode: "erase", or "resume": only puts back), the erase and the putting back.
+    Never by itself. Returns an error line, or None."""
     import rebuild
     at = usb_plugged() or rebuild_cut()
     if not at:
@@ -4441,13 +4472,15 @@ def rebuild_start(go=False, name="", songs=None):
     if usb_copy():
         return "A copy to the USB is still going: try again once it's done."
     if go and (st.get("stage") != "ready" or st.get("usb") != os.path.basename(at) or name != st.get("usb")
-               or songs != st.get("songs")):
+               or songs != st.get("songs") or not token or token != st.get("token")
+               or mode != ("resume" if st.get("resume") else "erase")):
         return "Check the USB again first: it isn't the one that was made safe."
     if not go and st.get("stage") == "securing" and time.time() - (st.get("at") or 0) < 3600:
         return None
     if go:  # (the ready state is used up before the start: a double press never starts two)
         rebuild.say(DIR, **{k: v for k, v in st.items() if k != "at"} | {"stage": "starting"})
-    subprocess.Popen([sys.executable, os.path.join(DIR, "rebuild.py"), "go" if go else "check", DIR, at, OUT],
+    subprocess.Popen([sys.executable, os.path.join(DIR, "rebuild.py"), "go" if go else "check", DIR, at, OUT]
+                     + ([token] if go else []),
                      start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
     return None
