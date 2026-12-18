@@ -595,14 +595,15 @@ def _slsk_check(user, pw):
            and not slskshare.SERVER_SIDE.search(line) for line in out.splitlines()):
         slskshare.searched(DIR) if ran else slskshare.searched(DIR, was)  # (put back unless a search was made)
         return "Soulseek said no: that name is taken with a different password. Try another name."
-    if (server or login_failed) and not ran:
+    offline = slskshare.OFFLINE.search(out)  # (no internet, the server out of reach: never signed in)
+    if (server or login_failed or offline) and not ran:
         slskshare.searched(DIR, was)  # (the sign-in itself failed: no search made)
     else:
         slskshare.searched(DIR)  # (one search, just now: the next sync's waits its turn after it)
-    if server or slskshare.OFFLINE.search(out) or login_failed:
+    if server or offline or login_failed:
         if server:
             return "Soulseek's server isn't taking sign-ins right now. Try again later."
-        if slskshare.OFFLINE.search(out) or not slskshare.reachable():
+        if offline or not slskshare.reachable():
             return "Couldn't reach Soulseek. Check the internet, then try again."
         # no answer to the sign-in, the server reachable: a blocked name
         return "Soulseek didn't answer that sign-in. Try again in a minute, or try another name."

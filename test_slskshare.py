@@ -811,13 +811,130 @@ class Sharing(unittest.TestCase):
             self.assertEqual(slskshare._clear(self.sh.share, lambda rel, st: rel == "c.mp3"), ["a.mp3"])
             self.sh.pruned = 0
             self.sh.step()
-        self.assertEqual(self.shared(), {"a.mp3", "c.mp3"})  # b pruned, a stuck
+        # b pruned; a stuck, so the share folder was moved aside whole: a is never shared, c still is
+        self.assertEqual(self.shared(), {"c.mp3"})
+        aside = [n for n in os.listdir(os.path.dirname(self.sh.share)) if n.startswith(slskshare.RETIRED)]
+        self.assertEqual(len(aside), 1)
+        self.assertTrue(os.path.exists(os.path.join(os.path.dirname(self.sh.share), aside[0], "a.mp3")))
         self.assertIn("a.mp3", err.getvalue())
         self.assertTrue(self.sh.running())
         self.assertNotEqual(self.sh.state.get("state"), "error")
+        self.assertTrue(all(os.path.exists(os.path.join(self.music, r)) for r in ("a.mp3", "b.mp3", "c.mp3")))
         self.sh.pruned = 0
-        self.sh.step()  # unlocked: it goes on the next look
+        self.sh.step()  # unlocked: it goes on the next look, and the folder moved aside with it
         self.assertEqual(self.shared(), {"c.mp3"})
+        self.assertEqual([n for n in os.listdir(os.path.dirname(self.sh.share))
+                          if n.startswith(slskshare.RETIRED)], [])
+        self.assertTrue(os.path.exists(os.path.join(self.music, "a.mp3")))
+
+    def test_a_share_folder_that_cant_be_moved_aside_stops_sharing(self):
+        """A stuck link that isn't an approved song's and a share folder that can't be moved aside: links() fails
+        (run() then stops slskd), never shares it."""
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        slskshare.links(self.dir, self.music, self.sh.share)
+        os.remove(os.path.join(self.dir, "safety-ok.tsv"))  # a thrown back
+        real = os.unlink
+        def unlink(p, *a, **k):
+            if os.path.basename(p) == "a.mp3":
+                raise PermissionError(1, "Operation not permitted")
+            return real(p, *a, **k)
+        with mock.patch.object(slskshare.os, "unlink", unlink), mock.patch.object(sys, "stderr", io.StringIO()), \
+                mock.patch.object(slskshare.os, "rename", side_effect=PermissionError(1, "Operation not permitted")):
+            with self.assertRaises(OSError):
+                slskshare.links(self.dir, self.music, self.sh.share)
+
+    def test_never_a_link_made_through_a_link_left_in_the_share_folder(self):
+        """A folder link in the share folder that can't be removed: an approved song under its name is never
+        linked through it (that would put a link outside the share folder, in a library)."""
+        lib, files = self.library()
+        before = files()
+        self.song("Sub/new.mp3")
+        self.approve("Sub/new.mp3")
+        os.makedirs(self.sh.share)
+        os.symlink(os.path.join(lib, "Sub"), os.path.join(self.sh.share, "Sub"))
+        real = os.unlink
+        def unlink(p, *a, **k):
+            if os.path.basename(p) == "Sub":
+                raise PermissionError(1, "Operation not permitted")
+            return real(p, *a, **k)
+        with mock.patch.object(slskshare.os, "unlink", unlink), mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        self.assertEqual(files(), before)  # (nothing made in the library)
+        self.assertFalse(os.path.islink(os.path.join(self.sh.share, "Sub")))
+        self.assertEqual(self.shared(), {os.path.join("Sub", "new.mp3")})
+        # and links() never makes one through a link it finds as it goes
+        os.symlink(os.path.join(lib, "Sub"), os.path.join(self.dir, "elsewhere"))
+        self.assertFalse(slskshare._parent(self.dir, os.path.join("elsewhere", "x.mp3")))
+        self.assertEqual(files(), before)
+
+    def test_free_room_counts_only_what_the_next_look_removes(self):
+        """A file left in the share folder that is never removed (hidden, not a song) is never counted as free."""
+        os.makedirs(self.sh.share)
+        for rel in (".big", "notes.txt", ".hidden.mp3"):
+            with open(os.path.join(self.sh.share, rel), "wb") as f:
+                f.write(b"x" * 100000)
+        self.assertEqual(slskshare.held(self.dir), 0)
+        with open(os.path.join(self.sh.share, "gone.mp3"), "wb") as f:  # (a song's last link: freed next look)
+            f.write(b"x" * 100000)
+        self.assertGreater(slskshare.held(self.dir), 0)
+
+    def test_the_last_counts_stay_when_slskd_doesnt_say_them(self):
+        """slskd not answering its share counts is not a share of none: the last counts stay for soulseek.sh."""
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        self.logged_in = True
+        self.sh.step()
+        self.sh.step()
+        self.assertEqual(self.sh.state["state"], "sharing")
+        self.assertEqual(slskshare.counts(self.dir), "120 4")
+        answer = self.answer
+        for bad in (OSError("timed out"), None, {"local": "?"}):
+            def ans(path, bad=bad):
+                if path != "shares":
+                    return answer(path)
+                if isinstance(bad, Exception):
+                    raise bad
+                return bad
+            self.answer = ans
+            self.sh.state["at"] = 0  # (a minute on: counted again)
+            self.sh.step()
+            self.assertEqual(self.sh.state["state"], "sharing")
+            self.assertEqual(self.sh.shared, [120, 4], bad)
+            self.assertEqual(slskshare.counts(self.dir), "120 4", bad)
+        self.answer = lambda path: {"local": []} if path == "shares" else answer(path)
+        self.sh.state["at"] = 0
+        self.sh.step()  # (slskd saying none: none)
+        self.assertIsNone(self.sh.shared)
+
+    def test_uploads_never_go_uncounted_past_worst_however_the_outages_come(self):
+        """slskd's API answering now and then (every 114 s) and its uploads never counted: slskd is still stopped
+        within WORST of the last count, so what charge() adds is never less than what could have gone out."""
+        self.logged_in = True
+        answer = self.answer
+        t = time.localtime()
+        clock = [time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 9, 0, 0, 0, 0, -1))]
+        with mock.patch.object(slskshare, "_now", lambda: clock[0]), \
+                mock.patch.object(slskshare, "_mono", lambda: clock[0]):
+            self.sh.step()
+            self.sh.step()
+            self.assertTrue(self.sh.running())
+            good = self.sh.good
+            start = clock[0]
+            def ans(path):
+                if path == "transfers/uploads" or (path == "server" and int(clock[0] - start) % 114):
+                    raise OSError("no answer")
+                return answer(path)
+            self.answer = ans
+            while self.sh.running() and clock[0] - start < 600:
+                clock[0] += 1
+                self.sh.step()
+            stopped = clock[0]
+        self.assertFalse(self.sh.running())
+        self.assertLessEqual(stopped - good + slskshare.STOP_WAIT, slskshare.WORST)
+        self.assertGreaterEqual(slskshare.sent_today(self.dir),
+                                slskshare.SPEED * 1024 * (stopped - good + slskshare.STOP_WAIT) - 1)
+        self.assertGreater(slskshare.UNCOUNTED, slskshare.NO_ANSWER)
 
     def test_a_stop_with_its_uploads_counted_charges_nothing_more(self):
         self.logged_in = True
@@ -1349,6 +1466,22 @@ class AppSide(unittest.TestCase):
         said, _ = self.check(NO_INTERNET.splitlines()[0])
         self.assertIn("Check the internet", said)
         self.assertNotIn("another name", said)
+
+    def test_no_internet_at_the_sign_in_check_keeps_the_searches_spacing(self):
+        """No internet: never signed in, so no search made, and the next sync's search never waits for it."""
+        clock = [time.time()]
+        with mock.patch.object(slskshare, "_now", lambda: clock[0]):
+            for line in NO_INTERNET.splitlines()[:1] + ["Connection refused"]:
+                said, seen = self.check(line, searched=clock[0] - 300)
+                self.assertIn("Check the internet", said)
+                self.assertEqual(seen["searched"], 0, line)
+        with open(os.path.join(HERE, "soulseek-login.sh")) as f:
+            sh = f.read()
+        offline = re.search(r"^OFFLINE='([^']*)'", sh, re.M).group(1)
+        self.assertIn('login failed|$SERVERSIDE|$OFFLINE"; }; then', sh)
+        for line in NO_INTERNET.splitlines()[:1] + ["Connection refused"]:
+            self.assertEqual(subprocess.run(["grep", "-q", "-i", "-E", offline], input=line, text=True).returncode,
+                             0, line)
 
 
 # ---------------------------------------------------------------------------------------------------------------
