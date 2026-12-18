@@ -913,8 +913,12 @@ class Sharing(unittest.TestCase):
         self.assertEqual(self.shared(), set())
         self.assertEqual(sorted(self.trash().values()), [b"only copy 1", b"only copy 2", b"only copy 3"])
         self.assertTrue(os.path.exists(os.path.join(self.music, "a.mp3")))  # (the link removed, the song stays)
-        aside = os.path.join(os.path.dirname(self.sh.share), slskshare.RETIRED + "0123abcd")
+        parent = os.path.dirname(self.sh.share)
+        aside = os.path.join(parent, slskshare.RETIRED + "0123abcd")
         os.makedirs(aside)
+        made = slskshare._made(parent)
+        made.retired.add(os.path.basename(aside))  # (one The Crate moved aside)
+        slskshare._made_save(parent, made)
         with open(os.path.join(aside, "left.mp3"), "wb") as f:
             f.write(b"only copy 4")
         self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
@@ -929,10 +933,12 @@ class Sharing(unittest.TestCase):
         self.approve("a.mp3")
         self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
         made = slskshare._made(os.path.dirname(self.sh.share))
-        st = os.lstat(os.path.join(self.sh.share, "a.mp3"))
-        self.assertIn((st.st_dev, st.st_ino), made)
+        p = os.path.join(self.sh.share, "a.mp3")
+        st = os.lstat(p)
+        self.assertTrue(made.has(p, st))
         self.assertEqual(slskshare._clear(self.sh.share, made), [])
-        self.assertNotIn((st.st_dev, st.st_ino), made)
+        self.assertFalse(made.has(p, st))
+        self.assertEqual(made.entries, set())
 
     def test_a_damaged_or_moved_record_never_sends_links_to_the_trash(self):
         """A record that can't be read, is damaged, or names another disk is made again from the folder (links
@@ -951,6 +957,20 @@ class Sharing(unittest.TestCase):
             self.assertEqual(self.shared(), set(), bad)
             self.assertEqual(self.trash(), {}, bad)
             self.assertTrue(all(os.path.exists(os.path.join(self.music, r)) for r in ("a.mp3", "b.mp3")))
+
+    def test_a_record_kept_by_the_version_before_is_still_read(self):
+        """The record as the version before kept it (each link's [disk, inode] only): its links are still The
+        Crate's, removed when sharing is turned off, never sent to the Trash."""
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        os.remove(os.path.join(self.music, "a.mp3"))  # (its link now the song's last name: never a seeded one)
+        st = os.lstat(os.path.join(self.sh.share, "a.mp3"))
+        with open(os.path.join(self.dir, slskshare.MADE), "w") as f:
+            json.dump([[st.st_dev, st.st_ino]], f)
+        self.assertTrue(slskshare.unshare(os.path.join(self.dir, slskshare.LINKS)))
+        self.assertEqual(self.shared(), set())
+        self.assertEqual(self.trash(), {})
 
     def test_a_song_goes_into_a_folder_never_shared_when_the_trash_cant_be_reached(self):
         """The Trash out of reach (macOS privacy, say): a song put in the share folder by hand is moved into a
@@ -1329,6 +1349,167 @@ class Sharing(unittest.TestCase):
             except OSError:
                 pass
         self.assertFalse(alive)
+
+    def unlock(self):
+        """Every folder under the test's own made this user's again (a test locks some), so it can be cleaned up."""
+        for r, dirs, _ in os.walk(self.dir):
+            for d in dirs:
+                if not os.path.islink(os.path.join(r, d)):
+                    os.chmod(os.path.join(r, d), 0o700)
+
+    def stuck(self, name):
+        """os.unlink failing for files of this name, as a locked file's does."""
+        real = os.unlink
+        def unlink(p, *a, **k):
+            if os.path.basename(p) == name:
+                raise PermissionError(1, "Operation not permitted")
+            return real(p, *a, **k)
+        return mock.patch.object(slskshare.os, "unlink", unlink)
+
+    def test_the_upload_deadline_is_looked_at_every_signed_in_turn(self):
+        """slskd's API back after an outage, signed in, and a count that fails just before the deadline: slskd is
+        stopped once UNCOUNTED has passed, never only at the next scheduled count (30 s on)."""
+        self.logged_in = True
+        answer = self.answer
+        t = time.localtime()
+        clock = [time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 9, 0, 0, 0, 0, -1))]
+        with mock.patch.object(slskshare, "_now", lambda: clock[0]), \
+                mock.patch.object(slskshare, "_mono", lambda: clock[0]):
+            self.sh.step()
+            self.sh.step()
+            self.assertTrue(self.sh.running())
+            good = self.sh.good
+            def ans(path):
+                if path == "transfers/uploads" or (path == "server" and 18 <= clock[0] - good < 138):
+                    raise OSError("no answer")
+                return answer(path)
+            self.answer = ans
+            while self.sh.running() and clock[0] - good < 600:
+                clock[0] += 1
+                self.sh.step()
+            stopped = clock[0]
+        self.assertFalse(self.sh.running())
+        self.assertLessEqual(stopped - good, slskshare.UNCOUNTED + slskshare.TICK)
+
+    def test_the_upload_deadline_signed_out_is_never_an_unanswered_sign_in(self):
+        """Signed out just as the uploads' deadline comes: slskd stops, but no sign-in is noted as unanswered (the
+        server had no time to answer: NO_ANSWER hadn't passed)."""
+        self.logged_in = True
+        awake = [10000.0]
+        with mock.patch.object(slskshare, "_mono", lambda: awake[0]):
+            self.sh.step()
+            self.sh.step()
+            self.assertTrue(self.sh.running())
+            self.logged_in = False
+            self.sh.out_since = 0.0  # (as after slskd's API didn't answer for a while)
+            awake[0] = self.sh.good + slskshare.UNCOUNTED
+            self.sh.step()
+        self.assertFalse(self.sh.running())
+        runs = slskshare._load(os.path.join(self.dir, slskshare.ACCOUNT), {}).get("runs", [])
+        self.assertNotIn("noanswer", [r.get("login") for r in runs])
+        self.assertNotIn("offline", [r.get("login") for r in runs])
+
+    def test_a_folder_the_scan_cant_read_moves_the_share_aside(self):
+        """A folder in the share that can't be listed (or whose entries can't be looked at) may still hold a song
+        slskd knows the path of: the share is moved aside whole, never left as it is."""
+        self.addCleanup(self.unlock)
+        self.song("a.mp3")
+        self.song("Sub/b.mp3")
+        self.approve("a.mp3", "Sub/b.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 2)
+        os.remove(os.path.join(self.dir, "safety-ok.tsv"))
+        self.approve("a.mp3")  # b thrown back
+        os.chmod(os.path.join(self.sh.share, "Sub"), 0o100)  # (it can be gone through, not listed)
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            slskshare.links(self.dir, self.music, self.sh.share)
+        self.assertFalse(os.path.exists(os.path.join(self.sh.share, "Sub", "b.mp3")))
+        self.assertTrue(os.path.exists(os.path.join(self.sh.share, "a.mp3")))
+        self.assertTrue(os.path.exists(os.path.join(self.music, "Sub", "b.mp3")))
+
+    def test_a_folder_named_like_one_moved_aside_is_never_swept_unless_the_crate_moved_it(self):
+        """Only the folders The Crate itself moved aside are tidied: one made by hand under the same kind of name
+        is never touched, its songs never removed nor moved."""
+        parent = os.path.join(self.dir, slskshare.LINKS)
+        mine = os.path.join(parent, slskshare.RETIRED + "0123abcd")
+        os.makedirs(mine)
+        self.song("a.mp3")
+        os.link(os.path.join(self.music, "a.mp3"), os.path.join(mine, "a.mp3"))  # (a second name of a song)
+        with open(os.path.join(mine, "only.mp3"), "wb") as f:
+            f.write(b"only copy")
+        self.approve("a.mp3")
+        for _ in range(2):
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+            self.assertEqual(sorted(os.listdir(mine)), ["a.mp3", "only.mp3"])
+        self.assertTrue(slskshare.unshare(parent))
+        self.assertEqual(sorted(os.listdir(mine)), ["a.mp3", "only.mp3"])
+        self.assertEqual(self.trash(), {})
+
+    def test_a_stuck_link_in_a_folder_moved_aside_is_never_counted_as_free(self):
+        """A link that couldn't be removed (the reason its folder was moved aside), its song since thrown away:
+        that room can't be freed by the next look, so it is never counted as free."""
+        self.song("gone.mp3", b"x" * 100000)
+        self.approve("gone.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        os.remove(os.path.join(self.dir, "safety-ok.tsv"))
+        self.approve()
+        with self.stuck("gone.mp3"), mock.patch.object(sys, "stderr", io.StringIO()):
+            slskshare.links(self.dir, self.music, self.sh.share)
+        parent = os.path.dirname(self.sh.share)
+        self.assertEqual(len([n for n in os.listdir(parent) if slskshare.RETIRED_NAME.fullmatch(n)]), 1)
+        os.remove(os.path.join(self.music, "gone.mp3"))
+        self.assertEqual(slskshare.held(self.dir), 0)
+
+    def test_a_song_that_cant_be_moved_is_never_copied_to_the_trash_again_and_again(self):
+        """A song put in the share by hand, in a folder that won't let it be moved: never a copy in the Trash (a
+        move that can't remove the original), look after look; the song stays, never shared."""
+        self.addCleanup(self.unlock)
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        sub = os.path.join(self.sh.share, "Sub")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "mine.mp3"), "wb") as f:
+            f.write(b"only copy")
+        os.chmod(sub, 0o500)
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            for _ in range(3):
+                self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        self.assertEqual(self.trash(), {})
+        self.assertEqual(self.shared(), {"a.mp3"})
+        kept = [os.path.join(r, f) for r, _, fs in os.walk(os.path.dirname(self.sh.share)) for f in fs
+                if f == "mine.mp3"]
+        self.assertEqual([open(p, "rb").read() for p in kept], [b"only copy"])
+
+    def test_a_song_moved_into_the_share_under_another_name_is_never_removed(self):
+        """A link The Crate made removed by hand, and the song itself moved into the share under another name: the
+        same file, but not the entry The Crate made, so it goes to the Trash, never removed."""
+        self.song("a.mp3", b"the song")
+        self.approve("a.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        os.remove(os.path.join(self.sh.share, "a.mp3"))
+        os.rename(os.path.join(self.music, "a.mp3"), os.path.join(self.sh.share, "mine.mp3"))  # (its only copy)
+        slskshare.links(self.dir, self.music, self.sh.share)
+        self.assertEqual(self.shared(), set())
+        self.assertEqual(list(self.trash().values()), [b"the song"])
+
+    def test_links_moved_aside_and_made_again_are_both_removed_never_trashed(self):
+        """The share moved aside and its links made again in a new one: the same song has a link in each. Turning
+        sharing off before the next look removes both (each The Crate's), and nothing goes to the Trash."""
+        self.song("a.mp3")
+        self.song("b.mp3")
+        self.approve("a.mp3", "b.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 2)
+        os.remove(os.path.join(self.dir, "safety-ok.tsv"))
+        self.approve("a.mp3")  # b thrown back, and its link stuck: the share moved aside, a linked again
+        with self.stuck("b.mp3"), mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        parent = os.path.dirname(self.sh.share)
+        (aside,) = [n for n in os.listdir(parent) if slskshare.RETIRED_NAME.fullmatch(n)]
+        self.assertTrue(os.path.exists(os.path.join(parent, aside, "a.mp3")))
+        self.assertTrue(slskshare.unshare(parent))
+        self.assertEqual(self.trash(), {})
+        self.assertEqual([f for _, _, fs in os.walk(parent) for f in fs], [])
+        self.assertTrue(all(os.path.exists(os.path.join(self.music, r)) for r in ("a.mp3", "b.mp3")))
 
 
 class Open(unittest.TestCase):
