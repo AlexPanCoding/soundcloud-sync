@@ -1965,6 +1965,20 @@ def serato_name(usb):
     return "serato@" + (LABEL or os.path.basename((usb or "").rstrip("/")))
 
 
+REDO_WAIT = 30 * 86400  # (how long a redo waits for a USB whose Serato tags it couldn't be written to)
+
+
+def serato_known(dir):
+    """The "serato@..." names of the USBs still known (usb-roles.json: Main and the ones kept or met, by id, tag or
+    name), or None when it can't tell (no record, or one that can't be read): then a redo waits on."""
+    import usbroles
+    rec = usbroles.load(dir)
+    if rec.get("bad") or not rec["sticks"]:
+        return None
+    return {"serato@" + str(n) for k, s in rec["sticks"].items() if isinstance(s, dict)
+            for n in (k, s.get("tag"), s.get("name")) if n}
+
+
 def undoable(hist):
     """What Undo takes back from this run: all of it, but from a USB you keep up to date's run only the Mac's part
     (its own places are under its id, never what Undo with Main in reads; Main's cue put back reaches it after). An
@@ -2252,12 +2266,15 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         redtruth = {r: songs[r].pop("redtruth") for r in redone if isinstance(songs[r].get("redtruth"), dict)}
         redhist = {r: [h for h in songs[r].pop("redhist", None) or () if isinstance(h, dict)] for r in redone}
         redserato = {r: set(songs[r].pop("redserato", None) or ()) for r in redone}  # (USBs whose Serato tags the
-        # redo couldn't be written to yet: it waits for each, even through runs without it, Codex)
+        # redo couldn't be written to yet: it waits for each, even through runs without it, Codex; since when: no
+        # longer than REDO_WAIT, nor for a USB forgotten in Options)
+        redsince = {r: songs[r].pop("redsince", None) for r in redone}
         # (and, from such a run, the shared cues before the redo and what it changed in the places it did write: the
         # run that finishes it is the one Undo takes back, so it puts back all of the redo)
         for r in list(songs):  # (a song not redone now carries none of it)
             if isinstance(songs[r], dict) and r not in redone:
                 songs[r].pop("redtruth", None), songs[r].pop("redhist", None), songs[r].pop("redserato", None)
+                songs[r].pop("redsince", None)
         redids, pre = {}, {}
         seen, both = {}, []
         if not keep:  # cues not kept in step: smart cues only, each place on its own
@@ -2306,20 +2323,26 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             hist = [h for h in hist if h["place"] in done and h["key"] in writes[h["place"]].get(h["rel"], {})]
             hist += [dict(h, redo=True) for r in rels if r in sseen for h in sseen[r]
                      if h["key"] not in force.get(r, ())]
+            still, known = set(), serato_known(dir)
             for rel, was in redone.items():  # (a place not written yet, or held as it can't be written now, Serato's
                 # tags too: the redo stays marked till it is)
                 song = songs[rel]
-                owe = {n for n in redserato.get(rel, ()) if (song.get("srev") or {}).get(n, 0) != song.get("rev", 0)}
+                since = redsince.get(rel) if isinstance(redsince.get(rel), (int, float)) else time.time()
+                owe = {n for n in redserato.get(rel, ()) if (song.get("srev") or {}).get(n, 0) != song.get("rev", 0)
+                       and (known is None or n in known)} if time.time() - since < REDO_WAIT else set()
                 owe |= {serato_name(usb)} if rel in sfailed else set()
                 if rel in edits or owe or \
                         any(rel in (writes.get(p.name) or {}) and p.name not in done for p in places):
                     songs[rel]["redid"], songs[rel]["redhist"] = was, redhist.get(rel, []) + [
                         h for h in undoable(hist) if h["rel"] == rel]  # (a kept stick's own: never Main's Undo, Codex)
+                    still.add(rel)
                     if owe:
-                        songs[rel]["redserato"] = sorted(owe)
+                        songs[rel]["redserato"], songs[rel]["redsince"] = sorted(owe), since
             smart_end(dir, data, seen, both)
+            fresh = undoable(hist)
             hist = undoable(hist + [h for hs in redhist.values() for h in hs])
-            if hist or redone:  # (Undo of the redo: each place as it was; no shared cues while they aren't in step)
+            if fresh or set(redone) - still:  # (Undo of the redo: each place as it was; no shared cues while they
+                # aren't in step. A run that changed nothing, a redo still waiting, adds none: the last one stands)
                 runs = load(os.path.join(dir, "cues-history.json"), [])
                 runs.append({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "usb": os.path.basename(usb),
                              "changes": hist, "truth": {}, "alone": True, **({"redone": redone} if redone else {})})
