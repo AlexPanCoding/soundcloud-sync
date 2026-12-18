@@ -385,22 +385,33 @@ def songs_on(dir, vol, fresh=False):
             return hit[1]
         got = offer(dir, vol)[1]
         if key:
-            _songs[key] = (time.time(), got)
-            for k in [k for k, v in _songs.items() if time.time() - v[0] >= SONGS_KEEP]:
-                del _songs[k]
+            _keep(key, got)
         return got
+
+
+def _keep(key, songs, plugged=None):
+    """Keeps a USB's songs (under _songs_lock), and lets go of every list older than SONGS_KEEP, and with plugged
+    (the keys of every USB plugged in now) of every other USB's: a long-running app never holds the songs of USBs
+    gone long ago."""
+    now = time.time()
+    _songs[key] = (now, songs)
+    for k in [k for k, v in _songs.items() if now - v[0] >= SONGS_KEEP or
+              (plugged is not None and k[0] == key[0] and k not in plugged)]:
+        del _songs[k]
 
 
 def scan(dir, src):
     """For the page: every plugged-in USB with songs that can be copied, and what each offers. Its songs only as
     counts ("songs", and "outside" the ones not in "Everything on it"): the page asks songs() for the ones it shows."""
     usbs = []
-    for vol in volumes():
+    vols = volumes()
+    plugged = {k for k in (_usb_key(dir, v) for v in vols) if k}
+    for vol in vols:
         shown, songs, name, own = offer(dir, vol)
         key = _usb_key(dir, vol)
         if key:
             with _songs_lock:
-                _songs[key] = (time.time(), songs)
+                _keep(key, songs, plugged)
         if shown:
             base = os.path.join(root(), vol)
             older = not any(s["id"].startswith("rb:") for s in shown) and \
@@ -428,7 +439,9 @@ def songs(dir, vol, words="", outside=False, start=0, n=SONGS_PAGE, ids=False):
     got = [t for t in songs_on(dir, vol) if not (outside and t.get("all"))
            and all(w in t["name"].casefold() for w in want)]
     start, n = max(0, int(start)), max(0, min(int(n), 1000))
-    out = {"total": len(got), "mb": round(sum(t["mb"] for t in got)), "songs": got[start:start + n]}
+    # snap: which reading of the USB this page is from (the page starts its list again when it changes)
+    out = {"total": len(got), "mb": round(sum(t["mb"] for t in got)), "songs": got[start:start + n],
+           "snap": "%08x" % zlib.crc32("\n".join(t["id"] for t in got).encode())}
     if ids:
         out["ids"] = [[t["id"], t["mb"], bool(t.get("all"))] for t in got]
     return out

@@ -1079,11 +1079,17 @@ async function songsOf(usb, outside, q, from, n, ids) {  // songs on another USB
     return r.ok ? await r.json() : null;
   } catch (e) { return null; }
 }
-// the next 100 of them after the "from" shown: added to the list only while it is still that list, that long
+// the next 100 of them after the "from" shown: added to the list only while it is still that list, that long. The
+// USB's songs read again meanwhile (snap changed): the list is asked for afresh from the top, as long, so no song is
+// skipped or shown twice
 async function lookSongs(usb, outside, q, key, from) {
-  const r = await songsOf(usb, outside, q, from, 100, false);
+  let r = await songsOf(usb, outside, q, from, 100, false);
   if (!r || key !== tunesKey) return;
-  if (!from) tunes = { ...r, key };
+  if (from && tunes && tunes.key === key && tunes.songs.length === from && r.snap !== tunes.snap) {
+    r = await songsOf(usb, outside, q, 0, Math.min(1000, from + 100), false);
+    if (!r || key !== tunesKey || !tunes || tunes.key !== key || tunes.songs.length !== from) return;
+    tunes = { ...r, key };
+  } else if (!from) tunes = { ...r, key };
   else if (tunes && tunes.key === key && tunes.songs.length === from) tunes = { ...r, key, songs: [...tunes.songs, ...r.songs] };
   else return;
   draw();
@@ -1985,6 +1991,7 @@ function draw() {
     // beside a rekordbox library)
     const all = every && ticked.has(every.id), many = all ? u.outside : u.songs, find = songFind.trim().toLowerCase();
     const key = [u.usb, u.songs, find, all ? 1 : 0].join('\n'), selKey = [u.usb, find, all ? 1 : 0].join('\n');
+    const nowSel = () => [openUsb, songFind.trim().toLowerCase(), every && ticked.has(every.id) ? 1 : 0].join('\n');
     if (many && key !== tunesKey) { tunesKey = key; lookSongs(u.usb, all, find, key, 0); }  // (find: what key was made from)
     const page = tunes && tunes.key === key ? tunes : null;
     if (many) {
@@ -1994,8 +2001,8 @@ function draw() {
       const allShown = !!selAll && selAll.key === selKey;
       const sel = link(allShown ? 'Clear' : 'Select all' + (find && page ? ' ' + num(page.total) : ''), async () => {
         if (allShown) { selAll.ids.forEach(([id]) => tickedSongs.delete(id)); selAll = null; return draw(); }
-        const r = await allSongs(u.usb, all, find,
-          () => [openUsb, find, every && ticked.has(every.id) ? 1 : 0].join('\n') === selKey);
+        // (still: the USB, search and tick as they are when the answer comes, so a search changed meanwhile ticks nothing)
+        const r = await allSongs(u.usb, all, find, () => nowSel() === selKey);
         if (r === null) return;
         if (!r) return say('The songs on "' + u.usb + '" couldn\'t be read. Try again.', true);
         r.ids.forEach(([id, mb, a]) => tickedSongs.set(id, { mb, all: a })); selAll = { key: selKey, ids: r.ids }; draw();
