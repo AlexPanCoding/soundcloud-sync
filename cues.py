@@ -1461,7 +1461,7 @@ def smart_refill(rel, song, places, truth, writes, marks, keep, more=lambda: ())
 
 
 def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, more: [], want=None, refill=True,
-                 seen=None):
+                 seen=None, failed=None):
     """Serato keeps cues in the song file itself: on a USB Serato has used (its _Serato_/database V2), the USB's copy
     of each song gets the smart points in its empty Serato pads, only in its tag's spare room, written on a copy
     swapped in (seratoswap.py): the file keeps its size (usb_tidy.py never takes it for an older copy) and its time
@@ -1470,7 +1470,8 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
     of your own cues (mine(rel, Serato's): the rest, in seconds), unless you asked; your edits on the page reach the
     copies that have them. want: the songs that get smart cues (all with points when None). refill False (smart
     cues off): a redo's new points ("fill") don't go in. seen ({rel: []}): what changed in those songs' pads, for
-    Undo ({"rel", "key", "place", "old", "new"})."""
+    Undo ({"rel", "key", "place", "old", "new"}). failed (a set): gets the songs whose write failed (tried again
+    next run)."""
     if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
         return
     import layout, place, serato, seratoswap, smartedit
@@ -1535,6 +1536,8 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
             marks.append((rel, name, len(add), left, put))
         except Exception as e:
             problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
+            if failed is not None:
+                failed.add(rel)
 
 
 def serato_seen(seen, rel, name, before, copy):
@@ -2281,9 +2284,10 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                             hist.append({"rel": rel, "key": k, "place": p.name, "old": have.get(k), "new": v,
                                          "redo": True})
             done = apply(places, usb, writes, backups, problems, is_open)
-            sseen = {r: [] for r in redone}  # (a redo's changes in Serato's tags too, for Undo, Codex)
+            sseen, sfailed = {r: [] for r in redone}, set()  # (a redo's changes in Serato's tags too, for Undo, Codex)
             smart_serato(dir, src, usb, rels, data, marks, problems,
-                         lambda rel, more: smart_own(rel, songs.get(rel) or {}, places, {}, more), want, refill, sseen)
+                         lambda rel, more: smart_own(rel, songs.get(rel) or {}, places, {}, more), want, refill, sseen,
+                         sfailed)
             done |= {m[1] for m in marks if m[1].startswith("serato@")}
             sfail = set()
             pad_serato(dir, usb, list(force), {r: {} for r in force},
@@ -2299,11 +2303,12 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             hist = [h for h in hist if h["place"] in done and h["key"] in writes[h["place"]].get(h["rel"], {})]
             hist += [dict(h, redo=True) for r in rels if r in sseen for h in sseen[r]
                      if h["key"] not in force.get(r, ())]
-            for rel, was in redone.items():  # (a place not written yet, or held as it can't be written now: the redo
-                # stays marked till it is)
-                if rel in edits or any(rel in (writes.get(p.name) or {}) and p.name not in done for p in places):
+            for rel, was in redone.items():  # (a place not written yet, or held as it can't be written now, Serato's
+                # tags too: the redo stays marked till it is)
+                if rel in edits or rel in sfailed or \
+                        any(rel in (writes.get(p.name) or {}) and p.name not in done for p in places):
                     songs[rel]["redid"], songs[rel]["redhist"] = was, redhist.get(rel, []) + [
-                        h for h in hist if h["rel"] == rel]
+                        h for h in undoable(hist) if h["rel"] == rel]  # (a kept stick's own: never Main's Undo, Codex)
             smart_end(dir, data, seen, both)
             hist = undoable(hist + [h for hs in redhist.values() for h in hs])
             if hist or redone:  # (Undo of the redo: each place as it was; no shared cues while they aren't in step)
@@ -2358,8 +2363,12 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 old_truth[rel] = {k: v for k, v in {**pre[rel], **{k: truth.get(k) for k in keep_pads}}.items()
                                   if v is not None}
             elif truth != before:  # (a cue added to an empty slot stays there too: Undo leaves it on the decks, so the
-                old_truth[rel] = {**before, **{k: v for k, v in truth.items()  # shared cues keep it, Codex)
-                                               if before.get(k) is None and v is not None}}
+                # shared cues keep it, Codex; not one that replaced another deck's cue there, which Undo puts back)
+                kinds = {p.name: p.kind for p in places}  # (the same cue only put in that library's own form: added)
+                swapped = {h["key"] for h in hist[n0:] if h["rel"] == rel and h["old"] is not None
+                           and project(kinds.get(h["place"]), h["key"], h["old"], rel) != h["new"]}
+                old_truth[rel] = {**before, **{k: v for k, v in truth.items()
+                                               if before.get(k) is None and v is not None and k not in swapped}}
             for name, n in b.items():
                 brought[name] = brought.get(name, 0) + n
             for name, keys in w.items():
@@ -2428,8 +2437,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                     any(isinstance(h, tuple) and h[0] == rel for h in held):
                 songs[rel]["redid"], songs[rel]["redkeys"] = was, sorted(redids.get(rel, ()))
                 songs[rel]["redtruth"] = pre.get(rel, redtruth.get(rel, {}))
-                songs[rel]["redhist"] = redhist.get(rel, []) + [
-                    h for h in hist if h["rel"] == rel and h.get("redo") and not h.get("lost") and h["place"] in done
+                songs[rel]["redhist"] = redhist.get(rel, []) + [  # (a kept stick's own: never Main's Undo, Codex)
+                    h for h in undoable(hist) if h["rel"] == rel and h.get("redo") and not h.get("lost") and h["place"] in done
                     and h["key"] in (writes.get(h["place"]) or {}).get(rel, {})]
         smart_end(dir, data, seen, both)
         # what each place holds now becomes its starting point for next time

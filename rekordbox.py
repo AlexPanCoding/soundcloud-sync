@@ -315,17 +315,21 @@ def sync(db, job, models, running, db_file):
             off = {k: v for k, v in json.load(f).items() if k in rows}
     except (OSError, ValueError, AttributeError):
         off = {}
-    pend = None
+    pend, blind = None, False
     if offs and os.path.exists(offs + PENDING):  # (a run whose move was in but whose clock-off.json couldn't be
         try:  # written: its rows' clocks, kept beside it before the commit, stand where the row is at that place now)
             with open(offs + PENDING) as f:
                 pend = json.load(f)
-        except (OSError, ValueError):
+        except OSError:  # (can't be read now: kept as it is, and no row is joined nor moved on a clock it may hold,
+            blind = True  # till a run reads it, Codex)
+        except ValueError:
             pend = {}
         if isinstance(pend, dict):
             off.update({k: v[0] for k, v in pend.items() if k in rows and k not in off and isinstance(v, list)
                         and len(v) == 2 and nfc(at_now.get(k) or "") == nfc(v[1] or "")})
         try:  # (written down for good now; if it can't be, it stays pending and this run still keeps them apart)
+            if blind:
+                raise OSError("the pending note couldn't be read")
             with open(offs + ".tmp", "w") as f:
                 json.dump(off, f, indent=1, sort_keys=True)
             os.replace(offs + ".tmp", offs)
@@ -357,14 +361,18 @@ def sync(db, job, models, running, db_file):
 
     def stage_offs():  # (before the commit: if clock-off.json can't be written after it, the next run still knows)
         if offs and staged:
+            if blind:
+                raise OSError(f"{CLOCK_OFF}{PENDING} couldn't be read, so no row was moved; the next sync tries again")
+            carry = pend if isinstance(pend, dict) else {}  # (an earlier move's, not settled yet: kept with these, Codex)
             with open(offs + PENDING + ".tmp", "w") as f:
-                json.dump({k: [o, p] for k, (o, p) in staged.items()}, f, indent=1, sort_keys=True)
+                json.dump({**carry, **{k: [o, p] for k, (o, p) in staged.items()}}, f, indent=1, sort_keys=True)
             os.replace(offs + PENDING + ".tmp", offs + PENDING)
     for d, l in merges:
         g, k = fact(d).get("grid"), fact(l).get("grid")
         shifts[d] = shift = lag(d, l, renamed, steps, final.get(id(l)), clock, src)
         mine = lambda c: 0 if str(c.ID) not in off else (off[str(c.ID)] if off[str(c.ID)] is not None else 1)
-        own = mine(l) or mine(d)  # (either row's cues on another file's clock than its own: lag() can't see it)
+        own = mine(l) or mine(d) or blind  # (either row's cues on another file's clock than its own: lag() can't see
+        # it; or the pending note of where they are couldn't be read)
         if fact(d).get("bank"):
             apart[d] = "a place in a hot cue bank list, which holds that file's own cue points"
         elif censored(d) and censored(l):
