@@ -16,7 +16,8 @@ const history = {replaceState() {}};
 const A = {src: '', pause() {}};
 const render = () => log.push('render'), fillFilter = () => {}, sizes = new Map();
 const shown = () => document.body.classList.contains('song') ? 0 : render();
-const renewed = async () => { log.push('renewed'); };
+let during = null;
+const renewed = async () => { log.push('renewed'); if (during) await during(); };
 const kv = async (k, d) => d, get = async () => null, savePack = async () => {}, online = () => {}, toast = () => {};
 const api = async () => ({cues: {pads: [], mem: []}, wave: null}), editsFor = async () => [], bandWave = () => null;
 const AUDIO = 'audio', aacUrl = f => '/a/' + f, enc = encodeURIComponent, API = '', PACK_WAIT = 1, notes = () => {}, draw = () => {};
@@ -42,6 +43,13 @@ SCENARIOS = r"""
   acct = 'A'; cur = {s: {f: 'x'}, who: 'A'}; document.body.classList.add('song'); log = [];
   await takeSongs({who: 'B', songs: [{f: 'x'}]});
   out.order = {log: log.filter(x => x !== 'match'), cur, acct};
+  // a row of the account before tapped while the new one's sounds are renewed: nothing of it opens as the new one's
+  acct = 'B'; view = [{f: 'old.mp3', t: 'Old'}]; $('#rows').innerHTML = '<div class="row" data-i="0">Old</div>';
+  cur = {s: view[0], who: 'B'}; document.body.classList.add('song'); A.src = '';
+  let tapped = null;
+  during = async () => { tapped = {rows: $('#rows').innerHTML, view: view.length}; await openSong(0); };
+  await takeSongs({who: 'C', songs: [{f: 'new.mp3'}]}); during = null;
+  out.tap = {tapped, cur, src: A.src};
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e.stack); process.exit(1); });
 """
@@ -75,6 +83,9 @@ class PhoneSwitch(unittest.TestCase):
 
     def test_the_new_accounts_list_is_drawn_after_its_sounds_are_renewed(self):
         self.assertEqual(self.out["order"], {"log": ["renewed", "render"], "cur": None, "acct": "B"})
+
+    def test_the_account_befores_rows_cant_be_opened_while_renewing(self):
+        self.assertEqual(self.out["tap"], {"tapped": {"rows": "", "view": 0}, "cur": None, "src": ""})
 
 
 if __name__ == "__main__":

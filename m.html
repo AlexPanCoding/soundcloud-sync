@@ -200,8 +200,9 @@ let acct = '';
 const mine = e => !e.who || e.who === acct;
 // (another account signed in here: a song open for the one before closes, so none of its cues are taken as this one's;
 // one opened before any account was known is this account's now, as its edits are. The list isn't drawn here: its
-// songs are, once the saved sounds this account doesn't have are let go, so none of their cues is fetched before)
-const setAcct = who => { acct = who; if (cur && cur.who && cur.who !== acct) closeSong(false); else if (cur) cur.who = acct; };
+// songs are, once the saved sounds this account doesn't have are let go, so none of their cues is fetched before.
+// The one before's rows go at once, so none of its songs can be opened as this account's meanwhile)
+const setAcct = who => { if (who !== acct) { view = []; $('#rows').innerHTML = ''; } acct = who; if (cur && cur.who && cur.who !== acct) closeSong(false); else if (cur) cur.who = acct; };
 const editsFor = async f => (await all('edits')).filter(e => e.f === f && mine(e));
 
 // An edit's time is the server's clock (the phone's put right by the skew last seen), and each one is later than the
