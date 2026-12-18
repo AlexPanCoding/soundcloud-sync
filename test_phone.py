@@ -1,5 +1,5 @@
 """The Crate on the iPhone (phone.py): who may open it, and the phone's cue edits merged back in."""
-import json, os, tempfile, time, unittest
+import json, os, tempfile, time, unittest, unittest.mock
 
 import cueedit, phone
 
@@ -310,3 +310,60 @@ class Worker(unittest.TestCase):
         r = subprocess.run(["node", "-e", NODE_SW, "--", os.path.join(os.path.dirname(os.path.abspath(__file__)), "sw.js")],
                            capture_output=True, text=True, timeout=30)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr)
+
+
+class SoundVersion(unittest.TestCase):
+    """The phone's saved sound is kept through a tag edit and let go once the sound itself changes (phone.sound_id)."""
+
+    def ids(self, make):
+        d = tempfile.mkdtemp()
+        out = []
+        for tags, sound in ((b"T" * 100, b"a" * 70000), (b"T" * 900, b"a" * 70000), (b"T" * 100, b"b" * 70000)):
+            p = os.path.join(d, "s")
+            with open(p, "wb") as f:
+                f.write(make(tags, sound))
+            out.append(phone.sound_id(p))
+        return out
+
+    def check(self, make):
+        same, tagged, other = self.ids(make)
+        self.assertTrue(same)
+        self.assertEqual(same, tagged)  # (a tag edit: the same version)
+        self.assertNotEqual(same, other)  # (another sound: a new one)
+
+    def test_mp3(self):
+        def make(tags, sound):
+            n = len(tags)
+            size = bytes([(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127])
+            return b"ID3\x04\x00\x00" + size + tags + sound
+        self.check(make)
+
+    def test_flac(self):
+        self.check(lambda tags, sound: b"fLaC" + b"\x00" + (34).to_bytes(3, "big") + b"S" * 34 +
+                   b"\x84" + len(tags).to_bytes(3, "big") + tags + sound)
+
+    def test_wav_and_aiff(self):
+        self.check(lambda tags, sound: b"RIFF\x00\x00\x00\x00WAVE" + b"LIST" + len(tags).to_bytes(4, "little") + tags +
+                   b"data" + len(sound).to_bytes(4, "little") + sound)
+        self.check(lambda tags, sound: b"FORM\x00\x00\x00\x00AIFF" + b"NAME" + len(tags).to_bytes(4, "big") + tags +
+                   b"SSND" + (len(sound) + 8).to_bytes(4, "big") + b"\x00" * 8 + sound)
+
+    def test_m4a(self):
+        atom = lambda kind, body: (len(body) + 8).to_bytes(4, "big") + kind + body
+        self.check(lambda tags, sound: atom(b"ftyp", b"M4A ") + atom(b"moov", tags) + atom(b"mdat", sound))
+
+    def test_read_once_a_file_change(self):
+        import app
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "x.mp3"), "wb") as f:
+            f.write(b"a" * 1000)
+        calls = []
+        real = phone.sound_id
+        with unittest.mock.patch.object(app, "OUT", d), unittest.mock.patch.dict(app._sound_ids, clear=True), \
+                unittest.mock.patch.object(phone, "sound_id", lambda p: calls.append(p) or real(p)):
+            s = {"rel": "x.mp3", "size": 1000, "mtime": 5}
+            v = app.sound_v(s)
+            self.assertEqual((app.sound_v(s), len(calls)), (v, 1))
+            app.sound_v({**s, "mtime": 6})
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(app.sound_v({"rel": "y.mp3", "size": 0, "mtime": 0}), "")

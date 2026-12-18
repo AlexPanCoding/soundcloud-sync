@@ -4,6 +4,7 @@ import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {start, connectMac, sha} from './harness.mjs';
 import {webcrypto as crypto} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 
 let env;
 before(async () => { env = await start({INVITE_ONLY: '1', INVITES: 'listed@example.com, other@example.com', TOTAL_GB: '0.00005'}); });
@@ -78,6 +79,18 @@ test("the administrator's invite makes the account with admin.txt's address; nev
   assert.equal((await again('/api/me')).data.email, 'boss@example.com');
   assert.equal((await env.db.prepare("SELECT count(*) n FROM users WHERE email = 'boss@example.com'").first()).n, 1);
   assert.match((await env.client()('/join', {method: 'POST', form: {c: code}})).data, /used or has run out/);  // (once)
+  // (an admin invite made before the account was there, still unused: never signs in to it once it's over a day old)
+  const old = await mk(), t = Math.floor(Date.now() / 1000);
+  await env.db.prepare("UPDATE invites SET created = ?, expires = ? WHERE user_id IS NULL AND email = 'boss@example.com'")
+    .bind(t - 2 * 86400, t + 12 * 86400).run();
+  assert.match((await env.client()('/join', {method: 'POST', form: {c: old}})).data, /used or has run out/);
+  // (./deploy.sh invite --admin lets every older unused admin invite run out before it makes the new one)
+  const fresh = await mk();
+  const line = readFileSync(new URL('../deploy.sh', import.meta.url), 'utf8').split('\n')
+    .find(l => /sql "UPDATE invites SET expires = unixepoch\(\)/.test(l));
+  assert.ok(line, "deploy.sh's line");
+  await env.db.prepare(line.match(/sql "([^"]+)"/)[1].replace('$lo', 'boss@example.com')).run();
+  assert.match((await env.client()('/join', {method: 'POST', form: {c: fresh}})).data, /used or has run out/);
   // (a blocked account stays out)
   await env.db.prepare('UPDATE users SET blocked = 1 WHERE id = ?').bind(boss).run();
   try {

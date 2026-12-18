@@ -90,11 +90,11 @@ def find(dir, timeout=10):
 def _base(dir):
     """The address this Mac's calls go to: the one its token came from. A Mac connected before that address was kept
     with its token (the app's own then, URL) keeps that one, pinned on first use, so an address found later never gets
-    its token."""
+    its token. Only a published URL is pinned: a git install's own is the local test one (localhost), never pinned."""
     c = load(dir)
     if c.get("url"):
         return c["url"]
-    if token(dir):
+    if token(dir) and _published(URL):
         with change(dir) as c:
             c.setdefault("url", URL)
             return c["url"]
@@ -103,7 +103,7 @@ def _base(dir):
 
 def _shown(dir, c):
     """_base without pinning (for the page)."""
-    return c.get("url") or (URL if token(dir) else _kept(dir) or URL)
+    return c.get("url") or (URL if token(dir) and _published(URL) else _kept(dir) or URL)
 BATCH = 20
 _lock = threading.Lock()   # one run at a time
 VERSION = ""                # the app's version (app.py sets it), carried by a shared cue style

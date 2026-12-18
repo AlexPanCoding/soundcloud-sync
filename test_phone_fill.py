@@ -110,6 +110,13 @@ SCENARIOS = r"""
   reset(['a']); est = null; let once = true;
   hooks.put = (s, k, v) => { if (k === 'taken' && once && 'a' in v) { once = false; const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; } };
   await fill(); out.quota = {kept: Object.keys(taken), cached: cache.size, stored: Object.keys(store.kv.taken || {})};
+  // the same when its version can't be written down, or any other write fails: the list and the sound files agree
+  out.quotaV = [];
+  for (const [key, name] of [['takenV', 'QuotaExceededError'], ['takenV', 'UnknownError'], ['taken', 'UnknownError']]) {
+    reset(['a']); songs = [{f: 'a', v: '1'}]; est = null; let first = true;
+    hooks.put = (s, k, v) => { if (k === key && first && (k !== 'taken' || 'a' in v)) { first = false; const e = new Error('no'); e.name = name; throw e; } };
+    await fill(); out.quotaV.push({kept: Object.keys(taken), cached: cache.size, stored: Object.keys(store.kv.taken || {})});
+  }
   // a song replaced at the same path: its old saved sound goes and the new one is saved
   reset(['a', 'b'], ['a', 'b']); est = () => ({usage: used(), quota: 50 * GB});
   songs = [{f: 'a', v: '1'}, {f: 'b', v: '1'}]; await renewed(); const first = clone(store.kv.takenV);
@@ -179,6 +186,8 @@ class PhoneFill(unittest.TestCase):
 
     def test_a_song_not_written_down_is_not_counted_as_saved(self):
         self.assertEqual(self.out["quota"], {"kept": [], "cached": 0, "stored": []})
+        for got in self.out["quotaV"]:  # (a line only with its sound, a sound only with its line)
+            self.assertEqual(got, {"kept": [], "cached": 0, "stored": []})
 
     def test_a_song_replaced_at_the_same_path_is_saved_again(self):
         r = self.out["replaced"]

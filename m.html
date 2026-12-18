@@ -194,9 +194,10 @@ async function editTx(fn) {
     s.getAll().onsuccess = ev => { out = fn(s, ev.target.result); };
     t.oncomplete = () => ok(out); t.onerror = t.onabort = () => no(t.error); });
 }
-// (each edit is the account's that made it: signed in to another account here, it waits for its own, never sent to this one)
+// (each edit is the account's that made it: signed in to another account here, it waits for its own, never sent to this one;
+// one made before any account was known, or on the Mac (who empty), belongs to none: sent wherever the phone is now)
 let acct = '';
-const mine = e => e.who === undefined || e.who === acct;
+const mine = e => !e.who || e.who === acct;
 const editsFor = async f => (await all('edits')).filter(e => e.f === f && mine(e));
 
 // An edit's time is the server's clock (the phone's put right by the skew last seen), and each one is later than the
@@ -595,7 +596,7 @@ async function saveSongs(gen) {
       if (gen !== fillGen || !isOn || document.hidden || !onWifi()) break;
       if (f in taken || now - (missed[f] || 0) < RETRY) continue;  // (no sound copy yet a while ago: tried again later)
       if (!(await fits(sizeOf(f), rank))) { fillWhy = 'full'; break; }  // (nothing made to go before it's here)
-      let added = 0;
+      let kept = false;  // (its sound and its line in the list both written down: only then is it saved)
       try {
         const had = await get('packs', f);  // (one pack a song: one kept with its waveform is used as it is)
         if (!had || !had.wave) await savePack(await api('/m/api/pack?f=' + enc(f), null, PACK_WAIT));
@@ -607,13 +608,16 @@ async function saveSongs(gen) {
         sizes.set(f, b.size);
         if (!(await room(b.size, rank))) { fillWhy = 'full'; break; }
         await c.put(aacUrl(f), new Response(b, {headers: {'Content-Type': 'audio/mp4', 'Content-Length': String(b.size)}}));
-        taken[f] = added = b.size; used += b.size; await put('kv', taken, 'taken');
-        const s = songs.find(x => x.f === f);
+        const s = songs.find(x => x.f === f);  // (its version first: the list's line is written last, once all else is down)
         if (s && s.v) { const v = await kv('takenV', {}); v[f] = s.v; await put('kv', v, 'takenV'); }
+        taken[f] = b.size;
+        try { await put('kv', taken, 'taken'); } catch (e) { delete taken[f]; throw e; }
+        kept = true; used += b.size;
         if (++n % 5 === 0) { ({used, cap} = await space()); storeLine(); }
       } catch (e) {
-        if (added && taken[f] === added) { delete taken[f]; used -= added; }  // (its sound undone: never listed as saved)
-        if (full(e)) { await c.delete(aacUrl(f)).catch(() => {}); if (!(await dropOne(at, rank))) { fillWhy = 'full'; break; } continue; }
+        // (not listed as saved: its sound goes too, whatever went wrong, so the list and the sound files always agree)
+        if (!kept) await c.delete(aacUrl(f)).catch(() => {});
+        if (full(e)) { if (!(await dropOne(at, rank))) { fillWhy = 'full'; break; } continue; }
         if ([402, 429, 503].includes(e.status)) { fillWhy = e.message || 'more later'; break; }  // (the cloud's limit for now)
         if (!e.status && !e.slow) { online(false); break; }
         missed[f] = Date.now(); await put('kv', missed, 'missed');  // (that one song: on to the next)

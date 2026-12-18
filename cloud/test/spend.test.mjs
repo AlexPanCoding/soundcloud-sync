@@ -158,6 +158,25 @@ test('space reserved for an upload raises the month\'s whole-cloud peak at once 
   } finally { await e.stop(); }
 });
 
+test('the peak not noted (the database refusing it): the space reserved for an upload or a playlists file is given back', async () => {
+  const e = await start({});
+  try {
+    const web = await signIn(e, 'nopeak@example.com'), mac = await connectMac(e, web);
+    const u = async () => e.db.prepare("SELECT bytes_used b, lists_bytes l, lists_busy y FROM users WHERE email = 'nopeak@example.com'").first();
+    const was = await u();
+    for (const when of ['INSERT', 'UPDATE'])
+      await e.db.prepare(`CREATE TRIGGER no_peak_${when} BEFORE ${when} ON spend WHEN NEW.who = '*' BEGIN SELECT RAISE(ABORT, 'no'); END`).run();
+    const d = 'np'.repeat(100), s = await sha(d);
+    const r = await mac(`/api/mac/blob?sha=${s}&kind=cover`, {method: 'PUT', raw: d,
+      headers: {'Content-Type': 'application/octet-stream', 'Content-Length': String(d.length)}});
+    assert.ok(r.status >= 500, String(r.status));
+    assert.deepEqual(await u(), was);
+    const l = await mac('/api/mac/lists', {method: 'POST', json: {hash: 'b'.repeat(64), lists: [{name: 'A', files: ['a.mp3']}]}});
+    assert.ok(l.status >= 500, String(l.status));
+    assert.deepEqual(await u(), was);  // (its size and the lock both put back: the Mac sends it again)
+  } finally { await e.stop(); }
+});
+
 test("one account's daily cap: refused before R2, the space given back, and nobody else's month used", async () => {
   const {mac, id} = await user('busy@example.com');
   const before = await month();

@@ -244,8 +244,8 @@ export async function blob(req, env, user) {
       AND ((SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans)) + ?1 <= ?4`)
     .bind(n, user.id, L.bytes, L.total).run();
   if (room.meta.changes !== 1) return full(env, user, at, n);
-  await notePeak(env, at);
   const refund = () => env.DB.prepare('UPDATE users SET bytes_used = max(0, bytes_used - ?) WHERE id = ?').bind(n, user.id).run();
+  try { await notePeak(env, at); } catch (err) { await refund(); throw err; }  // (no put made: its space given back)
   // (its row says "on its way" with this put's own token until the put is done: gc and an account's delete leave it be)
   const tok = 1 + crypto.getRandomValues(new Uint32Array(1))[0] % 2_000_000_000;
   const ins = await env.DB.prepare('INSERT OR IGNORE INTO blobs (user_id, sha, kind, size, created, pending) VALUES (?, ?, ?, ?, ?, ?)')
@@ -393,13 +393,15 @@ export async function putLists(req, env, user) {
       return fail(409, 'Your playlists are already on their way.');
     return full(env, user, at, n);
   }
-  await notePeak(env, at);
+  let tried = false;
   try {  // (lists_hash unchanged either way, so the Mac sends it again)
+    await notePeak(env, at);
+    tried = true;
     await r2(env, user.id).put(`u/${user.id}/lists.json`, text, {httpMetadata: {contentType: 'application/json'}});
   } catch (err) {
-    // (over the R2 budget: no put was made, so the old copy stays, counted at its own size again; any other failure
-    // may have left either copy: counted at the larger)
-    await (err instanceof Refused
+    // (over the R2 budget, or the peak not noted: no put was made, so the old copy stays, counted at its own size again;
+    // any other failure may have left either copy: counted at the larger)
+    await (!tried || err instanceof Refused
       ? env.DB.prepare(`UPDATE users SET bytes_used = max(0, bytes_used - lists_bytes + ?1), lists_bytes = ?1, lists_busy = 0
           WHERE id = ?2`).bind(old, user.id)
       : env.DB.prepare('UPDATE users SET lists_busy = 0 WHERE id = ?').bind(user.id)).run();

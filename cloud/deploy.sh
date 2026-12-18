@@ -188,6 +188,8 @@ case "${1:-deploy}" in
       # browser session has run out and no other sign-in is set up)
       sql "SELECT id FROM users WHERE email = '$lo'" | grep -q '"id"' && days=1 what="Sign-in link"
       label=admin email="'$lo'"
+      # (the new link is the only one: any older admin invite still unused runs out now)
+      sql "UPDATE invites SET expires = unixepoch() WHERE email = '$lo' AND user_id IS NULL AND expires > unixepoch()" >/dev/null
     fi
     code=$(openssl rand -base64 33 | tr '+/' '-_' | tr -d '=\n')
     hash=$(printf '%s' "$code" | shasum -a 256 | cut -d' ' -f1)

@@ -827,6 +827,17 @@ class Automatic(unittest.TestCase):
         with mock.patch.object(cloud, "URL", "http://localhost:8787"):
             self.assertEqual(cloud.find(d), "https://crate.example.workers.dev")
 
+    def test_a_git_installs_local_address_is_never_pinned_to_a_token(self):
+        d = tempfile.mkdtemp()
+        cloud._keep_token(d, "tok-" + "x" * 40)  # (a token, no address kept with it, none kept from the release)
+        with mock.patch.object(cloud, "URL", "http://localhost:8787"):
+            self.assertEqual(cloud._base(d), "http://localhost:8787")
+            self.assertNotIn("url", cloud.load(d))  # (not pinned to localhost)
+            with open(os.path.join(d, cloud.KEPT), "w") as f:
+                f.write("https://crate.example.workers.dev\n")
+            self.assertEqual(cloud._base(d), "https://crate.example.workers.dev")  # (the published one, once kept)
+            self.assertEqual(cloud.status(d)["url"], "https://crate.example.workers.dev")
+
     def test_the_cloud_address_release_never_becomes_the_latest(self):
         with open(cloud.__file__) as f:
             line = next(ln for ln in f if "gh release create cloud" in ln)
