@@ -308,13 +308,15 @@ export async function joinUse(req, env) {
   const hash = await sha256(c), user = newId(), t = now();
   // (the administrator's invite carries its address: one account per address, so when that account is already there the
   // invite signs in to it, once: the way back in when every browser session has run out and no other sign-in is set up)
+  // (a sign-in link lasts a day from when it was made: an older admin invite, made before the account was there, never
+  // signs in to it)
   const inv = await env.DB.prepare('SELECT email FROM invites WHERE hash = ? AND user_id IS NULL AND expires > ?').bind(hash, t).first();
   const email = inv?.email ? String(inv.email).toLowerCase() : null;
   const had = email && await env.DB.prepare('SELECT id, blocked FROM users WHERE email = ?').bind(email).first();
   if (had) {
     if (had.blocked) return page('Join The Crate', '<p>That account is blocked.</p>', 403);
-    const used = await env.DB.prepare('UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ? RETURNING 1')
-      .bind(had.id, hash, t).first();
+    const used = await env.DB.prepare(`UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ?
+        AND created > ? - 86400 RETURNING 1`).bind(had.id, hash, t, t).first();
     if (!used) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
     return signedIn(req, env, had.id, '/link');
   }

@@ -77,6 +77,9 @@ SCENARIOS = r"""
   sent = []; await send(); const asB = {sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.map(e => e.id)};
   acct = 'A'; sent = []; await send();
   out.accounts = {asB, asA: {sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.length}};
+  // one made before any account was known (who empty) belongs to none: sent wherever the phone is now
+  store.edits = [{n: 1, id: 'u1', f: 'here.mp3', t: 6, sent: false, base: {}, pads: [], mem: [], who: ''}];
+  acct = 'A'; sent = []; await send(); out.unowned = {sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.length};
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e.stack); process.exit(1); });
 """
@@ -123,6 +126,7 @@ class PhoneClash(unittest.TestCase):
     def test_an_edit_waits_for_the_account_that_made_it(self):
         self.assertEqual(self.out["accounts"], {"asB": {"sent": [["b1"]], "left": ["a1"]},
                                                 "asA": {"sent": [["a1"]], "left": 0}})
+        self.assertEqual(self.out["unowned"], {"sent": [["u1"]], "left": 0})
 
 
 if __name__ == "__main__":

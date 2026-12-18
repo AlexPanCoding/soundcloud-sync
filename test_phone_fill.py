@@ -110,12 +110,23 @@ SCENARIOS = r"""
   reset(['a']); est = null; let once = true;
   hooks.put = (s, k, v) => { if (k === 'taken' && once && 'a' in v) { once = false; const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; } };
   await fill(); out.quota = {kept: Object.keys(taken), cached: cache.size, stored: Object.keys(store.kv.taken || {})};
+  // the same when its version can't be written down, or any other write fails: the list and the sound files agree
+  out.quotaV = [];
+  for (const [key, name] of [['takenV', 'QuotaExceededError'], ['takenV', 'UnknownError'], ['taken', 'UnknownError']]) {
+    reset(['a']); songs = [{f: 'a', v: '1'}]; est = null; let first = true;
+    hooks.put = (s, k, v) => { if (k === key && first && (k !== 'taken' || 'a' in v)) { first = false; const e = new Error('no'); e.name = name; throw e; } };
+    await fill(); out.quotaV.push({kept: Object.keys(taken), cached: cache.size, stored: Object.keys(store.kv.taken || {})});
+  }
   // a song replaced at the same path: its old saved sound goes and the new one is saved
   reset(['a', 'b'], ['a', 'b']); est = () => ({usage: used(), quota: 50 * GB});
   songs = [{f: 'a', v: '1'}, {f: 'b', v: '1'}]; await renewed(); const first = clone(store.kv.takenV);
   songs = [{f: 'a', v: '2'}, {f: 'b', v: '1'}]; await renewed();
   const gone = {kept: Object.keys(taken).sort(), cached: cache.has(aacUrl('a'))};
   await fill(); out.replaced = {first, gone, after: Object.keys(taken).sort(), v: store.kv.takenV, aac: gets.aac};
+  // versions kept in the Mac's old form (size-mtime): taken as none yet, so no saved sound goes
+  reset(['a', 'b'], ['a', 'b']); store.kv.takenV = {a: '4000000-1700000000', b: '5000-1'};
+  songs = [{f: 'a', v: '0123456789abcdef'}, {f: 'b', v: 'fedcba9876543210'}]; await renewed();
+  out.oldForm = {kept: Object.keys(taken).sort(), cached: cache.size, v: store.kv.takenV};
   // saving shows on the list (its marks, "On this phone") as soon as it's done
   reset(['a', 'b']); est = null; renders = 0; await fill(); out.shown = renders;
   console.log(JSON.stringify(out));
@@ -179,6 +190,8 @@ class PhoneFill(unittest.TestCase):
 
     def test_a_song_not_written_down_is_not_counted_as_saved(self):
         self.assertEqual(self.out["quota"], {"kept": [], "cached": 0, "stored": []})
+        for got in self.out["quotaV"]:  # (a line only with its sound, a sound only with its line)
+            self.assertEqual(got, {"kept": [], "cached": 0, "stored": []})
 
     def test_a_song_replaced_at_the_same_path_is_saved_again(self):
         r = self.out["replaced"]
@@ -187,6 +200,10 @@ class PhoneFill(unittest.TestCase):
         self.assertEqual(r["after"], ["a", "b"])
         self.assertEqual(r["v"], {"a": "2", "b": "1"})
         self.assertEqual(r["aac"], 1)
+
+    def test_versions_in_the_macs_old_form_never_drop_a_saved_song(self):
+        self.assertEqual(self.out["oldForm"], {"kept": ["a", "b"], "cached": 2,
+                                               "v": {"a": "0123456789abcdef", "b": "fedcba9876543210"}})
 
     def test_in_safari_it_says_add_to_home_screen(self):
         self.assertEqual(self.out["safari"], "Add to Home Screen to keep songs offline.")

@@ -2590,6 +2590,20 @@ def pad_keyed_rel(rel, pads, mem):
     return pad_keyed(rel, pads, mem) if song_path(rel) else None
 
 
+_sound_ids = {}  # {rel: (size, mtime, phone.sound_id)}: read again only once the file changes
+
+
+def sound_v(s):
+    """A song's sound version for the phone (phone.sound_id), read once a file change."""
+    if not s.get("size"):
+        return ""
+    key = (s["size"], s["mtime"])
+    got = _sound_ids.get(s["rel"])
+    if not got or got[:2] != key:
+        got = _sound_ids[s["rel"]] = (*key, phone.sound_id(os.path.join(OUT, s["rel"])))
+    return got[2]
+
+
 def phone_songs():
     """The iPhone page's song list: only what its rows, filters and review need."""
     sm = smartedit.view(DIR)
@@ -2598,8 +2612,9 @@ def phone_songs():
     return {"songs": [{"f": s["rel"], "t": s["title"], "a": s["artist"], "bpm": s["bpm"], "k": s["musical_key"],
                        "g": s["genres"], "pl": s["playlist"], "lists": s["lists"], "liked": "liked" in s,
                        "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0),
-                       # (the file's version: a song replaced at the same path lets the phone's saved sound go)
-                       **({"v": f'{s["size"]}-{s["mtime"]}'} if s.get("size") else {})} for s in dj.library(DIR, OUT)],
+                       # (the sound's version: a song replaced at the same path lets the phone's saved sound go; a
+                       # tag edit doesn't)
+                       **({"v": v} if (v := sound_v(s)) else {})} for s in dj.library(DIR, OUT)],
             "liked": liked.folder(DIR) or liked.DEFAULTS["folder"]}
 
 
