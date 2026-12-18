@@ -96,6 +96,22 @@ test('one account never reaches another account\'s songs, files or edits', async
   assert.equal((await a.web(loc)).data, 'aac-bytes-of-a');
 });
 
+test("a phone's edits made for one account are taken by no other signed in there since (another tab)", async () => {
+  const a = await user('tab-a@example.com'), b = await user('tab-b@example.com');
+  await b.mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'Same.mp3', hash: 'h', cues: {'hot:A': pad(1000, 'A')}}]}});
+  const aId = (await a.web('/m/api/songs')).data.who, bId = (await b.web('/m/api/songs')).data.who;
+  const e = id => ({id, f: 'Same.mp3', t: Date.now() / 1000, base: {pads: pads8(pad(1000, 'A')), mem: []},
+    pads: pads8(pad(1000, 'A'), pad(2000, 'B')), mem: []});
+  const r = await b.web('/m/api/sync', {method: 'POST', json: {who: aId, edits: [e('ta1')]}});
+  assert.equal(r.status, 409);
+  assert.equal(r.data.account, bId);  // (the phone asks for its list again: its edits then wait for their own account)
+  assert.equal((await env.db.prepare("SELECT count(*) n FROM edits WHERE id = 'ta1'").first()).n, 0);
+  assert.equal((await b.web('/m/api/pack?f=Same.mp3')).data.cues.pads[1], null);
+  // its own (and an older phone's, saying none): taken
+  assert.deepEqual((await b.web('/m/api/sync', {method: 'POST', json: {who: bId, edits: [e('tb1')]}})).data.done, ['tb1']);
+  assert.deepEqual((await b.web('/m/api/sync', {method: 'POST', json: {edits: [e('tb2')]}})).data.done, ['tb2']);
+});
+
 test('phone sync: merged per pad, each edit once, conflicts newest wins, undo and swap', async () => {
   const {web, mac} = await user('sync@example.com');
   await mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'S.mp3', hash: 'h', cues: {'hot:A': pad(1000, 'A')}}]}});

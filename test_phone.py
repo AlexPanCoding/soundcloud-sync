@@ -367,3 +367,37 @@ class SoundVersion(unittest.TestCase):
             app.sound_v({**s, "mtime": 6})
             self.assertEqual(len(calls), 2)
             self.assertEqual(app.sound_v({"rel": "y.mp3", "size": 0, "mtime": 0}), "")
+
+    def test_a_file_not_read_is_read_again(self):
+        import app
+        d = tempfile.mkdtemp()
+        s = {"rel": "x.mp3", "size": 1000, "mtime": 5}
+        with unittest.mock.patch.object(app, "OUT", d), unittest.mock.patch.dict(app._sound_ids, clear=True):
+            self.assertEqual(app.sound_v(s), "")  # (not there for now: no version)
+            with open(os.path.join(d, "x.mp3"), "wb") as f:
+                f.write(b"a" * 1000)
+            self.assertTrue(app.sound_v(s))  # (the same size and time, now read)
+
+    def test_a_song_with_the_same_intro_is_another_sound(self):
+        # (two WAVs opening on the same half second of silence, then other sounds of other lengths)
+        d = tempfile.mkdtemp()
+        out = []
+        for rest in (b"\x01" * 300000, b"\x02" * 500000, b"\x01" * 300000 + b"\x00" * 2 + b"\x01" * 99998):
+            sound = b"\x00" * 88200 + rest
+            p = os.path.join(d, "s.wav")
+            with open(p, "wb") as f:
+                f.write(b"RIFF\x00\x00\x00\x00WAVE" + b"data" + len(sound).to_bytes(4, "little") + sound)
+            out.append(phone.sound_id(p))
+        self.assertEqual(len(set(out)), 3)
+        self.assertEqual(len({v[:16] for v in out}), 1)  # (the form the phone kept before: the same first part)
+
+    def test_tags_after_the_sound_are_not_the_sound(self):
+        d = tempfile.mkdtemp()
+        sound = bytes(range(256)) * 1000
+        out = []
+        for tail in (b"", b"TAG" + b"x" * 125, b"TAG" + b"y" * 125):
+            p = os.path.join(d, "s.mp3")
+            with open(p, "wb") as f:
+                f.write(b"ID3\x04\x00\x00\x00\x00\x00\x0a" + b"T" * 10 + sound + tail)
+            out.append(phone.sound_id(p))
+        self.assertEqual(len(set(out)), 1)

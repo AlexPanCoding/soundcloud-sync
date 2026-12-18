@@ -213,7 +213,7 @@ async function api(path, body, wait = 20000) {
     if (r.status === 401) location.href = API + '/signin?next=/m/';  // (the cloud: signed out)
     const at = Date.parse(r.headers.get('Date') || '');  // (the phone's clock against the server's: edits are dated by it)
     if (at) { const d = at - Date.now(); skew = Math.abs(d) < 2000 ? 0 : d; put('kv', skew, 'skew').catch(() => {}); }
-    if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status); e.status = r.status; throw e; }
+    if (!r.ok) { const j = await r.json().catch(() => ({})), e = new Error(j.error || 'HTTP ' + r.status); e.status = r.status; e.data = j; throw e; }
     return await r.json();
   } catch (e) { if (e.name === 'AbortError') e.slow = true; throw e; }  // (slow: no answer in time, maybe still there)
   finally { clearTimeout(timer); }
@@ -538,11 +538,26 @@ async function renewed() {
   const was = await kv('takenV', {}), now = {}, old = [];
   // (a version kept in the Mac's old form, size-mtime, counts as none yet: the new one is taken as it is, nothing goes)
   const known = v => v && !/^\d+-\d+$/.test(v) ? v : '';
-  for (const s of songs) if (s.f in taken && s.v) { const k = known(was[s.f]); if (k && k !== s.v) old.push(s.f); else now[s.f] = k || s.v; }
+  for (const s of songs) if (s.f in taken) {
+    // (listed with no version for now (the Mac couldn't read it): the one kept stays, to be told apart from the next)
+    if (!s.v) { if (was[s.f]) now[s.f] = was[s.f]; continue; }
+    // (one kept in the form before the sound's length and middle were in it, the same first 64 KB: the new one taken)
+    const k = known(was[s.f]), same = k && (k === s.v || s.v.startsWith(k + '.'));
+    if (k && !same) old.push(s.f); else now[s.f] = same ? s.v : k || s.v;
+  }
   if (old.length) {
     const c = await caches.open(AUDIO).catch(() => null);
     for (const f of old) { if (c) await c.delete(aacUrl(f)).catch(() => {}); delete taken[f]; }
     await put('kv', taken, 'taken').catch(() => {});
+    // (its waveform, beat grid and length were the old recording's: fetched again with the new sound; its cues and
+    // any edits not yet sent stay)
+    const at = await kv('packAt', {});
+    for (const f of old) {
+      const p = await get('packs', f).catch(() => null);
+      if (p && p.wave) { delete p.wave; await put('packs', p).catch(() => {}); }
+      delete at[f];
+    }
+    await put('kv', at, 'packAt').catch(() => {});
   }
   for (const [f, v] of Object.entries(was)) if (!(f in now) && f in taken && !songs.some(s => s.f === f)) now[f] = v;
   await put('kv', now, 'takenV').catch(() => {});
@@ -811,7 +826,8 @@ async function change(fn) {
   try {
     await editTx((s, rows) => {
       const q = rows.filter(e => e.f === f && mine(e)), last = q[q.length - 1], t = stamp(rows);
-      if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1}));
+      // (one made before any account was known, changed again here: this account's now, never sent to another)
+      if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1, who: last.who || acct}));
       else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, who: acct,
         base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
     });
@@ -832,7 +848,7 @@ async function flush() {
   if (again) { again = false; return flush(); }
   return ok;
 }
-async function send() {
+async function send(retry = true) {
   let talked = false;
   try {
     const rv = await kv('reviews', {});
@@ -849,7 +865,16 @@ async function send() {
       e.sent = true; s.put(e); return true; }));
     if (Object.keys(rv).length || q.length) talked = true;
     if (q.length) {
-      const r = await api('/m/api/sync', {edits: q.map(({id, f, t, base, pads, mem}) => ({id, f, t, base, pads, mem}))});
+      // (with the account they're for: one signed in here since, in another tab, takes none of them)
+      let r;
+      try { r = await api('/m/api/sync', {who: acct, edits: q.map(({id, f, t, base, pads, mem}) => ({id, f, t, base, pads, mem}))}); }
+      catch (e) {
+        if (e.status !== 409 || !e.data || !e.data.account) throw e;
+        // (the list asked for again, so each edit waits for its own account; then sent once more, to this one)
+        const was = listAt; listAt = listTry = 0; await freshList(); if (!listAt) listAt = was;
+        if (acct === e.data.account && retry) return send(false);
+        return true;
+      }
       const done = new Set(r.done), bad = new Set(r.bad);
       await editTx((s, rows) => { for (const e of rows) {  // by id: never a newer one
         if (done.has(e.id)) s.delete(e.n);

@@ -2601,7 +2601,9 @@ def sound_v(s):
     key = (s["size"], s["mtime"])
     got = _sound_ids.get(s["rel"])
     if not got or got[:2] != key:
-        got = _sound_ids[s["rel"]] = (*key, phone.sound_id(os.path.join(OUT, s["rel"])))
+        got = (*key, phone.sound_id(os.path.join(OUT, s["rel"])))
+        if got[2]:  # (a file that couldn't be read is read again next time, not kept as having no version)
+            _sound_ids[s["rel"]] = got
     return got[2]
 
 

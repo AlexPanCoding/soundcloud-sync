@@ -123,6 +123,25 @@ SCENARIOS = r"""
   songs = [{f: 'a', v: '2'}, {f: 'b', v: '1'}]; await renewed();
   const gone = {kept: Object.keys(taken).sort(), cached: cache.has(aacUrl('a'))};
   await fill(); out.replaced = {first, gone, after: Object.keys(taken).sort(), v: store.kv.takenV, aac: gets.aac};
+  // ... and its waveform (the old recording's) is fetched again with it, its cues kept
+  reset(['a', 'b'], ['a', 'b']); est = () => ({usage: used(), quota: 50 * GB});
+  store.packs = {a: {f: 'a', wave: [9], cues: {pads: [7]}}, b: {f: 'b', wave: [8], cues: {}}};
+  store.kv.packAt = {a: 1, b: 1};
+  songs = [{f: 'a', v: '1'}, {f: 'b', v: '1'}]; await renewed();
+  songs = [{f: 'a', v: '2'}, {f: 'b', v: '1'}]; await renewed();
+  const dropped = {wave: store.packs.a.wave || null, cues: store.packs.a.cues, at: store.kv.packAt};
+  await fill(); out.rewaved = {dropped, wave: store.packs.a.wave, b: store.packs.b.wave, packs: gets.pack};
+  // a song listed with no version for now (the Mac couldn't read it): the one kept stays, so a replacement read later
+  // still lets the old sound go
+  reset(['a'], ['a']); songs = [{f: 'a', v: '1'}]; await renewed();
+  songs = [{f: 'a'}]; await renewed(); const meanwhile = clone(store.kv.takenV);
+  songs = [{f: 'a', v: '2'}]; await renewed();
+  out.unread = {meanwhile, kept: Object.keys(taken), cached: cache.size};
+  // versions kept before the sound's length and middle were in them (the same first 64 KB): taken, nothing goes; a
+  // new first part (another sound) still lets the old one go
+  reset(['a', 'b'], ['a', 'b']); store.kv.takenV = {a: '0123456789abcdef', b: '0123456789abcdef'};
+  songs = [{f: 'a', v: '0123456789abcdef.0badf00d'}, {f: 'b', v: 'fedcba9876543210.0badf00d'}]; await renewed();
+  out.longer = {kept: Object.keys(taken), v: store.kv.takenV};
   // versions kept in the Mac's old form (size-mtime): taken as none yet, so no saved sound goes
   reset(['a', 'b'], ['a', 'b']); store.kv.takenV = {a: '4000000-1700000000', b: '5000-1'};
   songs = [{f: 'a', v: '0123456789abcdef'}, {f: 'b', v: 'fedcba9876543210'}]; await renewed();
@@ -200,6 +219,16 @@ class PhoneFill(unittest.TestCase):
         self.assertEqual(r["after"], ["a", "b"])
         self.assertEqual(r["v"], {"a": "2", "b": "1"})
         self.assertEqual(r["aac"], 1)
+
+    def test_a_replaced_songs_waveform_is_fetched_again(self):
+        self.assertEqual(self.out["rewaved"], {"dropped": {"wave": None, "cues": {"pads": [7]}, "at": {"b": 1}},
+                                               "wave": [1], "b": [8], "packs": 1})
+
+    def test_a_version_not_read_for_now_keeps_the_one_saved(self):
+        self.assertEqual(self.out["unread"], {"meanwhile": {"a": "1"}, "kept": [], "cached": 0})
+
+    def test_versions_kept_before_the_sounds_length_was_in_them_are_taken(self):
+        self.assertEqual(self.out["longer"], {"kept": ["a"], "v": {"a": "0123456789abcdef.0badf00d"}})
 
     def test_versions_in_the_macs_old_form_never_drop_a_saved_song(self):
         self.assertEqual(self.out["oldForm"], {"kept": ["a", "b"], "cached": 2,

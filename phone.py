@@ -129,25 +129,15 @@ def aac(path):
 SOUND_READ = 1 << 16  # (the first 64 KB of the sound itself)
 
 
-def _sound_at(f):
-    """Where the sound itself starts in an open song file, past the tags kept in front of it (MP3's ID3, FLAC's
-    metadata, MP4's atoms before mdat, WAV and AIFF chunks before the samples): 0 when the kind isn't known."""
+def _sound_span(f):
+    """Where the sound itself lies in an open song file, (start, end): past the tags kept in front of it (MP3's ID3,
+    FLAC's metadata, MP4's atoms before mdat, WAV and AIFF chunks before the samples) and before any kept after it
+    (an MP3's ID3v1 or APE tag, chunks after the samples). (0, size) when the kind isn't known."""
     import struct
+    f.seek(0, 2)
+    size = f.tell()
+    f.seek(0)
     head = f.read(12)
-    if head[:3] == b"ID3" and len(head) >= 10:
-        return 10 + ((head[6] & 127) << 21 | (head[7] & 127) << 14 | (head[8] & 127) << 7 | (head[9] & 127)) + \
-            (10 if head[5] & 16 else 0)
-    if head[:4] == b"fLaC":
-        at = 4
-        for _ in range(1000):
-            f.seek(at)
-            b = f.read(4)
-            if len(b) < 4:
-                return 0
-            at += 4 + int.from_bytes(b[1:4], "big")
-            if b[0] & 128:
-                return at
-        return 0
     if head[:4] in (b"RIFF", b"FORM"):
         big = head[:4] == b"FORM"
         want, at = (b"SSND", 12) if big else (b"data", 12)
@@ -155,39 +145,79 @@ def _sound_at(f):
             f.seek(at)
             b = f.read(8)
             if len(b) < 8:
-                return 0
+                return 0, size
             n = struct.unpack(">I" if big else "<I", b[4:])[0]
             if b[:4] == want:
-                return at + 8 + (8 if big else 0)
+                return at + 8 + (8 if big else 0), min(size, at + 8 + n)
             at += 8 + n + (n & 1)
-        return 0
+        return 0, size
     if head[4:8] == b"ftyp":
         at = 0
         for _ in range(1000):
             f.seek(at)
             b = f.read(16)
             if len(b) < 8:
-                return 0
+                return 0, size
             n, kind, top = int.from_bytes(b[:4], "big"), b[4:8], 8
             if n == 1 and len(b) == 16:
                 n, top = int.from_bytes(b[8:16], "big"), 16
             if kind == b"mdat":
-                return at + top
+                return at + top, size if n == 0 else min(size, at + n)
             if n < 8:
-                return 0
+                return 0, size
             at += n
-        return 0
-    return 0
+        return 0, size
+    start = 0
+    if head[:3] == b"ID3" and len(head) >= 10:
+        start = 10 + ((head[6] & 127) << 21 | (head[7] & 127) << 14 | (head[8] & 127) << 7 | (head[9] & 127)) + \
+            (10 if head[5] & 16 else 0)
+    elif head[:4] == b"fLaC":
+        at = 4
+        for _ in range(1000):
+            f.seek(at)
+            b = f.read(4)
+            if len(b) < 4:
+                return 0, size
+            at += 4 + int.from_bytes(b[1:4], "big")
+            if b[0] & 128:
+                start = at
+                break
+        else:
+            return 0, size
+    end = size  # (tags kept after the sound: an ID3v1 block, an APE tag)
+    for _ in range(3):
+        f.seek(max(0, end - 128))
+        if end - start >= 128 and f.read(3) == b"TAG":
+            end -= 128
+            continue
+        f.seek(max(0, end - 32))
+        b = f.read(32)
+        if end - start >= 32 and b[:8] == b"APETAGEX":
+            n = int.from_bytes(b[12:16], "little") + (32 if int.from_bytes(b[20:24], "little") & (1 << 31) else 0)
+            if 32 <= n <= end - start:
+                end -= n
+                continue
+        break
+    return start, max(start, end)
 
 
 def sound_id(path):
-    """The sound's own version: the first 64 KB of the sound itself, past its tags, so a tag edit (names, genre,
-    cover, cues kept in the tags) never changes it and the phone keeps its saved copy. "" when it can't be read."""
+    """The sound's own version, past its tags, so a tag edit (names, genre, cover, cues kept in the tags) never
+    changes it and the phone keeps its saved copy: the first 64 KB of the sound (the form the phone already keeps),
+    then, after a dot, the sound's length and 64 KB from its middle and its end, so a song with the same intro (or
+    the same seconds of silence) is still told apart. "" when it can't be read."""
     import hashlib
     try:
         with open(path, "rb") as f:
-            f.seek(_sound_at(f))
-            return hashlib.sha256(f.read(SOUND_READ)).hexdigest()[:16]
+            start, end = _sound_span(f)
+            f.seek(start)
+            first = hashlib.sha256(f.read(min(SOUND_READ, end - start))).hexdigest()[:16]
+            more = hashlib.sha256(str(end - start).encode())
+            for at in (start + (end - start) // 2, end - SOUND_READ):
+                at = max(start, at)
+                f.seek(at)
+                more.update(f.read(min(SOUND_READ, end - at)))
+            return first + "." + more.hexdigest()[:8]
     except OSError:
         return ""
 

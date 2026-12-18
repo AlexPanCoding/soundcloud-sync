@@ -87,11 +87,18 @@ test("deploy.sh refuses when the account holds other R2 buckets (the free amount
   const sh = readFileSync(new URL('../deploy.sh', import.meta.url), 'utf8');
   const line = sh.split('\n').find(l => l.trim().startsWith('names=$(sed -n'));
   assert.ok(line, 'the bucket names line');
-  const run = out => execFileSync('bash', ['-c', `BUCKET=crate-media; out="$1"; ${line.trim()}; printf '%s' "$names"`, '-', out]).toString().trim();
+  // (with deploy.sh's own shell options: a step that fails on an empty result ends the whole script)
+  const run = out => execFileSync('bash', ['-c', `set -euo pipefail; BUCKET=crate-media; out="$1"; ${line.trim()}; printf '%s' "$names"`, '-', out]).toString().trim();
   const list = (...n) => 'Listing buckets...\n' + n.map(x => `name:           ${x}\ncreation_date:  2026-12-01T00:00:00.000Z\n`).join('\n');
   assert.equal(run(list('crate-media')), '');
   assert.equal(run(list('crate-media', 'photos', 'crate-media-old')), 'photos crate-media-old');
   assert.match(sh, /bad\+=\("other R2 buckets share this account's free amounts and bill/);
+  // (and a deploy whose output has no workers.dev address reaches its own message, not a silent stop)
+  const url = sh.split('\n').find(l => l.startsWith('url=$(printf'));
+  assert.ok(url, 'the address line');
+  const addr = out => execFileSync('bash', ['-c', `set -euo pipefail; out="$1"; ${url}; printf '[%s]' "$url"`, '-', out]).toString();
+  assert.equal(addr('Uploaded crate-cloud\n  https://crate-cloud.someone.workers.dev\n'), '[https://crate-cloud.someone.workers.dev]');
+  assert.equal(addr('Uploaded crate-cloud\nNo routes\n'), '[]');
 });
 
 test('every R2 call in src/ goes through the counted bucket (spend.js), and nothing lists in a hot path', () => {
@@ -300,6 +307,30 @@ test('the budget check reads a few rows, however many accounts: every account to
   const r = e.DB.read;
   assert.ok(await spend(g, 'k0', 1, 0, at));
   assert.ok(e.DB.read - r < 50, `${e.DB.read - r}`);  // (refused from the one row, settled: not the 321 account rows)
+});
+
+test("a read never adds up every account's rows for the writes' budget (D1 Free's rows read a day)", async () => {
+  const at = new Date('2035-07-07T07:00:00Z'), e = {DB: counting(env.db)};
+  // 300 accounts with one write each today: the day's writes all used, and spend_all's range wider than what's left
+  for (let i = 1; i <= 300; i++) {
+    await env.db.prepare("INSERT INTO spend (period, who, a, b, day, da, db) VALUES ('2035-07', ?1, 1, 0, '2035-07-07', 1, 0)")
+      .bind('w' + i).run();
+  }
+  const g = {DB: e.DB, OPS_A_ALL_DAY: '300'};
+  const r = e.DB.read;
+  for (let i = 0; i < 5; i++) assert.equal(await spend(g, 'reader', 0, 1, at), null);  // (reads go on)
+  assert.ok(e.DB.read - r < 100, `${e.DB.read - r}`);  // (not 300 account rows each)
+  assert.ok(await spend(g, 'reader', 1, 0, at));  // (a write: refused, from the rows added up)
+});
+
+test("the writes' day used up doesn't count the reads' day over: playback goes on to its own budget", async () => {
+  const at = new Date('2035-08-08T08:00:00Z'), g = {DB: env.db, OPS_A_ALL_DAY: '1', OPS_B_ALL_DAY: '60'};
+  assert.equal(await spend(g, 'player', 1, 0, at), null);
+  for (let i = 0; i < 39; i++) assert.equal(await spend(g, 'player', 0, 1, at), null);
+  assert.ok(await spend(g, 'player', 1, 0, at));  // (the day's one write is used: refused, and settled)
+  let n = 39;
+  while (!(await spend(g, 'player', 0, 1, at))) n++;
+  assert.equal(n, 60);  // (every read of the day's 60, not one fewer)
 });
 
 // a D1 that adds up the rows each statement wrote (meta.rows_written), as D1's daily limit counts them

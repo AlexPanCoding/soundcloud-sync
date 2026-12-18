@@ -7,7 +7,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 NODE = shutil.which("node")
 
 STUBS = r"""
-let store = {kv: {}, edits: []}, sent = [], answer = null, serverAhead = 0;
+let store = {kv: {}, edits: []}, sent = [], answer = null, serverAhead = 0, signedIn = '';
 const clone = v => v === undefined ? v : JSON.parse(JSON.stringify(v));
 const kv = async (k, d) => k in store.kv ? clone(store.kv[k]) : d;
 const put = async (s, v, k) => { store.kv[k] = clone(v); };
@@ -22,12 +22,18 @@ const fetch = async (u, o) => {
   const body = o && o.body ? JSON.parse(o.body) : null;
   if (body) sent.push(body);
   const date = new Date(Date.now() + serverAhead).toUTCString();
+  // (the cloud: the account signed in now takes no edits made for another, as library.js sync)
+  if (signedIn && body && typeof body.who === 'string' && body.who && body.who !== signedIn)
+    return {ok: false, status: 409, headers: {get: h => h === 'Date' ? date : null},
+            json: async () => ({error: 'Signed in to another account.', account: signedIn})};
   return {ok: true, status: 200, headers: {get: h => h === 'Date' ? date : null}, json: async () => answer(body)};
 };
 let songs = [], listAt = 0, cur = null;
 const notes = () => {}, toast = () => {}, online = () => {}, takePacks = () => {};
-let listed = 0, relist = null;
-const freshList = async () => { listed++; if (relist) { songs = relist; listAt = Date.now() + 1; } };
+let listed = 0, relist = null, listTry = 0, rid = (() => { let i = 0; return () => 'r' + ++i; })();
+const freshList = async () => { listed++; if (relist) { songs = relist; listAt = Date.now() + 1; if (signedIn) acct = signedIn; } };
+const drawPads = () => {}, draw = () => {}, persist = () => {}, refreshNet = () => {}, full = () => false, taken = {};
+let flushes = 0; const flush = async () => { flushes++; };
 """
 
 SCENARIOS = r"""
@@ -80,6 +86,19 @@ SCENARIOS = r"""
   // one made before any account was known (who empty) belongs to none: sent wherever the phone is now
   store.edits = [{n: 1, id: 'u1', f: 'here.mp3', t: 6, sent: false, base: {}, pads: [], mem: [], who: ''}];
   acct = 'A'; sent = []; await send(); out.unowned = {sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.length};
+  // another account signed in since the list came (another tab): A's edit is taken by none, and waits for A; the
+  // list is asked for again, and the one made before any account was known goes to the account here now
+  store.edits = [{n: 1, id: 'x1', f: 'here.mp3', t: 7, sent: false, base: {}, pads: [], mem: [], who: 'A'},
+                 {n: 2, id: 'x0', f: 'here.mp3', t: 8, sent: false, base: {}, pads: [], mem: [], who: ''}];
+  acct = 'A'; signedIn = 'B'; relist = [{f: 'here.mp3'}]; listAt = Date.now() + 1;
+  sent = []; await send();
+  out.switched = {sent: sent.map(b => [b.who, b.edits.map(e => e.id)]), left: store.edits.map(e => e.id), acct};
+  signedIn = ''; relist = null;
+  // changed again while one made before any account was known still waits: this account's now, never another's
+  store.edits = [{n: 1, id: 'u2', f: 'here.mp3', t: 9, sent: false, base: {}, pads: [], mem: [], who: ''}];
+  acct = 'A'; cur = {s: {f: 'here.mp3'}, pads: [], mem: [], cues: {pads: [], mem: []}};
+  await change(() => { cur.pads = [{k: 1}]; });
+  out.merged = store.edits.map(e => ({who: e.who, k: e.k}));
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e.stack); process.exit(1); });
 """
@@ -93,13 +112,15 @@ class PhoneClash(unittest.TestCase):
             html = f.read()
         i = html.index("// An edit's time is the server's clock")
         clock = html[i:html.index("const PACK_WAIT", i)]
-        j = html.index("async function send()")
+        j = html.index("async function send(")
         send = html[j:html.index("async function takePacks", j)]
         acct = "".join(ln + "\n" for ln in html.splitlines() if ln.startswith(("let acct = ", "const mine = ")))
+        k = html.index("async function change(fn)")
+        change = html[k:html.index("// flush(): true", k)]
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "clash.js")
             with open(path, "w") as f:
-                f.write(STUBS + acct + clock + send + SCENARIOS)
+                f.write(STUBS + acct + clock + send + change + SCENARIOS)
             r = subprocess.run([NODE, path], capture_output=True, text=True, timeout=60)
         if r.returncode:
             raise AssertionError(r.stderr[-1500:])
@@ -127,6 +148,12 @@ class PhoneClash(unittest.TestCase):
         self.assertEqual(self.out["accounts"], {"asB": {"sent": [["b1"]], "left": ["a1"]},
                                                 "asA": {"sent": [["a1"]], "left": 0}})
         self.assertEqual(self.out["unowned"], {"sent": [["u1"]], "left": 0})
+
+    def test_another_account_signed_in_since_takes_none_of_its_edits(self):
+        self.assertEqual(self.out["switched"], {"sent": [["A", ["x1", "x0"]], ["B", ["x0"]]], "left": ["x1"], "acct": "B"})
+
+    def test_an_unowned_edit_changed_again_is_this_accounts(self):
+        self.assertEqual(self.out["merged"], [{"who": "A", "k": 2}])
 
 
 if __name__ == "__main__":
