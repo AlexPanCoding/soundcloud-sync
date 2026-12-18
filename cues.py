@@ -1990,7 +1990,8 @@ def merge(rel, places, truth, bases, hist, held=None, hold=None):
             if v is not None and v != base and v != should and not (FOLLOW and p.kind != "mac"):
                 edits.append((p.time(rel, key), RANK[p.kind], p, v, base if base is not None else should))
         if edits:
-            new = dict(now or {})
+            new = dict(now or max(edits, key=lambda e: e[:2])[3])  # (no shared cue on the pad, as after an Undo
+            # put a replaced one back: the edited cue is taken whole, not only what changed from its base, Codex)
             for _, _, p, v, ref in sorted(edits, key=lambda e: e[:2]):  # oldest first, so the newest has the last say
                 ref = ref or {}
                 for f in set(v) | set(ref):
@@ -2250,11 +2251,13 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         # that couldn't write every place: they're still the redo's where they go now, for Undo)
         redtruth = {r: songs[r].pop("redtruth") for r in redone if isinstance(songs[r].get("redtruth"), dict)}
         redhist = {r: [h for h in songs[r].pop("redhist", None) or () if isinstance(h, dict)] for r in redone}
+        redserato = {r: set(songs[r].pop("redserato", None) or ()) for r in redone}  # (USBs whose Serato tags the
+        # redo couldn't be written to yet: it waits for each, even through runs without it, Codex)
         # (and, from such a run, the shared cues before the redo and what it changed in the places it did write: the
         # run that finishes it is the one Undo takes back, so it puts back all of the redo)
         for r in list(songs):  # (a song not redone now carries none of it)
             if isinstance(songs[r], dict) and r not in redone:
-                songs[r].pop("redtruth", None), songs[r].pop("redhist", None)
+                songs[r].pop("redtruth", None), songs[r].pop("redhist", None), songs[r].pop("redserato", None)
         redids, pre = {}, {}
         seen, both = {}, []
         if not keep:  # cues not kept in step: smart cues only, each place on its own
@@ -2305,10 +2308,15 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                      if h["key"] not in force.get(r, ())]
             for rel, was in redone.items():  # (a place not written yet, or held as it can't be written now, Serato's
                 # tags too: the redo stays marked till it is)
-                if rel in edits or rel in sfailed or \
+                song = songs[rel]
+                owe = {n for n in redserato.get(rel, ()) if (song.get("srev") or {}).get(n, 0) != song.get("rev", 0)}
+                owe |= {serato_name(usb)} if rel in sfailed else set()
+                if rel in edits or owe or \
                         any(rel in (writes.get(p.name) or {}) and p.name not in done for p in places):
                     songs[rel]["redid"], songs[rel]["redhist"] = was, redhist.get(rel, []) + [
                         h for h in undoable(hist) if h["rel"] == rel]  # (a kept stick's own: never Main's Undo, Codex)
+                    if owe:
+                        songs[rel]["redserato"] = sorted(owe)
             smart_end(dir, data, seen, both)
             hist = undoable(hist + [h for hs in redhist.values() for h in hs])
             if hist or redone:  # (Undo of the redo: each place as it was; no shared cues while they aren't in step)
@@ -2621,7 +2629,13 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
                                       not (c["old"] is None and not c.get("redo")) and not c.get("lost")], left)
         state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
         for rel, truth in last.get("truth", {}).items():
-            state["tracks"].setdefault(rel, {})["truth"] = truth
+            t = state["tracks"].setdefault(rel, {})
+            for key in set(t.get("truth") or {}) - set(truth):  # (a pad's shared cue gone again: what Serato's
+                # copy was given there, only added to an empty pad, is Serato's own now, never taken off, Codex)
+                if key.startswith("hot:") and key[4:] in LETTERS:
+                    for name in [n for n in t if n.startswith("serato@") and isinstance(t[n], dict)]:
+                        t[name].pop(str(LETTERS.index(key[4:])), None)
+            t["truth"] = truth
         for (rel, key), v in lost.items():
             truth = state["tracks"].setdefault(rel, {"truth": {}}).setdefault("truth", {})
             if v is None:

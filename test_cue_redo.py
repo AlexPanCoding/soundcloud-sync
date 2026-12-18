@@ -715,6 +715,25 @@ class Redo(unittest.TestCase):
             self.assertEqual(self.truth("pure.mp3")["hot:B"]["name"], "added")  # (only added: it stays)
             self.sync([mac, usb], smart=False)
 
+    def test_renaming_a_cue_put_back_by_a_first_sync_undo_keeps_all_of_it(self):
+        """After that Undo the pad has no shared cue; renaming the older cue put back (its time kept) is taken whole,
+        time and colour too, and reaches the other library (Codex)."""
+        mac = Fake("mac", "mac", {r: {"hot:A": {"ms": 10000, "name": "older", "color": "#FF0000"}} for r in self.rels})
+        mac.file = os.path.join(self.dir, "master.db")
+        usb = Fake("usbdb@X", "usbdb", {r: {"hot:A": {"ms": 20000, "name": "newer", "color": "#FF0000"}}
+                                        for r in self.rels})
+        for r in self.rels:
+            mac.have[r]["time"], usb.have[r]["time"] = 1.0, 2.0
+        self.sync([mac, usb], smart=False)
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        self.assertNotIn("hot:A", self.truth("pure.mp3"))
+        mac.have["pure.mp3"]["cues"]["hot:A"] = dict(mac.cues("pure.mp3")["hot:A"], name="mine")
+        mac.have["pure.mp3"]["time"] = 3.0
+        self.sync([mac, usb], smart=False)
+        for p in (mac, usb):
+            self.assertEqual((p.cues("pure.mp3")["hot:A"]["name"], p.cues("pure.mp3")["hot:A"]["ms"]),
+                             ("mine", 10000), p.name)
+
     def serato_stick(self, name="usb"):
         """A USB Serato has used, each song's copy with a tag that has spare room (as Serato leaves one)."""
         import place, serato
@@ -728,6 +747,30 @@ class Redo(unittest.TestCase):
                 f.write(b"\xff\xfb\x90\x00" + b"\x00" * 4000)
             serato.add_cues(os.path.join(folder, r), {})
         return usb, folder
+
+    def test_undo_of_a_first_sync_conflict_leaves_what_serato_was_given(self):
+        """First sync: the newer of two cues on one pad wins and goes to Serato's empty pad too. Undo puts the older
+        one back on its deck; Serato's copy, only added there, stays (Codex)."""
+        import serato
+        usb, folder = self.serato_stick()
+        mac = Fake("mac", "mac", {r: {"hot:A": {"ms": 10000, "name": "older", "color": "#FF0000"}} for r in self.rels})
+        mac.file = os.path.join(self.dir, "master.db")
+        other = Fake("usbdb@X", "usbdb", {r: {"hot:A": {"ms": 20000, "name": "newer", "color": "#FF0000"}}
+                                          for r in self.rels})
+        for r in self.rels:
+            mac.have[r]["time"], other.have[r]["time"] = 1.0, 2.0
+
+        def run():
+            cues.gather = lambda src, usb_, rels, mac_db, is_open, problems, dir=None, **k: ([mac, other], [], [])
+            cues.sync(self.dir, self.src, usb, rels=self.rels, smart=False, keep=True, is_open=lambda: False)
+        pads = lambda: {v["name"] for v in serato.cues(os.path.join(folder, "pure.mp3")).values()}  # noqa: E731
+        run()
+        self.assertEqual(pads(), {"newer"})
+        cues.undo(self.dir, self.src, usb, is_open=lambda: False)
+        for _ in range(2):
+            self.assertEqual(mac.cues("pure.mp3")["hot:A"]["name"], "older")
+            self.assertEqual(pads(), {"newer"})
+            run()
 
     def test_undo_after_a_redo_whose_serato_write_was_retried(self):
         """Cues not kept in step: the redo's write to Serato's tags fails once (the other libraries take it) and
@@ -757,6 +800,39 @@ class Redo(unittest.TestCase):
             run([mac])
         self.assertIn("Build-up (9.1)", self.by_name(mac, "pure.mp3"))
         self.assertEqual(names("pure.mp3"), before["pure.mp3"])  # (not in Serato yet)
+        run([mac])
+        self.assertIn("Build-up (9.1)", names("pure.mp3"))
+        cues.undo(self.dir, self.src, usb, is_open=lambda: False)
+        self.assertEqual(names("pure.mp3"), before["pure.mp3"])
+        self.assertIn("Build-up (13.1)", self.by_name(mac, "pure.mp3"))
+
+    def test_a_redo_whose_serato_write_failed_waits_for_that_usb(self):
+        """Cues not kept in step: the redo's write to Main's Serato tags fails, the next run is without Main, and
+        the one after has it back: that Serato change is still the redo's, so Undo puts it back too (Codex)."""
+        from unittest import mock
+        import serato, seratoswap
+        usb, folder = self.serato_stick()
+
+        def run(places, usb_=usb):
+            cues.gather = lambda src, u, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
+            cues.sync(self.dir, self.src, usb_, rels=self.rels, smart="all", keep=False, is_open=lambda: False,
+                      bars=True)
+        names = lambda r: {v["name"]: v["ms"] for v in serato.cues(os.path.join(folder, r)).values()}  # noqa: E731
+        smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0,
+                                                "down": DOWN, "v": smartcues.VERSION, "size": 0, "rb": False}
+                                            for r in self.rels}, "since": 0})
+        mac = Fake("mac", "mac", {r: {} for r in self.rels})
+        mac.file = os.path.join(self.dir, "master.db")
+        new, self.new = self.new, [dict(p) for p in OLD]
+        run([])
+        run([mac])
+        before = {r: names(r) for r in self.rels}
+        self.due()
+        self.new = new
+        with mock.patch.object(seratoswap, "write", side_effect=OSError(5, "Input/output error")):
+            run([mac])
+        run([mac], "")  # (Main out)
+        self.assertEqual(names("pure.mp3"), before["pure.mp3"])
         run([mac])
         self.assertIn("Build-up (9.1)", names("pure.mp3"))
         cues.undo(self.dir, self.src, usb, is_open=lambda: False)

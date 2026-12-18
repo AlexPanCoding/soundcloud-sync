@@ -360,9 +360,10 @@ def sync(db, job, models, running, db_file):
                 pass
 
     def stage_offs():  # (before the commit: if clock-off.json can't be written after it, the next run still knows)
+        if offs and blind and (staged or any(nfc(n) != nfc(at_now.get(str(c.ID)) or "") for n, c, _ in moved)):
+            # (any row moved, one with no new clock too: the note's place for it would no longer match, Codex)
+            raise OSError(f"{CLOCK_OFF}{PENDING} couldn't be read, so no row was moved; the next sync tries again")
         if offs and staged:
-            if blind:
-                raise OSError(f"{CLOCK_OFF}{PENDING} couldn't be read, so no row was moved; the next sync tries again")
             carry = pend if isinstance(pend, dict) else {}  # (an earlier move's, not settled yet: kept with these, Codex)
             with open(offs + PENDING + ".tmp", "w") as f:
                 json.dump({**carry, **{k: [o, p] for k, (o, p) in staged.items()}}, f, indent=1, sort_keys=True)
