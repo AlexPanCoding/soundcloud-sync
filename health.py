@@ -553,9 +553,13 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     damaged, mended = set(), set()  # (USB songs that don't play while the Mac's copy does: selfcheck.wear)
     for p in mac_songs:
         names[layout_cf(os.path.basename(p))] = names.get(layout_cf(os.path.basename(p)), 0) + 1
+    heard = {}  # (each file's size and time as it was before it was played through: one replaced since isn't it)
+
+    def play(p):
+        heard[p] = usbcopy.stat(p)
+        return cache.get(p, "play", lambda q: decode(q, tool))
     with ThreadPoolExecutor(workers) as pool:
-        for p, why_not in zip(mac_songs + usb_songs, pool.map(lambda p: cache.get(p, "play", lambda q: decode(q, tool)),
-                                                             mac_songs + usb_songs)):
+        for p, why_not in zip(mac_songs + usb_songs, pool.map(play, mac_songs + usb_songs)):
             if why_not is None:
                 continue
             played[p] = why_not
@@ -571,11 +575,13 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     safe_ = None
 
     def cleared(f):  # (a Mac file goes on the USB only once it passed the safety check: safety-ok.tsv, as usb.sh;
-        # only as the very file it passed, its size and time as noted then)
+        # only as the very file it passed, its size and time as noted then, and as the very file played through here.
+        # Returns those (size, time), which the swap checks again as it copies (put_in(safe=)), else None)
         nonlocal safe_
         if safe_ is None:
-            safe_ = usb_tidy.approved(dir, src)  # (read once a run, only when a USB copy may be swapped)
-        return os.path.relpath(f, src) in safe_
+            safe_ = usb_tidy.approvals(dir, src)  # (read once a run, only when a USB copy may be swapped)
+        sig = safe_.get(os.path.relpath(f, src))
+        return sig if sig and tuple(heard.get(f) or ()) == sig and usbcopy.stat(f) == sig else None
     for p in mac_songs + usb_songs:
         if p not in played:
             continue
@@ -598,7 +604,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         if good and ours:
             asked = p in agreed(dir)  # (his press: Serato's cues and grid that can't go along don't keep it)
             with hold() as ok:
-                done = ok and may() and fix_copy(dir, p, other, src, crate, keep=not asked)
+                done = ok and may() and fix_copy(dir, p, other, src, crate, keep=not asked,
+                                                 safe=(cleared(other) or ()) if other.startswith(src + "/") else None)
             if usb and p.startswith(usb + "/") and other.startswith(src + "/"):
                 damaged.add(p)
                 if done is True:
@@ -689,7 +696,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             done, busy = False, []
             if safe and (asked or ours):  # his press said yes, or a copy of ours (never under an open DJ app: put_in)
                 with hold() as ok:  # (a copy of ours: Serato's cues and grid that can't go along keep it, and ask)
-                    done = ok and may() and fix_copy(dir, p, mac, src, home, keep=not asked)
+                    done = ok and may() and fix_copy(dir, p, mac, src, home, keep=not asked,
+                                                     safe=cleared(mac) or ())  # (replaced since: never copied)
                 if done == BUSY:
                     busy = sorted(usb_tidy.decks_open()) or ["the DJ app"]
             if done == KEPT:
@@ -1239,18 +1247,19 @@ KEPT = "kept"  # fix_copy: not swapped, Serato's cues and grid in the USB's copy
 BUSY = "busy"  # fix_copy: not swapped, a DJ app is open (usb_tidy.put_in asks right before it writes)
 
 
-def fix_copy(dir, bad, good, src, crate, keep=True):
+def fix_copy(dir, bad, good, src, crate, keep=True, safe=None):
     """The good copy in place of the one that doesn't play, never leaving nothing. On the USB: usb_tidy.put_in (written
     beside it and checked, the old copy kept in the USB's Trash, then renamed over it; Serato's cues and grid carried,
     and with keep, KEPT is returned when they can't be, nothing changed; BUSY while a DJ app is open). On the Mac: a copy coming into the music
     folder passes the safety check first, the bad one's bytes are noted as The Crate's (usbcopy.retire: so the USB's
-    copy of it follows), then it goes to the Trash and the good one takes its place."""
+    copy of it follows), then it goes to the Trash and the good one takes its place. safe: the Mac file's size and time
+    as the safety check passed it and this run played it through: a USB swap copies it only while it still has them."""
     import aiff, safety, usb_tidy
     usb = bool(crate and bad.startswith(crate + "/"))
     if usb:
         try:
             usb_tidy.put_in(crate, good, bad, dir, os.path.relpath(good, src) if good.startswith(src + "/") else None,
-                            keep=keep)
+                            keep=keep, safe=safe)
         except usb_tidy.Kept:
             log(dir, f"{os.path.basename(bad)} on the USB doesn't play through; Serato's cues and grid in it couldn't be "
                      "carried over, so it is left as it is until you say (Health check)")

@@ -122,7 +122,8 @@ class CheckRepairs(unittest.TestCase):
                   mock.patch("usb_ask.ready", lambda d, u: True),
                   mock.patch.object(usb_tidy, "checked", lambda d, src: [  # (the safety check passed the Mac's songs)
                       os.path.relpath(os.path.join(r, f), src) for r, _, fs in os.walk(src) for f in fs]),
-                  mock.patch.object(usb_tidy, "approved", lambda d, src: set(usb_tidy.checked(d, src))),
+                  mock.patch.object(usb_tidy, "approvals", lambda d, src: {  # (each as it sits now)
+                      r: usbcopy.stat(os.path.join(src, r)) for r in usb_tidy.checked(d, src)}),
                   mock.patch.object(health, "MASTER", os.path.join(self.tmp, "no-master.db")),
                   mock.patch.object(health, "soundcloud_again", lambda d, link, into: "")):
             x.start()

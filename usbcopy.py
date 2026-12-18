@@ -260,7 +260,7 @@ def frames(p):
     import struct
     try:
         with open(p, "rb") as f:
-            head = f.read(12)
+            head, lead = f.read(12), False
             if head[:4] in (b"RIFF", b"FORM") and head[8:12] in (b"WAVE", b"AIFF", b"AIFC"):
                 at = _id3_chunk(f, head[:4] == b"FORM", os.fstat(f.fileno()).st_size)
                 if at is None:
@@ -272,10 +272,16 @@ def frames(p):
                 if len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0:
                     return []  # (an MPEG frame first: no ID3v2 tag, no Serato frames)
                 f.seek(10)
+                lead = True
             if len(head) < 10 or head[:3] != b"ID3" or head[3] not in (3, 4):
                 return None
             z = head[6:10]
             tag = f.read((z[0] << 21) | (z[1] << 14) | (z[2] << 7) | z[3])
+            if lead:  # (an ID3 tag at the file's start: what comes after it)
+                f.seek(10 if head[5] & 0x10 else 0, 1)
+                if f.read(4) == b"fLaC":
+                    return None  # (a FLAC behind an ID3 tag: Serato keeps its cues in the FLAC's own comments,
+                    # which these frames don't hold, so it can't be told)
     except OSError:
         return None
     v4, at, out = head[3] == 4, 0, []
@@ -468,7 +474,10 @@ def pending(d, src, dest, data=None):
             j = {"sha": j} if isinstance(j, str) else (j or {})
             if os.path.lexists(half):
                 continue  # (a swap may be under way: its rename not made yet)
-            if j.get("sha") and sha(p) == j["sha"]:
+            h = sha(p) if j.get("sha") else ""
+            if j.get("sha") and not h:
+                continue  # (can't be read now, an unplug: the note stays, looked at again next run)
+            if j.get("sha") and h == j["sha"]:
                 s = stick(data, dest)
                 rel = j.get("rel") or (s["files"].get(at) or {}).get("rel") or nfc(os.path.basename(p))
                 if j.get("mac"):
@@ -830,13 +839,28 @@ def _follow(d, src):
 def note(d, src, dest, rels):
     """usb.sh: the files rsync just copied (rels as they sit in the music folder and here). The Mac's file is noted
     as the one copied only while it still is (rsync -a gives the copy its size and time; FAT keeps times to 2
-    seconds): one changed during the batch is noted without it, so its newer file still follows."""
+    seconds): one changed during the batch is noted without it, so its newer file still follows. Where the times
+    differ inside those 2 seconds (FAT's rounding, or a rewrite at the same size a second after the copy), the bytes
+    are compared: only the very file copied is noted."""
+    import filecmp
+    sigs = {}
+    for rel in rels:  # (read before the record's lock is taken: comparing bytes can take a while)
+        p, mac = os.path.join(dest, rel), os.path.join(src, rel)
+        (a, at), sig = stat(p), signed(mac)
+        if not sig or a < 0 or a != sig["mac"][0] or abs(at - sig["mac"][1]) > SLACK:
+            continue
+        if at != sig["mac"][1]:
+            try:
+                same = filecmp.cmp(p, mac, shallow=False)
+            except OSError:
+                same = False
+            if not same or list(stat(mac)) != sig["mac"]:
+                continue
+        sigs[rel] = sig  # (the Mac's file as it was when it was found to be the very file copied)
     with held(d):
         data = load(d)
         for rel in rels:
-            p, mac = os.path.join(dest, rel), os.path.join(src, rel)
-            (a, at), (b, bt) = stat(p), stat(mac)
-            put(d, dest, p, rel, data, mac if a >= 0 and a == b and abs(at - bt) <= 2 else None)
+            put(d, dest, os.path.join(dest, rel), rel, data, sig=sigs.get(rel))
         save(d, data)
 
 

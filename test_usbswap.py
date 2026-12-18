@@ -15,6 +15,8 @@ sys.path.insert(0, HERE)
 
 import usb_tidy, usbcopy  # noqa: E402
 
+DECKS_OPEN = usb_tidy.decks_open  # (the real one: Base stands it in for each test)
+
 try:
     import mutagen  # noqa: F401
     SERATO = True
@@ -116,6 +118,7 @@ class SameSizeSwap(Base):
         shutil.copy2(self.mac, self.usbfile)
         usbcopy.note(self.dir, self.src, self.crate, ["Frostbite.mp3"])  # usb.sh copied it
         self.write(self.mac, good, T0 - MONTH)  # (a swap that kept the good copy's own, older time)
+        self.checked("Frostbite.mp3")  # (the safety check passed the new file)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
         self.assertEqual(self.read(self.usbfile), good)
 
@@ -125,6 +128,7 @@ class SameSizeSwap(Base):
         usbcopy.note(self.dir, self.src, self.crate, ["Frostbite.mp3"])  # usb.sh copied it
         usbcopy.retire(self.dir, self.mac, "Frostbite.mp3")  # (health.fix_copy: a good copy from another stick,
         self.write(self.mac, b"\xff\xfb" + b"G" * 4000, T0)  # copy2: the same size and the same time)
+        self.checked("Frostbite.mp3")  # (the safety check passed the new file)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
         self.assertEqual(self.read(self.usbfile), self.read(self.mac))
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 0)  # (once)
@@ -133,6 +137,7 @@ class SameSizeSwap(Base):
         shutil.copy2(self.mac, self.usbfile)  # (rsync copied it, then the Mac's was swapped before the batch ended,
         good = self.read(self.mac)
         self.write(self.mac, b"\xff\xfb" + b"Q" * 4000, T0 + MONTH + 60)  # the same size)
+        self.checked("Frostbite.mp3")  # (the safety check passed the new file)
         usbcopy.note(self.dir, self.src, self.crate, ["Frostbite.mp3"])
         self.assertNotIn("mac", usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["Frostbite.mp3"])
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
@@ -457,6 +462,7 @@ class SeratoCarried(Base):
     def test_his_serato_cues_and_grid_go_into_the_new_copy(self):
         import serato
         self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x11" * 6000, T0 + MONTH)  # the Mac's swapped, same size
+        self.checked("a.mp3")  # (the safety check passed the new file)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
         self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 9100)
         self.assertEqual(serato.grid(self.usbfile)[0], 128.0)
@@ -475,6 +481,7 @@ class SeratoCarried(Base):
         self.noted()
         self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x44" * 6000, T0 + MONTH)
         serato.add_cues(self.mac, {0: {"ms": 5000, "name": "Mac", "color": "#00cc00"}})  # (set on the Mac since)
+        self.checked("a.mp3")  # (the safety check passed the new file)
         os.utime(self.usbfile, (T0 + 2 * MONTH, T0 + 2 * MONTH))  # (the USB's time is no say: its set didn't change)
         self.kept()
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
@@ -489,6 +496,7 @@ class SeratoCarried(Base):
         data = self.read(self.mac)
         self.write(self.mac, data[:-6000] + b"\x66" * 6000, T0 + 3 * MONTH)  # (the Mac's sound and time moved on, not
         # its Serato set: the whole file's time is no say)
+        self.checked("a.mp3")  # (the safety check passed the new file)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
         self.assertEqual(serato.cues(self.usbfile)[1]["ms"], 7000)  # (the USB's, carried)
         self.assertTrue(self.read(self.usbfile).endswith(b"\x66" * 6000))
@@ -506,6 +514,7 @@ class SeratoCarried(Base):
         self.noted()
         self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x55" * 6000, T0 + MONTH)
         serato.add_cues(self.mac, {0: {"ms": 5000, "name": "Mac", "color": "#00cc00"}})
+        self.checked("a.mp3")  # (the safety check passed the new file)
         mine = usbcopy.serato_frames(self.mac)["Serato Markers2"]
         serato.add_cues(self.usbfile, {1: {"ms": 7000, "name": "Drop", "color": "#0000cc"}})  # (set on the USB too)
         os.utime(self.usbfile, (T0, T0))  # (an older time: still no say)
@@ -527,6 +536,7 @@ class SeratoCarried(Base):
         import serato
         from mutagen.id3 import ID3, GEOB
         self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x11" * 6000, T0 + MONTH)
+        self.checked("a.mp3")  # (the safety check passed the new file)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)  # (swap 1: the cues carried)
         self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 9100)
         serato.set_grid(self.mac, 120.0, 0.1)  # (Serato on the Mac analyses it)
@@ -534,6 +544,7 @@ class SeratoCarried(Base):
         t.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Overview", data=b"\x01\x05" + b"o" * 64))
         t.save(self.mac, v2_version=4)
         os.utime(self.mac, (T0 + 2 * MONTH, T0 + 2 * MONTH))
+        self.checked("a.mp3")  # (the safety check passed the new file)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)  # (swap 2)
         self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 9100)  # (the gig cues, never dropped)
         self.assertIn("Serato Overview", usbcopy.serato_frames(self.usbfile))  # (the Mac's new frame)
@@ -544,6 +555,7 @@ class SeratoCarried(Base):
         self.noted()
         self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x77" * 6000, T0 + MONTH)
         serato.add_cues(self.mac, {0: {"ms": 5000, "name": "Mac", "color": "#00cc00"}})  # (cues: the Mac's changed)
+        self.checked("a.mp3")  # (the safety check passed the new file)
         serato.set_grid(self.usbfile, 126.0, 0.05)  # (the grid: the USB's changed)
         self.kept()
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
@@ -554,6 +566,7 @@ class SeratoCarried(Base):
     def test_without_mutagen_here_the_analysers_python_carries_them(self):
         import serato
         self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x22" * 6000, T0 + MONTH)
+        self.checked("a.mp3")  # (the safety check passed the new file)
         calls = []
         real = serato.carry
 
@@ -633,6 +646,7 @@ class ReviewFixes(Base):
         self.assertTrue(usbcopy.mine(self.dir, self.crate, self.usbfile))
         self.assertEqual(usbcopy.stick(usbcopy.load(self.dir), self.crate).get("swap") or {}, {})
         self.write(self.mac, b"\xff\xfb" + b"Z" * 5000, T0 + 2 * MONTH)  # (a newer Mac file still follows)
+        self.checked("a.mp3")  # (the safety check passed the new file)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
         self.assertEqual(self.read(self.usbfile), self.read(self.mac))
 
@@ -665,6 +679,7 @@ class ReviewFixes(Base):
         shutil.copy2(self.mac, self.usbfile)
         usbcopy.note(self.dir, self.src, self.crate, ["a.mp3"])
         self.write(self.mac, b"\xff\xfb" + b"Z" * 5000, T0 + MONTH + 1)  # (the same size, a second on)
+        self.checked("a.mp3")  # (the safety check passed the new file)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
         self.assertEqual(self.read(self.usbfile), self.read(self.mac))
 
@@ -739,6 +754,7 @@ class ReviewFixes(Base):
         with mock.patch("os.replace", replace), mock.patch("os.rename", side_effect=OSError(5, "unplugged")):
             usb_tidy.tidy(self.dir, self.src, self.crate)
         self.write(self.mac, b"\xff\xfb" + b"Y" * 5000, T0 + 2 * MONTH)  # (swapped again on the Mac meanwhile)
+        self.checked("a.mp3")  # (the safety check passed the new file)
         usb_tidy.tidy(self.dir, self.src, self.crate)
         self.assertEqual(self.read(self.usbfile), self.read(self.mac))
 
@@ -767,6 +783,7 @@ class ReviewRound4(Base):
     def test_a_record_from_before_mac_follows_a_swap_that_kept_the_old_time(self):
         usbcopy.put(self.dir, self.crate, self.usbfile, "a.mp3")  # (a record from before "mac" was kept)
         os.utime(self.mac, (T0 - MONTH, T0 - MONTH))  # (the Mac's swapped, same size, the good copy's older time)
+        self.checked("a.mp3")  # (the safety check passed the new file)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 0)  # (no proof: it stays)
         self.retired(self.old, "a.mp3")  # (its very bytes: the Mac file The Crate swapped out)
         self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
@@ -1039,6 +1056,110 @@ class HealthSwapsTheUsbCopy(Base):
         self.assertEqual(out["counts"]["fixed"], 0)
         self.assertEqual(out["items"][0]["act"], "mac")
         self.assertIn(b"BAD!", self.read(self.usbfile))
+
+
+class TidyReview(Base):
+    """The Codex review of the USB tidy and swap: each case kept from coming back."""
+
+    def setUp(self):
+        super().setUp()
+        self.mac = self.write(os.path.join(self.src, "a.mp3"), b"\xff\xfb" + b"N" * 5000, T0 + MONTH)
+        self.usbfile = self.write(os.path.join(self.crate, "a.mp3"), b"\xff\xfb" + b"O" * 5000, T0)
+        self.checked("a.mp3")
+        usbcopy.put(self.dir, self.crate, self.usbfile, "a.mp3")
+
+    def test_a_mac_file_replaced_since_its_safety_check_waits_with_its_note(self):
+        with open(os.path.join(self.dir, usb_tidy.FILLED), "w") as f:
+            f.write("a.mp3\t1\n")
+        self.write(self.mac, b"\xff\xfb" + b"R" * 5000, T0 + 2 * MONTH)  # (replaced, the same size, not checked yet)
+        old = self.read(self.usbfile)
+        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[2:4], (0, 0))
+        self.assertEqual(self.read(self.usbfile), old)
+        self.assertEqual([r[0] for r in usb_tidy.rows(self.dir, usb_tidy.FILLED)], ["a.mp3"])  # (kept for the next)
+        self.checked("a.mp3")
+        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
+        self.assertEqual(self.read(self.usbfile), self.read(self.mac))
+
+    def test_a_mac_file_replaced_after_the_approvals_were_read_is_never_copied(self):
+        ok = usb_tidy.approvals(self.dir, self.src)
+        self.write(self.mac, b"\xff\xfb" + b"R" * 5000, T0 + 2 * MONTH)  # (replaced while the run looked)
+        old = self.read(self.usbfile)
+        with mock.patch.object(usb_tidy, "approvals", lambda d, src: ok):
+            self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[2:4], (0, 0))
+        self.assertEqual(self.read(self.usbfile), old)
+        self.assertEqual(usb_tidy.swap(self.crate, self.mac, self.usbfile, self.dir, "a.mp3", safe=ok["a.mp3"]),
+                         usb_tidy.WAIT)
+        self.assertEqual(sorted(f for f in os.listdir(self.crate) if f.startswith(".crate-")), [])
+        self.assertEqual(self.trashed(), [])
+
+    def test_another_songs_copy_renamed_to_its_name_is_never_replaced(self):
+        # (b.mp3 renamed to a.mp3 on the USB in Finder: usbcopy.keep followed it, its record still says b.mp3)
+        e = usbcopy.load(self.dir)
+        usbcopy.entry(e, self.crate)["files"]["a.mp3"]["rel"] = "b.mp3"
+        usbcopy.save(self.dir, e)
+        old = self.read(self.usbfile)
+        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[2:4], (0, 0))
+        self.assertEqual(self.read(self.usbfile), old)
+
+    def test_a_song_that_moved_on_the_mac_is_still_its_own(self):
+        e = usbcopy.load(self.dir)  # (copied as Old/a.mp3; moved to a.mp3 on the Mac since: dj-moved.tsv)
+        usbcopy.entry(e, self.crate)["files"]["a.mp3"]["rel"] = "Old/a.mp3"
+        usbcopy.save(self.dir, e)
+        with open(os.path.join(self.dir, usb_tidy.MOVES), "w") as f:
+            f.write("Old/a.mp3\ta.mp3\n")
+        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)
+        self.assertEqual(self.read(self.usbfile), self.read(self.mac))
+
+    def flac(self, p, comment):  # (an ID3 tag before the FLAC, Serato's set in the FLAC's own comments)
+        block = b"serato_markers_v2=" + comment
+        return self.write(p, b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"fLaC" + bytes([0x84]) +
+                          len(block).to_bytes(3, "big") + block + b"\x00" * 100, T0)
+
+    def test_serato_in_a_flacs_own_comments_behind_an_id3_tag_is_never_dropped(self):
+        old = self.flac(os.path.join(self.tmp, "old.flac"), b"USB-CUES")
+        new = self.flac(os.path.join(self.tmp, "new.flac"), b"MAC-CUES")
+        self.assertTrue(usb_tidy.serato_in(old) and usb_tidy.serato_in(new))
+        self.assertIsNone(usbcopy.frames(old))  # (its ID3 tag isn't where they are: it can't be told)
+        self.assertIs(usb_tidy.carry(old, new), False)  # (so the old copy stays, he is asked)
+
+    def test_a_mac_file_rewritten_a_second_after_the_copy_isnt_noted_as_the_one_copied(self):
+        shutil.copy2(self.mac, self.usbfile)  # (rsync copied it)
+        self.write(self.mac, b"\xff\xfb" + b"Z" * 5000, T0 + MONTH + 1)  # (rewritten a second on, the same size)
+        usbcopy.note(self.dir, self.src, self.crate, ["a.mp3"])
+        self.assertNotIn("mac", usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["a.mp3"])
+        shutil.copy2(self.mac, self.usbfile)  # (the next sync copies the new one: that one is noted)
+        usbcopy.note(self.dir, self.src, self.crate, ["a.mp3"])
+        e = usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["a.mp3"]
+        self.assertEqual(e["mac"], list(usbcopy.stat(self.mac)))
+
+    def test_fats_rounding_alone_still_notes_the_mac_file(self):
+        shutil.copy2(self.mac, self.usbfile)
+        os.utime(self.usbfile, (T0 + MONTH + 1, T0 + MONTH + 1))  # (FAT keeps times to 2 s: the same bytes)
+        usbcopy.note(self.dir, self.src, self.crate, ["a.mp3"])
+        e = usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["a.mp3"]
+        self.assertEqual(e["mac"], list(usbcopy.stat(self.mac)))
+
+    def test_a_swap_note_is_kept_while_the_usb_cant_be_read(self):
+        new = b"\xff\xfb" + b"S" * 5000
+        usbcopy.swapping(self.dir, self.crate, self.usbfile, usbcopy.sha(self.write(
+            os.path.join(self.tmp, "n.mp3"), new, T0)), self.mac, "a.mp3")
+        self.write(self.usbfile, new, T0 + MONTH)  # (renamed in, then cut before its record)
+        with mock.patch.object(usbcopy, "sha", lambda p: ""):  # (a read that fails now)
+            usbcopy.pending(self.dir, self.src, self.crate)
+        self.assertIn("a.mp3", usbcopy.stick(usbcopy.load(self.dir), self.crate).get("swap") or {})
+        usbcopy.pending(self.dir, self.src, self.crate)  # (read again next run: recorded as the new copy)
+        self.assertEqual(usbcopy.stick(usbcopy.load(self.dir), self.crate).get("swap") or {}, {})
+        self.assertTrue(usbcopy.mine(self.dir, self.crate, self.usbfile))
+        self.assertIn("mac", usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["a.mp3"])
+
+
+class DecksOpen(unittest.TestCase):
+    def test_only_pgreps_none_found_says_closed(self):
+        import subprocess
+        for code, want in ((0, set(usb_tidy.DECK_APPS)), (1, set()), (2, set(usb_tidy.DECK_APPS)),
+                           (3, set(usb_tidy.DECK_APPS))):
+            with mock.patch.object(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, code)):
+                self.assertEqual(DECKS_OPEN(), want, code)
 
 
 if __name__ == "__main__":
