@@ -388,7 +388,8 @@ class _Made:
             self.entries[(self.fold(r), d, i)] = r
         self.retired = set(retired)
         self.songs = set()
-        self.partial = False  # made again from a look that couldn't see everything: never kept (tried again)
+        self.partial = False  # made again from a look that couldn't see everything: tried again next time
+        self.old = None  # the version before's [disk, inode] list it was made from (_seeded()), if any
         self.seen = set()  # (disk, inode) of each entry _clear() looked at this pass (_STUCK kept to those)
 
     def fold(self, rel):
@@ -443,13 +444,16 @@ def _made_read(links_root):
         disk = os.stat(links_root).st_dev
     except (OSError, ValueError, RecursionError):
         return None
-    if isinstance(got, list):
+    def inodes(xs):
         old = set()
-        for x in got:
+        for x in xs:
             if not (isinstance(x, list) and len(x) == 2 and all(type(v) is int for v in x)) or x[0] != disk:
                 return None
             old.add((x[0], x[1]))
-        return _seeded(links_root, lambda st: (st.st_dev, st.st_ino) in old)  # (only names with one outside)
+        return old
+    if isinstance(got, list):
+        old = inodes(got)
+        return None if old is None else _seeded(links_root, old)  # (only names with one outside)
     if not isinstance(got, dict) or not isinstance(got.get("links"), list) or not isinstance(got.get("retired"), list):
         return None
     made = _Made(links_root)
@@ -463,6 +467,16 @@ def _made_read(links_root):
         if not (isinstance(n, str) and RETIRED_NAME.fullmatch(n)):
             return None
         made.retired.add(n)
+    if got.get("partial") is True:  # (kept from a look that couldn't see everything: looked at again, and what
+        old = None                  # The Crate did itself since kept with it)
+        if got.get("old") is not None:
+            old = inodes(got["old"]) if isinstance(got["old"], list) else None
+            if old is None:
+                return None
+        again = _seeded(links_root, old)
+        again.entries.update(made.entries)
+        again.retired |= made.retired
+        return again
     return made
 
 
@@ -480,6 +494,8 @@ def _inventory(base):
             except OSError:
                 return None
             if stat.S_ISDIR(st.st_mode):
+                if fn in fs:
+                    return None  # (a folder now where the look saw a file: the look never went in it)
                 if r == base:
                     tops[fn] = st
                 continue
@@ -491,23 +507,26 @@ def _inventory(base):
 
 def _outside(p, st, here):
     """The file at p is still the one the look saw, with a name outside the share folder now too (looked at again
-    just before it is taken: a name removed meanwhile is never taken for one still there)."""
+    just before it is taken: a name removed meanwhile is never taken for one still there). None: it couldn't be
+    looked at again (unknown: the look is tried again, never taken as "not ours" for good)."""
     try:
         now = os.lstat(p)
     except OSError:
-        return False
+        return None
     return (stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino) == (st.st_dev, st.st_ino)
             and min(st.st_nlink, now.st_nlink) > here[(st.st_dev, st.st_ino)])
 
 
-def _seeded(links_root, ours=lambda st: True):
+def _seeded(links_root, old=None):
     """MADE made again from the share folder itself (none kept: an earlier version of The Crate noted nothing; or
     the version before's [disk, inode] list, which ours() checks): every hard link there whose file has a name
     outside the share folder too, and so outside every folder about to be tidied (removing all of its names
     there loses nothing), then the folders moved aside (_adopt()). A song with every name in there is someone's
     only copy: never one of ours. Nothing is taken when any of it can't be looked at (_inventory()), and that
-    record is never kept (partial): the next look tries again."""
+    record is kept only as what The Crate did itself since (partial: _made_save()): the next look tries again."""
     made = _Made(links_root)
+    made.old = old
+    ours = (lambda st: True) if old is None else (lambda st: (st.st_dev, st.st_ino) in old)
     got = _inventory(links_root)
     if got is None:
         if links_root not in _UNSEEN:  # (tried again every look: said once, and once when it can be looked at)
@@ -521,8 +540,12 @@ def _seeded(links_root, ours=lambda st: True):
         print("slskshare: the share folder can be looked at whole again", file=sys.stderr)
     seen, here, tops = got
     for p, st in seen:
-        if stat.S_ISREG(st.st_mode) and ours(st) and _outside(p, st, here):
-            made.add(p, st)
+        if stat.S_ISREG(st.st_mode) and ours(st):
+            out = _outside(p, st, here)
+            if out is None:
+                made.partial = True
+            elif out:
+                made.add(p, st)
     return _adopt(made, seen, here, tops)
 
 
@@ -541,13 +564,19 @@ def _adopt(made, seen, here, tops):
         try:
             now = os.lstat(p)
         except OSError:
+            made.partial = RETIRED_NAME.fullmatch(n) is not None or made.partial  # (tried again next look)
             continue
         if (not RETIRED_NAME.fullmatch(n) or (now.st_dev, now.st_ino) != (was.st_dev, was.st_ino)
                 or not _own_dir(p)):
             continue
         files = [(q, st) for q, st in inside.get(n, ()) if not stat.S_ISLNK(st.st_mode)]
-        if any(not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()) or not _outside(q, st, here)
-               for q, st in files):
+        if any(not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()) for q, st in files):
+            continue
+        outs = [_outside(q, st, here) for q, st in files]
+        if None in outs:
+            made.partial = True  # (couldn't be looked at again: tried again next look)
+            continue
+        if not all(outs):
             continue  # (a song with every name in the share folder: maybe its only copy, never removed)
         made.retired.add(n)
         for q, st in files:
@@ -563,9 +592,8 @@ def _made(links_root):
 def _made_save(links_root, made):
     """MADE kept to what is still in the share folder, each entry still that file under that name (an inode used
     again later is never taken for one of ours), and the folders moved aside that are still there. One made again
-    from a look that couldn't see everything (partial) is never kept: the next look tries again."""
-    if made.partial:
-        return
+    from a look that couldn't see everything (partial) keeps only that (what The Crate did itself since), marked
+    so that the next look tries again (_made_read())."""
     keep = set()
     for (_, d, i), rel in made.entries.items():
         try:
@@ -576,7 +604,12 @@ def _made_save(links_root, made):
             keep.add((rel, d, i))
     retired = {n for n in made.retired if _own_dir(os.path.join(made.base, n))}
     try:
-        _dump(_made_path(links_root), {"links": sorted([r, d, i] for r, d, i in keep), "retired": sorted(retired)})
+        got = {"links": sorted([r, d, i] for r, d, i in keep), "retired": sorted(retired)}
+        if made.partial:
+            got["partial"] = True
+            if made.old is not None:
+                got["old"] = sorted([d, i] for d, i in made.old)
+        _dump(_made_path(links_root), got)
     except OSError:
         pass
 
@@ -751,6 +784,9 @@ def _clear(root, made, keep=lambda rel, st: False, aside=None):
                     # whole, never removed; when the Trash can't take it, moved alone into a folder never shared
                     to = _put_away(p, aside, box, made)
                     made.discard(p, have)
+                    if box and os.path.dirname(to) == box[0]:
+                        with contextlib.suppress(OSError):
+                            made.add(to, os.lstat(to))  # (still The Crate's there: said to be a last copy again)
                     why = "was the song's last copy"
                 elif _made_here(p, rel, have, made):
                     os.unlink(p)  # only a link The Crate made here: the song stays where it is
