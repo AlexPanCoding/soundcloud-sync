@@ -19,7 +19,7 @@ turned your downloads away ("Banned", "File not shared.": what Soulseek programs
 and sign-ins the server didn't answer (a blocked account gets no answer at all, see SLSKPROTOCOL.md). No internet,
 or Soulseek's server out of reach, is "offline" and never counts as blocked: "noanswer" only when the server could be
 reached (reachable()). The page shows one line from it (app.py's soulseekShare)."""
-import contextlib, fcntl, hashlib, json, os, re, secrets, signal, socket, stat, subprocess, sys, tempfile, threading, time, urllib.request
+import contextlib, fcntl, hashlib, json, os, re, secrets, shutil, signal, socket, stat, subprocess, sys, tempfile, threading, time, urllib.request
 
 def _pinned():
     """soulseek-share.sh's pinned slskd version ("" when it can't be read)."""
@@ -35,6 +35,7 @@ SLSKD = os.path.expanduser(f"~/.local/share/crate-slskd-{_pinned()}/slskd")
 DIGEST = ".slskd.sha256"  # (app folder) that copy's SHA-256, taken by soulseek-share.sh from the checked download
 LINKS = "Soulseek share"  # (app folder) what slskd shares: links to the songs the safety check passed (links())
 SERVICE = "soundcloud-sync-soulseek"  # the Keychain item soulseek-login.sh and the page's sign-in save
+MADE = "soulseek-links.json"  # the links links() made in LINKS ([disk, inode] each): only those are ever removed
 STATE = "soulseek-share.json"  # what sharing is doing (the page reads it through app.py), and its waits
 SENT = "soulseek-sent.json"  # what was uploaded today (the daily cap)
 ACCOUNT = "soulseek-account.json"  # how Soulseek treated this account lately
@@ -327,16 +328,103 @@ def _own_dir(path, make=False):
     return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
 
 
-def _made_here(rel, st):
-    """An entry of the share folder that links() could have made: a link, or a song's hard link (this user's file
-    with an audio name, nothing hidden). Anything else found there is never removed."""
+def _visible_song(rel):
+    """An audio name with nothing hidden in its path: what slskd shares."""
+    return bool(re.search(r"\.(?:" + AUDIO + r")$", rel, re.I)) and not any(p.startswith(".") for p in rel.split(os.sep))
+
+
+def _made_here(rel, st, made):
+    """An entry of the share folder that links() made: a link (a symbolic one holds nothing of its own), or a song's
+    hard link links() noted making (`made`: MADE), this user's, with an audio name, nothing hidden. Only these are
+    ever removed: a song someone put there by hand (its only copy) never is (_foreign(): to the Trash)."""
     if stat.S_ISLNK(st.st_mode):
         return True
-    return (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and re.search(r"\.(?:" + AUDIO + r")$", rel, re.I)
-            and not any(p.startswith(".") for p in rel.split(os.sep)))
+    return (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and (st.st_dev, st.st_ino) in made
+            and _visible_song(rel))
+
+
+def _foreign(rel, st, made):
+    """A song in the share folder that links() didn't make (put there by hand, or by someone else): slskd would
+    share it, so it goes, but to the Trash (_to_trash()), never removed."""
+    return stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) not in made and _visible_song(rel)
+
+
+def _made_path(links_root):
+    return os.path.join(os.path.dirname(os.path.normpath(links_root)), MADE)
+
+
+def _made_load(links_root):
+    """MADE as a set of (disk, inode). None: there is none yet (made by an earlier version of The Crate)."""
+    try:
+        with open(_made_path(links_root)) as f:
+            got = json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        got = []
+    return {(a, b) for a, b in (x for x in got if isinstance(x, list) and len(x) == 2)
+            if isinstance(a, int) and isinstance(b, int)} if isinstance(got, list) else set()
+
+
+def _made_seed(links_root):
+    """MADE for a share folder an earlier version of The Crate filled (it noted nothing): every hard link there that
+    is a second name of its file (a link: its song has another name, so removing it loses nothing). A song put
+    there by hand has no other name and is never in it."""
+    made = set()
+    for r, dirs, files in os.walk(links_root):
+        for fn in files:
+            try:
+                st = os.lstat(os.path.join(r, fn))
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+                made.add((st.st_dev, st.st_ino))
+    return made
+
+
+def _made(links_root):
+    got = _made_load(links_root)
+    return got if got is not None else _made_seed(links_root)
+
+
+def _made_save(links_root, made):
+    """MADE kept to what is still in the share folder (an inode used again later is never taken for one of ours)."""
+    there = set()
+    for r, dirs, files in os.walk(links_root):
+        for fn in files:
+            try:
+                st = os.lstat(os.path.join(r, fn))
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                there.add((st.st_dev, st.st_ino))
+    try:
+        _dump(_made_path(links_root), sorted([a, b] for a, b in made & there))
+    except OSError:
+        pass
+
+
+def _trash_dir():
+    return os.path.expanduser("~/.Trash")
+
+
+def _to_trash(p):
+    """A song found in the share folder that links() didn't make: to the Trash (never removed), under a name of its
+    own so nothing there is written over. Where it went."""
+    trash = _trash_dir()
+    os.makedirs(trash, exist_ok=True)
+    name, ext = os.path.splitext(os.path.basename(p))
+    now = time.time()
+    to = os.path.join(trash, f"{name} (from the Soulseek share {time.strftime('%Y-%m-%d %H%M%S', time.localtime(now))}"
+                             f".{int(now * 1000) % 1000:03d}){ext}")
+    while os.path.lexists(to):
+        to = os.path.join(trash, f"{name} (from the Soulseek share {secrets.token_hex(3)}){ext}")
+    shutil.move(p, to)
+    return to
 
 
 RETIRED = "Not shared "  # (+ a random name) a share folder moved aside whole, beside the share: never shared
+RETIRED_NAME = re.compile(re.escape(RETIRED) + r"[0-9a-f]{8}")  # (that exact name only: _retire() makes it)
 
 
 def _exposed(root, keep=lambda rel, st: False):
@@ -373,17 +461,19 @@ def _retire(root):
     os.mkdir(root, 0o700)
 
 
-def _sweep_retired(parent):
-    """The folders _retire() moved aside: what links() made in them removed, each removed once empty (a locked one
-    stays until it can go)."""
+def _sweep_retired(parent, made, share=None):
+    """The folders _retire() moved aside (by their exact name, never the share itself): what links() made in them
+    removed, each removed once empty (a locked one stays until it can go)."""
     try:
-        names = [n for n in os.listdir(parent) if n.startswith(RETIRED)]
+        names = [n for n in os.listdir(parent) if RETIRED_NAME.fullmatch(n)]
     except OSError:
         return
     for n in names:
         p = os.path.join(parent, n)
+        if share is not None and os.path.normpath(p) == os.path.normpath(share):
+            continue
         if _own_dir(p):
-            _clear(p)
+            _clear(p, made)
             try:
                 os.rmdir(p)
             except OSError:
@@ -405,11 +495,11 @@ def _parent(root, rel):
     return True
 
 
-def _clear(root, keep=lambda rel, st: False):
-    """Every entry links() could have made under root removed, but those keep() keeps; empty folders removed. The
-    walk never follows a link (a linked folder is removed as the link it is). One that can't be removed (a locked
-    file) is skipped and logged, and the rest go on: one stuck file never stops sharing as a whole. The paths
-    skipped are returned."""
+def _clear(root, made, keep=lambda rel, st: False):
+    """Every entry links() made under root removed (_made_here()), but those keep() keeps, and every song it didn't
+    make moved to the Trash (_foreign(): never removed); empty folders removed. The walk never follows a link (a
+    linked folder is removed as the link it is). One that can't be removed or moved (a locked file) is skipped and
+    logged, and the rest go on: one stuck file never stops sharing as a whole. The paths skipped are returned."""
     stuck = []
     for r, dirs, files in os.walk(root, topdown=False):
         for fn in files + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
@@ -419,14 +509,20 @@ def _clear(root, keep=lambda rel, st: False):
                 have = os.lstat(p)
             except OSError:
                 continue
-            if _made_here(rel, have) and not keep(rel, have):
-                try:
+            if keep(rel, have):
+                continue
+            try:
+                if _made_here(rel, have, made):
                     os.unlink(p)  # only a link The Crate made here: the song stays where it is
-                except FileNotFoundError:
-                    pass
-                except OSError as e:
-                    stuck.append(rel)
-                    print(f"slskshare: couldn't remove {rel} from the share folder: {e.strerror or e}", file=sys.stderr)
+                elif _foreign(rel, have, made):
+                    to = _to_trash(p)  # (never removed: it may be someone's only copy)
+                    print(f"slskshare: {rel} wasn't put in the share folder by The Crate: moved to the Trash ({to})",
+                          file=sys.stderr)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                stuck.append(rel)
+                print(f"slskshare: couldn't remove {rel} from the share folder: {e.strerror or e}", file=sys.stderr)
         for d in dirs:
             try:
                 os.rmdir(os.path.join(r, d))  # (only when empty)
@@ -455,8 +551,18 @@ def links(dir, music, root, make=True):
         st = want.get(rel)
         return (st is not None and stat.S_ISREG(have.st_mode)
                 and (have.st_dev, have.st_ino) == (st.st_dev, st.st_ino))
-    _sweep_retired(os.path.dirname(root))
-    _clear(root, keep)
+    links_root = os.path.dirname(root)
+    made = _made(links_root)
+    try:
+        n = _links(music, root, want, keep, made, make)
+    finally:
+        _made_save(links_root, made)
+    return n
+
+
+def _links(music, root, want, keep, made, make):
+    _sweep_retired(os.path.dirname(root), made, root)
+    _clear(root, made, keep)
     # Anything slskd could still share there that isn't an approved song's own link (one that couldn't be removed):
     # the share folder moved aside whole, so only approved songs are ever shared, and the others go on.
     if _exposed(root, keep):
@@ -467,6 +573,7 @@ def links(dir, music, root, make=True):
         try:
             have = os.lstat(dst)
             if (have.st_dev, have.st_ino) == (st.st_dev, st.st_ino):
+                made.add((st.st_dev, st.st_ino))  # (an approved song's own link: ours)
                 n += 1
                 continue
         except OSError:
@@ -479,9 +586,10 @@ def links(dir, music, root, make=True):
         except OSError:
             continue
         if (got.st_dev, got.st_ino) == (st.st_dev, st.st_ino):
+            made.add((got.st_dev, got.st_ino))
             n += 1
-        else:  # (replaced in the moment between: never shared unchecked)
-            os.unlink(dst)
+        else:  # (replaced in the moment between: never shared unchecked, never removed: not ours)
+            _to_trash(dst)
     return n
 
 
@@ -491,10 +599,12 @@ def unshare(root):
     never touched (False)."""
     if not _own_dir(root):
         return False
+    made = _made(root)
     try:
-        _clear(root)
+        _clear(root, made)
     except OSError:
         pass
+    _made_save(root, made)
     return True
 
 
@@ -505,6 +615,7 @@ def held(dir, dev=None):
     n, root = 0, os.path.join(dir, LINKS)
     if not _own_dir(root):  # (a link there is never The Crate's share folder)
         return 0
+    made = _made_load(root) or set()  # (a song put there by hand is never freed: it goes to the Trash)
     for r, _, files in os.walk(root):
         for fn in files:
             p = os.path.join(r, fn)
@@ -512,9 +623,10 @@ def held(dir, dev=None):
                 st = os.lstat(p)
             except OSError:
                 continue
-            # only what the next look removes (_made_here): a hidden file, a note, someone else's file stays
+            # only a link links() made that the next look removes (_made_here): anything else stays, or goes to the
+            # Trash, where its room is still taken
             if (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and (dev is None or st.st_dev == dev)
-                    and _made_here(os.path.relpath(p, root), st)):
+                    and _made_here(os.path.relpath(p, root), st, made)):
                 n += st.st_blocks * 512
     return n
 
@@ -1316,7 +1428,7 @@ def _sharing_any(root):
     if not _own_dir(root):
         return False
     for r, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and not (r == root and d.startswith(RETIRED))]
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not (r == root and RETIRED_NAME.fullmatch(d))]
         if any(not f.startswith(".") and re.search(r"\.(?:" + AUDIO + r")$", f, re.I) for f in files):
             return True
     return False
