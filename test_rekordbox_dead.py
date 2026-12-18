@@ -479,6 +479,51 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
             self.assertEqual(len(json.load(f)), 1)
         self.assertFalse(os.path.exists(offs + self.rb.PENDING))
 
+    def test_no_row_is_renamed_while_a_pending_clock_cant_be_read(self):
+        """A row whose clock is only in a pending note that can't be read now isn't renamed (same kind of file, no
+        new clock): moved, the note's place for it would no longer match and its clock would be lost (Codex)."""
+        from unittest import mock
+        rows = [self.old_row("v.wav"), self.old_row("v.aiff")]
+        for c, at in zip(rows, (10000, 30000)):
+            self.cue(c, 0, at, f"Mine {at}")
+        self.grid(rows[0], 0.1)
+        self.grid(rows[1], 0.3)
+        p = self.lame("v.mp3")
+        moved = {os.path.join(self.src, "v.wav"): p, os.path.join(self.src, "v.aiff"): p}
+        offs = os.path.join(self.dir, self.rb.CLOCK_OFF)
+        real = os.replace
+
+        def full(a, b):
+            if b == offs:
+                raise OSError(28, "No space left on device")
+            return real(a, b)
+        with mock.patch.object(self.rb.os, "replace", full):
+            with self.assertRaises(OSError):
+                self.write(["v.mp3"], moved, dir=self.dir)
+        live = next(c.ID for c in rows if self.db.get_content(ID=c.ID).FolderPath == p)
+        q = os.path.join(self.src, "v2.mp3")
+        os.replace(p, q)  # (renamed in Finder)
+        more = {**{k: q for k in moved}, p: q}
+        real_open = open
+
+        def busy(f, *a, **k):
+            if f == offs + self.rb.PENDING and not (a and "w" in a[0]):
+                raise OSError(5, "Input/output error")
+            return real_open(f, *a, **k)
+        with mock.patch.object(self.rb, "open", busy, create=True):
+            try:
+                self.write(["v2.mp3"], more, dir=self.dir)
+            except OSError:
+                pass
+        self.assertEqual(self.db.get_content(ID=live).FolderPath, p)  # (not moved while the note can't be read)
+        self.write(["v2.mp3"], more, dir=self.dir)
+        self.assertEqual(self.db.get_content(ID=live).FolderPath, q)
+        self.assertTrue(all(self.db.get_content(ID=c.ID) is not None for c in rows))
+        self.assertEqual(sorted(r[1] for c in rows for r in self.cues_of(c.ID)), [10000, 30000])
+        with open(offs) as f:
+            self.assertEqual(list(json.load(f)), [str(live)])
+        self.assertFalse(os.path.exists(offs + self.rb.PENDING))
+
     def test_a_measured_start_kept_under_a_decomposed_name_still_counts(self):
         """mp3-clock.json keeps "Café.mp3" as macOS spells it (decomposed): the song's measured start (0 ms) still
         stands over its tag's 48 ms."""
