@@ -900,6 +900,37 @@ class Redo(unittest.TestCase):
             run([mac], "")
         self.assertEqual(self.waiting(), [])
 
+    def test_a_redo_waits_on_main_listed_under_another_name(self):
+        """Main is listed as "Lexar" while its folder is named otherwise: known by its id, it isn't taken for
+        forgotten (reviewer)."""
+        from unittest import mock
+        stick = os.path.join(self.dir, "usb")
+        with mock.patch.dict(os.environ, {"CRATE_UUIDS": json.dumps({os.path.realpath(stick): "id-lexar"})}):
+            run, mac = self.failed_serato_redo()
+            with open(os.path.join(self.dir, "usb-roles.json"), "w") as f:
+                json.dump({"sticks": {"id-lexar": {"name": "Lexar", "role": "main", "tag": "Lexar"}}}, f)
+            run([mac], "")
+        self.assertEqual(self.waiting(), sorted(self.rels))
+
+    def test_a_late_serato_write_after_the_wait_ends_is_undone(self):
+        """The redo stopped waiting (30 days); the USB comes back and its Serato tags get the redo's points then:
+        that write is in the history, so Undo takes it back (reviewer)."""
+        from unittest import mock
+        import place, serato
+        run, mac = self.failed_serato_redo()
+        folder = place.folder(os.path.join(self.dir, "usb"), self.dir)
+        names = lambda: {v["name"] for v in serato.cues(os.path.join(folder, "pure.mp3")).values()}  # noqa: E731
+        before = names()
+        later = __import__("time").time() + 31 * 86400
+        with mock.patch.object(cues.time, "time", return_value=later):
+            run([mac], "")
+            self.assertEqual(self.waiting(), [])
+            run([mac])
+        self.assertIn("Build-up (9.1)", names())
+        cues.undo(self.dir, self.src, os.path.join(self.dir, "usb"), is_open=lambda: False)
+        self.assertEqual(names(), before)
+        self.assertFalse(smartcues.load(self.dir)["songs"]["pure.mp3"].get("redlate"))
+
     def test_undo_after_a_redo_a_kept_sticks_run_went_into_finishes(self):
         """Cues not kept in step: a redo held on the Mac (rekordbox open), then a kept stick's run puts it in that
         stick's Serato tags: those are the stick's, never Main's to put back, so Main's Undo of the redo finishes
