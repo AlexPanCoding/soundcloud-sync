@@ -35,6 +35,9 @@ class Spelled(unittest.TestCase):
         self.assertFalse(soulseek.titled("Best Day Ever", ["BDE Bonus.mp3"]))
         self.assertFalse(soulseek.named_on("ABC", ["Shared/Albums/Big Collection/Track.mp3"]))
         self.assertFalse(soulseek.named_on("Swedish House Mafia", ["SHM - Greyhound.mp3"]))
+        self.assertFalse(soulseek.named_on("Vindata, J.E.N.N.Y, ZDX",
+                                           ["/Ian Asher/Jenny (I Wanna Ruin Our Friendship)/01 Jenny.flac"]))
+        self.assertTrue(soulseek.named_on("Vindata, J.E.N.N.Y, ZDX", ["Music/Vindata - Up.flac"]))
 
     def test_still_every_word(self):
         self.assertFalse(soulseek.named_on("Daft Punk", ["Daft Gang - One.mp3"]))

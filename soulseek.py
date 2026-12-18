@@ -710,8 +710,8 @@ def has_all(name, need, text):
     got = need & seen
     for i in range(len(t)):
         for j in range(i + 2, len(t) + 1):
-            if "".join(t[i:j]) in seen:
-                got |= set(t[i:j])
+            if all(len(w) >= 2 for w in t[i:j]) and "".join(t[i:j]) in seen:  # (lone letters never join:
+                got |= set(t[i:j])  # "J.E.N.N.Y" isn't "Jenny", it is initials by another route)
     return need <= got
 
 
