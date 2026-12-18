@@ -839,6 +839,67 @@ class Redo(unittest.TestCase):
         self.assertEqual(names("pure.mp3"), before["pure.mp3"])
         self.assertIn("Build-up (13.1)", self.by_name(mac, "pure.mp3"))
 
+    def failed_serato_redo(self):
+        """A redo whose write to Main's Serato tags failed: returns run(places, usb) and the stick."""
+        from unittest import mock
+        import seratoswap
+        usb, _ = self.serato_stick()
+
+        def run(places, usb_=usb):
+            cues.gather = lambda src, u, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
+            cues.sync(self.dir, self.src, usb_, rels=self.rels, smart="all", keep=False, is_open=lambda: False,
+                      bars=True)
+        smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0,
+                                                "down": DOWN, "v": smartcues.VERSION, "size": 0, "rb": False}
+                                            for r in self.rels}, "since": 0})
+        mac = Fake("mac", "mac", {r: {} for r in self.rels})
+        mac.file = os.path.join(self.dir, "master.db")
+        new, self.new = self.new, [dict(p) for p in OLD]
+        run([])
+        run([mac])
+        self.due()
+        self.new = new
+        with mock.patch.object(seratoswap, "write", side_effect=OSError(5, "Input/output error")):
+            run([mac])
+        return run, mac
+
+    def waiting(self):
+        return sorted(r for r, s in smartcues.load(self.dir)["songs"].items() if "redid" in s)
+
+    def runs(self):
+        return len(cues.load(os.path.join(self.dir, "cues-history.json"), []))
+
+    def test_a_redo_waiting_on_a_usb_adds_no_history_while_nothing_changes(self):
+        """Runs without that USB change nothing: no history entry each time; Undo still takes the redo back."""
+        run, mac = self.failed_serato_redo()
+        n = self.runs()
+        for _ in range(3):
+            run([mac], "")
+        self.assertEqual(self.runs(), n)
+        self.assertEqual(self.waiting(), sorted(self.rels))
+
+    def test_a_redo_stops_waiting_on_a_forgotten_usb(self):
+        """The USB it waits for is forgotten in Options: it stops waiting (and the next run is the redo's last)."""
+        run, mac = self.failed_serato_redo()
+        roles = os.path.join(self.dir, "usb-roles.json")
+        with open(roles, "w") as f:
+            json.dump({"sticks": {"id-usb": {"name": "usb", "role": "keep"},
+                                  "id-main": {"name": "DJ", "role": "main", "tag": "DJ"}}}, f)
+        run([mac], "")
+        self.assertEqual(self.waiting(), sorted(self.rels))  # (still known: it waits)
+        with open(roles, "w") as f:
+            json.dump({"sticks": {"id-main": {"name": "DJ", "role": "main", "tag": "DJ"}}}, f)
+        run([mac], "")
+        self.assertEqual(self.waiting(), [])
+
+    def test_a_redo_stops_waiting_after_30_days(self):
+        from unittest import mock
+        run, mac = self.failed_serato_redo()
+        later = __import__("time").time() + 31 * 86400
+        with mock.patch.object(cues.time, "time", return_value=later):
+            run([mac], "")
+        self.assertEqual(self.waiting(), [])
+
     def test_undo_after_a_redo_a_kept_sticks_run_went_into_finishes(self):
         """Cues not kept in step: a redo held on the Mac (rekordbox open), then a kept stick's run puts it in that
         stick's Serato tags: those are the stick's, never Main's to put back, so Main's Undo of the redo finishes
