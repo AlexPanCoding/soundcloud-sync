@@ -938,7 +938,7 @@ class Sharing(unittest.TestCase):
         self.assertTrue(made.has(p, st))
         self.assertEqual(slskshare._clear(self.sh.share, made), [])
         self.assertFalse(made.has(p, st))
-        self.assertEqual(made.entries, set())
+        self.assertEqual(made.entries, {})
 
     def test_a_damaged_or_moved_record_never_sends_links_to_the_trash(self):
         """A record that can't be read, is damaged, or names another disk is made again from the folder (links
@@ -1510,6 +1510,84 @@ class Sharing(unittest.TestCase):
         self.assertEqual(self.trash(), {})
         self.assertEqual([f for _, _, fs in os.walk(parent) for f in fs], [])
         self.assertTrue(all(os.path.exists(os.path.join(self.music, r)) for r in ("a.mp3", "b.mp3")))
+
+
+    def test_a_folder_renamed_only_in_case_never_sends_its_songs_to_the_trash(self):
+        """An artist's folder renamed only in case in the library, while a hidden file (.DS_Store) keeps the share's
+        folder under its old case: the disk takes both names as one, so its song stays shared, never sent to the
+        Trash or into a folder beside the share look after look."""
+        self.song("dj/Track.mp3", b"the song")
+        self.approve("dj/Track.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        if not os.path.exists(os.path.join(self.music, "DJ", "Track.mp3")):
+            self.skipTest("this disk tells names apart by case")
+        os.rename(os.path.join(self.music, "dj"), os.path.join(self.music, "DJ"))
+        os.remove(os.path.join(self.dir, "safety-ok.tsv"))
+        self.approve("DJ/Track.mp3")
+        open(os.path.join(self.sh.share, "dj", ".DS_Store"), "w").close()
+        parent = os.path.dirname(self.sh.share)
+        for _ in range(3):
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        blocked = os.path.join(self.dir, "blocked")
+        open(blocked, "w").close()
+        with mock.patch.object(slskshare, "_trash_dir", lambda: os.path.join(blocked, ".Trash")):
+            for _ in range(2):
+                self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        self.assertEqual(self.trash(), {})
+        self.assertEqual([n for n in os.listdir(parent) if n.startswith(slskshare.RETIRED)], [])
+        self.assertEqual({r.lower() for r in self.shared() if not os.path.basename(r).startswith(".")}, {"dj/track.mp3"})
+        with open(os.path.join(self.music, "DJ", "Track.mp3"), "rb") as f:
+            self.assertEqual(f.read(), b"the song")
+        self.assertEqual(slskshare._fold("Cafe\u0301 X"), slskshare._fold("CAF\u00c9 x"))
+
+    def test_a_record_that_cant_be_read_is_made_again_never_stops_sharing(self):
+        """A damaged record (a path with a NUL in it, or nesting too deep to read) is taken as none: sharing goes
+        on, never stopped for good by an error."""
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        made = os.path.join(self.dir, slskshare.MADE)
+        disk = os.stat(os.path.join(self.dir, slskshare.LINKS) if os.path.isdir(
+            os.path.join(self.dir, slskshare.LINKS)) else self.dir).st_dev
+        for bad in (json.dumps({"links": [["Music/a\u0000.mp3", disk, 1]], "retired": []}), "[" * 100000):
+            with self.subTest(bad=bad[:20]), mock.patch.object(sys, "stderr", io.StringIO()):
+                os.makedirs(os.path.join(self.dir, slskshare.LINKS), exist_ok=True)
+                with open(made, "w") as f:
+                    f.write(bad)
+                self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+                self.assertEqual(self.shared(), {"a.mp3"})
+                with open(made, "w") as f:
+                    f.write(bad)
+                self.assertTrue(slskshare.unshare(os.path.join(self.dir, slskshare.LINKS)))
+                self.assertEqual(self.shared(), set())
+                self.assertEqual(self.trash(), {})
+
+    def test_folders_moved_aside_before_a_record_was_kept_are_tidied_when_only_links(self):
+        """A record made again (none, or the version before's) knows no folder moved aside: one of that exact name
+        holding only links (a song's second name, a symbolic link) is The Crate's and tidied; one holding anything
+        else (someone's only copy) is left whole."""
+        self.song("a.mp3", b"the song")
+        self.approve("a.mp3")
+        parent = os.path.join(self.dir, slskshare.LINKS)
+        os.makedirs(os.path.join(parent, "Not shared 0123abcd", "Sub"))
+        os.link(os.path.join(self.music, "a.mp3"), os.path.join(parent, "Not shared 0123abcd", "Sub", "a.mp3"))
+        os.symlink(os.path.join(self.music, "a.mp3"), os.path.join(parent, "Not shared 0123abcd", "b.mp3"))
+        os.makedirs(os.path.join(parent, "Not shared 89abcdef"))
+        os.link(os.path.join(self.music, "a.mp3"), os.path.join(parent, "Not shared 89abcdef", "a.mp3"))
+        with open(os.path.join(parent, "Not shared 89abcdef", "mine.mp3"), "wb") as f:
+            f.write(b"only copy")
+        for old in (None, "[]"):
+            with self.subTest(old=old):
+                if old is not None:
+                    os.makedirs(os.path.join(parent, "Not shared 0123abcd"))
+                    os.symlink(os.path.join(self.music, "a.mp3"), os.path.join(parent, "Not shared 0123abcd", "c.mp3"))
+                    with open(os.path.join(self.dir, slskshare.MADE), "w") as f:
+                        f.write(old)
+                self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+                self.assertFalse(os.path.lexists(os.path.join(parent, "Not shared 0123abcd")))
+                self.assertEqual(sorted(os.listdir(os.path.join(parent, "Not shared 89abcdef"))), ["a.mp3", "mine.mp3"])
+                self.assertEqual(self.trash(), {})
+                with open(os.path.join(self.music, "a.mp3"), "rb") as f:
+                    self.assertEqual(f.read(), b"the song")
 
 
 class Open(unittest.TestCase):
