@@ -468,13 +468,19 @@ def _made_seed(links_root):
     """MADE for a share folder an earlier version of The Crate filled (it noted nothing): every hard link there that
     is a second name of its file (a link: its song has another name, so removing it loses nothing). A song put
     there by hand has no other name and is never in it."""
-    return _adopt(_made_scan(links_root, lambda st: st.st_nlink > 1))
+    here = {}
+
+    def count(st):
+        here[(st.st_dev, st.st_ino)] = here.get((st.st_dev, st.st_ino), 0) + 1
+        return False
+    _made_scan(links_root, count)  # (a song with every name in there is someone's only copy: never one of ours)
+    return _adopt(_made_scan(links_root, lambda st: st.st_nlink > here.get((st.st_dev, st.st_ino), 0)))
 
 
 def _adopt(made):
     """A record made again (none, or one an earlier version kept) knows of no folder moved aside: each one of that
     exact name (RETIRED_NAME) beside the share that holds nothing but links (each a symbolic link, or a file with
-    another name too, so removing it loses nothing) is taken as The Crate's, its files with it, and tidied. Any
+    a name outside that folder too, so removing all of its names there loses nothing) is taken as The Crate's, its files with it, and tidied. Any
     other is left as it is (never shared, never removed: it may hold someone's only copy)."""
     try:
         names = os.listdir(made.base)
@@ -495,11 +501,14 @@ def _adopt(made):
                     continue
                 if stat.S_ISLNK(st.st_mode):
                     continue
-                if not (stat.S_ISREG(st.st_mode) and st.st_nlink > 1 and st.st_uid == os.getuid()):
+                if not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()):
                     bad.append(q)
                 files.append((q, st))
-        if bad:
-            continue
+        here = {}
+        for _, st in files:
+            here[(st.st_dev, st.st_ino)] = here.get((st.st_dev, st.st_ino), 0) + 1
+        if bad or any(st.st_nlink <= here[(st.st_dev, st.st_ino)] for _, st in files):
+            continue  # (a song with every name in it: its only copy, never removed)
         made.retired.add(n)
         for q, st in files:
             made.add(q, st)

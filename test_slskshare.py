@@ -1590,6 +1590,28 @@ class Sharing(unittest.TestCase):
                     self.assertEqual(f.read(), b"the song")
 
 
+    def test_a_song_with_every_name_in_a_folder_moved_aside_is_never_removed(self):
+        """A folder of that exact name whose song has two names, both in it (no copy anywhere else): neither is
+        a link to anything outside, so the folder is never taken as The Crate's and the song stays whole. Nor is
+        such a song in the share itself ever taken for one of its links."""
+        parent = os.path.join(self.dir, slskshare.LINKS)
+        box = os.path.join(parent, "Not shared 0123abcd")
+        os.makedirs(box)
+        with open(os.path.join(box, "a.mp3"), "wb") as f:
+            f.write(b"only copy")
+        os.link(os.path.join(box, "a.mp3"), os.path.join(box, "b.mp3"))
+        os.makedirs(os.path.join(parent, "Music"))
+        with open(os.path.join(parent, "Music", "c.mp3"), "wb") as f:
+            f.write(b"only copy too")
+        os.link(os.path.join(parent, "Music", "c.mp3"), os.path.join(parent, "Music", "d.mp3"))
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertTrue(slskshare.unshare(parent))
+        self.assertEqual(sorted(os.listdir(box)), ["a.mp3", "b.mp3"])
+        with open(os.path.join(box, "a.mp3"), "rb") as f:
+            self.assertEqual(f.read(), b"only copy")
+        self.assertEqual(sorted(self.trash().values()), [b"only copy too", b"only copy too"])
+
+
 class Open(unittest.TestCase):
     """The Crate is open: its menu-bar app runs, or one of its pages said so lately (alive.js)."""
 
