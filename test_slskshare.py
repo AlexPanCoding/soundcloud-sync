@@ -922,6 +922,70 @@ class Sharing(unittest.TestCase):
         self.assertIn(b"only copy 4", self.trash().values())
         self.assertEqual(len(self.trash()), 4)
 
+    def test_a_removed_link_leaves_the_record(self):
+        """A link removed is dropped from the record at once: its inode, used again by a file put there later, is
+        never taken for one of The Crate's."""
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        made = slskshare._made(os.path.dirname(self.sh.share))
+        st = os.lstat(os.path.join(self.sh.share, "a.mp3"))
+        self.assertIn((st.st_dev, st.st_ino), made)
+        self.assertEqual(slskshare._clear(self.sh.share, made), [])
+        self.assertNotIn((st.st_dev, st.st_ino), made)
+
+    def test_a_damaged_or_moved_record_never_sends_links_to_the_trash(self):
+        """A record that can't be read, is damaged, or names another disk is made again from the folder (links
+        are a song's second name): unshare() removes the links, and nothing goes to the Trash."""
+        links = os.path.join(self.dir, slskshare.LINKS)
+        record = os.path.join(self.dir, slskshare.MADE)
+        self.song("a.mp3")
+        self.song("b.mp3")
+        self.approve("a.mp3", "b.mp3")
+        disk = os.stat(self.music).st_dev
+        for bad in ("{not json", "[[1, 2], \"x\"]", json.dumps([[disk + 1, 5]]), json.dumps({"a": 1})):
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 2)
+            with open(record, "w") as f:
+                f.write(bad)
+            self.assertTrue(slskshare.unshare(links))
+            self.assertEqual(self.shared(), set(), bad)
+            self.assertEqual(self.trash(), {}, bad)
+            self.assertTrue(all(os.path.exists(os.path.join(self.music, r)) for r in ("a.mp3", "b.mp3")))
+
+    def test_a_song_goes_into_a_folder_never_shared_when_the_trash_cant_be_reached(self):
+        """The Trash out of reach (macOS privacy, say): a song put in the share folder by hand is moved into a
+        folder beside the share that is never shared, never removed, and sharing goes on. It stays there."""
+        blocked = os.path.join(self.dir, "blocked")
+        with open(blocked, "w") as f:
+            f.write("a file: no Trash can be made under it")
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        with open(os.path.join(self.sh.share, "mine.mp3"), "wb") as f:
+            f.write(b"only copy")
+        parent = os.path.dirname(self.sh.share)
+
+        def kept():
+            return {n: open(os.path.join(parent, n, f), "rb").read() for n in os.listdir(parent)
+                    if n.startswith(slskshare.RETIRED) for f in os.listdir(os.path.join(parent, n))}
+        with mock.patch.object(slskshare, "_trash_dir", lambda: os.path.join(blocked, ".Trash")), \
+                mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+            self.assertEqual(self.shared(), {"a.mp3"})
+            self.assertEqual(list(kept().values()), [b"only copy"])
+            (box,) = kept()
+            self.assertTrue(slskshare.RETIRED_NAME.fullmatch(box))
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)  # (next look: it stays)
+            self.assertEqual(kept(), {box: b"only copy"})
+            os.remove(os.path.join(self.dir, "safety-ok.tsv"))
+            self.approve()
+            with open(os.path.join(self.sh.share, "two.mp3"), "wb") as f:
+                f.write(b"only copy 2")
+            self.assertTrue(slskshare.unshare(os.path.join(self.dir, slskshare.LINKS)))
+        self.assertFalse(slskshare._sharing_any(os.path.join(self.dir, slskshare.LINKS)))
+        self.assertEqual(sorted(kept().values()), [b"only copy", b"only copy 2"])
+        self.assertTrue(os.path.exists(os.path.join(self.music, "a.mp3")))
+
     def test_only_a_folder_named_as_retire_names_it_is_swept(self):
         """A folder beside the share whose name only starts like a folder moved aside ("Not shared " + anything
         but 8 hex characters) is never swept, and a share whose own name starts so is still the share."""

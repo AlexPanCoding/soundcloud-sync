@@ -354,16 +354,23 @@ def _made_path(links_root):
 
 
 def _made_load(links_root):
-    """MADE as a set of (disk, inode). None: there is none yet (made by an earlier version of The Crate)."""
+    """MADE as a set of (disk, inode). None: there is none to trust (none yet: made by an earlier version of The
+    Crate; or one that can't be read, is damaged, or is of another disk than the share folder's, as after a move
+    or a restore): then it is made again from the folder itself (_made_seed()), never taken as "none of ours"."""
     try:
         with open(_made_path(links_root)) as f:
             got = json.load(f)
-    except FileNotFoundError:
-        return None
+        disk = os.stat(links_root).st_dev
     except (OSError, ValueError):
-        got = []
-    return {(a, b) for a, b in (x for x in got if isinstance(x, list) and len(x) == 2)
-            if isinstance(a, int) and isinstance(b, int)} if isinstance(got, list) else set()
+        return None
+    if not isinstance(got, list):
+        return None
+    made = set()
+    for x in got:
+        if not (isinstance(x, list) and len(x) == 2 and all(type(v) is int for v in x)) or x[0] != disk:
+            return None
+        made.add((x[0], x[1]))
+    return made
 
 
 def _made_seed(links_root):
@@ -406,6 +413,32 @@ def _made_save(links_root, made):
 
 def _trash_dir():
     return os.path.expanduser("~/.Trash")
+
+
+def _put_away(p, aside, box):
+    """A song links() didn't make, out of the share: to the Trash (_to_trash()); when that can't be done (the Trash
+    can't be reached: macOS privacy, a full disk), moved into a folder beside the share that is never shared
+    (RETIRED, in aside: `box` keeps the one made for this pass), so sharing goes on and it is still never
+    removed. One already in such a folder stays there (it isn't shared). Where it went (None: left)."""
+    try:
+        return _to_trash(p)
+    except OSError as e:
+        why = e
+    first = os.path.relpath(p, aside).split(os.sep)[0]
+    if RETIRED_NAME.fullmatch(first):
+        print(f"slskshare: couldn't move {os.path.basename(p)} to the Trash ({why.strerror or why}): left in {first}",
+              file=sys.stderr)
+        return None
+    if not box:
+        d = os.path.join(aside, RETIRED + secrets.token_hex(4))
+        os.mkdir(d, 0o700)
+        box.append(d)
+    name, ext = os.path.splitext(os.path.basename(p))
+    to = os.path.join(box[0], name + ext)
+    while os.path.lexists(to):
+        to = os.path.join(box[0], f"{name} ({secrets.token_hex(3)}){ext}")
+    os.rename(p, to)
+    return to
 
 
 def _to_trash(p):
@@ -473,7 +506,7 @@ def _sweep_retired(parent, made, share=None):
         if share is not None and os.path.normpath(p) == os.path.normpath(share):
             continue
         if _own_dir(p):
-            _clear(p, made)
+            _clear(p, made, aside=parent)
             try:
                 os.rmdir(p)
             except OSError:
@@ -495,12 +528,14 @@ def _parent(root, rel):
     return True
 
 
-def _clear(root, made, keep=lambda rel, st: False):
+def _clear(root, made, keep=lambda rel, st: False, aside=None):
     """Every entry links() made under root removed (_made_here()), but those keep() keeps, and every song it didn't
     make moved to the Trash (_foreign(): never removed); empty folders removed. The walk never follows a link (a
     linked folder is removed as the link it is). One that can't be removed or moved (a locked file) is skipped and
-    logged, and the rest go on: one stuck file never stops sharing as a whole. The paths skipped are returned."""
-    stuck = []
+    logged, and the rest go on: one stuck file never stops sharing as a whole. The paths skipped are returned.
+    aside: the folder (LINKS) beside the share where a song goes when the Trash can't be reached (_put_away())."""
+    stuck, box = [], []
+    aside = aside or os.path.dirname(os.path.normpath(root))
     for r, dirs, files in os.walk(root, topdown=False):
         for fn in files + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
             p = os.path.join(r, fn)
@@ -514,10 +549,12 @@ def _clear(root, made, keep=lambda rel, st: False):
             try:
                 if _made_here(rel, have, made):
                     os.unlink(p)  # only a link The Crate made here: the song stays where it is
+                    made.discard((have.st_dev, have.st_ino))  # (its inode may be used again: never taken for ours)
                 elif _foreign(rel, have, made):
-                    to = _to_trash(p)  # (never removed: it may be someone's only copy)
-                    print(f"slskshare: {rel} wasn't put in the share folder by The Crate: moved to the Trash ({to})",
-                          file=sys.stderr)
+                    to = _put_away(p, aside, box)  # (never removed: it may be someone's only copy)
+                    if to:
+                        print(f"slskshare: {rel} wasn't put in the share folder by The Crate: moved to {to}",
+                              file=sys.stderr)
             except FileNotFoundError:
                 pass
             except OSError as e:
@@ -562,7 +599,7 @@ def links(dir, music, root, make=True):
 
 def _links(music, root, want, keep, made, make):
     _sweep_retired(os.path.dirname(root), made, root)
-    _clear(root, made, keep)
+    _clear(root, made, keep, aside=os.path.dirname(root))
     # Anything slskd could still share there that isn't an approved song's own link (one that couldn't be removed):
     # the share folder moved aside whole, so only approved songs are ever shared, and the others go on.
     if _exposed(root, keep):
@@ -589,7 +626,7 @@ def _links(music, root, want, keep, made, make):
             made.add((got.st_dev, got.st_ino))
             n += 1
         else:  # (replaced in the moment between: never shared unchecked, never removed: not ours)
-            _to_trash(dst)
+            _put_away(dst, os.path.dirname(root), [])
     return n
 
 
@@ -601,7 +638,7 @@ def unshare(root):
         return False
     made = _made(root)
     try:
-        _clear(root, made)
+        _clear(root, made, aside=root)
     except OSError:
         pass
     _made_save(root, made)
