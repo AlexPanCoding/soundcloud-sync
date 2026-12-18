@@ -351,9 +351,20 @@ def _ours_file(p, st, made):
     return made.has(p, st) or ((st.st_dev, st.st_ino) in made.songs and st.st_nlink > 1)
 
 
-def _fold(rel):
-    """A name as the Mac's disk compares it: case and Unicode form (é as one sign or two) never make two names."""
-    return unicodedata.normalize("NFC", rel).casefold()
+def _fold(rel, icase=True):
+    """A name as the Mac's disk compares it: Unicode form (é as one sign or two) never makes two names, nor case on
+    a disk that takes names differing only in case as one (icase: _icase())."""
+    rel = unicodedata.normalize("NFC", rel)
+    return rel.casefold() if icase else rel
+
+
+def _icase(path):
+    """The disk path is on takes names differing only in case as one (macOS's usual; never a case-sensitive one).
+    Unknown (path not there yet): taken as one, as the Mac's own disk does."""
+    try:
+        return os.pathconf(path, 11) == 0 if sys.platform == "darwin" else False  # (11: _PC_CASE_SENSITIVE)
+    except (OSError, ValueError):
+        return True
 
 
 def _foreign(p, rel, st, made):
@@ -371,17 +382,21 @@ class _Made:
 
     def __init__(self, base, entries=(), retired=()):
         self.base = os.path.normpath(base)
+        self.icase = _icase(self.base)
         self.entries = {}  # (folded path, disk, inode): the path as on disk
         for r, d, i in entries:
-            self.entries[(_fold(r), d, i)] = r
+            self.entries[(self.fold(r), d, i)] = r
         self.retired = set(retired)
         self.songs = set()
+
+    def fold(self, rel):
+        return _fold(rel, self.icase)
 
     def rel(self, p):
         return os.path.relpath(p, self.base)
 
     def key(self, p, st):
-        return (_fold(self.rel(p)), st.st_dev, st.st_ino)
+        return (self.fold(self.rel(p)), st.st_dev, st.st_ino)
 
     def has(self, p, st):
         return self.key(p, st) in self.entries
@@ -399,7 +414,7 @@ class _Made:
         for (_, d, i), r in self.entries.items():
             if r == a or r.startswith(a + os.sep):
                 r = b + r[len(a):]
-            out[(_fold(r), d, i)] = r
+            out[(self.fold(r), d, i)] = r
         self.entries = out
 
 
@@ -410,7 +425,7 @@ def _made_path(links_root):
 def _made_load(links_root):
     """MADE as a _Made. None: there is none to trust (none yet: made by an earlier version of The Crate; or one that
     can't be read, is damaged, or is of another disk than the share folder's, as after a move or a restore): then it
-    is made again from the folder itself (_made_seed()), never taken as "none of ours". One kept by the version
+    is made again from the folder itself (_seeded()), never taken as "none of ours". One kept by the version
     before (a list of [disk, inode]) is read as the entries of those files found there now."""
     try:
         return _made_read(links_root)
@@ -432,7 +447,7 @@ def _made_read(links_root):
             if not (isinstance(x, list) and len(x) == 2 and all(type(v) is int for v in x)) or x[0] != disk:
                 return None
             old.add((x[0], x[1]))
-        return _adopt(_made_scan(links_root, lambda st: (st.st_dev, st.st_ino) in old))
+        return _seeded(links_root, lambda st: (st.st_dev, st.st_ino) in old)  # (only names with one outside)
     if not isinstance(got, dict) or not isinstance(got.get("links"), list) or not isinstance(got.get("retired"), list):
         return None
     made = _Made(links_root)
@@ -441,7 +456,7 @@ def _made_read(links_root):
                 and x[1] == disk and x[0] and "\0" not in x[0] and not os.path.isabs(x[0])
                 and ".." not in x[0].split(os.sep)):
             return None
-        made.entries[(_fold(os.path.normpath(x[0])), x[1], x[2])] = os.path.normpath(x[0])
+        made.entries[(made.fold(os.path.normpath(x[0])), x[1], x[2])] = os.path.normpath(x[0])
     for n in got["retired"]:
         if not (isinstance(n, str) and RETIRED_NAME.fullmatch(n)):
             return None
@@ -449,66 +464,63 @@ def _made_read(links_root):
     return made
 
 
-def _made_scan(links_root, ours):
-    """A _Made of the regular files in the share folder that ours(stat) takes (none of the folders moved aside)."""
-    made = _Made(links_root)
-    for r, dirs, files in os.walk(links_root):
-        for fn in files:
+def _inventory(base):
+    """Everything under base but its folders (a link to a folder is the link it is), each (path, stat), and how many
+    names each file has there ({(disk, inode): n}), from one single look. None when any of it can't be looked at:
+    how many names a file has there is then unknown, so nothing there is ever taken as The Crate's."""
+    seen, here, bad = [], {}, []
+    for r, dirs, fs in os.walk(base, onerror=bad.append):
+        for fn in fs + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
             p = os.path.join(r, fn)
             try:
                 st = os.lstat(p)
             except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode) and ours(st):
-                made.add(p, st)
-    return made
+                return None
+            seen.append((p, st))
+            if stat.S_ISREG(st.st_mode):
+                here[(st.st_dev, st.st_ino)] = here.get((st.st_dev, st.st_ino), 0) + 1
+    return None if bad else (seen, here)
 
 
-def _made_seed(links_root):
-    """MADE for a share folder an earlier version of The Crate filled (it noted nothing): every hard link there that
-    is a second name of its file (a link: its song has another name, so removing it loses nothing). A song put
-    there by hand has no other name and is never in it."""
-    here = {}
+def _seeded(links_root, ours=lambda st: True):
+    """MADE made again from the share folder itself (none kept: an earlier version of The Crate noted nothing; or
+    the version before's [disk, inode] list, which ours() checks): every hard link there whose file has a name
+    outside the share folder too, and so outside every folder about to be tidied (removing all of its names
+    there loses nothing), then the folders moved aside (_adopt()). A song with every name in there is someone's
+    only copy: never one of ours. Nothing is taken when any of it can't be looked at (_inventory())."""
+    made = _Made(links_root)
+    got = _inventory(links_root)
+    if got is None:
+        print("slskshare: the share folder couldn't be looked at whole: nothing in it taken as The Crate's",
+              file=sys.stderr)
+        return made
+    seen, here = got
+    for p, st in seen:
+        if stat.S_ISREG(st.st_mode) and st.st_nlink > here[(st.st_dev, st.st_ino)] and ours(st):
+            made.add(p, st)
+    return _adopt(made, seen, here)
 
-    def count(st):
-        here[(st.st_dev, st.st_ino)] = here.get((st.st_dev, st.st_ino), 0) + 1
-        return False
-    _made_scan(links_root, count)  # (a song with every name in there is someone's only copy: never one of ours)
-    return _adopt(_made_scan(links_root, lambda st: st.st_nlink > here.get((st.st_dev, st.st_ino), 0)))
 
-
-def _adopt(made):
-    """A record made again (none, or one an earlier version kept) knows of no folder moved aside: each one of that
-    exact name (RETIRED_NAME) beside the share that holds nothing but links (each a symbolic link, or a file with
-    a name outside that folder too, so removing all of its names there loses nothing) is taken as The Crate's, its files with it, and tidied. Any
-    other is left as it is (never shared, never removed: it may hold someone's only copy)."""
+def _adopt(made, seen, here):
+    """A record made again (_seeded()) knows of no folder moved aside: each one of that exact name (RETIRED_NAME)
+    beside the share that holds nothing but links (each a symbolic link, or a file with a name outside the whole
+    share folder too, so removing all of its names there, in every folder tidied, loses nothing) is taken as The
+    Crate's, its files with it, and tidied. Any other is left as it is (never shared, never removed: it may hold
+    someone's only copy). seen, here: the one look at it all (_inventory()): a file it didn't see is never taken."""
     try:
         names = os.listdir(made.base)
     except OSError:
         return made
+    inside = {}
+    for q, st in seen:
+        inside.setdefault(made.rel(q).split(os.sep)[0], []).append((q, st))
     for n in names:
-        p = os.path.join(made.base, n)
-        if not RETIRED_NAME.fullmatch(n) or not _own_dir(p):
+        if not RETIRED_NAME.fullmatch(n) or not _own_dir(os.path.join(made.base, n)):
             continue
-        files, bad = [], []
-        for r, dirs, fs in os.walk(p, onerror=bad.append):
-            for fn in fs + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
-                q = os.path.join(r, fn)
-                try:
-                    st = os.lstat(q)
-                except OSError as e:
-                    bad.append(e)
-                    continue
-                if stat.S_ISLNK(st.st_mode):
-                    continue
-                if not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()):
-                    bad.append(q)
-                files.append((q, st))
-        here = {}
-        for _, st in files:
-            here[(st.st_dev, st.st_ino)] = here.get((st.st_dev, st.st_ino), 0) + 1
-        if bad or any(st.st_nlink <= here[(st.st_dev, st.st_ino)] for _, st in files):
-            continue  # (a song with every name in it: its only copy, never removed)
+        files = [(q, st) for q, st in inside.get(n, ()) if not stat.S_ISLNK(st.st_mode)]
+        if any(not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid())
+               or st.st_nlink <= here[(st.st_dev, st.st_ino)] for _, st in files):
+            continue  # (a song with every name in the share folder: maybe its only copy, never removed)
         made.retired.add(n)
         for q, st in files:
             made.add(q, st)
@@ -517,7 +529,7 @@ def _adopt(made):
 
 def _made(links_root):
     got = _made_load(links_root)
-    return got if got is not None else _made_seed(links_root)
+    return got if got is not None else _seeded(links_root)
 
 
 def _made_save(links_root, made):
@@ -735,14 +747,14 @@ def links(dir, music, root, make=True):
     if not _own_dir(os.path.dirname(root), make) or not _own_dir(root, make):
         raise ValueError("the share folder must be The Crate's own folder, not a link to another")
     want = {rel: st for rel, st in approved(dir, music)}
-    folded = {_fold(rel): st for rel, st in want.items()}
-
-    def keep(rel, have):  # an approved song's own link, still its link (its name as the disk compares it)
-        st = folded.get(_fold(rel))
-        return (st is not None and stat.S_ISREG(have.st_mode)
-                and (have.st_dev, have.st_ino) == (st.st_dev, st.st_ino))
     links_root = os.path.dirname(root)
     made = _made(links_root)
+    folded = {made.fold(rel): st for rel, st in want.items()}
+
+    def keep(rel, have):  # an approved song's own link, still its link (its name as the disk compares it)
+        st = folded.get(made.fold(rel))
+        return (st is not None and stat.S_ISREG(have.st_mode)
+                and (have.st_dev, have.st_ino) == (st.st_dev, st.st_ino))
     made.songs = {(st.st_dev, st.st_ino) for st in want.values()}
     try:
         n = _links(music, root, want, keep, made, make)
