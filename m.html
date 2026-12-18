@@ -536,7 +536,9 @@ async function freeable(at, than) {
 // one is saved, and played, instead of the old. Saved before versions were kept: its version is taken as it is now.
 async function renewed() {
   const was = await kv('takenV', {}), now = {}, old = [];
-  for (const s of songs) if (s.f in taken && s.v) { if (was[s.f] && was[s.f] !== s.v) old.push(s.f); else now[s.f] = was[s.f] || s.v; }
+  // (a version kept in the Mac's old form, size-mtime, counts as none yet: the new one is taken as it is, nothing goes)
+  const known = v => v && !/^\d+-\d+$/.test(v) ? v : '';
+  for (const s of songs) if (s.f in taken && s.v) { const k = known(was[s.f]); if (k && k !== s.v) old.push(s.f); else now[s.f] = k || s.v; }
   if (old.length) {
     const c = await caches.open(AUDIO).catch(() => null);
     for (const f of old) { if (c) await c.delete(aacUrl(f)).catch(() => {}); delete taken[f]; }
