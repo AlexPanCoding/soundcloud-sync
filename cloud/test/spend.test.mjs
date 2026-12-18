@@ -3,9 +3,10 @@
 import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
 import {start, signIn, connectMac, sha} from './harness.mjs';
 import {limits, budget, bill, storageGb, CEILING, SMALL, GB, D1_FREE, WORKERS_FREE, WRITES, REQUESTS} from '../src/limits.js';
-import {spend, watch, restingUntil, AUDIT_MAX} from '../src/spend.js';
+import {spend, watch, restingUntil, AUDIT_MAX, STEP, PEAK_STEP} from '../src/spend.js';
 
 let env;
 before(async () => {
@@ -65,7 +66,12 @@ test('the ceilings: songs on by default, every account together under $10 a mont
   assert.ok(CEILING.dayA <= CEILING.allA && CEILING.dayB <= CEILING.allB);
   // the day's R2 budget used up in full stays well inside D1 Free's rows written and Workers Free's requests a day
   // (both refuse past them: one busy day must not take the cloud down for everyone)
-  assert.ok(CEILING.allA * WRITES.upload + CEILING.allB * WRITES.read <= 0.7 * D1_FREE.writes);
+  // (with spend_all's one more row each time an account's month or day count passes a multiple of STEP: a and da
+  // each, b and db each)
+  assert.ok(CEILING.allA * WRITES.upload + CEILING.allB * WRITES.read + 2 * (CEILING.allA + CEILING.allB) / STEP
+    <= 0.7 * D1_FREE.writes);
+  const steps = readFileSync(new URL('../migrations/0005_spend_all.sql', import.meta.url), 'utf8').match(/ \/ (\d+) \* \1/g);
+  assert.ok(steps.length >= 8 && steps.every(x => x === ` / ${STEP} * ${STEP}`));
   assert.ok(CEILING.allA * REQUESTS.upload + CEILING.allB * REQUESTS.read <= 0.5 * WORKERS_FREE.requests);
   const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
   assert.doesNotMatch(toml, /^TOTAL_GB = /m);  // (songs on: bounded by ACCOUNT_USD)
@@ -75,6 +81,17 @@ test('the ceilings: songs on by default, every account together under $10 a mont
   assert.doesNotMatch(toml, /ADMIN_EMAIL = "|@gmail/);  // (the address is deploy.sh's, from admin.txt: the repo is public)
   assert.match(toml, /^crons = \["\*\/5 \* \* \* \*"\]/m);
   assert.match(readFileSync(new URL('../src/index.js', import.meta.url), 'utf8'), /async scheduled\(controller, env, ctx\) \{\s+ctx\.waitUntil\(watch\(env\)/);
+});
+
+test("deploy.sh refuses when the account holds other R2 buckets (the free amounts and the bill are the account's)", () => {
+  const sh = readFileSync(new URL('../deploy.sh', import.meta.url), 'utf8');
+  const line = sh.split('\n').find(l => l.trim().startsWith('names=$(sed -n'));
+  assert.ok(line, 'the bucket names line');
+  const run = out => execFileSync('bash', ['-c', `BUCKET=crate-media; out="$1"; ${line.trim()}; printf '%s' "$names"`, '-', out]).toString().trim();
+  const list = (...n) => 'Listing buckets...\n' + n.map(x => `name:           ${x}\ncreation_date:  2026-12-01T00:00:00.000Z\n`).join('\n');
+  assert.equal(run(list('crate-media')), '');
+  assert.equal(run(list('crate-media', 'photos', 'crate-media-old')), 'photos crate-media-old');
+  assert.match(sh, /bad\+=\("other R2 buckets share this account's free amounts and bill/);
 });
 
 test('every R2 call in src/ goes through the counted bucket (spend.js), and nothing lists in a hot path', () => {
@@ -100,6 +117,45 @@ test('the playlists file counts against the space too, and a full space refuses 
   assert.equal(await bytes(id), small);
   assert.equal((await mac('/api/mac/lists', {method: 'POST', json: lists(5)})).status, 200);  // (smaller: fits)
   assert.ok(await bytes(id) < small);
+});
+
+test('a bigger playlists file refused by the R2 budget is not counted at its new size', async () => {
+  const e = await start({MAX_GB: '0.001', OPS_A_DAY: '3'});
+  try {
+    const web = await signIn(e, 'lists-refused@example.com'), mac = await connectMac(e, web);
+    const id = (await e.db.prepare('SELECT id FROM users WHERE email = ?').bind('lists-refused@example.com').first()).id;
+    const used = async () => (await e.db.prepare('SELECT bytes_used n, lists_busy FROM users WHERE id = ?').bind(id).first());
+    const lists = n => ({hash: String(n % 10).repeat(64), lists: [{name: 'L', files: Array.from({length: n}, (_, i) => `s-${i}.mp3`)}]});
+    assert.equal((await mac('/api/mac/lists', {method: 'POST', json: lists(10)})).status, 200);
+    for (const d of ['r1', 'r2']) {  // (the day's 3 Class A used)
+      const s = await sha(d.repeat(50));
+      assert.equal((await mac(`/api/mac/blob?sha=${s}&kind=cover`, {method: 'PUT', raw: d.repeat(50),
+        headers: {'Content-Type': 'application/octet-stream', 'Content-Length': '100'}})).status, 200);
+    }
+    const was = await used();
+    assert.notEqual((await mac('/api/mac/lists', {method: 'POST', json: lists(500)})).status, 200);
+    assert.deepEqual(await used(), {...was, lists_busy: 0});  // (the old copy is still the one in R2, at its own size)
+  } finally { await e.stop(); }
+});
+
+test('space reserved for an upload raises the month\'s whole-cloud peak at once (not only at the next watch)', async () => {
+  const e = await start({});
+  try {
+    const web = await signIn(e, 'peak@example.com'), mac = await connectMac(e, web);
+    const m = new Date().toISOString().slice(0, 7), peak = async () =>
+      (await e.db.prepare("SELECT peak FROM spend WHERE period = ? AND who = '*'").bind(m).first())?.peak ?? 0;
+    const up = async d => { const s = await sha(d); return (await mac(`/api/mac/blob?sha=${s}&kind=cover`, {method: 'PUT', raw: d,
+      headers: {'Content-Type': 'application/octet-stream', 'Content-Length': String(d.length)}})).status; };
+    assert.equal(await peak(), 0);
+    assert.equal(await up('pk'.repeat(100)), 200);
+    assert.equal(await peak(), PEAK_STEP);  // (rounded up)
+    assert.equal(await up('pq'.repeat(100)), 200);  // (more under the same step: nothing more written)
+    assert.equal(await peak(), PEAK_STEP);
+    // (a lot more later: the peak follows it up)
+    await e.db.prepare('UPDATE users SET bytes_used = bytes_used + ?').bind(PEAK_STEP * 2).run();
+    assert.equal(await up('pr'.repeat(100)), 200);
+    assert.equal(await peak(), PEAK_STEP * 3);
+  } finally { await e.stop(); }
 });
 
 test("one account's daily cap: refused before R2, the space given back, and nobody else's month used", async () => {
@@ -189,7 +245,12 @@ test('one row written per counted call (D1 Free: 100,000 a day), and an upload w
   assert.equal(await spend(e, 'r1', 1, 0, at), null);
   assert.equal(await spend(e, 'r1', 0, 1, at), null);
   assert.equal(await spend(e, 'r2', 1, 0, at), null);
-  assert.equal(e.DB.written, 3);
+  // (+2 for an account's first count of the month, spend_all's row and its count; +1 more for the month's first)
+  assert.equal(e.DB.written, 3 + 2 + 1);
+  const was = e.DB.written;
+  for (let i = 0; i < STEP; i++) assert.equal(await spend(e, 'r1', 1, 0, at), null);
+  // (its month and its day each passed a multiple of STEP once: one write, or two when they don't pass it together)
+  assert.ok(e.DB.written - was >= STEP + 1 && e.DB.written - was <= STEP + 2, `${e.DB.written - was}`);
   // a whole upload (its space, its row, its count, its row marked there): the rows D1 wrote for it
   const {mac} = await user('rows@example.com');
   const w = await env.db.prepare('SELECT 1').run();
@@ -198,20 +259,46 @@ test('one row written per counted call (D1 Free: 100,000 a day), and an upload w
   assert.ok(await rowsWritten() - before <= WRITES.upload + 1, `${await rowsWritten() - before} rows`);  // (+1: its session seen)
   assert.ok(w);
 });
+test('the budget check reads a few rows, however many accounts: every account together is one row (spend_all)', async () => {
+  const at = new Date('2035-06-06T06:00:00Z'), e = {DB: counting(env.db)};
+  const reads = async who => { const r = e.DB.read; assert.equal(await spend(e, who, 1, 0, at), null); return e.DB.read - r; };
+  await reads('k0');
+  const few = await reads('k0');
+  // 300 more accounts this month, 20 of them today: not 300 more rows read a call
+  for (let i = 1; i <= 300; i++) {
+    await env.db.prepare("INSERT INTO spend (period, who, a, b, day, da, db) VALUES ('2035-06', ?1, 1, 1, ?2, 1, 1)")
+      .bind('k' + i, i <= 20 ? '2035-06-06' : '2035-06-05').run();
+  }
+  assert.ok(await reads('k0') <= few + 2, `${few}`);
+  assert.ok(few < 20, `${few}`);
+  // near a limit the rows themselves are added up, so nothing past it goes ahead; past it, once, then one row again
+  const g = {DB: e.DB, OPS_A_ALL_DAY: '400'};  // (true today: 20 + 3; spend_all's range is wider than what's left)
+  let n = 0;
+  while (!(await spend(g, 'k0', 1, 0, at))) n++;
+  const total = await env.db.prepare("SELECT sum(da) n FROM spend WHERE period = '2035-06' AND day = '2035-06-06' AND who <> '*'").first();
+  assert.equal(total.n, 400);  // (exactly the day's budget: not one over)
+  assert.equal(n, 400 - 23);
+  const r = e.DB.read;
+  assert.ok(await spend(g, 'k0', 1, 0, at));
+  assert.ok(e.DB.read - r < 50, `${e.DB.read - r}`);  // (refused from the one row, settled: not the 321 account rows)
+});
+
 // a D1 that adds up the rows each statement wrote (meta.rows_written), as D1's daily limit counts them
 function counting(db) {
-  const c = {written: 0};
+  const c = {written: 0, read: 0};
   const wrap = st => new Proxy(st, {get(t, k) {
     if (k === 'bind') return (...a) => wrap(t.bind(...a));
     if (k === 'run' || k === 'first' || k === 'all') return async (...a) => {
       const r = await (k === 'first' ? t.run() : t[k](...a));
       c.written += r.meta.rows_written || 0;
+      c.read += r.meta.rows_read || 0;
       return k === 'first' ? (r.results[0] ?? null) : r;
     };
     return t[k];
   }});
   return new Proxy(db, {get(t, k) {
     if (k === 'written') return c.written;
+    if (k === 'read') return c.read;
     if (k === 'prepare') return sql => wrap(t.prepare(sql));
     return t[k];
   }});

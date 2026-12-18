@@ -159,6 +159,20 @@ test("the administrator's view: each request in one line with Give $5 more; only
   assert.equal((await boss.web('/api/admin/give', {method: 'POST', json: {id: 'f'.repeat(32)}})).status, 404);
 });
 
+test('Give $5 more under a lower ACCOUNT_USD gives what the ceiling leaves, never refused and never past it', async () => {
+  const e = await start({ACCOUNT_USD: '3', PER_USER_USD: '1', ADMIN_EMAIL: 'admin3@example.com'});
+  try {
+    const boss = await signIn(e, 'admin3@example.com');
+    await signIn(e, 'pat3@example.com');
+    const id = (await e.db.prepare('SELECT id FROM users WHERE email = ?').bind('pat3@example.com').first()).id;
+    const g = await boss('/api/admin/give', {method: 'POST', json: {id}});
+    assert.equal(g.status, 200);
+    assert.equal(g.data.cap, 3);
+    assert.equal((await boss('/api/admin/give', {method: 'POST', json: {id}})).status, 400);  // (at the ceiling)
+    assert.equal((await e.db.prepare('SELECT cap_usd FROM users WHERE id = ?').bind(id).first()).cap_usd, 3);
+  } finally { await e.stop(); }
+});
+
 test('without ADMIN_EMAIL nobody is the administrator; the words and the line', async () => {
   const e = await start({});
   try {

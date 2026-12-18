@@ -101,6 +101,11 @@ r2_check() {  # r2_check [status]: deploy refuses on a problem; status lists it 
     [ "${1:-}" = status ] && { echo "R2: no bucket \"$BUCKET\" yet."; return 0; }
     die "R2: the bucket \"$BUCKET\" isn't in this account's list, so it can't be checked: run again."
   fi
+  # (R2's free amounts and its bill are the account's: another bucket's files and calls would come out of The Crate's
+  # $ACCOUNT_USD, so the account holds crate-media alone)
+  names=$(sed -n 's/^[[:space:]]*name:[[:space:]]*//p' <<<"$out" | tr -d '\r' | grep -vx "$BUCKET" | tr '\n' ' ')
+  [ -z "${names// /}" ] ||
+    bad+=("other R2 buckets share this account's free amounts and bill: ${names% } (move them to another account, or delete them: dashboard > R2)")
   out=$(W r2 bucket dev-url get "$BUCKET" 2>&1) || die "Couldn't read $BUCKET's r2.dev setting: $out"
   grep -q "Public access via the r2.dev URL is disabled" <<<"$out" ||
     bad+=("its public r2.dev address is on: dashboard > R2 > $BUCKET > Settings > Public Development URL > Disable")
@@ -178,16 +183,17 @@ case "${1:-deploy}" in
     write_gen
     label=$(printf '%s' "${2:-friend}" | tr -cd 'A-Za-z0-9 ._@-' | cut -c1-60) email=NULL
     if [ "${2:-}" = --admin ]; then  # (ADMIN is admin.txt's address, checked by write_gen: letters, digits, ._+-@ only)
-      lo=$(printf '%s' "$ADMIN" | tr 'A-Z' 'a-z')
-      sql "SELECT id FROM users WHERE email = '$lo'" | grep -q '"id"' &&
-        die "$lo already has an account: it is the administrator's. Sign in with it."
+      lo=$(printf '%s' "$ADMIN" | tr 'A-Z' 'a-z') days=14 what=Invite
+      # (its account already there: the link signs in to it instead, once, within a day: the way back in once every
+      # browser session has run out and no other sign-in is set up)
+      sql "SELECT id FROM users WHERE email = '$lo'" | grep -q '"id"' && days=1 what="Sign-in link"
       label=admin email="'$lo'"
     fi
     code=$(openssl rand -base64 33 | tr '+/' '-_' | tr -d '=\n')
     hash=$(printf '%s' "$code" | shasum -a 256 | cut -d' ' -f1)
-    sql "INSERT INTO invites (hash, label, created, expires, email) VALUES ('$hash', '$label', unixepoch(), unixepoch() + 14 * 86400, $email)" >/dev/null
+    sql "INSERT INTO invites (hash, label, created, expires, email) VALUES ('$hash', '$label', unixepoch(), unixepoch() + ${days:-14} * 86400, $email)" >/dev/null
     url=$(cat ../cloud-url.txt 2>/dev/null || echo "https://<your cloud>")
-    printf '\nInvite for %s (one use, 14 days):\n%s/join?c=%s\n' "$label" "$url" "$code"
+    printf '\n%s for %s (one use, %s):\n%s/join?c=%s\n' "${what:-Invite}" "$label" "$([ "${days:-14}" = 1 ] && echo '1 day' || echo '14 days')" "$url" "$code"
     exit 0 ;;
   users)
     write_gen

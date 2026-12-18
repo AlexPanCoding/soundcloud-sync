@@ -2581,7 +2581,9 @@ def phone_songs():
     seen = phone.reviewed(DIR)
     return {"songs": [{"f": s["rel"], "t": s["title"], "a": s["artist"], "bpm": s["bpm"], "k": s["musical_key"],
                        "g": s["genres"], "pl": s["playlist"], "lists": s["lists"], "liked": "liked" in s,
-                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0)} for s in dj.library(DIR, OUT)],
+                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0),
+                       # (the file's version: a song replaced at the same path lets the phone's saved sound go)
+                       **({"v": f'{s["size"]}-{s["mtime"]}'} if s.get("size") else {})} for s in dj.library(DIR, OUT)],
             "liked": liked.folder(DIR) or liked.DEFAULTS["folder"]}
 
 

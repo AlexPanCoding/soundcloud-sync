@@ -70,9 +70,19 @@ test("the administrator's invite makes the account with admin.txt's address; nev
   const c = env.client();
   assert.equal((await c('/join', {method: 'POST', form: {c: await mk()}})).status, 303);
   assert.equal((await env.db.prepare("SELECT count(*) n FROM users WHERE email = 'boss@example.com'").first()).n, 1);
+  // (every browser session run out, no other sign-in set up: ./deploy.sh invite --admin again signs in to that account, once)
+  const boss = (await env.db.prepare("SELECT id FROM users WHERE email = 'boss@example.com'").first()).id;
+  await env.db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(boss).run();
   const again = env.client(), code = await mk();
-  assert.match((await again('/join', {method: 'POST', form: {c: code}})).data, /already has an account/);
+  assert.equal((await again('/join', {method: 'POST', form: {c: code}})).status, 303);
+  assert.equal((await again('/api/me')).data.email, 'boss@example.com');
   assert.equal((await env.db.prepare("SELECT count(*) n FROM users WHERE email = 'boss@example.com'").first()).n, 1);
+  assert.match((await env.client()('/join', {method: 'POST', form: {c: code}})).data, /used or has run out/);  // (once)
+  // (a blocked account stays out)
+  await env.db.prepare('UPDATE users SET blocked = 1 WHERE id = ?').bind(boss).run();
+  try {
+    assert.equal((await env.client()('/join', {method: 'POST', form: {c: await mk()}})).status, 403);
+  } finally { await env.db.prepare('UPDATE users SET blocked = 0 WHERE id = ?').bind(boss).run(); }
 });
 
 test('a code from a signed-in device signs in the phone, once; wrong codes are limited', async () => {

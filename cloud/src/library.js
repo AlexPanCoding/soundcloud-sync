@@ -5,7 +5,7 @@ import {tidy, keyed, unkeyed, view, merge, changed, clean} from './cues.js';
 import {limits} from './limits.js';
 import {forget as forgetStyle} from './style.js';
 import {signedUrl} from './media.js';
-import {hold, isAdmin, limited, meter, openAsks, r2, refusal, Refused, withinLimit} from './spend.js';
+import {hold, isAdmin, limited, meter, notePeak, openAsks, r2, refusal, Refused, withinLimit} from './spend.js';
 import {unread} from './inbox.js';
 
 const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
@@ -35,9 +35,11 @@ const packView = s => view(parse(s.cues, {}), {shift: s.shift, grid: parse(s.gri
 // ---- the phone ---------------------------------------------------------------------------------------------------
 
 export async function songs(env, user) {
-  const {results} = await env.DB.prepare('SELECT f, meta, max(ok, 0) ok FROM songs WHERE user_id = ? ORDER BY f').bind(user.id).all();
-  return json({songs: results.map(r => ({...parse(r.meta, {}), f: r.f, ok: r.ok || 0})), liked: user.liked || 'Liked Songs',
-    cloud: true});
+  // (v: the sound copy's version, so a phone drops a saved one replaced at the same path; who: the account, so edits
+  // held on a phone are only ever sent to the account that made them)
+  const {results} = await env.DB.prepare('SELECT f, meta, max(ok, 0) ok, aac FROM songs WHERE user_id = ? ORDER BY f').bind(user.id).all();
+  return json({songs: results.map(r => ({...parse(r.meta, {}), f: r.f, ok: r.ok || 0, ...(r.aac ? {v: r.aac.slice(0, 16)} : {})})),
+    liked: user.liked || 'Liked Songs', cloud: true, who: user.id});
 }
 
 /** The song's cues and its waveform (noWave: cues only, as wave=0 on the Mac). */
@@ -222,8 +224,9 @@ export async function blob(req, env, user) {
     // (taken over with a token of this request's own, so its file, if R2 kept one, goes while the row still holds the
     // place: no other put of it can start meanwhile, and R2 never keeps a file nobody counts)
     const mine = 1 + crypto.getRandomValues(new Uint32Array(1))[0] % 2_000_000_000;
-    const took = await env.DB.prepare('UPDATE blobs SET pending = ? WHERE user_id = ? AND sha = ? AND pending = ?')
-      .bind(mine, user.id, sha, had.pending).run();
+    // (and its lease started again with it: no other request takes it over too, nor gc lets it go, while this one works)
+    const took = await env.DB.prepare('UPDATE blobs SET pending = ?, created = ? WHERE user_id = ? AND sha = ? AND pending = ?')
+      .bind(mine, now(), user.id, sha, had.pending).run();
     if (took.meta.changes !== 1) return fail(409, 'That file is still on its way.');
     await r2(env, user.id).delete(`u/${user.id}/${sha}`);  // (DeleteObject is free at R2: never refused)
     const d = await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ? AND pending = ?').bind(user.id, sha, mine).run();
@@ -241,6 +244,7 @@ export async function blob(req, env, user) {
       AND ((SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans)) + ?1 <= ?4`)
     .bind(n, user.id, L.bytes, L.total).run();
   if (room.meta.changes !== 1) return full(env, user, at, n);
+  await notePeak(env, at);
   const refund = () => env.DB.prepare('UPDATE users SET bytes_used = max(0, bytes_used - ?) WHERE id = ?').bind(n, user.id).run();
   // (its row says "on its way" with this put's own token until the put is done: gc and an account's delete leave it be)
   const tok = 1 + crypto.getRandomValues(new Uint32Array(1))[0] % 2_000_000_000;
@@ -370,23 +374,35 @@ export async function putLists(req, env, user) {
   // (its size in bytes_used, as the files': a smaller copy always fits, a larger one only within both ceilings; the
   // larger of the old and new counted until the put is done. One copy on its way at a time (lists_busy), so the size
   // counted is always the copy R2 keeps)
-  const at = new Date(), t = now(), busy = await env.DB.prepare('SELECT 1 FROM users WHERE id = ? AND lists_busy > ?').bind(user.id, t).first();
-  if (busy) return fail(409, 'Your playlists are already on their way.');
-  const room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used - lists_bytes + max(lists_bytes, ?1),
-      lists_bytes = max(lists_bytes, ?1), lists_busy = ?5 + 120 WHERE id = ?2 AND lists_busy <= ?5
-      AND (?1 <= lists_bytes OR (bytes_used - lists_bytes + ?1 <= ?3
-        AND ${withinLimit(env, at, '?2', 'bytes_used - lists_bytes + ?1', 1)}
-        AND ((SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans)) - lists_bytes + ?1 <= ?4))`)
-    .bind(n, user.id, L.bytes, L.total, t).run();
+  const at = new Date(), t = now();
+  let room, old;
+  for (let i = 0; i < 3 && !room?.meta.changes; i++) {  // (old: the size counted before, put back if the put is refused)
+    const u = await env.DB.prepare('SELECT lists_bytes, lists_busy > ? AS busy FROM users WHERE id = ?').bind(t, user.id).first();
+    if (!u || u.busy) return fail(u ? 409 : 401, u ? 'Your playlists are already on their way.' : 'Sign in again.');
+    old = u.lists_bytes;
+    room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used - lists_bytes + max(lists_bytes, ?1),
+        lists_bytes = max(lists_bytes, ?1), lists_busy = ?5 + 120 WHERE id = ?2 AND lists_busy <= ?5 AND lists_bytes = ?6
+        AND (?1 <= lists_bytes OR (bytes_used - lists_bytes + ?1 <= ?3
+          AND ${withinLimit(env, at, '?2', 'bytes_used - lists_bytes + ?1', 1)}
+          AND ((SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans)) - lists_bytes + ?1 <= ?4))`)
+      .bind(n, user.id, L.bytes, L.total, t, old).run();
+    if (!room.meta.changes && await env.DB.prepare('SELECT 1 FROM users WHERE id = ? AND lists_bytes = ?').bind(user.id, old).first()) break;
+  }
   if (room.meta.changes !== 1) {
     if (await env.DB.prepare('SELECT 1 FROM users WHERE id = ? AND lists_busy > ?').bind(user.id, t).first())
       return fail(409, 'Your playlists are already on their way.');
     return full(env, user, at, n);
   }
-  try {  // (over the R2 budget: the old copy stays, counted at the larger size; lists_hash unchanged, so the Mac sends it again)
+  await notePeak(env, at);
+  try {  // (lists_hash unchanged either way, so the Mac sends it again)
     await r2(env, user.id).put(`u/${user.id}/lists.json`, text, {httpMetadata: {contentType: 'application/json'}});
   } catch (err) {
-    await env.DB.prepare('UPDATE users SET lists_busy = 0 WHERE id = ?').bind(user.id).run();
+    // (over the R2 budget: no put was made, so the old copy stays, counted at its own size again; any other failure
+    // may have left either copy: counted at the larger)
+    await (err instanceof Refused
+      ? env.DB.prepare(`UPDATE users SET bytes_used = max(0, bytes_used - lists_bytes + ?1), lists_bytes = ?1, lists_busy = 0
+          WHERE id = ?2`).bind(old, user.id)
+      : env.DB.prepare('UPDATE users SET lists_busy = 0 WHERE id = ?').bind(user.id)).run();
     throw err;
   }
   await env.DB.prepare(`UPDATE users SET bytes_used = max(0, bytes_used - lists_bytes + ?1), lists_bytes = ?1, lists_hash = ?2,

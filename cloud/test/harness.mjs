@@ -43,7 +43,9 @@ export async function start(vars = {}) {
   const db = await mf.getD1Database('DB');
   for (const file of readdirSync(root + 'migrations').filter(n => n.endsWith('.sql')).sort()) {
     const sql = readFileSync(root + 'migrations/' + file, 'utf8').replace(/--.*$/gm, '');
-    for (const st of sql.split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(st).run();
+    // (a trigger's body holds its own statements: CREATE TRIGGER ... END is one)
+    const sts = sql.match(/\s*CREATE TRIGGER[\s\S]*?\bEND\s*;|[^;]+/g) || [];
+    for (const st of sts.map(s => s.trim().replace(/;$/, '')).filter(Boolean)) await db.prepare(st).run();
   }
   return {mf, db, idp, bucket: await mf.getR2Bucket('BUCKET'), client: () => client(mf), stop: () => mf.dispose()};
 }
