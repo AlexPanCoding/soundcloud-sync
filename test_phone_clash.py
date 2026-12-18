@@ -31,7 +31,9 @@ const fetch = async (u, o) => {
 let songs = [], listAt = 0, cur = null;
 const notes = () => {}, toast = () => {}, online = () => {}, takePacks = () => {};
 let listed = 0, relist = null, listTry = 0, rid = (() => { let i = 0; return () => 'r' + ++i; })();
-const freshList = async () => { listed++; if (relist) { songs = relist; listAt = Date.now() + 1; if (signedIn) acct = signedIn; } };
+const freshList = async () => { listed++; if (relist) { songs = relist; listAt = Date.now() + 1;
+  if (signedIn) typeof setAcct === 'function' ? setAcct(signedIn) : acct = signedIn; } };
+let closed = 0; const closeSong = () => { closed++; cur = null; };
 const drawPads = () => {}, draw = () => {}, persist = () => {}, refreshNet = () => {}, full = () => false, taken = {};
 let flushes = 0; const flush = async () => { flushes++; };
 """
@@ -94,9 +96,19 @@ SCENARIOS = r"""
   sent = []; await send();
   out.switched = {sent: sent.map(b => [b.who, b.edits.map(e => e.id)]), left: store.edits.map(e => e.id), acct};
   signedIn = ''; relist = null;
+  // another account signed in while A's song is open: its editor closes, and a tap already on its way from it makes
+  // no edit for B (A's cues never cross to B, the one just refused included)
+  store.edits = [{n: 1, id: 'y1', f: 'here.mp3', t: 10, sent: false, base: {}, pads: [{k: 'A'}], mem: [], who: 'A'}];
+  acct = 'A'; signedIn = 'B'; relist = [{f: 'here.mp3'}]; listAt = Date.now() + 1; closed = 0;
+  const editorA = () => ({s: {f: 'here.mp3'}, who: 'A', pads: [{k: 'A'}], mem: [], cues: {pads: [], mem: []}});
+  cur = editorA(); sent = []; await send();
+  const shut = {closed, cur};
+  cur = editorA(); await change(() => { cur.pads = [{k: 'A2'}]; });
+  out.crossed = {...shut, toB: sent.filter(b => b.who === 'B').length, edits: store.edits.map(e => [e.id, e.who, e.pads])};
+  signedIn = ''; relist = null;
   // changed again while one made before any account was known still waits: this account's now, never another's
   store.edits = [{n: 1, id: 'u2', f: 'here.mp3', t: 9, sent: false, base: {}, pads: [], mem: [], who: ''}];
-  acct = 'A'; cur = {s: {f: 'here.mp3'}, pads: [], mem: [], cues: {pads: [], mem: []}};
+  acct = 'A'; cur = {s: {f: 'here.mp3'}, who: 'A', pads: [], mem: [], cues: {pads: [], mem: []}};
   await change(() => { cur.pads = [{k: 1}]; });
   out.merged = store.edits.map(e => ({who: e.who, k: e.k}));
   console.log(JSON.stringify(out));
@@ -114,7 +126,7 @@ class PhoneClash(unittest.TestCase):
         clock = html[i:html.index("const PACK_WAIT", i)]
         j = html.index("async function send(")
         send = html[j:html.index("async function takePacks", j)]
-        acct = "".join(ln + "\n" for ln in html.splitlines() if ln.startswith(("let acct = ", "const mine = ")))
+        acct = "".join(ln + "\n" for ln in html.splitlines() if ln.startswith(("let acct = ", "const mine = ", "const setAcct = ")))
         k = html.index("async function change(fn)")
         change = html[k:html.index("// flush(): true", k)]
         with tempfile.TemporaryDirectory() as d:
@@ -151,6 +163,10 @@ class PhoneClash(unittest.TestCase):
 
     def test_another_account_signed_in_since_takes_none_of_its_edits(self):
         self.assertEqual(self.out["switched"], {"sent": [["A", ["x1", "x0"]], ["B", ["x0"]]], "left": ["x1"], "acct": "B"})
+
+    def test_an_open_song_never_carries_cues_to_another_account(self):
+        self.assertEqual(self.out["crossed"], {"closed": 1, "cur": None, "toB": 0,
+                                               "edits": [["y1", "A", [{"k": "A"}]]]})
 
     def test_an_unowned_edit_changed_again_is_this_accounts(self):
         self.assertEqual(self.out["merged"], [{"who": "A", "k": 2}])
