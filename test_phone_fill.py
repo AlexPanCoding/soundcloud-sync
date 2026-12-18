@@ -37,6 +37,24 @@ function reset(names, kept) {
 }
 """
 
+# renewed() as a phone still runs it from a page kept before v2 (sw.js serves the kept page when the Mac is slow):
+# frozen here, so the versions the Mac sends are checked against it for good
+OLD_PAGE = r"""
+async function oldRenewed() {
+  const was = await kv('takenV', {}), now = {}, old = [];
+  // (a version kept in the Mac's old form, size-mtime, counts as none yet: the new one is taken as it is, nothing goes)
+  const known = v => v && !/^\d+-\d+$/.test(v) ? v : '';
+  for (const s of songs) if (s.f in taken && s.v) { const k = known(was[s.f]); if (k && k !== s.v) old.push(s.f); else now[s.f] = k || s.v; }
+  if (old.length) {
+    const c = await caches.open(AUDIO).catch(() => null);
+    for (const f of old) { if (c) await c.delete(aacUrl(f)).catch(() => {}); delete taken[f]; }
+    await put('kv', taken, 'taken').catch(() => {});
+  }
+  for (const [f, v] of Object.entries(was)) if (!(f in now) && f in taken && !songs.some(s => s.f === f)) now[f] = v;
+  await put('kv', now, 'takenV').catch(() => {});
+}
+"""
+
 SCENARIOS = r"""
 (async () => {
   const out = {}, MB = 1048576, GB = 1024 ** 3;
@@ -141,7 +159,29 @@ SCENARIOS = r"""
   // new first part (another sound) still lets the old one go
   reset(['a', 'b'], ['a', 'b']); store.kv.takenV = {a: '0123456789abcdef', b: '0123456789abcdef'};
   songs = [{f: 'a', v: '0123456789abcdef.0badf00d'}, {f: 'b', v: 'fedcba9876543210.0badf00d'}]; await renewed();
-  out.longer = {kept: Object.keys(taken), v: store.kv.takenV};
+  out.longer = {kept: Object.keys(taken), v: store.kv.takenV, v2: store.kv.takenV2};
+  // every page against every form the Mac has sent: no saved sound goes. The forms: v alone (before v2, and the
+  // cloud), v and v2 (now), and v whole (a Mac between). The pages: the one before v2 and this one, in any order.
+  const P = '0123456789abcdef', W = P + '.0badf00d';
+  const forms = {short: {v: P}, both: {v: P, v2: W}, whole: {v: W}};
+  out.compat = {};
+  for (const order of [['new', 'old'], ['old', 'new'], ['new', 'new'], ['old', 'old']])
+    for (const [a, fa] of Object.entries(forms)) for (const [b, fb] of Object.entries(forms)) {
+      if (order[0] === 'old' && a === 'whole') continue;  // (no Mac sent v whole before this page)
+      reset(['x', 'y'], ['x', 'y']); store.kv.takenV = {x: P, y: '123-456'};
+      for (const [page, form] of [[order[0], fa], [order[1], fb]]) {
+        songs = [{f: 'x', ...form}, {f: 'y', ...form}];
+        if (page === 'old' && form.v2 === undefined && form.v === W) continue;  // (as above)
+        await (page === 'old' ? oldRenewed() : renewed());
+      }
+      out.compat[order.join('>') + ' ' + a + '>' + b] = [Object.keys(taken).sort().join(''), cache.size];
+    }
+  // ... while a sound really replaced (the same first part, another length) still goes, once
+  reset(['x'], ['x']); store.kv.takenV = {x: P}; songs = [{f: 'x', v: P, v2: W}]; await renewed();
+  songs = [{f: 'x', v: P}]; await renewed();  // (a Mac back on the short form for a while: nothing goes)
+  const kept = Object.keys(taken);
+  songs = [{f: 'x', v: P, v2: P + '.feedface'}]; await renewed();
+  out.longerReplaced = {kept, after: Object.keys(taken), cached: cache.size};
   // versions kept in the Mac's old form (size-mtime): taken as none yet, so no saved sound goes
   reset(['a', 'b'], ['a', 'b']); store.kv.takenV = {a: '4000000-1700000000', b: '5000-1'};
   songs = [{f: 'a', v: '0123456789abcdef'}, {f: 'b', v: 'fedcba9876543210'}]; await renewed();
@@ -164,7 +204,7 @@ class PhoneFill(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "fill.js")
             with open(path, "w") as f:
-                f.write(STUBS + block + SCENARIOS)
+                f.write(STUBS + block + OLD_PAGE + SCENARIOS)
             r = subprocess.run([NODE, path], capture_output=True, text=True, timeout=60)
         if r.returncode:
             raise AssertionError(r.stderr[-1500:])
@@ -228,7 +268,17 @@ class PhoneFill(unittest.TestCase):
         self.assertEqual(self.out["unread"], {"meanwhile": {"a": "1"}, "kept": [], "cached": 0})
 
     def test_versions_kept_before_the_sounds_length_was_in_them_are_taken(self):
-        self.assertEqual(self.out["longer"], {"kept": ["a"], "v": {"a": "0123456789abcdef.0badf00d"}})
+        self.assertEqual(self.out["longer"], {"kept": ["a"], "v": {"a": "0123456789abcdef"},
+                                              "v2": {"a": "0123456789abcdef.0badf00d"}})
+
+    def test_no_page_and_no_form_of_the_version_drops_a_saved_song(self):
+        got = self.out["compat"]
+        self.assertGreaterEqual(len(got), 30)
+        for case, kept in got.items():
+            self.assertEqual(kept, ["xy", 2], case)
+
+    def test_a_sound_replaced_after_the_same_first_part_still_goes(self):
+        self.assertEqual(self.out["longerReplaced"], {"kept": ["x"], "after": [], "cached": 0})
 
     def test_versions_in_the_macs_old_form_never_drop_a_saved_song(self):
         self.assertEqual(self.out["oldForm"], {"kept": ["a", "b"], "cached": 2,

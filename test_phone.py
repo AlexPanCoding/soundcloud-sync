@@ -368,6 +368,23 @@ class SoundVersion(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertEqual(app.sound_v({"rel": "y.mp3", "size": 0, "mtime": 0}), "")
 
+    def test_the_list_sends_v_in_the_form_every_page_reads(self):
+        # (a page kept from before v2 compares v whole: v stays the first 16, the whole goes only in v2)
+        import app
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "x.mp3"), "wb") as f:
+            f.write(b"a" * 100000)
+        song = {"rel": "x.mp3", "title": "", "artist": "", "bpm": 0, "musical_key": "", "genres": [], "playlist": "",
+                "lists": [], "size": 100000, "mtime": 5}
+        with unittest.mock.patch.object(app, "OUT", d), unittest.mock.patch.dict(app._sound_ids, clear=True), \
+                unittest.mock.patch.object(app.dj, "library", lambda *a: [song]), \
+                unittest.mock.patch.object(app.smartedit, "view", lambda *a: {"songs": {}}), \
+                unittest.mock.patch.object(app.phone, "reviewed", lambda *a: {}):
+            s = app.phone_songs()["songs"][0]
+        whole = phone.sound_id(os.path.join(d, "x.mp3"))
+        self.assertEqual((s["v"], s["v2"]), (whole[:16], whole))
+        self.assertRegex(s["v"], r"^[0-9a-f]{16}$")
+
     def test_a_file_not_read_is_read_again(self):
         import app
         d = tempfile.mkdtemp()

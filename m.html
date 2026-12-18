@@ -534,16 +534,23 @@ async function freeable(at, than) {
 }
 // A song the library now lists with another version (v: replaced at the same path) lets its saved sound go, so the new
 // one is saved, and played, instead of the old. Saved before versions were kept: its version is taken as it is now.
+// Two forms: v, the sound's first 64 KB (what every page, the cloud and a Mac before v2 send, kept in takenV, which a
+// page from before v2 reads too, so it never sees a change), and v2, that plus its length, middle and end (kept in
+// takenV2, read only here). A first part kept with a dot after it (either way round) is the same first part.
+const shortV = v => typeof v === 'string' ? v.split('.')[0] : '';
 async function renewed() {
-  const was = await kv('takenV', {}), now = {}, old = [];
+  const was = await kv('takenV', {}), was2 = await kv('takenV2', {}), now = {}, now2 = {}, old = [];
   // (a version kept in the Mac's old form, size-mtime, counts as none yet: the new one is taken as it is, nothing goes)
-  const known = v => v && !/^\d+-\d+$/.test(v) ? v : '';
+  const known = v => v && !/^\d+-\d+$/.test(v) ? shortV(v) : '';
+  // (a full one kept is only trusted beside its own first part: one left from before a page that kept no v2 is not)
+  const full = f => was2[f] && shortV(was2[f]) === known(was[f]) ? was2[f] : (String(was[f] || '').includes('.') ? was[f] : '');
   for (const s of songs) if (s.f in taken) {
-    // (listed with no version for now (the Mac couldn't read it): the one kept stays, to be told apart from the next)
-    if (!s.v) { if (was[s.f]) now[s.f] = was[s.f]; continue; }
-    // (one kept in the form before the sound's length and middle were in it, the same first 64 KB: the new one taken)
-    const k = known(was[s.f]), same = k && (k === s.v || s.v.startsWith(k + '.'));
-    if (k && !same) old.push(s.f); else now[s.f] = same ? s.v : k || s.v;
+    const v = shortV(s.v || s.v2), v2 = s.v2 || (String(s.v || '').includes('.') ? s.v : ''), k = known(was[s.f]), w2 = full(s.f);
+    // (listed with no version for now (the Mac couldn't read it): the ones kept stay, to be told apart from the next)
+    if (!v) { if (was[s.f]) now[s.f] = shortV(was[s.f]); if (w2) now2[s.f] = w2; continue; }
+    if ((k && k !== v) || (w2 && v2 && w2 !== v2)) { old.push(s.f); continue; }
+    now[s.f] = v;
+    if (v2 || w2) now2[s.f] = v2 || w2;  // (a Mac back on the short form only: the full one kept stays)
   }
   if (old.length) {
     const c = await caches.open(AUDIO).catch(() => null);
@@ -559,7 +566,11 @@ async function renewed() {
     }
     await put('kv', at, 'packAt').catch(() => {});
   }
-  for (const [f, v] of Object.entries(was)) if (!(f in now) && f in taken && !songs.some(s => s.f === f)) now[f] = v;
+  for (const f of Object.keys(taken)) if (!(f in now) && !old.includes(f) && !songs.some(s => s.f === f)) {
+    if (was[f]) now[f] = shortV(was[f]);
+    if (full(f)) now2[f] = full(f);
+  }
+  await put('kv', now2, 'takenV2').catch(() => {});
   await put('kv', now, 'takenV').catch(() => {});
 }
 // The kept song ranked last goes, if it ranks below `than`. What may not go is read again each time (an edit made or a
@@ -626,7 +637,11 @@ async function saveSongs(gen) {
         if (!(await room(b.size, rank))) { fillWhy = 'full'; break; }
         await c.put(aacUrl(f), new Response(b, {headers: {'Content-Type': 'audio/mp4', 'Content-Length': String(b.size)}}));
         const s = songs.find(x => x.f === f);  // (its version first: the list's line is written last, once all else is down)
-        if (s && s.v) { const v = await kv('takenV', {}); v[f] = s.v; await put('kv', v, 'takenV'); }
+        if (s && (s.v || s.v2)) {
+          const v = await kv('takenV', {}), v2 = await kv('takenV2', {});
+          v[f] = shortV(s.v || s.v2); if (s.v2) v2[f] = s.v2; else delete v2[f];
+          await put('kv', v2, 'takenV2'); await put('kv', v, 'takenV');
+        }
         taken[f] = b.size;
         try { await put('kv', taken, 'taken'); } catch (e) { delete taken[f]; throw e; }
         kept = true; used += b.size;
