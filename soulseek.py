@@ -596,7 +596,11 @@ def missed(d, slsk, *logs):
     res = outcomes(d, "soulseek-run.log")
     each = [outcomes(d, log) for log in logs]
     empty = {("failed", "no search results")}
+    ran = searched(d) or {}
     for link, q in rows.items():
+        mine = ran.get(link, ([], []))[0]
+        if mine:  # put down to the name this run searched, not one given since (that one gets its own fresh look: due)
+            q = query(*mine[0])
         if link in res and res[link] != empty:
             continue  # found, or there but not downloaded: searched again every sync
         if link in res and all(link in o for o in each):
@@ -683,10 +687,9 @@ def named_on(artist, text):
     must be there ("A & B": A's or B's), short ones too ("U2", "Lil Nas X"), so another artist sharing only a first
     name ("Calvin Klein" for "Calvin Harris") isn't taken for it. False when the name has no word to look for
     (symbols, another alphabet): nothing says it's theirs."""
-    seen = _seen(text)
     for part in ARTISTS.split(artist or ""):
         need = (set(_toks(part)) - FILLER) or set(_toks(part))
-        if need and need <= seen:
+        if need and has_all(part, need, text):
             return True
     return False
 
@@ -696,7 +699,27 @@ def titled(title, text):
     brackets, edit words aside), short ones too."""
     bare = re.sub(r"[(\[{][^)\]}]*[)\]}]", " ", str(title or ""))
     need = (set(_toks(bare)) - FILLER - EDITS) or set(_toks(bare)) or set(_toks(title))
-    return bool(need) and need <= _seen(text)
+    return bool(need) and has_all(bare if set(_toks(bare)) else title, need, text)
+
+
+def has_all(name, need, text):
+    """Every word of need (words of name) is in text (as _seen()): as written, or written joined in one and apart in
+    the other ("Daft Punk" / "DaftPunk", "DJ Snake" / "DJSnake", "Hip Hop" / "HipHop"), or a name of three words or
+    more as its initials ("Swedish House Mafia" / "SHM", either way round)."""
+    seen, t = _seen(text), _toks(name)
+    got = need & seen
+    for i in range(len(t)):
+        for j in range(i + 2, len(t) + 1):
+            if "".join(t[i:j]) in seen:
+                got |= set(t[i:j])
+    if len(t) >= 3 and "".join(w[0] for w in t) in seen:
+        got |= set(t)
+    if len(need) == 1 and len(t) == 1 and 3 <= len(t[0]) <= 5 and t[0].isalpha():  # "SHM" in "Swedish House Mafia"
+        for piece in [text] if isinstance(text, str) else text:
+            w = _toks(piece)
+            if any("".join(x[0] for x in w[i:i + len(t[0])]) == t[0] for i in range(len(w) - len(t[0]) + 1)):
+                got |= need
+    return need <= got
 
 
 def alike(want, said, text):
@@ -1363,8 +1386,8 @@ def record(d, slsk):
                 # its tags, so the original song of the same length is never taken for the flip
                 # (the peer's file name only: Soulseek matches every searched word anywhere in the path, so a
                 # folder named after the maker says nothing)
-                if not why and not ok and p != own and words(who) and not words(who) <= words(
-                        at[1].replace("\\", "/").rsplit("/", 1)[-1] + " " + " ".join(inside(p)[1:])):
+                if not why and not ok and p != own and words(who) and not has_all(who, words(who), [
+                        at[1].replace("\\", "/").rsplit("/", 1)[-1], *inside(p)[1:]]):
                     why = f"{who} isn't named on it"
                 # found by its title alone: the artist must be named on the peer's file (its folders too: the
                 # artist wasn't searched, so they say something) or in its tags, or it's another artist's song.
@@ -1376,8 +1399,11 @@ def record(d, slsk):
                 # then have asked for the artist's name alone, and with no length to check, any song of theirs would
                 # do): the song's own title must be on the peer's file name or in its title tag
                 # (a title with no word to read, "童話": nothing to check it by, the other checks only)
-                if not why and not ok and p != own and by[p][1] and _toks(title) and \
-                        not (set(_toks(title)) - FILLER) & set(_toks(by[p][1])) and not titled(
+                # (the other way round is told by the pair, not by shared words: "DJ Snake - Snake Dance" searched
+                # as "Snake Dance - DJ Snake" shares "snake", and "dance" must still be on it)
+                flipped = bool(_toks(artist)) and _toks(by[p][1]) == _toks(artist) and _toks(by[p][0]) == _toks(title)
+                if not why and not ok and p != own and by[p][1] and _toks(title) and (
+                        flipped or not (set(_toks(title)) - FILLER) & set(_toks(by[p][1]))) and not titled(
                         title, [at[1].replace("\\", "/").rsplit("/", 1)[-1], inside(p)[2]]):
                     why = f"{title} isn't named on it"[:160]
                 if why and throw_back(d, p, link, "check", why, at, usb=True):  # (harmless if it never reached the USB)
