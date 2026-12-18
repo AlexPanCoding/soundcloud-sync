@@ -282,3 +282,4 @@ rebuild.json.tmp
 usb-wear.json
 usb-wear.json.tmp
 .usb-in
+.soulseek-busy.lock
