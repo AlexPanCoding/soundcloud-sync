@@ -2696,11 +2696,13 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
         tags = serato_undo(dir, usb, [c for c in last["changes"] if c["place"].startswith("serato@") and
                                       not (c["old"] is None and not c.get("redo")) and not c.get("lost")], left)
         state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
+        added = {(c["rel"], c["key"]) for c in last["changes"] if c.get("redo") and c["old"] is None}
         for rel, truth in last.get("truth", {}).items():
             t = state["tracks"].setdefault(rel, {})
             for key in set(t.get("truth") or {}) - set(truth):  # (a pad's shared cue gone again: what Serato's
-                # copy was given there, only added to an empty pad, is Serato's own now, never taken off, Codex)
-                if key.startswith("hot:") and key[4:] in LETTERS:
+                # copy was given there, only added to an empty pad, is Serato's own now, never taken off, Codex;
+                # but for a redo's new pad: it comes off, so its starting point stays for the next run, Codex)
+                if key.startswith("hot:") and key[4:] in LETTERS and (rel, key) not in added:
                     for name in [n for n in t if n.startswith("serato@") and isinstance(t[n], dict)]:
                         t[name].pop(str(LETTERS.index(key[4:])), None)
             t["truth"] = truth

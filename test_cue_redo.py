@@ -772,6 +772,35 @@ class Redo(unittest.TestCase):
             self.assertEqual(pads(), {"newer"})
             run()
 
+    def test_undo_of_a_redo_takes_its_new_pad_off_serato_too(self):
+        """Cues kept in step: a redo adds a part (Outro) to an empty pad, Serato's too. Undo takes it off; Serato's
+        copy is the redo's, not Serato's own, so it comes off there as well and stays off (Codex)."""
+        import serato
+        usb, folder = self.serato_stick()
+
+        def run(places):
+            cues.gather = lambda src, usb_, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
+            cues.sync(self.dir, self.src, usb, rels=self.rels, smart="all", keep=True, is_open=lambda: False,
+                      bars=True)
+        names = lambda r: {v["name"] for v in serato.cues(os.path.join(folder, r)).values()}  # noqa: E731
+        smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0,
+                                                "down": DOWN, "v": smartcues.VERSION, "size": 0, "rb": False}
+                                            for r in self.rels}, "since": 0})
+        mac = Fake("mac", "mac", {r: {} for r in self.rels})
+        mac.file = os.path.join(self.dir, "master.db")
+        new, self.new = self.new, [dict(p) for p in OLD]
+        run([])
+        run([mac])
+        self.due()
+        self.new = new + [{"s": at(65), "label": "Outro"}]
+        run([mac])
+        self.assertIn("Outro (65.1)", names("pure.mp3"))
+        cues.undo(self.dir, self.src, usb, is_open=lambda: False)
+        for _ in range(2):
+            run([mac])
+            self.assertNotIn("Outro (65.1)", names("pure.mp3"))
+            self.assertNotIn("Outro (65.1)", self.by_name(mac, "pure.mp3"))
+
     def test_undo_after_a_redo_whose_serato_write_was_retried(self):
         """Cues not kept in step: the redo's write to Serato's tags fails once (the other libraries take it) and
         goes in on the next run: that run's Serato change is the redo's too, so Undo puts it back (Codex)."""
