@@ -20,6 +20,7 @@ class Fake:
         self.audio, self.resting, self.limited = True, False, False
         self.asks, self.asked, self.given = [], 0, []
         self.lists, self.lists_hash = None, None
+        self.on_its_way = b""  # (a blob whose body has this in it: 409, still on its way from an earlier try)
         self.style, self.style_at, self.style_posts, self.pool, self.inbox = None, 0, [], {}, []
 
     def handler(fake):
@@ -72,6 +73,8 @@ class Fake:
                         return self.reply(429, {"error": LIMIT, "limit": True})
                     if q["kind"][0] != "wave" and not fake.audio:
                         return self.reply(413, {"error": "Songs stay on your own Mac and iCloud."})
+                    if fake.on_its_way and fake.on_its_way in raw:
+                        return self.reply(409, {"error": "That file is still on its way."})
                     if q["kind"][0] == "aac" and (fake.full or fake.big):
                         return self.reply(413, {"error": "too large" if fake.big else "Your cloud space is full."})
                     fake.blobs[q["sha"][0]] = raw
@@ -477,7 +480,8 @@ class Cloud(unittest.TestCase):
             self.run_once()
         later = self.fake.calls[calls:]
         self.assertEqual(later.count(("POST", "/api/mac/songs")), 3)  # (one a run, not both)
-        self.assertEqual(later.count(("PUT", "/api/mac/blob")), 3)  # (that one's sound tried: still no room)
+        # (each waiting song's sound tried in turn: still no room; two.aiff's cover too, which waited with it)
+        self.assertEqual(later.count(("PUT", "/api/mac/blob")), 4)
         self.fake.full = False
         self.run_once()
         self.run_once()
@@ -485,6 +489,35 @@ class Cloud(unittest.TestCase):
         calls = len(self.fake.calls)
         self.run_once()
         self.assertNotIn(("POST", "/api/mac/songs"), self.fake.calls[calls:])  # (all up: nothing sent again)
+
+    def test_the_waiting_song_tried_goes_round_so_a_smaller_one_later_gets_its_go(self):
+        self.connect()
+        self.fake.full = True
+        self.run_once()
+        tried = []
+        real = cloud._upload
+
+        def spy(dir, have, data, kind):
+            if kind == "aac":
+                tried.append(data)
+            return real(dir, have, data, kind)
+        with mock.patch.object(cloud, "_upload", spy):
+            for _ in range(4):
+                self.run_once()
+        self.assertEqual(tried, [b"aac of audiosong.aiff", b"aac of audiotwo.aiff"] * 2)  # (each in turn, one a run)
+
+    def test_a_file_still_on_its_way_holds_up_only_its_own_song(self):
+        self.connect()
+        self.fake.on_its_way = b"audiosong.aiff"
+        self.run_once()
+        st = cloud.status(self.dir)
+        self.assertEqual(st["error"], "")
+        self.assertEqual(set(self.fake.songs), {"two.aiff"})  # (the other song still went up)
+        self.assertIn(("POST", "/api/mac/gc"), self.fake.calls)  # (and the run went on to the end)
+        self.fake.on_its_way = b""
+        self.run_once()
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})  # (tried again the next run)
+        self.assertTrue(self.fake.songs["song.aiff"]["aac"])
 
     def test_the_administrators_mac_is_told_once_of_each_request_and_gives_from_here(self):
         self.connect()
@@ -781,6 +814,23 @@ class Automatic(unittest.TestCase):
             with mock.patch.object(cloud, "URL", "http://localhost:8787"), self.answer(text, calls):
                 self.assertIsNone(cloud.find(d), text)
             self.assertFalse(os.path.exists(os.path.join(d, cloud.KEPT)), text)
+
+    def test_a_mac_connected_before_its_address_was_kept_stays_on_that_address(self):
+        d = tempfile.mkdtemp()
+        cloud._keep_token(d, "tok-" + "x" * 40)  # (connected to the app's own address; cloud.json kept no url then)
+        with open(os.path.join(d, cloud.KEPT), "w") as f:
+            f.write("https://other.example.workers.dev\n")
+        with mock.patch.object(cloud, "URL", "https://crate.example.workers.dev"):
+            self.assertEqual(cloud.status(d)["url"], "https://crate.example.workers.dev")
+            self.assertEqual(cloud._base(d), "https://crate.example.workers.dev")
+        self.assertEqual(cloud.load(d)["url"], "https://crate.example.workers.dev")  # (pinned: the token's address)
+        with mock.patch.object(cloud, "URL", "http://localhost:8787"):
+            self.assertEqual(cloud.find(d), "https://crate.example.workers.dev")
+
+    def test_the_cloud_address_release_never_becomes_the_latest(self):
+        with open(cloud.__file__) as f:
+            line = next(ln for ln in f if "gh release create cloud" in ln)
+        self.assertIn("--latest=false", line)  # (the app's updates and installer come from releases/latest)
 
     def test_an_address_that_came_with_the_app_is_never_looked_up(self):
         calls = []

@@ -75,6 +75,34 @@ test('a put cut short a day ago never blocks the file: its place let go on the n
   assert.equal((await env.db.prepare('SELECT pending FROM blobs WHERE sha = ?').bind(s).first()).pending, 0);
 });
 
+test('a stale place taken over starts its own lease: a second sender or gc never takes it again mid-put', async () => {
+  const {mac, id} = await user('lease@example.com');
+  const data = 'L'.repeat(300), s = await sha(data), buf = Buffer.from(data), t = Math.floor(Date.now() / 1000);
+  await env.db.batch([
+    env.db.prepare('INSERT INTO blobs (user_id, sha, kind, size, created, pending) VALUES (?, ?, ?, ?, ?, ?)').bind(id, s, 'cover', 300, t - 90000, 7),
+    env.db.prepare('UPDATE users SET bytes_used = bytes_used + 300 WHERE id = ?').bind(id)]);
+  const was = await bytes(id);
+  let go;
+  const gate = new Promise(r => { go = r; });
+  const res = mac(`/api/mac/blob?sha=${s}&kind=cover`, {method: 'PUT', headers: {'Content-Type': 'application/octet-stream',
+    'Content-Length': '300'}, raw: new ReadableStream({async start(c) { c.enqueue(buf.subarray(0, 10)); await gate; c.enqueue(buf.subarray(10)); c.close(); }})});
+  let row;
+  for (let i = 0; i < 200; i++) {  // (until this put has taken the stale place over)
+    row = await env.db.prepare('SELECT pending, created FROM blobs WHERE sha = ?').bind(s).first();
+    if (row && row.pending !== 7) break;
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.notEqual(row.pending, 7);
+  assert.ok(row.created >= t - 5, 'its lease starts now, not a day ago');
+  // (meanwhile: the same file sent again is told it's on its way, and gc leaves it be)
+  assert.equal((await put(mac, s, data)).status, 409);
+  assert.equal((await mac('/api/mac/gc', {method: 'POST', json: {}})).status, 200);
+  assert.ok(await env.db.prepare('SELECT 1 FROM blobs WHERE sha = ? AND pending = ?').bind(s, row.pending).first());
+  go();
+  assert.equal((await res).status, 200);
+  assert.equal(await bytes(id), was);  // (counted once)
+});
+
 test("a put cut short a day ago whose file R2 did keep: the file goes with its row, so nothing is left uncounted", async () => {
   const {mac, id} = await user('stuck-kept@example.com');
   const was = await bytes(id), data = 'q'.repeat(400), s = await sha(data), t = Math.floor(Date.now() / 1000);

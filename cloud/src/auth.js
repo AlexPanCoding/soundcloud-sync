@@ -306,11 +306,18 @@ export async function joinUse(req, env) {
   const b = await body(req, 4096), c = String(b?.c || '');
   if (!INVITE.test(c)) return page('Join The Crate', '<p>That invite isn\'t complete.</p>', 400);
   const hash = await sha256(c), user = newId(), t = now();
-  // (the administrator's invite carries its address: one account per address, so one already there is signed in to instead)
+  // (the administrator's invite carries its address: one account per address, so when that account is already there the
+  // invite signs in to it, once: the way back in when every browser session has run out and no other sign-in is set up)
   const inv = await env.DB.prepare('SELECT email FROM invites WHERE hash = ? AND user_id IS NULL AND expires > ?').bind(hash, t).first();
   const email = inv?.email ? String(inv.email).toLowerCase() : null;
-  if (email && await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first())
-    return page('Join The Crate', '<p>That address already has an account. Sign in with it instead: <a href="/signin">Sign in</a>.</p>', 400);
+  const had = email && await env.DB.prepare('SELECT id, blocked FROM users WHERE email = ?').bind(email).first();
+  if (had) {
+    if (had.blocked) return page('Join The Crate', '<p>That account is blocked.</p>', 403);
+    const used = await env.DB.prepare('UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ? RETURNING 1')
+      .bind(had.id, hash, t).first();
+    if (!used) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
+    return signedIn(req, env, had.id, '/link');
+  }
   const got = await env.DB.prepare('UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ? RETURNING label')
     .bind(user, hash, t).first();
   if (!got) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);

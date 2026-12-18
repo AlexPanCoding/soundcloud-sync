@@ -43,8 +43,9 @@ def _default_url():
 URL = _default_url()
 # A git install has no cloud-url.txt (it is never in git: the address would be public there). It looks the address up
 # once where Michael publishes it after a deploy, beside the app's releases:
-#   gh release create cloud ../cloud-url.txt --repo MichaelTranB/soundcloud-sync --title "The Crate cloud" --notes ""
-# and keeps it in its own folder. (The Mac app has it inside: mac/build-app.sh copies it in.)
+#   gh release create cloud ../cloud-url.txt --repo MichaelTranB/soundcloud-sync --title "The Crate cloud" --notes "" --latest=false
+# (--latest=false: the app's own release stays the latest, which its updates and installer download from) and keeps it
+# in its own folder. (The Mac app has it inside: mac/build-app.sh copies it in.)
 RELEASE = "https://github.com/MichaelTranB/soundcloud-sync/releases/download/cloud/cloud-url.txt"
 KEPT = "cloud-url.txt"
 
@@ -87,7 +88,22 @@ def find(dir, timeout=10):
 
 
 def _base(dir):
-    return load(dir).get("url") or _kept(dir) or URL
+    """The address this Mac's calls go to: the one its token came from. A Mac connected before that address was kept
+    with its token (the app's own then, URL) keeps that one, pinned on first use, so an address found later never gets
+    its token."""
+    c = load(dir)
+    if c.get("url"):
+        return c["url"]
+    if token(dir):
+        with change(dir) as c:
+            c.setdefault("url", URL)
+            return c["url"]
+    return _kept(dir) or URL
+
+
+def _shown(dir, c):
+    """_base without pinning (for the page)."""
+    return c.get("url") or (URL if token(dir) else _kept(dir) or URL)
 BATCH = 20
 _lock = threading.Lock()   # one run at a time
 VERSION = ""                # the app's version (app.py sets it), carried by a shared cue style
@@ -277,7 +293,7 @@ def disconnect(dir):
         pass
     _drop_token(dir)
     with change(dir) as c:  # (seq and account stay: connecting this account again takes no edit twice)
-        for k in ("on", "pending", "email", "sent", "media", "skip", "wait", "full", "asks", "asks_seen", "unread", "admin",
+        for k in ("on", "pending", "email", "sent", "media", "skip", "wait", "probe", "full", "asks", "asks_seen", "unread", "admin",
                   "style_sent", "shared"):
             c.pop(k, None)
 
@@ -285,7 +301,7 @@ def disconnect(dir):
 def status(dir):
     c = load(dir)
     p = c.get("pending") or {}
-    return {"connected": bool(token(dir)), "on": bool(c.get("on")) and bool(token(dir)), "url": c.get("url") or _kept(dir) or URL,
+    return {"connected": bool(token(dir)), "on": bool(c.get("on")) and bool(token(dir)), "url": _shown(dir, c),
             "email": c.get("email", ""), "bytes": c.get("bytes", 0),
             "quota": c.get("quota", 0), "songs": len(c.get("sent") or {}), "error": c.get("error", ""),
             "note": "" if c.get("audio", True) else OFF,
@@ -577,10 +593,19 @@ def _notify(dir, asks):
     return len(new)
 
 
+class _OnItsWay(Exception):
+    """A file the cloud is still taking from an earlier try (409): that song waits for a later run, the rest go on."""
+
+
 def _upload(dir, have, data, kind):
     s = _sha(data)
     if s not in have:
-        api(dir, "PUT", f"/api/mac/blob?sha={s}&kind={kind}", raw=data, timeout=600)
+        try:
+            api(dir, "PUT", f"/api/mac/blob?sha={s}&kind={kind}", raw=data, timeout=600)
+        except CloudError as e:
+            if e.status == 409:
+                raise _OnItsWay(str(e)) from e
+            raise
         have.add(s)
     return s
 
@@ -737,7 +762,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     sent, media, skip = dict(c.get("sent") or {}), dict(c.get("media") or {}), dict(c.get("skip") or {})
     # songs whose details went up while their sound waited for room: not sent again until they change, but one a run
     # tries, to find out if there's room now
-    wait, was_full, probe = dict(c.get("wait") or {}), bool(c.get("full")), False
+    wait, was_full, probes = dict(c.get("wait") or {}), bool(c.get("full")), []
     here = {r["f"] for r in rows}
     gone = _gone(dir, server, here)
     if gone:  # (first: their places count toward the account's songs)
@@ -771,9 +796,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         if len(k) == 2 and k[0] == h and time.time() < k[1]:
             continue  # refused for this very version a little while ago
         if was_full and wait.get(rel) == h and server.get(rel) == h:
-            if probe:
-                continue
-            probe = True
+            probes.append((rel, x, body, sig, h))
+            continue
         if rel not in server and room is not None:
             if room <= 0:
                 waits += 1
@@ -782,6 +806,12 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         todo.append((rel, x, body, sig, h))
     if waits:
         _log(dir, f"cloud: {waits} songs wait: an account holds {st.get('maxSongs')}")
+    probe = None
+    if probes:  # (one a run, each in turn after the last one tried: a small one later in the list gets its go too)
+        order, last = {r["f"]: i for i, r in enumerate(rows)}, c.get("probe")
+        after = [p for p in probes if last in order and order[p[0]] > order[last]]
+        probe = (after or probes)[0]
+        todo.append(probe)
 
     for i in range(0, len(todo), BATCH):
         batch = []
@@ -852,6 +882,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                 batch.append(item)
             except CloudError:
                 raise
+            except _OnItsWay as e:  # (not sent this run, nor marked: tried again next run)
+                _log(dir, f"cloud: {rel!r} waits: a file of it is still on its way ({e})")
             except Exception as e:
                 _log(dir, f"CLOUD PROBLEM: {rel!r} could not be sent ({e!r}); passed over")
         if not batch:
@@ -900,6 +932,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     with change(dir) as c:
         if not token(dir):
             return changed
+        if probe:
+            c["probe"] = probe[0]
         c.update(sent=sent, media=media, wait={k: v for k, v in wait.items() if k in here}, full=full and not rest,
                  bytes=st.get("bytes", 0), quota=st.get("quota", 0), audio=audio, cost=st.get("cost"), asks=st.get("asks") or [],
                  error=rest or ("Your cloud space is full: songs without room go up without their sound." if full else ""))

@@ -131,13 +131,12 @@ export async function spend(env, who, a, b, at = new Date()) {
   if (a > B.dayA || b > B.dayB) return tired(at);
   if (a > B.a || b > B.b || a > B.allA || b > B.allB) return resting(at);
   const open = `NOT EXISTS (SELECT 1 FROM halt WHERE mode <> 'readonly' OR ${a > 0 ? 1 : 0})`;
-  const all = (c, d) => `(SELECT coalesce(sum(${d ? `CASE WHEN day = ?5 THEN ${c} END` : c}), 0) FROM spend WHERE period = ?1 AND who <> '*')`;
   const cap = 'coalesce((SELECT cap_usd FROM users WHERE id = ?2), ?7)', bytes = 'coalesce((SELECT bytes_used FROM users WHERE id = ?2), 0)';
   const today = c => `CASE WHEN day = excluded.day THEN ${c} ELSE 0 END`;
   const take = () => env.DB.prepare(`INSERT INTO spend (period, who, a, b, day, da, db, peak)
         SELECT ?1, ?2, ?3, ?4, ?5, ?3, ?4, ${bytes}
-        WHERE ${open} AND NOT coalesce((SELECT paused FROM users WHERE id = ?2), 0) AND ${all('a')} + ?3 <= ?10 AND ${all('b')} + ?4 <= ?11
-          AND ${all('da', 1)} + ?3 <= ?12 AND ${all('db', 1)} + ?4 <= ?13
+        WHERE ${open} AND NOT coalesce((SELECT paused FROM users WHERE id = ?2), 0) AND ${within('a', '?3', '?10')}
+          AND ${within('b', '?4', '?11')} AND ${within('da', '?3', '?12')} AND ${within('db', '?4', '?13')}
           AND ?3 <= ?8 AND ?4 <= ?9 AND ${costSql(bytes, '?3', '?4', at)} <= ${cap}
       ON CONFLICT (period, who) DO UPDATE SET a = a + excluded.a, b = b + excluded.b, peak = max(peak, excluded.peak),
         da = ${today('da')} + excluded.da, db = ${today('db')} + excluded.db, day = excluded.day
@@ -150,23 +149,65 @@ export async function spend(env, who, a, b, at = new Date()) {
   return await why(env, who, a, b, at) || (await take() ? null : limited(env, at));
 }
 
+// Every account together, read from spend_all (migrations/0005): one row, whatever the number of accounts. It holds
+// each account's count in steps of STEP, so the true total is at least `lo` and at most `lo` + (STEP - 1) a row (n,
+// or nd: today's);
+// only between the two are the account rows themselves added up (`exact`). ?1: the month, ?5: today.
+export const STEP = 40;  // (migrations/0005_spend_all.sql's triggers step by the same)
+const lo = c => c === 'da' || c === 'db' ? `CASE WHEN day = ?5 THEN ${c} ELSE 0 END` : c;
+const exact = c => `(SELECT coalesce(sum(${c === 'da' || c === 'db' ? `CASE WHEN day = ?5 THEN ${c} END` : c}), 0)
+    FROM spend WHERE period = ?1 AND who <> '*')`;
+const all = x => `coalesce((SELECT ${x} FROM spend_all WHERE period = ?1), 0)`;
+/** SQL: every account's `c` together, with `ask` more, within `max` (1) or not (0). */
+const rows = c => c === 'da' || c === 'db' ? 'CASE WHEN day = ?5 THEN nd ELSE 0 END' : 'n';
+const within = (c, ask, max) => `(CASE WHEN ${all(lo(c))} + ${ask} > ${max} THEN 0
+    WHEN ${all(`${lo(c)} + ${STEP - 1} * ${rows(c)}`)} + ${ask} <= ${max} THEN 1 ELSE ${exact(c)} + ${ask} <= ${max} END)`;
+
 /** Why `a`, `b` more calls for this account would be refused now (the answer to give), or null: one read. */
 async function why(env, who, a, b, at = new Date()) {
   const B = budget(env), iso = at.toISOString(), month = iso.slice(0, 7), day = iso.slice(0, 10);
   const r = await env.DB.prepare(`SELECT h.mode, h.why, s.a, s.b, s.peak, s.day, s.da, s.db, u.paused,
-        coalesce(u.bytes_used, 0) AS bytes, coalesce(u.cap_usd, ?4) AS cap, t.a AS ta, t.b AS tb, t.da AS tda, t.db AS tdb
-      FROM (SELECT coalesce(sum(a), 0) AS a, coalesce(sum(b), 0) AS b, coalesce(sum(CASE WHEN day = ?3 THEN da END), 0) AS da,
-          coalesce(sum(CASE WHEN day = ?3 THEN db END), 0) AS db FROM spend WHERE period = ?1 AND who <> '*') t
-      LEFT JOIN halt h ON h.id = 1 LEFT JOIN spend s ON s.period = ?1 AND s.who = ?2 LEFT JOIN users u ON u.id = ?2`)
-    .bind(month, who, day, limits(env).perUser).first();
+        coalesce(u.bytes_used, 0) AS bytes, coalesce(u.cap_usd, ?4) AS cap,
+        ${within('a', '?6', '?8')} AS ta, ${within('b', '?7', '?9')} AS tb,
+        ${within('da', '?6', '?10')} AS tda, ${within('db', '?7', '?11')} AS tdb,
+        ${all(lo('a'))} + ?6 <= ?8 AND ${all(lo('b'))} + ?7 <= ?9 AS sa, ${all(lo('da'))} + ?6 <= ?10 AND ${all(lo('db'))} + ?7 <= ?11 AS sda
+      FROM (SELECT 1) LEFT JOIN halt h ON h.id = 1 LEFT JOIN spend s ON s.period = ?1 AND s.who = ?2 LEFT JOIN users u ON u.id = ?2`)
+    .bind(month, who, null, limits(env).perUser, day, a, b, B.a, B.b, B.allA, B.allB).first();
   if (r.paused) return paused();
   if (r.mode && (r.mode !== 'readonly' || a > 0)) return halted(r, at);
   const da = r.day === day ? r.da : 0, db = r.day === day ? r.db : 0;
   if (da + a > B.dayA || db + b > B.dayB) return tired(at);
   if (cost({peak: Math.max(r.peak || 0, r.bytes), a: (r.a || 0) + a, b: (r.b || 0) + b}, at) > r.cap + 1e-12) return limited(env, at);
-  if (r.tda + a > B.allA || r.tdb + b > B.allB) return spent(at);
-  if (r.ta + a > B.a || r.tb + b > B.b) return resting(at);
+  // (refused from the rows added up, not from spend_all's one row alone: settled, so the next is)
+  if (!r.tda || !r.tdb) return (r.sda && await settle(env, month, day, 'day')), spent(at);
+  if (!r.ta || !r.tb) return (r.sa && await settle(env, month, day, 'month')), resting(at);
   return null;
+}
+
+/** Every account's day's (or month's) budget used up: spend_all set to the true totals, once, so the refusals after
+ * this one are decided from its one row (no more adding up every account's). It may count a little over from here
+ * (each row's part under STEP once more as it steps on): only ever more, so it only ever refuses sooner. */
+function settle(env, month, day, span) {
+  const [x, y] = span === 'day' ? ['da', 'db'] : ['a', 'b'];
+  return env.DB.prepare(`UPDATE spend_all SET ${span === 'day' ? 'day = ?5, ' : ''}
+      ${x} = max(${lo(x)}, ${exact(x)}), ${y} = max(${lo(y)}, ${exact(y)})
+    WHERE period = ?1 AND (${exact(x)} > ${lo(x)} OR ${exact(y)} > ${lo(y)})`).bind(...span === 'day' ? [month, null, null, null, day] : [month]).run();
+}
+
+/** The space every account holds together is rounded up to this for the month's peak between the watch's runs. */
+export const PEAK_STEP = 100e6;
+
+/**
+ * Space just reserved for an upload: the month's peak of every account's bytes together ('*') raised to it, rounded up
+ * to PEAK_STEP, so a file that comes and goes between two watches still counts toward the bill (R2 bills each day's
+ * most) and the cost halt. Written only when it passes the peak kept: one row per 100 MB the cloud grows a month.
+ */
+export function notePeak(env, at = new Date()) {
+  return env.DB.prepare(`INSERT INTO spend (period, who, peak)
+      SELECT ?1, '*', (n + ${PEAK_STEP - 1}) / ${PEAK_STEP} * ${PEAK_STEP} FROM (SELECT (SELECT coalesce(sum(bytes_used), 0) FROM users)
+        + (SELECT coalesce(sum(size), 0) FROM orphans) AS n)
+      WHERE n > coalesce((SELECT peak FROM spend WHERE period = ?1 AND who = '*'), 0)
+    ON CONFLICT (period, who) DO UPDATE SET peak = max(peak, excluded.peak)`).bind(at.toISOString().slice(0, 7)).run();
 }
 
 /** The words for why an upload from this account would be refused now, or null (the Mac waits instead of trying). */
@@ -223,7 +264,8 @@ export async function watch(env, at = new Date()) {
       WHERE ${cap} > 0 AND ${when} ON CONFLICT (user_id, kind, ref) DO NOTHING`).bind(month, t, L.perUser)));
   // (rows older than last month go)
   const last = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
-  await env.DB.prepare('DELETE FROM spend WHERE period < ?').bind(last).run();
+  await env.DB.batch([env.DB.prepare('DELETE FROM spend WHERE period < ?').bind(last),
+    env.DB.prepare('DELETE FROM spend_all WHERE period < ?').bind(last)]);
   // (a file on its way when its account went keeps its row, deleted again each run, until it can't land any more)
   const {results} = await env.DB.prepare('SELECT key, until FROM orphans ORDER BY until IS NOT NULL, key LIMIT 5000').all();
   for (let i = 0; i < results.length; i += 1000) {
