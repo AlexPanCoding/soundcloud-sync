@@ -542,8 +542,13 @@ def grids(dir, src, songs, stick, usb, follow=False):
     edit and goes everywhere. Quietly nothing when you set none, or the private Python isn't there."""
     if not os.path.exists(PY) or not os.path.exists(os.path.join(dir, "grid-edits.json")):
         return
+    at = label(dir, stick, follow, base="grids") if stick else ""  # (its baselines under its lasting name)
+    if stick and at is None:  # (its grid notes couldn't be moved to its lasting name yet: its grids wait, the Mac's go)
+        log(dir, f'GRID PROBLEM on "{usb}": the notes of its beat grids couldn\'t be moved to its lasting name yet, so '
+                 "the USB's grids wait for the next run")
+        stick = ""
     job = {"dir": dir, "src": src, "usb": stick, "songs": songs, **({"follow": True} if follow else {}),
-           **({"label": label(dir, stick, follow, base="grids")} if stick else {})}  # (its baselines under its lasting name)
+           **({"label": at} if stick else {})}
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gridedit.py")],
@@ -1302,19 +1307,24 @@ def relearn(dir, src, songs):
 
 def label(dir, stick, follow=False, base=False):
     """What a USB's deck baselines (cues, grids, genres) are kept under: a kept stick's its id alone, Main's its lasting
-    tag (usbroles.tag): the same stick under "Lexar 1" one day is still it. "" without a stick. base ("grids" or
-    "genres"): for those baselines, which stay under the old name they were kept by while they couldn't be moved to
-    the tag yet."""
+    tag (usbroles.tag): the same stick under "Lexar 1" one day is still it. "" without a stick. base: for the grid
+    baselines ("grids": None while they can't be told apart, so the USB's grids wait) or the genre baselines
+    ("genres": {library: name}), which stay under the old name they were kept by while they couldn't be moved to the
+    tag yet."""
     if not stick:
         return ""
     uid = usbroles.info(stick, os.path.dirname(stick))["id"]
     if follow:
         return uid or os.path.basename(stick.rstrip("/"))
     t = usbroles.tag(dir, uid)
-    if t:
-        at = rebase(dir, uid, os.path.basename(stick.rstrip("/")), t)
-        return at[0] if base == "grids" else at[1] if base == "genres" else t
-    return os.path.basename(stick.rstrip("/"))
+    at = rebase(dir, uid, os.path.basename(stick.rstrip("/")), t) if t else \
+        dict.fromkeys(("grids",) + WRITTEN_KINDS, os.path.basename(stick.rstrip("/")))
+    return at["grids"] if base == "grids" else {k: at[k] for k in WRITTEN_KINDS} if base == "genres" else \
+        t or os.path.basename(stick.rstrip("/"))
+
+
+WRITTEN_KINDS = ("rekordbox-usb", "engine")  # (a USB's genre baselines in dj-written.json)
+GRID_KINDS = ("usb", "engine", "serato")  # (and its grid baselines in grid-edits.json)
 
 
 def rebase(dir, uid, mount, tag):
@@ -1322,14 +1332,16 @@ def rebase(dir, uid, mount, tag):
     under the name it was mounted by, "usb@DJ" for a "Lexar" renamed DJ) move to the tag, so the first run after
     never takes them for none and writes over a grid or genre set on the decks since. One already under the tag is
     kept as it is; a stick whose tag is its name has nothing to move. Both files move together or not at all.
-    Returns the names its grid and its genre baselines are under now: the tag, or, while they couldn't be moved (a
-    file unreadable or not saved, the lock not taken), each file's own: the tag where it has any there already, else
-    the old name it has them under, so this run still finds them."""
+    Returns where its baselines are now: {"grids": name, "rekordbox-usb": name, "engine": name}, all the tag; while
+    they couldn't be moved (a file unreadable or not saved, the lock not taken), each genre library's own (the tag
+    where it has one already, else the old name it is under), and the grids' one name, or None when they are under
+    more than one or can't be read or noted (the lock): the USB's grids then wait, never written over unseen."""
     with usbroles.locked(dir):
         rec = usbroles.load(dir)
         s = rec["sticks"].get(uid)
+        moved = dict.fromkeys(("grids",) + WRITTEN_KINDS, tag)
         if not isinstance(s, dict) or s.get("rebased") or rec.get("bad"):
-            return tag, tag
+            return moved
         # (never a name another stick's baselines are kept under: its tag, and its name too until its own were moved
         # to that tag (a "Lexar" last mounted as DJ may still have them under "DJ"). A second "Lexar" made Main,
         # tagged "Lexar#<id>", never takes the first Lexar's. A name two sticks not yet moved both had is neither's
@@ -1356,13 +1368,8 @@ def rebase(dir, uid, mount, tag):
                         return True
                 return False
 
-            def where(stores):  # (one file's name for this run while it can't move; unreadable: the old name)
-                if stores is False:
-                    return names[0]
-                keys = [k for st in stores if isinstance(st, dict) for k in st]
-                if any(k.endswith("@" + tag) for k in keys):
-                    return tag
-                return next((n for n in names if any(k.endswith("@" + n) for k in keys)), tag)
+            def under(store, kind):  # (one library's baseline name in one record: the tag's, else the old one's)
+                return next((n for n in [tag] + names if kind + "@" + n in store), None)
 
             def read(path):  # (None: not there, nothing to move; False: there but unreadable now, tried next run)
                 try:
@@ -1377,13 +1384,16 @@ def rebase(dir, uid, mount, tag):
             def done(edits):
                 return [e["done"] for e in (edits or {}).values() if isinstance(e, dict) and isinstance(e.get("done"), dict)]
 
-            def unmoved():  # (each file as it is now: read only)
+            def unmoved(locked=True):  # (each file as it is now: read only)
                 e, w = read(os.path.join(dir, gridedit.EDITS)), read(os.path.join(dir, WRITTEN))
-                return where(False if e is False else done(e)), where(False if w is False else [w])
+                at = {k: names[0] if w is False else under(w or {}, k) or tag for k in WRITTEN_KINDS}
+                got = {under(d, k) for d in ([] if e is False else done(e)) for k in GRID_KINDS} - {None}
+                at["grids"] = None if e is False or not locked or len(got) > 1 else (got or {tag}).pop()
+                return at
             try:
                 lock = gridedit._lock(dir)
             except OSError:
-                return unmoved()  # (not marked done: moved on a later run)
+                return unmoved(locked=False)  # (not marked done: moved on a later run)
             with lock:
                 edits, was = read(os.path.join(dir, gridedit.EDITS)), read(os.path.join(dir, WRITTEN))
                 dones = done(edits)
@@ -1410,7 +1420,7 @@ def rebase(dir, uid, mount, tag):
         if not any(n in pending for n in olds):  # (a name kept reserved for another stick: not settled yet)
             s["rebased"] = True
             usbroles.save(dir, rec)
-        return tag, tag
+        return moved
 
 
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False):
@@ -1470,7 +1480,8 @@ def seen(dir, src, songs, stick):
     A library that isn't there is left out. Reads only. A library that can't be read is left out too: the write
     that follows says what's wrong with it."""
     out = {}
-    usb = label(dir, stick, base="genres") if stick else ""  # (once: both USB libraries under the one name)
+    usb = label(dir, stick, base="genres") if stick else {}  # (once: both USB libraries from one look)
+    uid = usbroles.info(stick, os.path.dirname(stick))["id"] if stick else ""
     if os.path.exists(PY):
         here = os.path.dirname(os.path.abspath(__file__))
         try:
@@ -1490,7 +1501,7 @@ def seen(dir, src, songs, stick):
         except (subprocess.TimeoutExpired, ValueError):
             got = None
         if isinstance(got, dict):
-            out["rekordbox-usb@" + usb] = got
+            out["rekordbox-usb@" + usb["rekordbox-usb"]] = got
     if stick:
         import engine
         try:
@@ -1498,7 +1509,9 @@ def seen(dir, src, songs, stick):
         except Exception:
             got = None
         if got is not None:
-            out["engine@" + usb] = got
+            out["engine@" + usb["engine"]] = got
+    if stick and (not uid or usbroles.info(stick, os.path.dirname(stick))["id"] != uid):
+        out = {k: v for k, v in out.items() if "@" not in k}  # (another stick put in at its place meanwhile: none of it)
     return out
 
 
