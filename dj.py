@@ -1324,10 +1324,16 @@ def rebase(dir, uid, mount, tag):
         s = rec["sticks"].get(uid)
         if not isinstance(s, dict) or s.get("rebased") or rec.get("bad"):
             return
-        # (never a name another stick's baselines are kept under: its tag, or its name while it has none yet. A
-        # second "Lexar" made Main, tagged "Lexar#<id>", never takes the first Lexar's)
-        theirs = {str(t.get("tag") or t.get("name") or "") for k, t in rec["sticks"].items()
-                  if k != uid and isinstance(t, dict)}
+        # (never a name another stick's baselines are kept under: its tag, and its name too until its own were moved
+        # to that tag (a "Lexar" last mounted as DJ may still have them under "DJ"). A second "Lexar" made Main,
+        # tagged "Lexar#<id>", never takes the first Lexar's)
+        theirs = set()
+        for k, t in rec["sticks"].items():
+            if k != uid and isinstance(t, dict):
+                theirs.add(str(t.get("tag") or ""))
+                if not t.get("rebased"):
+                    theirs.add(str(t.get("name") or ""))
+        theirs.discard("")
         names = [n for n in dict.fromkeys((mount, str(s.get("name") or ""))) if n and n != tag and n not in theirs]
         if names:
             import gridedit
@@ -1340,21 +1346,34 @@ def rebase(dir, uid, mount, tag):
                                 store[k + "@" + tag] = store.pop(k + "@" + n)
                         return True
                 return False
-            with gridedit._lock(dir):
-                edits = gridedit.load(dir)
-                hit = [move(e["done"], ("usb", "engine", "serato")) for e in edits.values()
-                       if isinstance(e, dict) and isinstance(e.get("done"), dict)]
-                if any(hit):
-                    gridedit.save(dir, edits)
+
+            def read(path):  # (None: not there, nothing to move; False: there but unreadable now, tried next run)
+                try:
+                    with open(path) as f:
+                        got = json.load(f)
+                except FileNotFoundError:
+                    return None
+                except (OSError, ValueError):
+                    return False
+                return got if isinstance(got, dict) else False
             try:
-                with open(os.path.join(dir, WRITTEN)) as f:
-                    was = json.load(f)
-            except (OSError, ValueError):
-                was = None
-            if isinstance(was, dict) and move(was, ("rekordbox-usb", "engine")):
-                with open(os.path.join(dir, WRITTEN + ".tmp"), "w") as f:
-                    json.dump(was, f, ensure_ascii=False, indent=0, sort_keys=True)
-                os.replace(os.path.join(dir, WRITTEN + ".tmp"), os.path.join(dir, WRITTEN))
+                with gridedit._lock(dir):
+                    edits = read(os.path.join(dir, gridedit.EDITS))
+                    if edits is False:
+                        return
+                    hit = [move(e["done"], ("usb", "engine", "serato")) for e in (edits or {}).values()
+                           if isinstance(e, dict) and isinstance(e.get("done"), dict)]
+                    if any(hit):
+                        gridedit.save(dir, edits)
+                was = read(os.path.join(dir, WRITTEN))
+                if was is False:
+                    return
+                if was and move(was, ("rekordbox-usb", "engine")):
+                    with open(os.path.join(dir, WRITTEN + ".tmp"), "w") as f:
+                        json.dump(was, f, ensure_ascii=False, indent=0, sort_keys=True)
+                    os.replace(os.path.join(dir, WRITTEN + ".tmp"), os.path.join(dir, WRITTEN))
+            except OSError:
+                return  # (a write that failed: not marked done, so the next run moves what is left)
         s["rebased"] = True
         usbroles.save(dir, rec)
 
