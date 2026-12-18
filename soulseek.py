@@ -674,16 +674,22 @@ def _seen(text):
     out = set()
     for piece in [text] if isinstance(text, str) else text:
         for t in (_toks(piece), _toks(piece, False)):
-            out |= set(t) | {a + b for a, b in zip(t, t[1:])} | _joins(t)
+            out |= set(t) | {a + b for a, b in zip(t, t[1:])}
     return out
 
 
-def _joins(t):
-    """Each run of two words or more of t (a list of words) written joined: "Swedish House Mafia" ->
-    "swedishhouse", "swedishhousemafia", ... Never with a lone letter in it: "J.E.N.N.Y" isn't "Jenny", it is
-    initials by another route."""
-    return {"".join(t[i:j]) for i in range(len(t)) for j in range(i + 2, len(t) + 1)
-            if all(len(w) >= 2 for w in t[i:j])}
+def _seen_joined(text):
+    """As _seen(), and each run of three words or more written joined ("Swedish House Mafia" ->
+    "swedishhousemafia"): for has_all() only, never for what's written inside a file (alike(), judge()), where a
+    song's title split across another's words ("Together" in "How To Get Her Back") would pass for it. Only words of
+    4 letters or more (or filler) join: "So Me Body" isn't "Somebody", "Kay Tra Nada" isn't "Kaytranada",
+    "J.E.N.N.Y" isn't "Jenny"."""
+    out = set(_seen(text))
+    for piece in [text] if isinstance(text, str) else text:
+        for t in (_toks(piece), _toks(piece, False)):
+            out |= {"".join(t[i:j]) for i in range(len(t)) for j in range(i + 3, len(t) + 1)
+                    if all(len(w) >= 4 or w in FILLER for w in t[i:j])}
+    return out
 
 
 # "A & B", "A x B", "A feat. B", "A, B": each one an artist of its own (as searchname.SPLIT)
@@ -712,10 +718,10 @@ def titled(title, text):
 
 def has_all(name, need, text):
     """Every word of need (words of name) is in text (as _seen()): as written, or written joined in one and apart in
-    the other, either way round and however many words ("Daft Punk" / "DaftPunk", "DJ Snake" / "DJSnake",
-    "SwedishHouseMafia" / "Swedish House Mafia", "InTheEnd" / "In The End"). Never initials: "mgk" is in
+    the other, either way round ("Daft Punk" / "DaftPunk", "DJ Snake" / "DJSnake", "SwedishHouseMafia" /
+    "Swedish House Mafia"; joined in the name, any words: "In The End" / "InTheEnd"). Never initials: "mgk" is in
     "Music/Gipsy Kings" and "BDE" in "BDE Bonus" by chance far more often than it is the artist."""
-    seen, t = _seen(text), _toks(name)
+    seen, t = _seen_joined(text), _toks(name)
     got = need & seen
     for i in range(len(t)):
         for j in range(i + 2, len(t) + 1):

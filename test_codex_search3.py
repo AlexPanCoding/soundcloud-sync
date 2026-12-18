@@ -20,7 +20,31 @@ class Joined(unittest.TestCase):
         self.assertTrue(soulseek.named_on("Swedish House Mafia", ["SwedishHouseMafia - One.mp3"]))
         self.assertTrue(soulseek.named_on("SwedishHouseMafia", ["Music/Swedish House Mafia - One.mp3"]))
         self.assertTrue(soulseek.titled("In The End", ["InTheEnd.mp3"]))
-        self.assertTrue(soulseek.titled("InTheEnd", ["Linkin Park - In The End.mp3"]))
+        self.assertTrue(soulseek.titled("Heart Beat Song", ["HeartBeatSong.mp3"]))
+        self.assertTrue(soulseek.titled("HeartBeatSong", ["Heart Beat Song.mp3"]))
+
+    def test_never_split_across_other_words(self):
+        """A run of words in the file joined only when each has 4 letters or more: the word "Together" isn't in
+        "How To Get Her Back", nor "Somebody" in "So Me Body"."""
+        self.assertFalse(soulseek.titled("Together", ["I Want To Get Her Back.mp3"]))
+        self.assertFalse(soulseek.titled("Together", ["Artist - To Get Her.mp3"]))
+        self.assertFalse(soulseek.titled("Somebody", ["So Me Body.mp3"]))
+        self.assertFalse(soulseek.titled("Notoriety", ["No To Riety.mp3"]))
+        self.assertFalse(soulseek.titled("Indecent", ["In De Cent.mp3"]))
+        self.assertFalse(soulseek.named_on("Madeon", ["Ma De On - x.mp3"]))
+        self.assertFalse(soulseek.named_on("Odesza", ["Music/Od Es Za/x.mp3"]))
+        self.assertFalse(soulseek.named_on("Kaytranada", ["Kay Tra Nada - x.mp3"]))
+
+    def test_whats_written_inside_never_joins_three_words(self):
+        """judge(): a file tagged "Some Band - How To Get Her Back" is another song than "Artist - Together"."""
+        d = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        p = song(d, "x.mp3")
+        with mock.patch.object(soulseek, "inside", return_value=(190.0, "Some Band", "How To Get Her Back")), \
+                mock.patch.object(soulseek, "damaged", return_value=False):
+            self.assertTrue(soulseek.judge(p, "Artist - Together", 185, "Music\\Some Band - How To Get Her Back.mp3",
+                                           sound=False).startswith("inside it is another song"))
+        self.assertFalse(soulseek.alike({"kaytranada"}, "Kaytranada", ["Kay Tra Nada", "Glowed Up"]))
 
     def test_still_never_initials_and_every_word(self):
         self.assertFalse(soulseek.named_on("Jenny", ["J.E.N.N.Y - Up.mp3"]))
