@@ -2143,7 +2143,7 @@ def dj_state():
             # another USB with songs on it: the page asks what's on each (/api/dj/usbs) only when this list changes
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
             "health": health_state(), "rbDead": rb_dead(), "usbCopy": usb_copy(),
-            "others": friend.volumes(), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
+            "others": friend.plugged_in(DIR), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "problem": dj_problem(log[-6:])}
     out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
     if out["problem"] and not out["plain"].get(out["problem"]):  # (the health check's, once nothing is left to press)

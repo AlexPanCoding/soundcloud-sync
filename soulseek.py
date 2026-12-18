@@ -262,6 +262,10 @@ MAKES = KIND + r"|redo|re\s*-?\s*colou?r|remake|mashvp|blend"
 NOT_WHO = re.compile(r"\b(?:" + MAKES + r"|pre-?release|official|extended|original|radio|club|mix|full|"
                      r"smoked out|chopped|screwed|by|tiktok|guitar|piano|acoustic|instrumental|hardstyle|house|"
                      r"techno|trap|dubstep|dnb|jersey|bass|festival|weapon|edm|version)\b", re.I)
+# More words for the kind of version, never who made it: "(Tech House Remix)", "(Deep Dub Mix)". Only for telling
+# makers apart (same_maker()): maker() still names who made a version as it did
+STYLE = re.compile(r"\b(?:tech|deep|afro|progressive|melodic|vocal|dub|dance|remaster(?:ed)?|rmx|mixed|vinyl|"
+                   r"live|short|long|intro|outro|clean|dirty|explicit)\b", re.I)
 FEAT = r"(?:feat\.?|ft\.?|featuring)"
 SYMBOLS = re.compile(r"[^\w\s'&,.()\[\]!?$+-]|_")  # emoji, "✦", "†": never in a peer's file name
 PROD = re.compile(r"\s*[(\[]\s*prod\.?(?:uced)?(?:\s+by)?\b[^)\]]*[)\]]|\s+prod\.?(?:uced)?\s+by\s+.*$|^\s*prod\.?\s*", re.I)
@@ -678,18 +682,32 @@ def _seen(text):
     return out
 
 
-def _seen_joined(text):
+def _seen_joined(text, most=None):
     """As _seen(), and each run of three words or more written joined ("Swedish House Mafia" ->
     "swedishhousemafia"): for has_all() only, never for what's written inside a file (alike(), judge()), where a
     song's title split across another's words ("Together" in "How To Get Her Back") would pass for it. Only words of
     4 letters or more (or filler) join: "So Me Body" isn't "Somebody", "Kay Tra Nada" isn't "Kaytranada",
-    "J.E.N.N.Y" isn't "Jenny"."""
+    "J.E.N.N.Y" isn't "Jenny". most: no run longer than this many letters (the name looked for), so a long tag
+    never makes every run of its words."""
     out = set(_seen(text))
     for piece in [text] if isinstance(text, str) else text:
         for t in (_toks(piece), _toks(piece, False)):
-            out |= {"".join(t[i:j]) for i in range(len(t)) for j in range(i + 3, len(t) + 1)
-                    if all(len(w) >= 4 or w in FILLER for w in t[i:j])}
+            for i in range(len(t)):
+                run = ""
+                for j in range(i, len(t)):
+                    if not _joins(t[j]):
+                        break
+                    run += t[j]
+                    if most is not None and len(run) > most:
+                        break
+                    if j - i >= 2:
+                        out.add(run)
     return out
+
+
+def _joins(w):
+    """Can w join two others into one word (three words or more written joined)? 4 letters or more, or filler."""
+    return len(w) >= 4 or w in FILLER
 
 
 # "A & B", "A x B", "A feat. B", "A, B": each one an artist of its own (as searchname.SPLIT)
@@ -721,7 +739,8 @@ def has_all(name, need, text):
     the other, either way round ("Daft Punk" / "DaftPunk", "DJ Snake" / "DJSnake", "SwedishHouseMafia" /
     "Swedish House Mafia"; joined in the name, any words: "In The End" / "InTheEnd"). Never initials: "mgk" is in
     "Music/Gipsy Kings" and "BDE" in "BDE Bonus" by chance far more often than it is the artist."""
-    seen, t = _seen_joined(text), _toks(name)
+    t = _toks(name)
+    seen = _seen_joined(text, max([len("".join(t))] + [len(w) for w in need]))
     got = need & seen
     for i in range(len(t)):
         for j in range(i + 2, len(t) + 1):
@@ -760,7 +779,9 @@ def version_words(s):
 def same_maker(a, b):
     """Do the versions named in a and b ("Toxic (DJ Snake Remix)", "Toxic [DJSnake Remix]") have a maker in common:
     a word of one in the other, or words written apart in one and joined in the other. A run of words joined only
-    counts with a word of a name in it: "Radio Edit" / "RadioEdit" says nothing about who made it."""
+    counts with a word of a name in it: "Radio Edit" / "RadioEdit", "Club Mix" / "ClubMix" say nothing about who
+    made it. Two words join whatever their length ("DJ Snake" / "DJSnake"), three or more only as has_all() does:
+    "Kay Tra Nada" isn't "Kaytranada"."""
     if version_words(a) & version_words(b):
         return True
     ra, rb = _version_runs(a), _version_runs(b)
@@ -768,9 +789,15 @@ def same_maker(a, b):
     def meet(x, y):
         whole = {w for t in y for w in t} - FILLER - EDITS
         return any(j in whole for t in x for i in range(len(t)) for k in range(i + 2, len(t) + 1)
-                   for j in ["".join(t[i:k])] if all(len(w) >= 2 for w in t[i:k])
-                   and words(" ".join(t[i:k])) - EDITS)
+                   for j in ["".join(t[i:k])] if all(len(w) >= 2 if k - i == 2 else _joins(w) for w in t[i:k])
+                   and who_words(" ".join(t[i:k])))
     return meet(ra, rb) or meet(rb, ra)
+
+
+def who_words(s):
+    """The words of s that can be someone's name: not filler, an edit ("Slowed") or a kind of version ("Club Mix",
+    "Tech House", "Radio Edit", as NOT_WHO and STYLE)."""
+    return words(STYLE.sub(" ", NOT_WHO.sub(" ", s))) - EDITS
 
 
 def _version_runs(s):

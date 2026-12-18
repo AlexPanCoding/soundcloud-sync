@@ -405,6 +405,20 @@ def _let_go(dir, plugged=None):
         del _songs[k]
 
 
+def plugged_in(dir):
+    """The other USBs plugged in now (volumes()), for the page's regular look at the state (app.dj_state, "others").
+    Lets go of the kept songs of every USB taken out since: with none left plugged in the page never asks scan().
+    Never waits for a USB being read (songs_on holds the lock): the next look lets go instead."""
+    vols = volumes()
+    plugged = {k for k in (_usb_key(dir, v) for v in vols) if k}
+    if _songs_lock.acquire(blocking=False):
+        try:
+            _let_go(dir, plugged)
+        finally:
+            _songs_lock.release()
+    return vols
+
+
 def scan(dir, src):
     """For the page: every plugged-in USB with songs that can be copied, and what each offers. Its songs only as
     counts ("songs", and "outside" the ones not in "Everything on it"): the page asks songs() for the ones it shows."""
