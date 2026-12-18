@@ -199,8 +199,9 @@ async function editTx(fn) {
 let acct = '';
 const mine = e => !e.who || e.who === acct;
 // (another account signed in here: a song open for the one before closes, so none of its cues are taken as this one's;
-// one opened before any account was known is this account's now, as its edits are)
-const setAcct = who => { acct = who; if (cur && cur.who && cur.who !== acct) closeSong(); else if (cur) cur.who = acct; };
+// one opened before any account was known is this account's now, as its edits are. The list isn't drawn here: its
+// songs are, once the saved sounds this account doesn't have are let go, so none of their cues is fetched before)
+const setAcct = who => { acct = who; if (cur && cur.who && cur.who !== acct) closeSong(false); else if (cur) cur.who = acct; };
 const editsFor = async f => (await all('edits')).filter(e => e.f === f && mine(e));
 
 // An edit's time is the server's clock (the phone's put right by the skew last seen), and each one is later than the
@@ -709,9 +710,11 @@ async function openSong(i) {
   cur = {s, pack, who: acct, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: clone(pack.cues.mem || []),
          grid: pack.cues.grid, W: bandWave(pack.wave)};
   if (last) cur.mem = clone(last.mem);
-  const hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
+  const opened = cur, hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
+  const blob = hit && await hit.blob();
+  if (cur !== opened) return;  // (closed meanwhile, as another account signed in, or another song opened: left as it is)
   if (url) URL.revokeObjectURL(url), url = null;
-  if (hit) url = URL.createObjectURL(await hit.blob());
+  if (blob) url = URL.createObjectURL(blob);
   A.src = url || (isOn ? API + '/play?f=' + enc(s.f) : '');
   $('#state').textContent = hit ? 'On this phone' : isOn ? '' : 'No sound on this phone';
   $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k].filter(Boolean).join(' · ');
@@ -720,9 +723,9 @@ async function openSong(i) {
   document.body.classList.add('song'); history.replaceState(null, '', '#' + enc(s.f));
   drawPads(); notes(); draw();
 }
-function closeSong() {
+function closeSong(draw = true) {
   A.pause(); cur = null; if ($('#menu').open) $('#menu').close();
-  document.body.classList.remove('song'); history.replaceState(null, '', '#'); render();
+  document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (draw) render();
 }
 $('#back').onclick = () => { A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); render(); };
 $('#prev').onclick = () => { A.pause(); openSong(idx - 1); };
