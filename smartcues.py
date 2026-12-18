@@ -805,6 +805,7 @@ def rerun(have, got, lock=(), step=None, his=()):
 
 KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev")  # what stays when a song is worked out again
 MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate put move with it
+LATE = ("redlate", "latewas", "latehist")  # an earlier redo's write still owed to a USB (cues.sync)
 
 
 def cued(song):
@@ -961,8 +962,11 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **new}
                 song.pop("pst", None), song.pop("pgs", None)  # (kept by yours and the 8-bar rule, not as the setter
                 # hears it now: a Replace works it out afresh, fresh())
-                song["redid"] = json.loads(json.dumps({k: v for k, v in have.items() if k != "redid"}))  # (as it
-                # was: the run that takes the move to the decks keeps it, so an Undo of that run puts it back, cues.undo)
+                for k in LATE:  # (an older redo's late USB write goes with it: this redo starts clean, so its Undo
+                    song.pop(k, None)  # puts the song back one version, not two)
+                song["redid"] = json.loads(json.dumps({k: v for k, v in have.items() if k != "redid" and k not in LATE}))
+                # (as it was: the run that takes the move to the decks keeps it, so an Undo of that run puts it back,
+                # cues.undo)
                 if not song["fill"]:
                     song.pop("fill")
             elif got and got["points"]:
