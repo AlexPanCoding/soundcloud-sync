@@ -30,6 +30,16 @@ class Version(unittest.TestCase):
         self.assertEqual(self.judge("Britney Spears - Toxic (DJ Deep Remix)", "Music\\Toxic (DJDeep Remix).mp3"), "")
         self.assertEqual(self.judge("Britney Spears - Toxic (DJDeep Remix)", "Music\\Toxic (DJ Deep Remix).mp3"), "")
         self.assertTrue(soulseek.same_maker("Toxic (MC Dub Remix)", "Toxic (MCDub Remix)"))
+        self.assertTrue(soulseek.same_maker("Toxic (MC Deep Remix)", "Toxic (MCDeep Remix)"))
+
+    def test_short_words_alone_are_no_maker(self):
+        """Only "DJ" and "MC" count among short words: "Sped Up", "Re Edit", "Lo Fi" joined say nothing about who."""
+        self.assertTrue(self.judge("Britney Spears - Toxic (Spedup Remix)", "Music\\Toxic (Kryd Sped Up Remix).mp3")
+                        .startswith("another version"))
+        for a, b in (("Toxic (Kryd Sped Up Remix)", "Toxic (Spedup Remix)"), ("Toxic (Kryd Re Edit)", "Toxic (Reedit Remix)"),
+                     ("Toxic (Kryd Lo Fi Remix)", "Toxic (Lofi Remix)")):
+            self.assertFalse(soulseek.same_maker(a, b), a)
+            self.assertFalse(soulseek.same_maker(b, a), b)
 
     def test_version_words_alone_are_still_no_maker(self):
         self.assertTrue(self.judge("Song - Toxic (Kryd ClubMix Remix)", "Music\\Toxic (Other Club Mix Remix).mp3")

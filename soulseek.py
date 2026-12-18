@@ -805,8 +805,13 @@ def same_maker(a, b):
 
 def who_words(run):
     """The words of a run of words that can be someone's name: not filler, an edit ("Slowed") or a kind of version
-    ("Club Mix", "Tech House", "Radio Edit", as NOT_WHO and STYLE); short ones too ("DJ Deep": "dj")."""
-    return set(_toks(STYLE.sub(" ", NOT_WHO.sub(" ", " ".join(run))), False)) - FILLER - EDITS
+    ("Club Mix", "Tech House", "Radio Edit", as NOT_WHO and STYLE): 3 letters or more, or a name's own short start
+    ("DJ Deep", "MC Dub"); never "Sped Up", "Re Edit", "Lo Fi"."""
+    return {w for w in _toks(STYLE.sub(" ", NOT_WHO.sub(" ", " ".join(run))), False)
+            if len(w) >= 3 or w in NAME_START} - FILLER - EDITS
+
+
+NAME_START = {"dj", "mc"}  # short words that start a name, never a kind of version
 
 
 def _version_runs(s):
