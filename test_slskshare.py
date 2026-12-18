@@ -687,6 +687,23 @@ class Sharing(unittest.TestCase):
             self.assertTrue(slskshare.unshare(parent))
         self.assertEqual(list(self.trash().values()), [b"only copy"])
 
+    def test_a_share_folder_that_cant_be_looked_at_is_said_once_and_once_when_it_can(self):
+        """No record, and the share folder can't be looked at whole for a while: tried again every look, said
+        once (not every 30 s), and once more when it can be looked at again."""
+        slskshare._UNSEEN.clear()
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        log = io.StringIO()
+        with mock.patch.object(slskshare, "_inventory", lambda base: None), mock.patch.object(sys, "stderr", log):
+            for _ in range(5):
+                slskshare.links(self.dir, self.music, self.sh.share)
+        self.assertEqual(len([l for l in log.getvalue().splitlines() if "looked at whole" in l]), 1, log.getvalue())
+        log = io.StringIO()
+        with mock.patch.object(sys, "stderr", log):
+            for _ in range(2):
+                self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        self.assertEqual(len([l for l in log.getvalue().splitlines() if "looked at" in l]), 1, log.getvalue())
+
     def test_a_look_that_couldnt_see_everything_is_tried_again(self):
         """No record, and one entry can't be looked at for a moment: nothing is taken then, and the record isn't
         kept as if the share folder had been seen whole, so the next look finds the folder moved aside and tidies

@@ -510,10 +510,15 @@ def _seeded(links_root, ours=lambda st: True):
     made = _Made(links_root)
     got = _inventory(links_root)
     if got is None:
-        print("slskshare: the share folder couldn't be looked at whole: nothing in it taken as The Crate's",
-              file=sys.stderr)
+        if links_root not in _UNSEEN:  # (tried again every look: said once, and once when it can be looked at)
+            _UNSEEN.add(links_root)
+            print("slskshare: the share folder couldn't be looked at whole: nothing in it taken as The Crate's",
+                  file=sys.stderr)
         made.partial = True
         return made
+    if links_root in _UNSEEN:
+        _UNSEEN.discard(links_root)
+        print("slskshare: the share folder can be looked at whole again", file=sys.stderr)
     seen, here, tops = got
     for p, st in seen:
         if stat.S_ISREG(st.st_mode) and ours(st) and _outside(p, st, here):
@@ -712,6 +717,7 @@ def _parent(root, rel):
     return True
 
 
+_UNSEEN = set()  # share folders _seeded() couldn't look at whole: logged once, and once when it can
 _STUCK = set()  # (disk, inode) of each file _clear() couldn't remove or move: logged once, and once when it goes
 
 
