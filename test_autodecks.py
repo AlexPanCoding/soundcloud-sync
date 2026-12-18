@@ -923,8 +923,52 @@ class SameStickThroughout(MainOnly):
             self.assertEqual([j["label"] for j in jobs], ["DJ", "Lexar"], bad)  # (grids by their old name; cues by
             self.assertFalse(usbroles.load(self.dir)["sticks"]["AAAA-1111"].get("rebased"), bad)  # the tag as ever)
         self.baselines(grids, written)  # (read and saved fine next time: under the tag from then on)
-        self.assertEqual(dj.label(self.dir, dj_stick, base=True), "Lexar")
+        self.assertEqual(dj.label(self.dir, dj_stick, base="genres"), "Lexar")
         self.assertEqual(json.load(open(os.path.join(self.dir, "dj-written.json"))), {"engine@Lexar": {"a.mp3": "Techno"}})
+
+    def unmoved_dj(self, grids, written):
+        rec = usbroles.load(self.dir)  # (Main "Lexar" renamed DJ, its baselines not moved to its tag yet)
+        rec["sticks"]["AAAA-1111"].pop("rebased", None)
+        usbroles.save(self.dir, rec)
+        if os.path.isdir(os.path.join(self.vol, "Lexar")):
+            self.unplug("Lexar")
+        stick = os.path.join(self.vol, "DJ") if os.path.isdir(os.path.join(self.vol, "DJ")) else self.plug("DJ", "AAAA-1111")
+        self.baselines(grids, written)
+        return stick
+
+    def grid_label(self, stick):
+        import dj
+        jobs = []
+        run = lambda cmd, input=None, **k: jobs.append(json.loads(input)) or subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(dj, "PY", sys.executable), mock.patch.object(dj.subprocess, "run", run):
+            dj.grids(self.dir, self.dir, [], stick, "DJ")
+        return jobs[0]["label"]
+
+    def test_grids_already_under_the_tag_are_found_while_the_genres_cant_be_read(self):
+        stick = self.unmoved_dj({"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@Lexar": [128, 10]}}}, "{half a file")
+        self.assertEqual(self.grid_label(stick), "Lexar")  # (its grid baseline is there: never taken for none)
+        stick = self.unmoved_dj({"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@DJ": [128, 10]}}}, "{half a file")
+        self.assertEqual(self.grid_label(stick), "DJ")
+
+    def test_one_snapshot_keeps_both_usb_libraries_under_one_name(self):
+        import dj, engine  # (a move that fails, then works a moment later, never splits one reading in two)
+        names = iter(["DJ", "Lexar"])
+        out = lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, json.dumps({"a.mp3": "Deep"}), "")
+        with mock.patch.object(dj, "label", lambda *a, **k: next(names)), \
+                mock.patch.object(dj, "PY", sys.executable), mock.patch.object(dj.subprocess, "run", out), \
+                mock.patch.object(engine, "genres_there", lambda stick, songs: {"a.mp3": "Deep"}):
+            there = dj.seen(self.dir, self.dir, [], self.main)
+        self.assertEqual(sorted(there), ["engine@DJ", "rekordbox", "rekordbox-usb@DJ"])
+
+    def test_a_grid_lock_that_cant_be_taken_leaves_the_move_for_later(self):
+        import dj, gridedit
+        stick = self.unmoved_dj({"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@DJ": [128, 10]}}},
+                                {"engine@DJ": {"a.mp3": "Techno"}})
+        with mock.patch.object(gridedit, "_lock", side_effect=OSError("read-only")):
+            self.assertEqual(dj.label(self.dir, stick), "Lexar")  # (cues go on by the tag)
+            self.assertEqual(self.grid_label(stick), "DJ")
+        self.assertFalse(usbroles.load(self.dir)["sticks"]["AAAA-1111"].get("rebased"))
+        self.assertIn("usb@DJ", json.load(open(os.path.join(self.dir, "grid-edits.json")))["a.mp3"]["done"])
 
     def test_a_library_that_couldnt_take_the_cues_is_a_problem(self):
         import dj
