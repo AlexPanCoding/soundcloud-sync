@@ -232,13 +232,11 @@ def take(dir, done, tried=None, settled=None):
             e = data.get(r)
             if not e or e.get("t") != t or (r in done and done[r] == t):
                 continue
-            base, want = e.get("base") or {}, dict(e.get("cues") or {})
-            for k in keys:
-                if k in base:
-                    want[k] = base[k]
-                else:
-                    want.pop(k, None)
-            e["cues"] = want
+            base, want = dict(e.get("base") or {}), dict(e.get("cues") or {})
+            for k in keys:  # (out of both: a later edit of the slot is measured from what the page shows then, the
+                base.pop(k, None)  # newer deck cue, never this edit's stale start, Codex)
+                want.pop(k, None)
+            e["base"], e["cues"] = base, want
             if e.get("touch"):
                 e["touch"] = [k for k in e["touch"] if k not in keys]
                 if not e["touch"]:

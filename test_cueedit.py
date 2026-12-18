@@ -169,6 +169,17 @@ class Queue(unittest.TestCase):
         cueedit.take(self.dir, {"a.mp3": t})
         self.assertEqual(cueedit.pending(self.dir), {})
 
+    def test_a_slot_lost_to_the_deck_can_be_set_back_to_where_it_was(self):
+        """A slot of a waiting edit settled (a newer deck cue won), then you set it back to where it was before
+        the deck moved it: that edit goes, never read as unchanged against the first edit's old start (Codex)."""
+        D = {"ms": 9000, "name": "Deck", "color": "#e62828"}
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": A, "hot:C": None}, {"hot:A": B, "hot:C": B})
+        t = cueedit.pending(self.dir)["a.mp3"]["t"]
+        cueedit.take(self.dir, {}, settled={"a.mp3": (t, {"hot:A"})})
+        self.assertEqual(cueedit.changed(cueedit.pending(self.dir)["a.mp3"]), {"hot:C": B})
+        cueedit.queue(self.dir, "a.mp3", {"hot:A": D, "hot:C": B}, {"hot:A": A, "hot:C": B})
+        self.assertEqual(cueedit.changed(cueedit.pending(self.dir)["a.mp3"]), {"hot:A": A, "hot:C": B})
+
 
 try:
     import numpy  # noqa: F401 (cues.sync loads the smart cues, which need it)

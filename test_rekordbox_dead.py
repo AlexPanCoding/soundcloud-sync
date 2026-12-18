@@ -368,6 +368,37 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         with open(offs) as f:
             self.assertEqual(len(json.load(f)), 1)
 
+    def test_a_clock_kept_after_the_move_is_in_survives_a_failed_write(self):
+        """The move is in rekordbox's library but clock-off.json can't be written after it (the app folder full):
+        the row's clock, noted before the commit, still keeps the other old row from joining it on the next run
+        (Codex)."""
+        from unittest import mock
+        rows = [self.old_row("v.wav"), self.old_row("v.aiff")]
+        for c, at in zip(rows, (10000, 30000)):
+            self.cue(c, 0, at, f"Mine {at}")
+        self.grid(rows[0], 0.1)
+        self.grid(rows[1], 0.3)
+        p = self.lame("v.mp3")
+        moved = {os.path.join(self.src, "v.wav"): p, os.path.join(self.src, "v.aiff"): p}
+        offs = os.path.join(self.dir, self.rb.CLOCK_OFF)
+        real = os.replace
+
+        def full(a, b):
+            if b == offs:
+                raise OSError(28, "No space left on device")
+            return real(a, b)
+        with mock.patch.object(self.rb.os, "replace", full):
+            with self.assertRaises(OSError):
+                self.write(["v.mp3"], moved, dir=self.dir)
+        self.assertTrue(any(self.db.get_content(ID=c.ID).FolderPath == p for c in rows))  # (the move is in)
+        self.assertFalse(os.path.exists(offs))
+        self.write(["v.mp3"], moved, dir=self.dir)
+        self.assertTrue(all(self.db.get_content(ID=c.ID) is not None for c in rows))
+        self.assertEqual(sorted(r[1] for c in rows for r in self.cues_of(c.ID)), [10000, 30000])
+        with open(offs) as f:
+            self.assertEqual(len(json.load(f)), 1)
+        self.assertFalse(os.path.exists(offs + self.rb.PENDING))
+
     def test_a_measured_start_kept_under_a_decomposed_name_still_counts(self):
         """mp3-clock.json keeps "Café.mp3" as macOS spells it (decomposed): the song's measured start (0 ms) still
         stands over its tag's 48 ms."""
