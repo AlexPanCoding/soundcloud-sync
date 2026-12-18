@@ -259,7 +259,7 @@ def plain(s):
 MAKES = KIND + r"|redo|re\s*-?\s*colou?r|remake|mashvp|blend"
 # Words in a version's brackets that aren't who made it: "(Levity Pre-release Remix)", "(Smoked Out By SativaMane)",
 # "TikTok Guitar Remix", "(full remix)"
-NOT_WHO = re.compile(r"\b(?:" + MAKES + r"|pre-?release|official|extended|original|radio|club|mix|full|"
+NOT_WHO = re.compile(r"\b(?:" + MAKES + r"|pre-?release|official|extended|original|radio|club|dj\s*mix|mix|full|"
                      r"smoked out|chopped|screwed|by|tiktok|guitar|piano|acoustic|instrumental|hardstyle|house|"
                      r"techno|trap|dubstep|dnb|jersey|bass|festival|weapon|edm|version)\b", re.I)
 # More words for the kind of version, never who made it: "(Tech House Remix)", "(Deep Dub Mix)". Only for telling

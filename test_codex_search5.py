@@ -37,7 +37,7 @@ class Version(unittest.TestCase):
         self.assertTrue(self.judge("Britney Spears - Toxic (Spedup Remix)", "Music\\Toxic (Kryd Sped Up Remix).mp3")
                         .startswith("another version"))
         for a, b in (("Toxic (Kryd Sped Up Remix)", "Toxic (Spedup Remix)"), ("Toxic (Kryd Re Edit)", "Toxic (Reedit Remix)"),
-                     ("Toxic (Kryd Lo Fi Remix)", "Toxic (Lofi Remix)")):
+                     ("Toxic (Kryd Lo Fi Remix)", "Toxic (Lofi Remix)"), ("Toxic (Kryd DJ Mix Remix)", "Toxic (Djmix Remix)")):
             self.assertFalse(soulseek.same_maker(a, b), a)
             self.assertFalse(soulseek.same_maker(b, a), b)
 
