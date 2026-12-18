@@ -1,5 +1,5 @@
-"""Fixes from Codex's look at the search fix (#173): names written joined or as initials, songs found the other way
-round, misses put down to the name searched, and the other USB's song list (dj.html, friend.py):
+"""Fixes from Codex's look at the search fix (#173): names written joined or apart (never
+initials), songs found the other way round, misses put down to the name searched, and the other USB's song list (dj.html, friend.py):
 
     python3 -m unittest test_codex_search2
 
@@ -28,11 +28,13 @@ class Spelled(unittest.TestCase):
         self.assertTrue(soulseek.titled("Hip Hop", ["HipHop.mp3"]))
         self.assertTrue(soulseek.titled("HipHop", ["Hip Hop.mp3"]))
 
-    def test_a_name_and_its_initials(self):
-        self.assertTrue(soulseek.named_on("Swedish House Mafia", ["SHM - Greyhound.mp3"]))
-        self.assertTrue(soulseek.named_on("SHM", ["Music/Swedish House Mafia/Greyhound.mp3"]))
-        self.assertFalse(soulseek.named_on("SHM", ["Music/Swedish House/Greyhound.mp3"]))
-        self.assertFalse(soulseek.named_on("Swedish House Mafia", ["SH - Greyhound.mp3"]))
+    def test_initials_are_never_a_name(self):
+        """Initials match by chance far more often than they are the artist: never counted."""
+        self.assertFalse(soulseek.named_on("Nightmares On Wax", ["Now That's What I Call Music/01 - Track.mp3"]))
+        self.assertFalse(soulseek.named_on("mgk", ["Music/Gipsy Kings/Volare.mp3"]))
+        self.assertFalse(soulseek.titled("Best Day Ever", ["BDE Bonus.mp3"]))
+        self.assertFalse(soulseek.named_on("ABC", ["Shared/Albums/Big Collection/Track.mp3"]))
+        self.assertFalse(soulseek.named_on("Swedish House Mafia", ["SHM - Greyhound.mp3"]))
 
     def test_still_every_word(self):
         self.assertFalse(soulseek.named_on("Daft Punk", ["Daft Gang - One.mp3"]))

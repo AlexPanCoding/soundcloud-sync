@@ -704,21 +704,14 @@ def titled(title, text):
 
 def has_all(name, need, text):
     """Every word of need (words of name) is in text (as _seen()): as written, or written joined in one and apart in
-    the other ("Daft Punk" / "DaftPunk", "DJ Snake" / "DJSnake", "Hip Hop" / "HipHop"), or a name of three words or
-    more as its initials ("Swedish House Mafia" / "SHM", either way round)."""
+    the other ("Daft Punk" / "DaftPunk", "DJ Snake" / "DJSnake", "Hip Hop" / "HipHop"). Never initials: "mgk" is in
+    "Music/Gipsy Kings" and "BDE" in "BDE Bonus" by chance far more often than it is the artist."""
     seen, t = _seen(text), _toks(name)
     got = need & seen
     for i in range(len(t)):
         for j in range(i + 2, len(t) + 1):
             if "".join(t[i:j]) in seen:
                 got |= set(t[i:j])
-    if len(t) >= 3 and "".join(w[0] for w in t) in seen:
-        got |= set(t)
-    if len(need) == 1 and len(t) == 1 and 3 <= len(t[0]) <= 5 and t[0].isalpha():  # "SHM" in "Swedish House Mafia"
-        for piece in [text] if isinstance(text, str) else text:
-            w = _toks(piece)
-            if any("".join(x[0] for x in w[i:i + len(t[0])]) == t[0] for i in range(len(w) - len(t[0]) + 1)):
-                got |= need
     return need <= got
 
 
