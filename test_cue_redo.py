@@ -930,6 +930,24 @@ class Redo(unittest.TestCase):
         cues.undo(self.dir, self.src, os.path.join(self.dir, "usb"), is_open=lambda: False)
         self.assertEqual(names(), before)
         self.assertFalse(smartcues.load(self.dir)["songs"]["pure.mp3"].get("redlate"))
+        self.assertIn("Build-up (13.1)", self.by_name(mac, "pure.mp3"))  # (the Mac's redo goes back with it: the
+        run([mac])  # stick and the Mac stay in step, and the next run leaves both so)
+        self.assertEqual(names(), before)
+        self.assertIn("Build-up (13.1)", self.by_name(mac, "pure.mp3"))
+
+    def test_a_failed_serato_redo_reads_the_sticks_id_once_a_run(self):
+        """Every song's Serato write fails on one run: the stick's id is read once, not once per song (reviewer)."""
+        from unittest import mock
+        import usbroles
+        stick, real, calls = os.path.realpath(os.path.join(self.dir, "usb")), usbroles.info, []
+
+        def info(path, vol=None):
+            if os.path.realpath(path) == stick:
+                calls.append(path)
+            return real(path, vol)
+        with mock.patch.object(usbroles, "info", info):
+            self.failed_serato_redo()
+        self.assertEqual(len(calls), 1)
 
     def test_undo_after_a_redo_a_kept_sticks_run_went_into_finishes(self):
         """Cues not kept in step: a redo held on the Mac (rekordbox open), then a kept stick's run puts it in that
