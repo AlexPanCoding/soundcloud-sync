@@ -603,8 +603,111 @@ class Redo(unittest.TestCase):
                 self.assertNotIn("Build-up (9.1)", names)
             self.sync([mac, usb], keep=False)
 
+    def test_undo_after_a_redo_with_cues_not_kept_in_step_puts_serato_back_too(self):
+        """Cues not kept in step, a Serato USB: the redo moves The Crate's cues in Serato's tags too, and Undo puts
+        those back as well (a pad changed in Serato since stays as it is, Codex)."""
+        import place, serato
+        usb = os.path.join(self.dir, "usb")
+        os.makedirs(os.path.join(usb, "_Serato_"))
+        open(os.path.join(usb, "_Serato_", "database V2"), "wb").close()
+        folder = place.folder(usb, self.dir)
+        os.makedirs(folder)
+        for r in self.rels:
+            with open(os.path.join(folder, r), "wb") as f:
+                f.write(b"\xff\xfb\x90\x00" + b"\x00" * 4000)
+            serato.add_cues(os.path.join(folder, r), {})  # (a tag with spare room, as Serato leaves one)
+
+        def run(places):
+            cues.gather = lambda src, usb_, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
+            cues.sync(self.dir, self.src, usb, rels=self.rels, smart="all", keep=False, is_open=lambda: False,
+                      bars=True)
+        names = lambda r: {v["name"]: v["ms"] for v in serato.cues(os.path.join(folder, r)).values()}  # noqa: E731
+        smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0,
+                                                "down": DOWN, "v": smartcues.VERSION, "size": 0, "rb": False}
+                                            for r in self.rels}, "since": 0})
+        mac = Fake("mac", "mac", {r: {} for r in self.rels})
+        mac.file = os.path.join(self.dir, "master.db")
+        new, self.new = self.new, [dict(p) for p in OLD]  # (placed by an earlier version: Serato's first)
+        run([])
+        run([mac])
+        before = {r: names(r) for r in self.rels}
+        self.assertIn("Build-up (13.1)", before["pure.mp3"])
+        self.due()
+        self.new = [p for p in new if p["label"] != "Breakdown"]
+        run([mac])
+        self.assertIn("Build-up (9.1)", names("pure.mp3"))
+        self.assertNotIn("Breakdown (49.1)", names("pure.mp3"))
+        f = os.path.join(folder, "mix.mp3")  # (changed in Serato since: that pad stays as you set it)
+        k = next(i for i, v in serato.cues(f).items() if v["name"].startswith("Build-up"))
+        serato.add_cues(f, {k: {"ms": 1234, "name": "his", "color": "#000000"}}, replace=True)
+        cues.undo(self.dir, self.src, usb, is_open=lambda: False)
+        self.assertEqual(names("pure.mp3"), before["pure.mp3"])
+        self.assertEqual(names("mix.mp3").get("his"), 1234)
+        self.assertEqual(names("mix.mp3").get("Breakdown (49.1)"), int(at(49) * 1000))
+        for _ in range(2):  # (and it sticks)
+            run([mac])
+            self.assertEqual(names("pure.mp3"), before["pure.mp3"])
+
     def truth(self, rel):
         return cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"][rel]["truth"]
+
+    def test_undo_keeps_a_pad_you_added_in_the_shared_cues(self):
+        """A pad set on an empty slot in the Cue Editor, no redo: Undo leaves it on the decks (only what was replaced
+        goes back), so the shared cues keep it too and the Cue Editor still shows it (Codex)."""
+        import cueedit, time
+        mac, usb = self.placed()
+        cueedit._write(self.dir, {"pure.mp3": {"t": time.time(), "base": {"hot:H": None},
+                                               "cues": {"hot:H": {"ms": 150000, "name": "mine"}}}})
+        self.sync([mac, usb])
+        self.assertEqual((self.truth("pure.mp3").get("hot:H") or {}).get("name"), "mine")
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        for _ in range(2):
+            self.assertEqual((self.truth("pure.mp3").get("hot:H") or {}).get("name"), "mine")
+            for p in (mac, usb):
+                self.assertEqual(self.by_name(p, "pure.mp3").get("mine"), 150000, p.name)
+            self.sync([mac, usb])
+
+    def test_undo_after_a_redo_held_twice_with_cues_not_kept_in_step(self):
+        """Cues not kept in step: rekordbox opened as the redo was written and stayed open for the next run (its
+        edit held, nothing written there): the redo stays marked till the Mac gets it, so Undo takes it back
+        there too (Codex)."""
+        mac, usb = self.placed(keep=False)
+        self.due()
+        self.new = [p for p in self.new if p["label"] != "Breakdown"]
+
+        def opened(places, usb_, writes, backups, problems, is_open):
+            mac.writable = False
+            try:
+                return fake_apply(places, usb_, writes, backups, problems, is_open)
+            finally:
+                mac.writable = True
+        cues.apply = opened
+        self.sync([mac, usb], keep=False)
+        cues.apply = fake_apply
+        mac.writable = False
+        self.sync([mac, usb], keep=False)
+        self.assertIn("Build-up (13.1)", self.by_name(mac, "pure.mp3"))  # (still open: not written)
+        mac.writable = True
+        self.sync([mac, usb], keep=False)
+        self.assertIn("Build-up (9.1)", self.by_name(mac, "pure.mp3"))
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        for p in (mac, usb):
+            names = self.by_name(p, "pure.mp3")
+            self.assertEqual(names.get("Build-up (13.1)"), int(at(13) * 1000), (p.name, names))
+            self.assertEqual(names.get("Breakdown (49.1)"), int(at(49) * 1000), (p.name, names))
+
+    def test_undo_with_cues_not_kept_in_step_puts_back_what_the_cue_editor_shows(self):
+        """Cues not kept in step: Undo of a redo puts back what the Cue Editor shows for the song too, not only
+        the libraries (Codex)."""
+        mac, usb = self.placed(keep=False)
+        self.due()
+        self.sync([mac, usb], keep=False)
+        alone = lambda: {v["name"] for v in cues.load(os.path.join(self.dir, "cues-state.json"), {})  # noqa: E731
+                         ["tracks"]["pure.mp3"]["alone"].values()}
+        self.assertIn("Build-up (9.1)", alone())
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        self.assertIn("Build-up (13.1)", alone())
+        self.assertNotIn("Build-up (9.1)", alone())
 
     def test_undo_of_a_pad_you_replaced_sticks(self):
         """A pad replaced in the Cue Editor, no redo: Undo puts the old cue back in the shared cues too, so the next

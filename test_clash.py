@@ -248,6 +248,16 @@ class EngineLoopsStartingTogether(unittest.TestCase):
         self.assertEqual([l[0] for l in after[:2]], ["Short", "Mine"])
         self.assertEqual(after[0][2], 12.0 * rate)
 
+    def test_taking_off_the_loop_shown_leaves_the_other(self):
+        """Undo of a deletion that lost to a newer deck loop takes that loop off: the other loop starting at the
+        same time was never part of it and stays (Codex)."""
+        rate, red = 44100, b"\xff" + bytes(cues.rgb("#ff0000"))
+        lp = cues.loops_build([["Short", 8.0 * rate, 12.0 * rate, 1, 1, red], ["Long", 8.0 * rate, 16.0 * rate, 1, 1, red]]
+                              + [["", -1.0, -1.0, 0, 0, bytes(4)] for _ in range(6)])
+        _, lp2, _ = cues.engine_apply(b"", lp, rate, {"mem:8000": None})
+        self.assertEqual([l[0] for l in cues.loops_parse(lp2) if l[3] and l[4]], ["Short"])
+        self.assertEqual(cues.engine_cues(b"", lp2, rate)["mem:8000"]["name"], "Short")
+
 
 class UndoApart(unittest.TestCase):
     """Undo of an edit that lost to a newer one also reaches Engine's cues kept apart for an MP3 (its start there

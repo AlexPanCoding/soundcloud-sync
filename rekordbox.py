@@ -297,7 +297,8 @@ def sync(db, job, models, running, db_file):
 
     def censored(c):  # (his censor spots: the live row's own would be kept and the old row's lost)
         return censor is not None and db.query(censor).filter_by(ContentID=c.ID).first() is not None
-    rows = {str(c.ID) for c in db.get_content().all()} if job.get("dir") else set()
+    at_now = {str(c.ID): c.FolderPath for c in db.get_content().all()} if job.get("dir") else {}
+    rows = set(at_now)
     if job.get("dir"):  # (a join cut short after its grids were written down: kept where its row went, else let go)
         gridedit.settle_older(job["dir"], lambda e: e.get("row") not in rows)
     apart, older, shifts = {}, {}, {}
@@ -314,6 +315,24 @@ def sync(db, job, models, running, db_file):
             off = {k: v for k, v in json.load(f).items() if k in rows}
     except (OSError, ValueError, AttributeError):
         off = {}
+    pend = None
+    if offs and os.path.exists(offs + PENDING):  # (a run whose move was in but whose clock-off.json couldn't be
+        try:  # written: its rows' clocks, kept beside it before the commit, stand where the row is at that place now)
+            with open(offs + PENDING) as f:
+                pend = json.load(f)
+        except (OSError, ValueError):
+            pend = {}
+        if isinstance(pend, dict):
+            off.update({k: v[0] for k, v in pend.items() if k in rows and k not in off and isinstance(v, list)
+                        and len(v) == 2 and nfc(at_now.get(k) or "") == nfc(v[1] or "")})
+        try:  # (written down for good now; if it can't be, it stays pending and this run still keeps them apart)
+            with open(offs + ".tmp", "w") as f:
+                json.dump(off, f, indent=1, sort_keys=True)
+            os.replace(offs + ".tmp", offs)
+            os.remove(offs + PENDING)
+            pend = None
+        except OSError:
+            pass
     was_off, staged = dict(off), {}
     for c in [have[p] for p in by_song if p in have]:
         p = final.get(id(c))
@@ -326,10 +345,21 @@ def sync(db, job, models, running, db_file):
 
     def keep_offs(at=None):  # (at: {row: its place now}, after a failure that may follow a commit; None: committed)
         now = {**was_off, **{k: o for k, (o, p) in staged.items() if at is None or nfc(at.get(k) or "") == nfc(p)}}
-        if offs and now != was_off:
+        if offs and (now != was_off or pend is not None):
             with open(offs + ".tmp", "w") as f:
                 json.dump(now, f, indent=1, sort_keys=True)
             os.replace(offs + ".tmp", offs)
+        if offs and at is None and (staged or pend is not None):  # (in for good: the note kept for a failure goes)
+            try:
+                os.remove(offs + PENDING)
+            except FileNotFoundError:
+                pass
+
+    def stage_offs():  # (before the commit: if clock-off.json can't be written after it, the next run still knows)
+        if offs and staged:
+            with open(offs + PENDING + ".tmp", "w") as f:
+                json.dump({k: [o, p] for k, (o, p) in staged.items()}, f, indent=1, sort_keys=True)
+            os.replace(offs + PENDING + ".tmp", offs + PENDING)
     for d, l in merges:
         g, k = fact(d).get("grid"), fact(l).get("grid")
         shifts[d] = shift = lag(d, l, renamed, steps, final.get(id(l)), clock, src)
@@ -595,6 +625,7 @@ def sync(db, job, models, running, db_file):
             return "rekordbox is open, so its library was left alone; it catches up when you close it"
         if keeps:
             gridedit.keep_older(job["dir"], keeps)  # (raises when it can't be written: nothing is joined)
+        stage_offs()  # (raises when it can't be written: nothing is moved)
         db.commit()
     except Exception:
         db.rollback()
@@ -840,6 +871,7 @@ def lag(dead, live, renamed=None, steps=None, at=None, clock=None, src=""):
     return int(round(total))
 
 
+PENDING = ".pending"  # (clock-off.json.pending: a run's rows and places, written before its commit)
 CLOCK_OFF = "clock-off.json"  # (rows whose cues and grid are on another file's clock than their own: sync)
 DATALESS = 0x40000000  # (stat.SF_DATALESS: a file whose content is in iCloud only; never read here, it would download)
 

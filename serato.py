@@ -289,7 +289,8 @@ def deck_at(app, src, crate):
                         by.setdefault(e["rel"], []).append((q, e))
             at[r] = next((q for q, e in by.get(nfc(r), []) if usbcopy.matches(e, os.path.join(crate, q))), "") or p
     kept = [s for s in kept if os.path.isfile(os.path.join(crate, at[s["rel"]]))]
-    return {r: p for r, p in at.items() if r in set(rels) | {s["rel"] for s in kept}}, kept
+    keep = set(rels) | {s["rel"] for s in kept}  # (made once: a song at a time it would be quadratic, Codex)
+    return {r: p for r, p in at.items() if r in keep}, kept
 
 
 def deck_names(app, at, kept):

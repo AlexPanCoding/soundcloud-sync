@@ -338,6 +338,22 @@ class FixClears(dead_rows.DeadRows):
         self.assertEqual(at.get("x.mp3"), "Other/x.mp3")
         self.assertLessEqual(len(n), 2)
 
+    def test_health_picks_the_deck_songs_in_one_pass(self):
+        """The deck's songs are gathered once, not once a song: Health stays linear on a big USB (Codex)."""
+        rels = [f"Album/s{i}.mp3" for i in range(30)]
+        for r in rels:
+            self.put(r, 6, where=self.src)
+        self.library(*rels)
+        made = []
+
+        def counted(*a):
+            made.append(1)
+            return set(*a)
+        with mock.patch.object(serato, "set", counted, create=True):
+            at, _ = serato.deck_at(self.dir, self.src, self.crate)
+        self.assertEqual(sorted(at), sorted(rels))
+        self.assertLessEqual(len(made), 2)
+
     def test_a_renamed_song_still_leaves_its_old_genre_crate(self):
         """old.mp3 became new.mp3 (The Crate's record), then its genre changed: The Crate still owns its line, so it
         leaves the old genre's crate rather than staying there as if he had put it in (Codex)."""
