@@ -920,10 +920,11 @@ class SameStickThroughout(MainOnly):
                 self.assertEqual([b if b.startswith(b"{half") else json.loads(b) for b in self.files()],
                                  [b if b.startswith(b"{half") else json.loads(b) for b in before], bad)  # (none half moved)
             self.assertEqual(list(there), ["engine@DJ"], bad)  # (compared with what it showed last: an edit is seen)
-            self.assertEqual([j["label"] for j in jobs], ["DJ", "Lexar"], bad)  # (grids by their old name; cues by
+            self.assertEqual([j.get("label") for j in jobs], [None if bad == "grids unreadable" else "DJ", "Lexar"],
+                             bad)  # (grids by their old name, or not on the USB this run when unknown; cues by
             self.assertFalse(usbroles.load(self.dir)["sticks"]["AAAA-1111"].get("rebased"), bad)  # the tag as ever)
         self.baselines(grids, written)  # (read and saved fine next time: under the tag from then on)
-        self.assertEqual(dj.label(self.dir, dj_stick, base="genres"), "Lexar")
+        self.assertEqual(dj.label(self.dir, dj_stick, base="genres"), {"rekordbox-usb": "Lexar", "engine": "Lexar"})
         self.assertEqual(json.load(open(os.path.join(self.dir, "dj-written.json"))), {"engine@Lexar": {"a.mp3": "Techno"}})
 
     def unmoved_dj(self, grids, written):
@@ -935,6 +936,51 @@ class SameStickThroughout(MainOnly):
         stick = os.path.join(self.vol, "DJ") if os.path.isdir(os.path.join(self.vol, "DJ")) else self.plug("DJ", "AAAA-1111")
         self.baselines(grids, written)
         return stick
+
+    def grid_job(self, stick):
+        import dj
+        jobs = []
+        run = lambda cmd, input=None, **k: jobs.append(json.loads(input)) or subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(dj, "PY", sys.executable), mock.patch.object(dj.subprocess, "run", run):
+            dj.grids(self.dir, self.dir, [], stick, "DJ")
+        return jobs[0]
+
+    def test_grids_under_two_names_wait_while_they_cant_move(self):
+        import dj, gridedit  # (one song's grid baseline under the tag, another's under the old name)
+        stick = self.unmoved_dj({"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@Lexar": [128, 10]}},
+                                 "b.mp3": {"bpm": 126, "ms": 12, "done": {"usb@DJ": [126, 12]}}}, "{half a file")
+        job = self.grid_job(stick)
+        self.assertEqual((job["usb"], job.get("label")), ("", None))  # (never one name for both: b's would be missed)
+        self.assertIn("GRID PROBLEM", self.log())
+        # (genres split the same way: each library by its own)
+        stick = self.unmoved_dj({}, {"engine@Lexar": {"a.mp3": "Techno"}, "rekordbox-usb@DJ": {"a.mp3": "House"}})
+        with mock.patch.object(gridedit, "_lock", side_effect=OSError("read-only")):
+            self.assertEqual(sorted(self.genre_keys(stick)), ["engine@Lexar", "rekordbox-usb@DJ"])
+
+    def test_only_a_whole_name_counts_as_the_tag(self):
+        import gridedit  # (a stick once named "Other@Lexar" is not this Lexar)
+        stick = self.unmoved_dj({}, {"engine@Other@Lexar": {"a.mp3": "House"}, "engine@DJ": {"a.mp3": "Techno"}})
+        with mock.patch.object(gridedit, "_lock", side_effect=OSError("read-only")):
+            self.assertEqual(sorted(self.genre_keys(stick)), ["engine@DJ", "rekordbox-usb@Lexar"])
+
+    def genre_keys(self, stick):
+        import dj, engine
+        with mock.patch.object(engine, "genres_there", lambda s, songs: {"a.mp3": "Deep"}), \
+                mock.patch.object(dj, "PY", sys.executable), mock.patch.object(
+                    dj.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"a.mp3": "Deep"}', "")):
+            return [k for k in dj.seen(self.dir, self.dir, [], stick) if "@" in k]
+
+    def test_a_stick_swapped_while_genres_are_read_gives_none_of_its_genres(self):
+        import dj, engine  # (Main pulled and another stick put in at the same place during the Mac's long read)
+        def mac_read(cmd, **k):
+            if cmd[1].endswith("rekordbox.py"):
+                self.unplug("Lexar")
+                self.plug("Lexar", "EEEE-5555")
+            return subprocess.CompletedProcess(cmd, 0, '{"a.mp3": "Deep"}', "")
+        with mock.patch.object(engine, "genres_there", lambda s, songs: {"a.mp3": "Deep"}), \
+                mock.patch.object(dj, "PY", sys.executable), mock.patch.object(dj.subprocess, "run", mac_read):
+            there = dj.seen(self.dir, self.dir, [], self.main)
+        self.assertEqual(list(there), ["rekordbox"])  # (never the other stick's under Main's name)
 
     def grid_label(self, stick):
         import dj
@@ -952,7 +998,7 @@ class SameStickThroughout(MainOnly):
 
     def test_one_snapshot_keeps_both_usb_libraries_under_one_name(self):
         import dj, engine  # (a move that fails, then works a moment later, never splits one reading in two)
-        names = iter(["DJ", "Lexar"])
+        names = iter([{"rekordbox-usb": "DJ", "engine": "DJ"}, {"rekordbox-usb": "Lexar", "engine": "Lexar"}])
         out = lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, json.dumps({"a.mp3": "Deep"}), "")
         with mock.patch.object(dj, "label", lambda *a, **k: next(names)), \
                 mock.patch.object(dj, "PY", sys.executable), mock.patch.object(dj.subprocess, "run", out), \
@@ -966,7 +1012,9 @@ class SameStickThroughout(MainOnly):
                                 {"engine@DJ": {"a.mp3": "Techno"}})
         with mock.patch.object(gridedit, "_lock", side_effect=OSError("read-only")):
             self.assertEqual(dj.label(self.dir, stick), "Lexar")  # (cues go on by the tag)
-            self.assertEqual(self.grid_label(stick), "DJ")
+            job = self.grid_job(stick)  # (the USB's grids wait: their writer needs that lock to note what it wrote)
+        self.assertEqual((job["usb"], job.get("label")), ("", None))
+        self.assertIn("GRID PROBLEM", self.log())
         self.assertFalse(usbroles.load(self.dir)["sticks"]["AAAA-1111"].get("rebased"))
         self.assertIn("usb@DJ", json.load(open(os.path.join(self.dir, "grid-edits.json")))["a.mp3"]["done"])
 
