@@ -351,6 +351,40 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertTrue(all(self.db.get_content(ID=c.ID) is not None for c in rows))
         self.assertEqual(sorted(r[1] for c in rows for r in self.cues_of(c.ID)), [10000, 30000])
 
+    def test_a_row_left_alone_because_rekordbox_is_open_never_keeps_a_clock(self):
+        """rekordbox open: the row never moves, so nothing is written down about its clock (clock-off.json), and a
+        later run works it out afresh (Codex). Once the move is in, it is kept."""
+        rows = [self.old_row("v.wav"), self.old_row("v.aiff")]
+        for c, at in zip(rows, (10000, 30000)):
+            self.cue(c, 0, at, f"Mine {at}")
+        self.grid(rows[0], 0.1)
+        self.grid(rows[1], 0.3)
+        p = self.lame("v.mp3")
+        moved = {os.path.join(self.src, "v.wav"): p, os.path.join(self.src, "v.aiff"): p}
+        offs = os.path.join(self.dir, self.rb.CLOCK_OFF)
+        self.assertIn("rekordbox is open", self.write(["v.mp3"], moved, dir=self.dir, running=lambda: 1))
+        self.assertFalse(os.path.exists(offs))
+        self.write(["v.mp3"], moved, dir=self.dir)
+        with open(offs) as f:
+            self.assertEqual(len(json.load(f)), 1)
+
+    def test_a_measured_start_kept_under_a_decomposed_name_still_counts(self):
+        """mp3-clock.json keeps "Café.mp3" as macOS spells it (decomposed): the song's measured start (0 ms) still
+        stands over its tag's 48 ms."""
+        import mp3clock, unicodedata
+        self.put("Café.mp3", 11, where=self.src)
+        p = self.lame("Café.mp3")
+        st = os.stat(p)
+        with open(os.path.join(self.dir, mp3clock.FILE), "w") as fh:
+            json.dump({unicodedata.normalize("NFD", "Café.mp3"): {"size": st.st_size, "mtime": int(st.st_mtime),
+                                                                  "off": 0.0, "d": 0, "rate": 44100}}, fh)
+        self.write(["Café.mp3"])
+        live = self.cid("Café.mp3")
+        dead = self.old_row("Café.aiff")
+        self.cue(dead, 2, 30000, "Vocal")
+        self.write(["Café.mp3"], {os.path.join(self.src, "Café.aiff"): p}, dir=self.dir)
+        self.assertEqual([c[1] for c in self.cues_of(live)], [30000])
+
     def test_a_measured_mp3_start_stands_over_its_tag(self):
         """rekordbox cut this LAME MP3's delay itself (mp3-clock.json measured 0 ms): a cue from the AIFF lands
         with no shift, not the tag's 48 ms."""
@@ -432,6 +466,22 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         got = self.db.query(self.models.DjmdCue).filter_by(ContentID=live.ID).all()
         self.assertEqual(sorted((c.InMsec, c.OutMsec if (c.OutMsec or 0) > 0 else -1) for c in got),
                          [(831, -1), (831, 2831)])
+
+    def test_two_memory_loops_at_one_start_both_stay_apart(self):
+        """A memory loop 831-2831 ms on the song's row and another, 831-4831 ms, on the old row: the second comes a
+        ms later, so the shared cues (mem:<ms>) keep both, never one over the other (Codex)."""
+        self.put("lm.mp3", 11, where=self.src)
+        self.write(["lm.mp3"])
+        live = self.db.get_content(ID=self.cid("lm.mp3"))
+        dead = self.old_row("lm.flac")
+        for row, out in ((live, 2831), (dead, 4831)):
+            self.cue(row, 0, 831, "Loop")
+            r = self.db.query(self.models.DjmdCue).filter_by(ContentID=row.ID).one()
+            r.OutMsec, r.OutFrame = out, out * 150 // 1000
+        self.db.commit()
+        self.write(["lm.mp3"], {os.path.join(self.src, "lm.flac"): os.path.join(self.src, "lm.mp3")}, dir=self.dir)
+        got = self.db.query(self.models.DjmdCue).filter_by(ContentID=live.ID).all()
+        self.assertEqual(sorted((c.InMsec, c.OutMsec) for c in got), [(831, 2831), (832, 4831)])
 
     def test_a_renamed_mp3s_cue_stays_where_it_was(self):
         self.put("v2.mp3", 11, where=self.src)

@@ -121,7 +121,8 @@ class Smart(unittest.TestCase):
         # Build-up 1, Drop 2 chosen, on the pads in time order
         self.assertEqual(left, 5)
         self.assertEqual(sorted(k for k in add if k.startswith("mem:")),
-                         sorted(f"mem:{ms}" for ms in (20000, 90000, 120000, 150000, 200000)))
+                         sorted(f"mem:{ms}" for ms in (20000, 90000, 120000, 200000)))  # (no free pad for
+        # the Drop 2 Hit: left out, never a memory cue off the 8-bar lines)
         self.assertEqual([cues.importance({"label": x}) for x in ("Drop", "Build-up", "Drop 1 Hit", "Intro",
                                                                   "Breakdown 1", "Start", "Drop 1", "Drop 2", None)],
                          [1, 2, 9, 8, 6, 0, 1, 3, 8])  # (a Drop hit last)
@@ -138,6 +139,8 @@ class Smart(unittest.TestCase):
         add, left = cues.smart_fill(pts, full, lambda s: int(s * 1000), 1875, memory=True)
         self.assertEqual(left, 2)
         self.assertEqual(sorted(add), ["mem:10000", "mem:60000"])  # rekordbox: memory cues
+        add, _ = cues.smart_fill(pts + [{"s": 90.0, "label": "Drop 1 Hit"}], full, lambda s: int(s * 1000), 1875, memory=True)
+        self.assertEqual(sorted(add), ["mem:10000", "mem:60000"])  # (a Hit only on a pad left free)
         add, left = cues.smart_fill(pts, full, lambda s: int(s * 1000), 1875, memory=False)
         self.assertEqual((add, left), ({}, 2))  # Engine DJ and Serato: skipped
 

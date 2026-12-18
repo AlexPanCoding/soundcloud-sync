@@ -524,6 +524,13 @@ class Redo(unittest.TestCase):
         song = smartcues.load(self.dir)["songs"]["pure.mp3"]
         self.assertEqual([p["label"] for p in song["points"]], [p["label"] for p in OLD])  # (as before the redo)
         self.assertNotIn("redid", song)
+        for _ in range(2):  # (and it sticks: the shared cues went back too, from before the redo's first run, Codex)
+            self.sync([mac, usb])
+            for p in (mac, usb):
+                names = self.by_name(p, "pure.mp3")
+                self.assertEqual(names.get("Build-up (13.1)"), int(at(13) * 1000), (p.name, names))
+                self.assertNotIn("Build-up (9.1)", names)
+                self.assertEqual(names.get("Breakdown (49.1)"), int(at(49) * 1000), (p.name, names))
 
     def test_a_mac_library_there_but_unreadable_holds_the_redo(self):
         """rekordbox's library on this Mac is there but can't be read: not taken for no rekordbox; the redo waits,
@@ -551,6 +558,121 @@ class Redo(unittest.TestCase):
             cues.mac_open = old
         self.assertIn("Build-up (13.1)", self.by_name(usb, "pure.mp3"))  # (not moved)
         self.assertTrue(smartedit.redo_due(smartcues.load(self.dir)["songs"]["pure.mp3"]))
+
+    def test_a_usb_library_there_but_unreadable_holds_the_redo(self):
+        """The USB's Engine or rekordbox library is there but can't be read: an edit of yours there can't be seen,
+        so the redo waits for it, as with the Mac's (Codex)."""
+        mac, usb = self.placed()
+        self.due()
+
+        def gather(src, usb_, rels, mac_db, is_open, problems, dir=None, unread=None, **k):
+            problems.append("the USB's rekordbox library couldn't be read: x")
+            unread.add("usb")
+            return [mac], [], []
+        cues.gather = gather
+        cues.sync(self.dir, self.src, "/nowhere", rels=self.rels, smart="all", keep=True, is_open=lambda: False,
+                  bars=True)
+        self.assertIn("Build-up (13.1)", self.by_name(mac, "pure.mp3"))  # (not moved)
+        self.assertTrue(smartedit.redo_due(smartcues.load(self.dir)["songs"]["pure.mp3"]))
+        self.sync([mac, usb])  # (read again: redone)
+        self.assertIn("Build-up (9.1)", self.by_name(usb, "pure.mp3"))
+
+    def test_a_kept_sticks_run_holds_the_redo(self):
+        """A run for a USB kept up to date (FOLLOW) can't see your main USB's cues: the redo waits for it (Codex)."""
+        from unittest import mock
+        mac, usb = self.placed()
+        self.due()
+        with mock.patch.object(cues, "FOLLOW", True):
+            self.sync([mac, usb])
+        self.assertIn("Build-up (13.1)", self.by_name(mac, "pure.mp3"))
+        self.assertTrue(smartedit.redo_due(smartcues.load(self.dir)["songs"]["pure.mp3"]))
+
+    def test_undo_after_a_redo_with_cues_not_kept_in_step(self):
+        """Cues not kept in step (each library on its own): the redo still goes to Undo, and Undo puts it back
+        (Codex)."""
+        mac, usb = self.placed(keep=False)
+        self.due()
+        self.sync([mac, usb], keep=False)
+        for p in (mac, usb):
+            self.assertIn("Build-up (9.1)", self.by_name(p, "pure.mp3"), p.name)
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        for _ in range(2):
+            for p in (mac, usb):
+                names = self.by_name(p, "pure.mp3")
+                self.assertEqual(names.get("Build-up (13.1)"), int(at(13) * 1000), (p.name, names))
+                self.assertNotIn("Build-up (9.1)", names)
+            self.sync([mac, usb], keep=False)
+
+    def truth(self, rel):
+        return cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"][rel]["truth"]
+
+    def test_undo_of_a_pad_you_replaced_sticks(self):
+        """A pad replaced in the Cue Editor, no redo: Undo puts the old cue back in the shared cues too, so the next
+        run doesn't put your replacement back (Codex)."""
+        import cueedit, time
+        mac, usb = self.placed()
+        truth = self.truth("pure.mp3")
+        k = next(k for k, v in truth.items() if v["name"].startswith("Drop"))
+        cueedit._write(self.dir, {"pure.mp3": {"t": time.time(), "base": {k: truth[k]},
+                                               "cues": {k: dict(truth[k], name="mine")}}})
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            self.assertIn("mine", self.by_name(p, "pure.mp3"), p.name)
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        for _ in range(2):
+            for p in (mac, usb):
+                names = self.by_name(p, "pure.mp3")
+                self.assertNotIn("mine", names, p.name)
+                self.assertIn(truth[k]["name"], names, p.name)
+            self.sync([mac, usb])
+
+    def test_a_pad_that_lost_to_a_deck_isnt_put_over_it_on_a_later_run(self):
+        """Two pads changed on the page; one was changed later on a deck (that one wins, yours goes to Undo) and
+        rekordbox was open, so the edit stays for the other pad: the next run never puts yours over the deck's
+        (Codex)."""
+        import cueedit, time
+        mac, usb = self.placed()
+        truth = self.truth("pure.mp3")
+        a, b = sorted(k for k in truth if k.startswith("hot:"))[:2]
+        t = time.time() - 100
+        cueedit._write(self.dir, {"pure.mp3": {"t": t, "base": {a: truth[a], b: truth[b]},
+                                               "cues": {a: dict(truth[a], name="mineA"),
+                                                        b: dict(truth[b], name="mineB")}}})
+        usb.have["pure.mp3"]["cues"][a] = dict(usb.cues("pure.mp3")[a], name="deck")
+        usb.have["pure.mp3"]["times"] = {a: t + 50}
+        mac.writable = False
+        self.sync([mac, usb])
+        self.assertIn("pure.mp3", cueedit.pending(self.dir))  # (rekordbox open: the edit waits for it)
+        mac.writable = True
+        for _ in range(2):
+            self.sync([mac, usb])
+            for p in (mac, usb):
+                names = self.by_name(p, "pure.mp3")
+                self.assertIn("deck", names, (p.name, names))
+                self.assertNotIn("mineA", names, (p.name, names))
+                self.assertIn("mineB", names, (p.name, names))
+        self.assertEqual(cueedit.pending(self.dir), {})
+
+    def test_a_pad_you_took_out_that_lost_to_a_deck_goes_to_undo(self):
+        """A pad taken out on the page that a deck changed later: the deck's stays, and Undo takes it out after all
+        (your edit is never dropped, Codex)."""
+        import cueedit, time
+        mac, usb = self.placed()
+        truth = self.truth("pure.mp3")
+        a = sorted(k for k in truth if k.startswith("hot:"))[0]
+        t = time.time() - 100
+        cueedit._write(self.dir, {"pure.mp3": {"t": t, "base": {a: truth[a]}, "cues": {}}})
+        usb.have["pure.mp3"]["cues"][a] = dict(usb.cues("pure.mp3")[a], name="deck")
+        usb.have["pure.mp3"]["times"] = {a: t + 50}
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            self.assertIn("deck", self.by_name(p, "pure.mp3"), p.name)
+        lost = [c for c in cues.load(os.path.join(self.dir, "cues-history.json"), [])[-1]["changes"] if c.get("lost")]
+        self.assertEqual([(c["key"], c["old"]) for c in lost], [(a, None)])
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        for p in (mac, usb):
+            self.assertNotIn(a, p.cues("pure.mp3"), p.name)
+        self.assertNotIn(a, self.truth("pure.mp3"))
 
     def test_a_nameless_usb_cue_on_a_crate_time_is_his_unless_its_pad_says_so(self):
         song = {"points": [{"id": "0", "s": at(13), "label": "Build-up"}], "put": ["0"], "bar": round(BAR, 4),
@@ -763,6 +885,17 @@ class Style(unittest.TestCase):
             self.assertNotIn("Music", out)
             self.assertNotIn(".mp3", out)
             self.assertIn('"bass"', out)
+
+    def test_the_accounts_style_taken_after_style_json_is_the_one_used(self):
+        """Another Mac learnt since: the account's style (cloud._take_style: smart-learn.json, newer) is the one used,
+        not the older style.json left here (Codex). An older one taken stays behind style.json."""
+        import cloud, cuelearn
+        with tempfile.TemporaryDirectory() as d:
+            cuelearn.save_style(d, {"all": {"step": {"full": 2.0}}}, at=1000)
+            cloud._take_style(d, {"step": {"full": 4.5}}, 2000)
+            self.assertEqual(cuelearn.styled(d)[0], {"full": 4.5})
+            cloud._take_style(d, {"step": {"full": 4.5}}, 500)
+            self.assertEqual(cuelearn.styled(d)[0], {"full": 2.0})
 
     def test_reset_isnt_undone_by_the_accounts_copy(self):
         """Reset goes back to the built-in settings, and the account's older copy of the style doesn't bring the

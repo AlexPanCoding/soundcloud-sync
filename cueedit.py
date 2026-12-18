@@ -218,13 +218,36 @@ def pending(dir):
     return _read(dir)
 
 
-def take(dir, done, tried=None):
+def take(dir, done, tried=None, settled=None):
     """cues.py: the edits it carried everywhere ({rel: the "t" it read}) let go; a newer one of the song stays.
     So do edits older than KEEP_DAYS, whatever is left of them. tried ({rel: "t"}): the ones it worked on and
-    keeps, marked so a newer edit of the song (Undo) still reaches what this one reached. Returns the carried ones."""
+    keeps, marked so a newer edit of the song (Undo) still reaches what this one reached. settled ({rel: ("t",
+    {key})}): slots of an edit that stays that are done with all the same (lost to a newer deck cue, kept in the
+    run's history for Undo): they leave it, so a later run never puts them over the newer cue. Returns the carried
+    ones."""
     with _lock(dir):
         data = _read(dir)
         now, marked = time.time(), False
+        for r, (t, keys) in (settled or {}).items():
+            e = data.get(r)
+            if not e or e.get("t") != t or (r in done and done[r] == t):
+                continue
+            base, want = e.get("base") or {}, dict(e.get("cues") or {})
+            for k in keys:
+                if k in base:
+                    want[k] = base[k]
+                else:
+                    want.pop(k, None)
+            e["cues"] = want
+            if e.get("touch"):
+                e["touch"] = [k for k in e["touch"] if k not in keys]
+                if not e["touch"]:
+                    e.pop("touch")
+            if e.get("times"):
+                e["times"] = {k: v for k, v in e["times"].items() if k not in keys}
+                if not e["times"]:
+                    e.pop("times")
+            marked = True
         for r, t in (tried or {}).items():
             e = data.get(r)
             if e and e.get("t") == t and not (r in done and done[r] == t) and not e.get("tried"):
