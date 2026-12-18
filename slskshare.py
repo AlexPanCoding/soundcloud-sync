@@ -388,6 +388,8 @@ class _Made:
             self.entries[(self.fold(r), d, i)] = r
         self.retired = set(retired)
         self.songs = set()
+        self.partial = False  # made again from a look that couldn't see everything: never kept (tried again)
+        self.seen = set()  # (disk, inode) of each entry _clear() looked at this pass (_STUCK kept to those)
 
     def fold(self, rel):
         return _fold(rel, self.icase)
@@ -465,21 +467,37 @@ def _made_read(links_root):
 
 
 def _inventory(base):
-    """Everything under base but its folders (a link to a folder is the link it is), each (path, stat), and how many
-    names each file has there ({(disk, inode): n}), from one single look. None when any of it can't be looked at:
-    how many names a file has there is then unknown, so nothing there is ever taken as The Crate's."""
-    seen, here, bad = [], {}, []
+    """Everything under base but its folders (a link to a folder is the link it is), each (path, stat), how many
+    names each file has there ({(disk, inode): n}), and base's own folders ({name: stat}), from one single look.
+    None when any of it can't be looked at: how many names a file has there is then unknown, so nothing there is
+    ever taken as The Crate's."""
+    seen, here, tops, bad = [], {}, {}, []
     for r, dirs, fs in os.walk(base, onerror=bad.append):
-        for fn in fs + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
+        for fn in fs + dirs:
             p = os.path.join(r, fn)
             try:
                 st = os.lstat(p)
             except OSError:
                 return None
+            if stat.S_ISDIR(st.st_mode):
+                if r == base:
+                    tops[fn] = st
+                continue
             seen.append((p, st))
             if stat.S_ISREG(st.st_mode):
                 here[(st.st_dev, st.st_ino)] = here.get((st.st_dev, st.st_ino), 0) + 1
-    return None if bad else (seen, here)
+    return None if bad else (seen, here, tops)
+
+
+def _outside(p, st, here):
+    """The file at p is still the one the look saw, with a name outside the share folder now too (looked at again
+    just before it is taken: a name removed meanwhile is never taken for one still there)."""
+    try:
+        now = os.lstat(p)
+    except OSError:
+        return False
+    return (stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino) == (st.st_dev, st.st_ino)
+            and min(st.st_nlink, now.st_nlink) > here[(st.st_dev, st.st_ino)])
 
 
 def _seeded(links_root, ours=lambda st: True):
@@ -487,39 +505,44 @@ def _seeded(links_root, ours=lambda st: True):
     the version before's [disk, inode] list, which ours() checks): every hard link there whose file has a name
     outside the share folder too, and so outside every folder about to be tidied (removing all of its names
     there loses nothing), then the folders moved aside (_adopt()). A song with every name in there is someone's
-    only copy: never one of ours. Nothing is taken when any of it can't be looked at (_inventory())."""
+    only copy: never one of ours. Nothing is taken when any of it can't be looked at (_inventory()), and that
+    record is never kept (partial): the next look tries again."""
     made = _Made(links_root)
     got = _inventory(links_root)
     if got is None:
         print("slskshare: the share folder couldn't be looked at whole: nothing in it taken as The Crate's",
               file=sys.stderr)
+        made.partial = True
         return made
-    seen, here = got
+    seen, here, tops = got
     for p, st in seen:
-        if stat.S_ISREG(st.st_mode) and st.st_nlink > here[(st.st_dev, st.st_ino)] and ours(st):
+        if stat.S_ISREG(st.st_mode) and ours(st) and _outside(p, st, here):
             made.add(p, st)
-    return _adopt(made, seen, here)
+    return _adopt(made, seen, here, tops)
 
 
-def _adopt(made, seen, here):
+def _adopt(made, seen, here, tops):
     """A record made again (_seeded()) knows of no folder moved aside: each one of that exact name (RETIRED_NAME)
     beside the share that holds nothing but links (each a symbolic link, or a file with a name outside the whole
     share folder too, so removing all of its names there, in every folder tidied, loses nothing) is taken as The
     Crate's, its files with it, and tidied. Any other is left as it is (never shared, never removed: it may hold
-    someone's only copy). seen, here: the one look at it all (_inventory()): a file it didn't see is never taken."""
-    try:
-        names = os.listdir(made.base)
-    except OSError:
-        return made
+    someone's only copy). seen, here, tops: the one look at it all (_inventory()): a folder or file it didn't see
+    is never taken."""
     inside = {}
     for q, st in seen:
         inside.setdefault(made.rel(q).split(os.sep)[0], []).append((q, st))
-    for n in names:
-        if not RETIRED_NAME.fullmatch(n) or not _own_dir(os.path.join(made.base, n)):
+    for n, was in tops.items():
+        p = os.path.join(made.base, n)
+        try:
+            now = os.lstat(p)
+        except OSError:
+            continue
+        if (not RETIRED_NAME.fullmatch(n) or (now.st_dev, now.st_ino) != (was.st_dev, was.st_ino)
+                or not _own_dir(p)):
             continue
         files = [(q, st) for q, st in inside.get(n, ()) if not stat.S_ISLNK(st.st_mode)]
-        if any(not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid())
-               or st.st_nlink <= here[(st.st_dev, st.st_ino)] for _, st in files):
+        if any(not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()) or not _outside(q, st, here)
+               for q, st in files):
             continue  # (a song with every name in the share folder: maybe its only copy, never removed)
         made.retired.add(n)
         for q, st in files:
@@ -534,7 +557,10 @@ def _made(links_root):
 
 def _made_save(links_root, made):
     """MADE kept to what is still in the share folder, each entry still that file under that name (an inode used
-    again later is never taken for one of ours), and the folders moved aside that are still there."""
+    again later is never taken for one of ours), and the folders moved aside that are still there. One made again
+    from a look that couldn't see everything (partial) is never kept: the next look tries again."""
+    if made.partial:
+        return
     keep = set()
     for (_, d, i), rel in made.entries.items():
         try:
@@ -558,16 +584,15 @@ def _put_away(p, aside, box, made):
     """A song links() didn't make, out of the share: to the Trash (_to_trash()); when that can't be done (the Trash
     can't be reached: macOS privacy, a full disk), moved into a folder beside the share that is never shared
     (RETIRED, in aside: `box` keeps the one made for this pass), so sharing goes on and it is still never
-    removed. One already in such a folder stays there (it isn't shared). Where it went (None: left)."""
+    removed. One already in such a folder stays there (it isn't shared): the Trash's error is raised. Where it
+    went."""
     try:
         return _to_trash(p)
     except OSError as e:
         why = e
     first = os.path.relpath(p, aside).split(os.sep)[0]
     if RETIRED_NAME.fullmatch(first):
-        print(f"slskshare: couldn't move {os.path.basename(p)} to the Trash ({why.strerror or why}): left in {first}",
-              file=sys.stderr)
-        return None
+        raise why  # (left where it is: _clear() logs it once)
     if not box:
         d = os.path.join(aside, RETIRED + secrets.token_hex(4))
         os.mkdir(d, 0o700)
@@ -709,33 +734,39 @@ def _clear(root, made, keep=lambda rel, st: False, aside=None):
                 have = os.lstat(p)
             except OSError:
                 continue
+            key = (have.st_dev, have.st_ino)
+            made.seen.add(key)
             if keep(rel, have):
                 continue
+            said, to = key in _STUCK, None
             try:
                 if _made_here(p, rel, have, made) and stat.S_ISREG(have.st_mode) and have.st_nlink <= 1:
                     # a link that is now the song's last copy (its library copy removed for good): to the Trash
-                    # whole, never removed; one that can't go there is left (skipped: never shared)
-                    to = _to_trash(p)
+                    # whole, never removed; when the Trash can't take it, moved alone into a folder never shared
+                    to = _put_away(p, aside, box, made)
                     made.discard(p, have)
-                    print(f"slskshare: {rel} was the song's last copy: moved to {to}", file=sys.stderr)
+                    why = "was the song's last copy"
                 elif _made_here(p, rel, have, made):
                     os.unlink(p)  # only a link The Crate made here: the song stays where it is
                     made.discard(p, have)  # (its inode may be used again: never taken for ours)
                 elif _foreign(p, rel, have, made):
                     to = _put_away(p, aside, box, made)  # (never removed: it may be someone's only copy)
-                    if to:
-                        print(f"slskshare: {rel} wasn't put in the share folder by The Crate: moved to {to}",
-                              file=sys.stderr)
-                if (have.st_dev, have.st_ino) in _STUCK and not os.path.lexists(p):
-                    _STUCK.discard((have.st_dev, have.st_ino))  # (gone now: a move above said where)
-                    if not stat.S_ISREG(have.st_mode) or have.st_nlink > 1:
-                        print(f"slskshare: {rel} is out of the share folder now", file=sys.stderr)
+                    why = "wasn't put in the share folder by The Crate"
+                if to:
+                    print(f"slskshare: {rel} {why}: moved to {to}", file=sys.stderr)
+                    if box and os.path.dirname(to) == box[0]:
+                        _STUCK.add(key)  # (out of the Trash's reach: said once here, tried again every look)
+                    else:
+                        _STUCK.discard(key)
+                elif said and not os.path.lexists(p):
+                    _STUCK.discard(key)
+                    print(f"slskshare: {rel} is out of the share folder now", file=sys.stderr)
             except FileNotFoundError:
-                _STUCK.discard((have.st_dev, have.st_ino))
+                _STUCK.discard(key)
             except OSError as e:
                 stuck.append(rel)
-                if (have.st_dev, have.st_ino) not in _STUCK:  # (tried again every look: logged once)
-                    _STUCK.add((have.st_dev, have.st_ino))
+                if not said:  # (tried again every look: logged once)
+                    _STUCK.add(key)
                     print(f"slskshare: couldn't remove {rel} from the share folder: {e.strerror or e}",
                           file=sys.stderr)
         for d in dirs:
@@ -774,6 +805,7 @@ def links(dir, music, root, make=True):
     made.songs = {(st.st_dev, st.st_ino) for st in want.values()}
     try:
         n = _links(music, root, want, keep, made, make)
+        _STUCK.intersection_update(made.seen)  # (a stuck file gone meanwhile is forgotten: said again if it sticks)
     finally:
         _made_save(links_root, made)
     return n
@@ -821,6 +853,7 @@ def unshare(root):
     made = _made(root)
     try:
         _clear(root, made, aside=root)
+        _STUCK.intersection_update(made.seen)
     except OSError:
         pass
     _made_save(root, made)
