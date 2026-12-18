@@ -780,24 +780,38 @@ def same_maker(a, b):
     """Do the versions named in a and b ("Toxic (DJ Snake Remix)", "Toxic [DJSnake Remix]") have a maker in common:
     a word of one in the other, or words written apart in one and joined in the other. A run of words joined only
     counts with a word of a name in it: "Radio Edit" / "RadioEdit", "Club Mix" / "ClubMix" say nothing about who
-    made it. Two words join whatever their length ("DJ Snake" / "DJSnake"), three or more only as has_all() does:
-    "Kay Tra Nada" isn't "Kaytranada"."""
+    made it, but "DJ Deep" / "DJDeep" does. Two words join whatever their length ("DJ Snake" / "DJSnake"), three or
+    more only as has_all() does: "Kay Tra Nada" isn't "Kaytranada". No run is built longer than the other's longest
+    word."""
     if version_words(a) & version_words(b):
         return True
     ra, rb = _version_runs(a), _version_runs(b)
 
     def meet(x, y):
         whole = {w for t in y for w in t} - FILLER - EDITS
-        return any(j in whole for t in x for i in range(len(t)) for k in range(i + 2, len(t) + 1)
-                   for j in ["".join(t[i:k])] if all(len(w) >= 2 if k - i == 2 else _joins(w) for w in t[i:k])
-                   and who_words(" ".join(t[i:k])))
+        most = max(map(len, whole), default=0)
+        for t in x:
+            for i in range(len(t)):
+                run, joins = t[i], _joins(t[i])
+                for k in range(i + 1, len(t)):
+                    run, joins = run + t[k], joins and _joins(t[k])
+                    if len(run) > most or (k > i + 1 and not joins):
+                        break  # (no longer run is in whole, or may join)
+                    if (k > i + 1 or min(len(t[i]), len(t[k])) >= 2) and run in whole and who_words(t[i:k + 1]):
+                        return True
+        return False
     return meet(ra, rb) or meet(rb, ra)
 
 
-def who_words(s):
-    """The words of s that can be someone's name: not filler, an edit ("Slowed") or a kind of version ("Club Mix",
-    "Tech House", "Radio Edit", as NOT_WHO and STYLE)."""
-    return words(STYLE.sub(" ", NOT_WHO.sub(" ", s))) - EDITS
+def who_words(run):
+    """The words of a run of words that can be someone's name: not filler, an edit ("Slowed") or a kind of version
+    ("Club Mix", "Tech House", "Radio Edit", as NOT_WHO and STYLE): 3 letters or more, or a name's own short start
+    ("DJ Deep", "MC Dub"); never "Sped Up", "Re Edit", "Lo Fi"."""
+    return {w for w in _toks(STYLE.sub(" ", NOT_WHO.sub(" ", " ".join(run))), False)
+            if len(w) >= 3 or w in NAME_START} - FILLER - EDITS
+
+
+NAME_START = {"dj", "mc"}  # short words that start a name, never a kind of version
 
 
 def _version_runs(s):
