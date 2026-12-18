@@ -101,7 +101,8 @@ export async function act(req, env, user, fixed) {
     .bind(u.id).first()) return json({error: 'Already answered.'}, 409);
   if (op === 'give' || op === 'limit') {
     // (a number only: "$5" or nothing is refused, never read as 0)
-    const v = op === 'give' && b.usd === undefined ? 5 : b.usd, was = u.cap_usd ?? L.perUser;
+    // (Give $5 more under a lower ACCOUNT_USD: as much of the $5 as the ceiling leaves, which `to` clamps to)
+    const v = op === 'give' && b.usd === undefined ? Math.min(5, L.usd) : b.usd, was = u.cap_usd ?? L.perUser;
     if (!(typeof v === 'number' && Number.isFinite(v) && (op === 'give' ? v > 0 : v >= 0) && v <= L.usd)) return json({error: `An amount up to ${money(L.usd)}.`}, 400);
     const to = Math.min(L.usd, Math.round((op === 'give' ? was + v : v) * 100) / 100);
     if (op === 'give' && to <= was) return json({error: `Already at ${money(L.usd)}, the most there is.`}, 400);

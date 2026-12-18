@@ -12,14 +12,15 @@ let SIZE = 40 * 1048576, est = null, hooks = {}, gets = {pack: 0, aac: 0};
 let store = {kv: {}, packs: {}, edits: []}, cache = new Map(), els = {};
 const clone = v => v === undefined ? v : JSON.parse(JSON.stringify(v));
 const kv = async (k, d) => k in store.kv ? clone(store.kv[k]) : d;
-const put = async (s, v, k) => { if (s === 'kv') store.kv[k] = clone(v); else store.packs[v.f] = v; };
+const put = async (s, v, k) => { if (hooks.put) hooks.put(s, k, v); if (s === 'kv') store.kv[k] = clone(v); else store.packs[v.f] = v; };
 const get = async (s, k) => store.packs[k];
 const all = async s => store.edits.slice();
 const caches = {open: async () => ({put: async (u, r) => { cache.set(u, r); }, delete: async u => cache.delete(u)})};
 const AUDIO = 'crate-audio', enc = encodeURIComponent, aacUrl = f => '/m/aac?f=' + enc(f), PACK_WAIT = 1;
 const api = async p => { gets.pack++; const f = decodeURIComponent(p.split('f=')[1]); if (hooks.pack) hooks.pack(f); return {f, wave: [1]}; };
 const savePack = async p => { store.packs[p.f] = p; };
-const fetch = async u => { gets.aac++; return new Response(new Uint8Array(sizes.get(decodeURIComponent(u.split('f=')[1])) || SIZE)); };
+const fetch = async u => { gets.aac++; const f = decodeURIComponent(u.split('f=')[1]); if (hooks.aac) hooks.aac(f);
+  return new Response(new Uint8Array((hooks.real && hooks.real[f]) || sizes.get(f) || SIZE)); };
 const navigator = {connection: {type: 'wifi'}, storage: {estimate: async () => { if (!est) throw new Error('no'); return est(); }}};
 let renders = 0;
 const document = {hidden: false, body: {classList: {contains: () => false}}}, render = () => { renders++; };
@@ -86,6 +87,35 @@ SCENARIOS = r"""
   const many = [...Array(60)].map((_, i) => 's' + i);
   reset(many.slice(0, 49), many); await fill(); out.goneEleven = Object.keys(taken).length;
   reset(many.slice(0, 50), many); await fill(); out.goneTen = Object.keys(taken).length;
+  // nothing made to go for a song whose sound never came, or that can't fit even with every lower one gone
+  reset(['a', 'b', 'c', 'd'], ['c', 'd']); store.kv.played = {a: 1}; est = () => ({usage: used(), quota: GB + 125 * MB});
+  hooks.aac = () => { throw new TypeError('offline'); };
+  await fill(); out.noSound = {kept: Object.keys(taken).sort(), cached: cache.size};
+  reset(['a', 'b'], ['b']); store.kv.played = {a: 1}; est = null; sizes.set('a', 400 * MB);
+  await fill(); out.tooBig = {kept: Object.keys(taken), gets: clone(gets), why: fillWhy};
+  // the library said 10 MB, the sound was 40: its real size is kept, so the next saving doesn't fetch it again
+  reset(['a', 'x'], ['x']); taken.x = 280 * MB; store.kv.taken = clone(taken); store.edits.push({f: 'x'}); est = null;
+  sizes.set('a', 10 * MB); hooks.real = {a: 40 * MB};
+  await fill(); await fill(); out.realSize = {kept: Object.keys(taken), aac: gets.aac, size: sizes.get('a') / MB, why: fillWhy};
+  // two savings at once: one runs, the other joins it (each song fetched once)
+  reset(['a', 'b', 'c']); est = null;
+  await Promise.all([fill(), fill(), fill()]); out.together = {kept: Object.keys(taken).sort(), gets: clone(gets)};
+  // Pause then Save again mid-way: the new saving waits for the old one to stop, never two at once
+  reset(['a', 'b', 'c']); est = null; let again = null, most = 0; const going = new Set();
+  hooks.pack = f => { if (f === 'a' && !again) { fillGen++; again = fill(); } };
+  hooks.aac = f => { going.add(f); most = Math.max(most, going.size); };
+  hooks.put = (s, k, v) => { if (k === 'taken') for (const f in v) going.delete(f); };
+  await fill(); await again; out.paused = {kept: Object.keys(taken).sort(), gets: clone(gets), most};
+  // the phone full while a song's being written down: it isn't counted as saved
+  reset(['a']); est = null; let once = true;
+  hooks.put = (s, k, v) => { if (k === 'taken' && once && 'a' in v) { once = false; const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; } };
+  await fill(); out.quota = {kept: Object.keys(taken), cached: cache.size, stored: Object.keys(store.kv.taken || {})};
+  // a song replaced at the same path: its old saved sound goes and the new one is saved
+  reset(['a', 'b'], ['a', 'b']); est = () => ({usage: used(), quota: 50 * GB});
+  songs = [{f: 'a', v: '1'}, {f: 'b', v: '1'}]; await renewed(); const first = clone(store.kv.takenV);
+  songs = [{f: 'a', v: '2'}, {f: 'b', v: '1'}]; await renewed();
+  const gone = {kept: Object.keys(taken).sort(), cached: cache.has(aacUrl('a'))};
+  await fill(); out.replaced = {first, gone, after: Object.keys(taken).sort(), v: store.kv.takenV, aac: gets.aac};
   // saving shows on the list (its marks, "On this phone") as soon as it's done
   reset(['a', 'b']); est = null; renders = 0; await fill(); out.shown = renders;
   console.log(JSON.stringify(out));
@@ -135,6 +165,29 @@ class PhoneFill(unittest.TestCase):
         self.assertEqual(self.out["sizedFull"]["gets"], {"pack": 2, "aac": 2})
         self.assertEqual(self.out["sizedFull"]["why"], "full")
 
+    def test_nothing_goes_for_a_song_that_never_comes_or_never_fits(self):
+        self.assertEqual(self.out["noSound"], {"kept": ["c", "d"], "cached": 2})
+        self.assertEqual(self.out["tooBig"], {"kept": ["b"], "gets": {"pack": 0, "aac": 0}, "why": "full"})
+
+    def test_a_sounds_real_size_is_kept_so_it_isnt_fetched_again(self):
+        self.assertEqual(self.out["realSize"], {"kept": ["x"], "aac": 1, "size": 40, "why": "full"})
+
+    def test_one_saving_at_a_time(self):
+        self.assertEqual(self.out["together"], {"kept": ["a", "b", "c"], "gets": {"pack": 3, "aac": 3}})
+        p = self.out["paused"]
+        self.assertEqual((p["kept"], p["gets"], p["most"]), (["a", "b", "c"], {"pack": 3, "aac": 3}, 1))
+
+    def test_a_song_not_written_down_is_not_counted_as_saved(self):
+        self.assertEqual(self.out["quota"], {"kept": [], "cached": 0, "stored": []})
+
+    def test_a_song_replaced_at_the_same_path_is_saved_again(self):
+        r = self.out["replaced"]
+        self.assertEqual(r["first"], {"a": "1", "b": "1"})
+        self.assertEqual(r["gone"], {"kept": ["b"], "cached": False})
+        self.assertEqual(r["after"], ["a", "b"])
+        self.assertEqual(r["v"], {"a": "2", "b": "1"})
+        self.assertEqual(r["aac"], 1)
+
     def test_in_safari_it_says_add_to_home_screen(self):
         self.assertEqual(self.out["safari"], "Add to Home Screen to keep songs offline.")
 
@@ -168,6 +221,22 @@ class PhoneFill(unittest.TestCase):
               "(async () => console.log(JSON.stringify([await kv('fill', null), await kv('skew', 5), await kv('none', 7)])))();")
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(r.stdout), [False, 0, 7], r.stderr)
+
+    def test_a_song_the_cloud_wont_play_says_why(self):  # (the cloud resting or out of today's reads: its own words)
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            html = f.read()
+        i = html.index("async function cloudWhy(")
+        fn = html[i:html.index("\n}\n", i) + 3]
+        self.assertIn("cloudWhy(A.src)", html)
+        js = ("let answer;\nconst fetch = async (u, o) => answer(o);\n" + fn +
+              "(async () => { const out = [];\n"
+              "  answer = o => ({ok: false, json: async () => ({error: 'The cloud is resting until 1 Jan.'})}); out.push(await cloudWhy('/m/aac'));\n"
+              "  answer = o => ({ok: true, json: async () => ({})}); out.push(await cloudWhy('/m/aac'));\n"
+              "  answer = o => { throw new TypeError('offline'); }; out.push(await cloudWhy('/m/aac'));\n"
+              "  answer = o => ({ok: false, json: async () => { throw new SyntaxError('html'); }}); out.push(await cloudWhy('/m/aac'));\n"
+              "  console.log(JSON.stringify(out)); })();")
+        r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(r.stdout), ["The cloud is resting until 1 Jan.", "", "", ""], r.stderr)
 
     def test_an_iphone_is_asked_once(self):
         ask = self.out["ask"]

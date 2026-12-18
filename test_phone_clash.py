@@ -69,6 +69,14 @@ SCENARIOS = r"""
   sent = []; await send();
   out.relisted = {asked: listed > 0, sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.length,
                   notices: (store.kv.notices || []).length};
+  // signed in to another account on this phone: an edit made for the first waits for it, never sent to this one
+  store.edits = [{n: 1, id: 'a1', f: 'here.mp3', t: 4, sent: false, base: {}, pads: [], mem: [], who: 'A'},
+                 {n: 2, id: 'b1', f: 'here.mp3', t: 5, sent: false, base: {}, pads: [], mem: [], who: 'B'}];
+  songs = [{f: 'here.mp3'}]; acct = 'B'; listAt = Date.now() + 1;
+  answer = b => ({done: b.edits.map(e => e.id), bad: [], conflicts: [], undo: [], packs: {}});
+  sent = []; await send(); const asB = {sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.map(e => e.id)};
+  acct = 'A'; sent = []; await send();
+  out.accounts = {asB, asA: {sent: sent.map(b => b.edits.map(e => e.id)), left: store.edits.length}};
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e.stack); process.exit(1); });
 """
@@ -84,10 +92,11 @@ class PhoneClash(unittest.TestCase):
         clock = html[i:html.index("const PACK_WAIT", i)]
         j = html.index("async function send()")
         send = html[j:html.index("async function takePacks", j)]
+        acct = "".join(ln + "\n" for ln in html.splitlines() if ln.startswith(("let acct = ", "const mine = ")))
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "clash.js")
             with open(path, "w") as f:
-                f.write(STUBS + clock + send + SCENARIOS)
+                f.write(STUBS + acct + clock + send + SCENARIOS)
             r = subprocess.run([NODE, path], capture_output=True, text=True, timeout=60)
         if r.returncode:
             raise AssertionError(r.stderr[-1500:])
@@ -110,6 +119,10 @@ class PhoneClash(unittest.TestCase):
     def test_a_page_left_open_sends_a_held_edit_once_its_song_is_back(self):
         self.assertEqual(self.out["noticed"], 1)
         self.assertEqual(self.out["relisted"], {"asked": True, "sent": [["e3"]], "left": 0, "notices": 0})
+
+    def test_an_edit_waits_for_the_account_that_made_it(self):
+        self.assertEqual(self.out["accounts"], {"asB": {"sent": [["b1"]], "left": ["a1"]},
+                                                "asA": {"sent": [["a1"]], "left": 0}})
 
 
 if __name__ == "__main__":

@@ -194,7 +194,10 @@ async function editTx(fn) {
     s.getAll().onsuccess = ev => { out = fn(s, ev.target.result); };
     t.oncomplete = () => ok(out); t.onerror = t.onabort = () => no(t.error); });
 }
-const editsFor = async f => (await all('edits')).filter(e => e.f === f);
+// (each edit is the account's that made it: signed in to another account here, it waits for its own, never sent to this one)
+let acct = '';
+const mine = e => e.who === undefined || e.who === acct;
+const editsFor = async f => (await all('edits')).filter(e => e.f === f && mine(e));
 
 // An edit's time is the server's clock (the phone's put right by the skew last seen), and each one is later than the
 // one before it on this phone (the queue's own order is the counter): a phone clock set wrong never makes an old edit
@@ -265,9 +268,11 @@ async function loadSongs() {
 }
 async function takeSongs(d) {
   songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) HOME = 'the cloud';
+  if (d) acct = d.who || '';
   const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
   for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
   sizes.clear(); for (const s of songs) if (s.z > 0) sizes.set(s.f, s.z);
+  await renewed();
   if (!lists) lists = (await kv('lists', null) || {}).lists || null;  // the kept ones first: no flash between two menus
   fillFilter(); shown();
 }
@@ -521,6 +526,24 @@ function goneNow(at, keep) {
   return gone;
 }
 const pinned = async () => { const p = new Set((await all('edits')).map(e => e.f)); if (cur) p.add(cur.s.f); return p; };
+// what could be made to go for a song ranked `than` (the bytes): checked before any goes, so none goes for nothing
+async function freeable(at, than) {
+  const keep = await pinned(), rank = f => at.has(f) ? at.get(f) : Infinity;
+  return Object.keys(taken).filter(f => !keep.has(f) && rank(f) > than).reduce((a, f) => a + (taken[f] || 1), 0);
+}
+// A song the library now lists with another version (v: replaced at the same path) lets its saved sound go, so the new
+// one is saved, and played, instead of the old. Saved before versions were kept: its version is taken as it is now.
+async function renewed() {
+  const was = await kv('takenV', {}), now = {}, old = [];
+  for (const s of songs) if (s.f in taken && s.v) { if (was[s.f] && was[s.f] !== s.v) old.push(s.f); else now[s.f] = was[s.f] || s.v; }
+  if (old.length) {
+    const c = await caches.open(AUDIO).catch(() => null);
+    for (const f of old) { if (c) await c.delete(aacUrl(f)).catch(() => {}); delete taken[f]; }
+    await put('kv', taken, 'taken').catch(() => {});
+  }
+  for (const [f, v] of Object.entries(was)) if (!(f in now) && f in taken && !songs.some(s => s.f === f)) now[f] = v;
+  await put('kv', now, 'takenV').catch(() => {});
+}
 // The kept song ranked last goes, if it ranks below `than`. What may not go is read again each time (an edit made or a
 // song opened since the saving began). Its cues stay (small). The bytes freed; 0 when none could go.
 async function dropOne(at, than = Infinity) {
@@ -538,9 +561,22 @@ async function makeRoom(n) {  // out of space for a cue edit: the n songs played
 }
 // the list's ⤓ marks and the "On this phone" list follow what's saved (the list behind an open song: when it's closed)
 const shown = () => document.body.classList.contains('song') ? storeLine() : render();
-async function fill() {
-  if (filling || !isOn || document.hidden || !songs.length || !onWifi()) return;
+// One saving at a time: a second call while one runs joins it, so two never fetch and make way against two budgets.
+// Pause stops it (fillGen moves on); Save again after it starts a new one once the old has stopped.
+let fillRun = null, fillGen = 0;
+function fill() {
+  const gen = fillGen;
+  if (fillRun && fillRun.gen === gen) return fillRun;
+  const run = (fillRun || Promise.resolve()).catch(() => {}).then(() => saveSongs(gen));
+  run.gen = gen; fillRun = run;
+  const done = () => { if (fillRun === run) fillRun = null; };
+  run.then(done, done);
+  return run;
+}
+async function saveSongs(gen) {
+  if (gen !== fillGen || !isOn || document.hidden || !songs.length || !onWifi()) return;
   if ((await fillOn()) !== true) return storeLine();
+  if (gen !== fillGen) return;
   filling = true; fillWhy = ''; persist(); storeLine();
   const was = Object.keys(taken).sort().join('\n');
   try {
@@ -548,14 +584,18 @@ async function fill() {
     for (const f of goneNow(at, keep)) { await c.delete(aacUrl(f)); delete taken[f]; }  // gone from the library (a few at most)
     await put('kv', taken, 'taken');
     let {used, cap} = await space(), n = 0;
-    const room = async (need, rank) => {  // true once `need` more bytes fit, making way for them if they can
+    // (`need` more bytes fit now, or once the songs ranked below make way: checked before any goes)
+    const fits = async (need, rank) => used + need <= cap || used - await freeable(at, rank) + need <= cap;
+    const room = async (need, rank) => {  // true once `need` more bytes fit, making way for them; none goes if it can't
+      if (!(await fits(need, rank))) return false;
       while (used + need > cap) { const freed = await dropOne(at, rank); if (!freed) return false; used -= freed; }
       return true;
     };
     for (const [f, rank] of at) {
-      if (!filling || !isOn || document.hidden || !onWifi()) break;
+      if (gen !== fillGen || !isOn || document.hidden || !onWifi()) break;
       if (f in taken || now - (missed[f] || 0) < RETRY) continue;  // (no sound copy yet a while ago: tried again later)
-      if (!(await room(sizeOf(f), rank))) { fillWhy = 'full'; break; }
+      if (!(await fits(sizeOf(f), rank))) { fillWhy = 'full'; break; }  // (nothing made to go before it's here)
+      let added = 0;
       try {
         const had = await get('packs', f);  // (one pack a song: one kept with its waveform is used as it is)
         if (!had || !had.wave) await savePack(await api('/m/api/pack?f=' + enc(f), null, PACK_WAIT));
@@ -563,12 +603,16 @@ async function fill() {
         if ([402, 429, 503].includes(r.status)) {
           const e = new Error((await r.json().catch(() => ({}))).error || ''); e.status = r.status; throw e; }
         if (!r.ok) { missed[f] = Date.now(); await put('kv', missed, 'missed'); continue; }
-        const b = await r.blob();  // (its real size, whatever the headers say)
+        const b = await r.blob();  // (its real size, whatever the headers say: kept, so it isn't fetched again to no end)
+        sizes.set(f, b.size);
         if (!(await room(b.size, rank))) { fillWhy = 'full'; break; }
         await c.put(aacUrl(f), new Response(b, {headers: {'Content-Type': 'audio/mp4', 'Content-Length': String(b.size)}}));
-        taken[f] = b.size; used += b.size; await put('kv', taken, 'taken');
+        taken[f] = added = b.size; used += b.size; await put('kv', taken, 'taken');
+        const s = songs.find(x => x.f === f);
+        if (s && s.v) { const v = await kv('takenV', {}); v[f] = s.v; await put('kv', v, 'takenV'); }
         if (++n % 5 === 0) { ({used, cap} = await space()); storeLine(); }
       } catch (e) {
+        if (added && taken[f] === added) { delete taken[f]; used -= added; }  // (its sound undone: never listed as saved)
         if (full(e)) { await c.delete(aacUrl(f)).catch(() => {}); if (!(await dropOne(at, rank))) { fillWhy = 'full'; break; } continue; }
         if ([402, 429, 503].includes(e.status)) { fillWhy = e.message || 'more later'; break; }  // (the cloud's limit for now)
         if (!e.status && !e.slow) { online(false); break; }
@@ -600,7 +644,7 @@ async function storeLine() {  // "X of Y songs on this phone", and what the savi
 }
 $('#take').onclick = async () => {
   const on = await fillOn(); await put('kv', on !== true, 'fill');
-  if (on === true) filling = false; else fill();
+  if (on === true) { fillGen++; filling = false; } else fill();
   storeLine();
 };
 $('#later').onclick = async () => { await put('kv', false, 'fill'); storeLine(); };
@@ -668,10 +712,17 @@ A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
 A.onerror = async () => {  // (refused partway through: at the account's limit, its words and its one button)
   if (!A.src) return;
   $('#state').textContent = "Can't play this here";
-  if (HOME !== 'the cloud') return;
+  if (HOME !== 'the cloud' || A.src.startsWith('blob:')) return;
   const me = await api('/api/me').catch(() => null);
-  if (me && me.cost && me.cost.limited) { $('#state').textContent = ''; costNote(me); }
+  if (me && me.cost && me.cost.limited) { $('#state').textContent = ''; return costNote(me); }
+  // (the whole cloud stopped, resting or out of today's reads: its own words and when, as the cloud gave them)
+  const why = await cloudWhy(A.src);
+  if (why) { $('#state').textContent = ''; toast(why); }
 };
+async function cloudWhy(src) {  // the cloud's refusal for this address ('' when it plays, or no words came)
+  try { const r = await fetch(src, {headers: {Range: 'bytes=0-0'}}); return r.ok ? '' : ((await r.json()).error || ''); }
+  catch (e) { return ''; }
+}
 function loop() { draw(); if (!A.paused) requestAnimationFrame(loop); }
 
 // ---- pads and memory cues -------------------------------------------------------------------------------------------
@@ -753,9 +804,10 @@ async function change(fn) {
     first = {pads: clone(cur.cues.pads), mem: clone(cur.cues.mem || [])};
   try {
     await editTx((s, rows) => {
-      const q = rows.filter(e => e.f === f), last = q[q.length - 1], t = stamp(rows);
+      const q = rows.filter(e => e.f === f && mine(e)), last = q[q.length - 1], t = stamp(rows);
       if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1}));
-      else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
+      else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, who: acct,
+        base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
     });
   } catch (e) {  // not kept on the phone (out of space): the screen goes back to what is kept
     if (cur === song) { cur.pads = was.pads; cur.mem = was.mem; drawPads(); draw(); }
@@ -782,10 +834,11 @@ async function send() {
       await api('/m/api/review', {f, ok}).catch(e => { if (e.status !== 404) throw e; });
       const now = await kv('reviews', {}); if (now[f] === ok) { delete now[f]; await put('kv', now, 'reviews'); }
     }
-    const waits = e => e.held && !e.sent && (e.held >= listAt || !songs.some(x => x.f === e.f));
+    const waits = e => mine(e) && e.held && !e.sent && (e.held >= listAt || !songs.some(x => x.f === e.f));
     if ((await editTx((s, rows) => rows.some(waits)))) await freshList();
     const here = new Set(songs.map(x => x.f));  // (an edit held for a song gone: sent again once the song is back)
     const q = await editTx((s, rows) => rows.filter(e => {
+      if (!mine(e)) return false;  // (another account's: kept for it)
       if (e.sent || (e.held && (!here.has(e.f) || e.held >= listAt))) return e.sent;  // (tried once a fresh list)
       e.sent = true; s.put(e); return true; }));
     if (Object.keys(rv).length || q.length) talked = true;
@@ -804,7 +857,7 @@ async function send() {
       const ns = await kv('notices', []);
       for (const c of r.conflicts) ns.push({id: c.id, key: c.key, f: c.f, mine: c.mine, t: name(c.f)});
       for (const e of q) if (r.bad.includes(e.id) && !ns.some(n => n.bad && n.f === e.f)) ns.push({id: e.id, f: e.f, bad: true, t: name(e.f)});
-      const held = new Set((await editTx((s, rows) => rows.filter(e => e.held))).map(e => e.f));  // (sent at last: said no more)
+      const held = new Set((await editTx((s, rows) => rows.filter(e => e.held && mine(e)))).map(e => e.f));  // (sent at last: said no more)
       await put('kv', ns.filter(n => !n.bad || held.has(n.f)), 'notices'); notes();
       if (r.undo.length) toast('Cues sent to ' + HOME + '.', 'Undo', async () => {
         try { for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); } toast('Put back.'); }

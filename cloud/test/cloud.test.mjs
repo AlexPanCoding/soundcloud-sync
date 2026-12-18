@@ -240,6 +240,11 @@ test('cloud edits: no-op edits are not sent to the Mac; taken-back reviews reach
   await web('/m/api/review', {method: 'POST', json: {f: 'T.mp3', ok: false}});
   assert.ok((await mac('/api/mac/edits?since=0')).data.reviews['T.mp3'] < 0);
   assert.equal((await web('/m/api/songs')).data.songs[0].ok, 0);
+  // the list says whose it is and each sound copy's version (a phone drops one replaced at the same path)
+  await env.db.prepare("UPDATE songs SET aac = ? WHERE f = 'T.mp3'").bind('ab'.repeat(32)).run();
+  const listed = (await web('/m/api/songs')).data;
+  assert.equal(listed.songs[0].v, 'ab'.repeat(8));
+  assert.match(listed.who, /^[0-9a-f]{32}$/);
   // edits the Mac took, over 30 days old, go
   await env.db.prepare('UPDATE edits SET t = t - 40 * 86400').run();
   const seq = (await mac('/api/mac/state')).data.last;
