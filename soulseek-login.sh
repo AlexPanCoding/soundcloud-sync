@@ -32,12 +32,27 @@ python3 "$DIR/slskshare.py" pause "$DIR" $$ 2>/dev/null
 SEARCHED="$DIR/.soulseek-searched"
 LEFT=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + 220 - $(date +%s) ))
 (( LEFT > 0 && LEFT <= 220 )) && sleep $LEFT
+# Counted from the test search itself: noted as it starts (should this stop midway), again once it ends (signing in
+# can take a minute), and put back as it was when it never searched (the sign-in failed).
+WAS="$(cat "$SEARCHED" 2>/dev/null)"
 date +%s >"$SEARCHED"
 OUT="$("$SOCKSEEK" "Daft Punk - Around the World" -s --print results --config "$CONF" --no-progress 2>&1)"
+# A search made (its lines about one): its spacing stays, whatever the sign-in lines say.
+RAN="$(echo "$OUT" | grep -i -E 'SongJob|search|result')"
 # (only lines about the sign-in: a found file's name can say anything)
 OUT="$(echo "$OUT" | grep -v -i -E 'SongJob|search|download|transfer|upload|result|enqueue|\.(mp3|flac|wav|aiff?|m4a|ogg|opus|alac|aac)\b')"
-if echo "$OUT" | grep -q -i -E "invalid ?pass|rejected login|logged out|unauthor"; then
+# The server turning every sign-in away for now (full, private, an old version) is never the password.
+SERVERSIDE='SVRFULL|SVRPRIVATE|INVALIDVERSION'
+NO="$(echo "$OUT" | grep -v -i -E "$SERVERSIDE" | grep -i -E "invalid ?pass|rejected login|logged out|unauthor")"
+if [ -z "$RAN" ] && { [ -n "$NO" ] || echo "$OUT" | grep -q -i -E "login failed|$SERVERSIDE"; }; then
+  if [ -n "$WAS" ]; then printf '%s\n' "$WAS" >"$SEARCHED"; else rm -f "$SEARCHED"; fi
+else
+  date +%s >"$SEARCHED"
+fi
+if [ -n "$NO" ]; then
   echo "Soulseek said no: that name is taken with a different password. Run this again with another name."; exit 1
+elif echo "$OUT" | grep -q -i -E "$SERVERSIDE"; then
+  echo "Soulseek's server isn't taking sign-ins right now. Run this again later."; exit 1
 elif echo "$OUT" | grep -q -i -E "login failed|failed to (connect|resolve)|resolve address|unreachable"; then
   echo "Soulseek didn't answer that sign-in. Check the internet, then run this again (or try another name)."; exit 1
 elif echo "$OUT" | grep -q -i -E "error|exception"; then

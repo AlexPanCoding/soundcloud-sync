@@ -303,7 +303,8 @@ def sync(db, job, models, running, db_file):
     apart, older, shifts = {}, {}, {}
     final = {id(have[p]): p for p in by_song if p in have}  # (an old row moved to its song this run: the song's path)
     import mp3clock
-    clock = mp3clock.load(job["dir"]) if job.get("dir") else {}
+    clock = {nfc(k): v for k, v in (mp3clock.load(job["dir"]) if job.get("dir") else {}).items()}  # (kept under
+    # the file's own spelling, which macOS may give decomposed: lag() looks songs up in NFC)
     # A row moved onto a file that starts at another time keeps its cues and grid where they were (on the old file's
     # clock). That stays true after this run, when its place is the song's: written down (clock-off.json, by row) so
     # no old row is ever joined into it on the new file's clock, this run or any later one.
@@ -313,7 +314,7 @@ def sync(db, job, models, running, db_file):
             off = {k: v for k, v in json.load(f).items() if k in rows}
     except (OSError, ValueError, AttributeError):
         off = {}
-    was_off = dict(off)
+    was_off, staged = dict(off), {}
     for c in [have[p] for p in by_song if p in have]:
         p = final.get(id(c))
         if str(c.ID) in off or not p or nfc(p) == nfc(c.FolderPath or ""):
@@ -321,21 +322,26 @@ def sync(db, job, models, running, db_file):
         o = lag(c, c, renamed, steps, p, clock, src)
         if o != 0 and (fact(c).get("grid") or timed(db, models, c)):
             off[str(c.ID)] = o
-    if offs and off != was_off:
-        with open(offs + ".tmp", "w") as f:
-            json.dump(off, f, indent=1, sort_keys=True)
-        os.replace(offs + ".tmp", offs)
+            staged[str(c.ID)] = (o, p)  # (written down only once the row's move is in the library: keep_offs)
+
+    def keep_offs(at=None):  # (at: {row: its place now}, after a failure that may follow a commit; None: committed)
+        now = {**was_off, **{k: o for k, (o, p) in staged.items() if at is None or nfc(at.get(k) or "") == nfc(p)}}
+        if offs and now != was_off:
+            with open(offs + ".tmp", "w") as f:
+                json.dump(now, f, indent=1, sort_keys=True)
+            os.replace(offs + ".tmp", offs)
     for d, l in merges:
         g, k = fact(d).get("grid"), fact(l).get("grid")
         shifts[d] = shift = lag(d, l, renamed, steps, final.get(id(l)), clock, src)
-        own = 0 if str(l.ID) not in off else (off[str(l.ID)] if off[str(l.ID)] is not None else 1)
+        mine = lambda c: 0 if str(c.ID) not in off else (off[str(c.ID)] if off[str(c.ID)] is not None else 1)
+        own = mine(l) or mine(d)  # (either row's cues on another file's clock than its own: lag() can't see it)
         if fact(d).get("bank"):
             apart[d] = "a place in a hot cue bank list, which holds that file's own cue points"
         elif censored(d) and censored(l):
             apart[d] = "censor spots of yours on both rows"
         elif own != 0 and (g or timed(db, models, d)):
-            # (the row it would join came from another kind of file this run, its own cues and grid still on that
-            # file's clock: the two can't be lined up surely, so neither is changed)
+            # (the row it would join, or the old row itself, came from another kind of file, its own cues and grid
+            # still on that file's clock: the two can't be lined up surely, so neither is changed)
             apart[d] = "cues or a beat grid, and the song's row came from a file that starts at another time"
         elif shift is None and (g or timed(db, models, d)):
             apart[d] = "cues or a beat grid on an MP3 whose start can't be known now (its file is gone)"
@@ -592,6 +598,11 @@ def sync(db, job, models, running, db_file):
         db.commit()
     except Exception:
         db.rollback()
+        if staged:  # (pyrekordbox commits, then writes its playlist file: a row moved all the same keeps its clock)
+            try:
+                keep_offs({str(c.ID): c.FolderPath for c in db.get_content().all()})
+            except Exception:
+                pass
         if keeps:  # (pyrekordbox commits, then writes its playlist file: a failure there may follow a commit)
             try:
                 rows = {str(c.ID) for c in db.get_content().all()}
@@ -599,6 +610,7 @@ def sync(db, job, models, running, db_file):
             except Exception:
                 pass  # (left pending: the next sync settles it by whether its row is still there)
         raise
+    keep_offs()
     unsettled = ""
     if keeps:
         try:
@@ -926,7 +938,7 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
     # grid-history.json): not carried, nor is a plain 1.1 Bars whose very name the song has a cue of already (it would
     # come as a second start, a memory cue of the same name). One anywhere else is proof of nothing: it comes like any
     # other. A hot cue at the time of a memory cue only (no hot cue there) comes to a free pad; none free, it's that.
-    pads, times, names, moved, start = set(), [], set(), False, set()
+    pads, times, names, moved, start, mems = set(), [], set(), False, set(), set()
     bare = smartedit.START.replace(" ", "").lower()
     is_start = lambda r: (r.Comment or "").replace(" ", "").lower() == bare and not (r.OutMsec or 0) > 0
     for r in db.query(models.DjmdCue).filter_by(ContentID=live.ID).all():
@@ -937,6 +949,8 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
             pads.add(k)
             if (r.Comment or "").replace(" ", "").lower() == bare:
                 start.add(k)
+        elif k:
+            mems.add(r.InMsec or 0)
         times.append((r.InMsec or 0, r.OutMsec if (r.OutMsec or 0) > 0 else None, bool(k and k.startswith("hot:"))))
         names.add((r.Comment or "").strip())
     for r in db.query(models.DjmdCue).filter_by(ContentID=dead.ID).all():
@@ -961,7 +975,11 @@ def merge(db, models, dead, live, share, shift=0, grid=None):
                 r.Kind, k = cues.KIND[free[0]], f"hot:{cues.LETTERS[free[0]]}"
             else:
                 r.Kind, r.Color = 0, -1  # (a memory cue: rekordbox's own colour for one)
-        if k.startswith("hot:"):
+        if r.Kind in (0, 4):  # (two memory cues at one time are one in the shared cues, mem:<ms>, and one would be
+            while ms in mems:  # lost from the Cue Editor and the decks: a loop with another end comes a ms later)
+                ms += 1
+            mems.add(ms)
+        elif k.startswith("hot:"):
             pads.add(k)
         times.append((ms, end, k.startswith("hot:")))
         names.add(name)

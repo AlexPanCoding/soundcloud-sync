@@ -552,10 +552,23 @@ def spot(spots, rel):
     return os.path.join(got[0][0], rel) if got else rel
 
 
-def places(dest, rels):
-    """{song: where it sits on this USB right now}."""
+def places(dest, rels, d=None):
+    """{song: where it sits on this USB right now}. d: the app folder: of two copies, the one The Crate put there
+    itself (usbcopy.py), as arrange() picks it, read only (Health tells what the deck run will do)."""
     spots, can = where(dest), plain(rels)
-    return {r: spot(spots, r) if r in can else r for r in rels}
+    if not d:
+        return {r: spot(spots, r) if r in can else r for r in rels}
+    put_here = usbcopy.entry(usbcopy.load(d), dest).get("files", {})
+
+    def pick(r):
+        have = spots.get(cf(r)) if r in can else None
+        if not have:
+            return r
+        mine = [(f, n) for f, n in have
+                if (lambda e: bool(e) and not e.get("his") and usbcopy.matches(e, os.path.join(dest, f, n)))(
+                    put_here.get(usbcopy.inside(dest, os.path.join(dest, f, n))))]
+        return os.path.join((mine or have)[0][0], r)
+    return {r: pick(r) for r in rels}
 
 
 def missing(dest, rels):

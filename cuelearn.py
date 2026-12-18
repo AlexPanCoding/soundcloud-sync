@@ -665,15 +665,20 @@ def summary(dir):
 
 def styled(dir, rel=None):
     """(step, flags) for a song: its genre group's when that group had enough songs of yours, else the overall
-    style; from style.json, else smart-learn.json as before it."""
+    style; from style.json, else smart-learn.json as before it. The account's style taken since style.json was
+    last written (cloud._take_style: smart-learn.json, newer) wins: the newest style is the one in use."""
     doc = load_style(dir)
+    data = load(dir)
+    at = data.get("style_at")
+    if doc and data.get("style_from") == "account" and isinstance(at, (int, float)) and not isinstance(at, bool) \
+            and at > doc["updated"]:
+        doc = None
     if doc:
         sty = doc["style"]
         g = (load(dir).get("group_of") or {}).get(rel) if rel else None
         pick = (sty.get("groups") or {}).get(g) or sty.get("all") or {}
         st = {k: v for k, v in (pick.get("step") or {}).items() if k in CHOICES and v in CHOICES[k]}
         return st, dict(pick.get("flags") or {})
-    data = load(dir)
     return step(dir), dict(data.get("style") or {})
 
 
