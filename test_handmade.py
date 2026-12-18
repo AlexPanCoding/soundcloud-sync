@@ -1256,6 +1256,9 @@ class UsbCopyHand(Base):
         with open(p, "wb") as fh:  # he put his own edit there under the song's name
             fh.write(b"\xff\xfb" + b"his" * 900)
         mac = self.put("b.mp3", 9, where=self.src)  # the library's b changed since it was copied: The Crate's to swap
+        with open(os.path.join(self.dir, usb_tidy.CHECKED), "w") as fh:  # (the safety check passed it as it is now)
+            st = os.stat(mac)
+            fh.write(f"b.mp3\t{st.st_size}\t{int(st.st_mtime)}\t1\n")
         b = os.path.join(self.crate, "b.mp3")
         with open(os.path.join(self.crate, "c.flac"), "wb") as fh:  # and he keeps c as another kind of file too
             fh.write(b"fLaC" + b"\x00" * 50)

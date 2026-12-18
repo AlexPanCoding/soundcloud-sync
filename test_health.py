@@ -45,8 +45,9 @@ class Health(unittest.TestCase):
         p.append(mock.patch("soulseek.trash", lambda d, path, word="": self.trash(d, path, word)))  # (nor the Trash)
         p.append(mock.patch("usb_tidy.checked", lambda d, src: [  # (the safety check passed every Mac file here)
             os.path.relpath(os.path.join(r, f), src) for r, _, fs in os.walk(src) for f in fs]))
-        p.append(mock.patch("usb_tidy.approved", lambda d, src: {  # (each as it is now: safety-ok.tsv's size and time)
-            os.path.relpath(os.path.join(r, f), src) for r, _, fs in os.walk(src) for f in fs}))
+        p.append(mock.patch("usb_tidy.approvals", lambda d, src: {  # (each as it is now: safety-ok.tsv's size and time)
+            os.path.relpath(os.path.join(r, f), src): usbcopy.stat(os.path.join(r, f))
+            for r, _, fs in os.walk(src) for f in fs}))
         for x in p:
             x.start()
             self.addCleanup(x.stop)
@@ -576,6 +577,34 @@ class Health(unittest.TestCase):
         self.assertTrue(h["gig"]["ready"])
         self.assertTrue(h["uid"])
 
+    def test_a_usb_folder_that_cant_be_listed_is_neither_full_nor_gig_ready(self):
+        hidden = os.path.join(self.crate, "Sets")
+        os.makedirs(hidden)
+        song(os.path.join(hidden, "a.wav"))
+        real = os.scandir
+
+        def scandir(p="."):  # (a damaged folder: it can't be listed)
+            if not isinstance(p, int) and os.fspath(p) == hidden:
+                raise PermissionError(13, "Permission denied", hidden)
+            return real(p)
+        with mock.patch("os.scandir", scandir):
+            self.go(full=True)
+        with open(os.path.join(self.dir, "health.json")) as f:
+            h = json.load(f)
+        self.assertEqual(h["full"], {})  # (its songs were never looked at: rebuild.tidy keeps what it held)
+        self.assertFalse(h["gig"]["ready"])
+        self.go(full=True)  # (listed next time: a whole check, as before)
+        with open(os.path.join(self.dir, "health.json")) as f:
+            h = json.load(f)
+        self.assertEqual(h["full"], {"Stick": h["at"]})
+        self.assertTrue(h["gig"]["ready"])
+
+    def test_a_usb_with_no_rekordbox_folder_is_still_a_whole_check(self):
+        self.assertEqual(health.files(os.path.join(self.usb, "no-such"), (".dat",), missed=set()), [])
+        missed = set()
+        health.files(os.path.join(self.usb, "no-such"), (".dat",), missed=missed)
+        self.assertEqual(missed, set())
+
     def test_a_failure_an_older_check_kept_is_looked_at_again(self):
         song(os.path.join(self.src, "a.wav"))
         p = os.path.join(self.src, "a.wav")
@@ -674,11 +703,14 @@ class Banner(unittest.TestCase):
             f.write("Stick\n")
         started, busy = [], [True]
         real_isdir = os.path.isdir
-        with mock.patch.object(app, "usb_copy", lambda: busy[0]), mock.patch.object(app, "usb_plugged", lambda: True), \
+        with mock.patch.object(app, "usb_copy", lambda: busy[0]), \
+                mock.patch.object(app, "usb_plugged", lambda: "/Volumes/Stick"), \
+                mock.patch.object(app.usbroles, "migrate", lambda d: {"sticks": {"U-1": {"role": "main"}}}), \
                 mock.patch.object(app, "sync_running", lambda: False), \
                 mock.patch.object(app.os.path, "isdir", lambda p: p == "/Volumes/Stick" or real_isdir(p)), \
                 mock.patch.object(app.subprocess, "Popen", lambda a, **k: started.append(k.get("env") or {})):
-            open(os.path.join(self.dir, ".usb-again"), "w").close()  # (usb.sh: CRATE_FINAL hit its one-at-a-time guard)
+            with open(os.path.join(self.dir, ".usb-again"), "w") as f:  # (usb.sh: CRATE_FINAL hit its one-at-a-time
+                f.write("U-1\t/Volumes/Stick\n")                       # guard, for that very stick and mount)
             app.usb_follow()
             self.assertEqual(started, [])  # (the copy and its check still run: never two at once)
             busy[0] = False
@@ -691,7 +723,7 @@ class Banner(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "usb.sh"), encoding="utf-8") as f:
             sh = f.read()
         guard = sh[sh.index('STATE="$DIR/.usb-copy"'):]
-        self.assertLess(guard.index('touch "$DIR/.usb-again"'), guard.index("exit 0"))  # (kept, never lost)
+        self.assertLess(guard.index('>"$DIR/.usb-again"'), guard.index("exit 0"))  # (kept, never lost)
         self.assertIn('[ ! -e "$DIR/.usb-again" ]; }; then', sh)  # (no eject while it waits)
 
     def test_a_copy_that_waited_ejects_and_one_left_after_main_went_is_cleared(self):
@@ -701,7 +733,9 @@ class Banner(unittest.TestCase):
         again = os.path.join(self.dir, ".usb-again")
         started, plugged = [], [False]
         real_isdir = os.path.isdir
-        with mock.patch.object(app, "usb_copy", lambda: False), mock.patch.object(app, "usb_plugged", lambda: plugged[0]), \
+        with mock.patch.object(app, "usb_copy", lambda: False), \
+                mock.patch.object(app, "usb_plugged", lambda: "/Volumes/Stick" if plugged[0] else ""), \
+                mock.patch.object(app.usbroles, "migrate", lambda d: {"sticks": {"U-1": {"role": "main"}}}), \
                 mock.patch.object(app, "sync_running", lambda: False), \
                 mock.patch.object(app.os.path, "isdir", lambda p: p == "/Volumes/Stick" or real_isdir(p)), \
                 mock.patch.object(app.subprocess, "Popen", lambda a, **k: started.append(k.get("env") or {})):
@@ -714,6 +748,13 @@ class Banner(unittest.TestCase):
                 open(again, "w").close()
                 app.usb_follow()  # (another copy runs: it still waits, kept)
                 self.assertTrue(os.path.exists(again))
+            for left in ("U-2\t/Volumes/Stick\n", "U-1\t/Volumes/Stick 1\n", ""):  # (another stick, Main at
+                with open(again, "w") as f:                                      # another mount, an old marker)
+                    f.write(left)
+                app.usb_follow()
+                self.assertFalse(os.path.exists(again))  # (moot: dropped, never this plug-in's eject)
+                self.assertNotIn("1", [e.get("CRATE_AGAIN") for e in started])
+            started.clear()
         # usb.sh: the run that is the waited-for copy ejects with nothing new; a kept stick's or a mid-sync one never
         with open(os.path.join(HERE_H, "usb.sh"), encoding="utf-8") as f:
             sh = f.read()
@@ -722,15 +763,21 @@ class Banner(unittest.TestCase):
         zsh = shutil.which("zsh")
         if not zsh:
             self.skipTest("no zsh")
-        for env, left, keep, mid, want in (({"CRATE_AGAIN": "1"}, False, "", "", "1"), ({}, True, "", "", "1"),
-                                           ({}, True, "1", "", ""), ({}, True, "", "1", ""), ({}, False, "", "", "")):
+        this = "U-1\t/Volumes/Stick\n"
+        for env, left, keep, mid, want in (({"CRATE_AGAIN": "1"}, "", "", "", "1"), ({}, this, "", "", "1"),
+                                           ({}, this, "1", "", ""), ({}, this, "", "1", ""), ({}, "", "", "", ""),
+                                           ({}, "U-2\t/Volumes/Stick\n", "", "", ""),  # (another stick's: moot)
+                                           ({}, "U-1\t/Volumes/Old\n", "", "", ""),  # (another mount's)
+                                           ({}, "\n", "", "", "")):  # (an older usb.sh's empty one)
             if left:
-                open(again, "w").close()
-            out = subprocess.run([zsh, "-fc", f'DIR="$1"; KEEP="$2"; MID="$3"\n{part}\nprint -r -- "$AGAIN"',
+                with open(again, "w") as f:
+                    f.write(left)
+            out = subprocess.run([zsh, "-fc", f'DIR="$1"; KEEP="$2"; MID="$3"; USBID=U-1; DEST=/Volumes/Stick\n'
+                                  f'{part}\nprint -r -- "$AGAIN"',
                                   "zsh", self.dir, keep, mid], env={"PATH": "/usr/bin:/bin", **env},
                                  capture_output=True, text=True).stdout.strip()
             self.assertEqual(out, want, (env, left, keep, mid))
-            self.assertEqual(os.path.exists(again), left and bool(keep or mid), (env, left, keep, mid))
+            self.assertEqual(os.path.exists(again), bool(left) and bool(keep or mid), (env, left, keep, mid))
             with contextlib.suppress(OSError):
                 os.remove(again)
 

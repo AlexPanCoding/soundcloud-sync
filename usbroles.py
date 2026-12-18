@@ -17,6 +17,7 @@ import fcntl
 import json
 import os
 import plistlib
+from xml.parsers.expat import ExpatError  # (a cut-off list from the disk tool)
 import subprocess
 import sys
 import threading
@@ -61,7 +62,7 @@ def info(path, vol=None):
     try:
         r = subprocess.run(["/usr/sbin/diskutil", "info", "-plist", p], capture_output=True, timeout=20)
         d = plistlib.loads(r.stdout) if r.returncode == 0 and r.stdout else {}
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+    except (OSError, subprocess.TimeoutExpired, ValueError, ExpatError):
         d = {}
     uid = d.get("VolumeUUID") or d.get("DiskUUID") or ""
     usb = not d.get("Internal", False) and d.get("BusProtocol") != "Disk Image"

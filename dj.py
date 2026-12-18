@@ -1306,7 +1306,57 @@ def label(dir, stick, follow=False):
     if not stick:
         return ""
     uid = usbroles.info(stick, os.path.dirname(stick))["id"]
-    return (uid if follow else usbroles.tag(dir, uid)) or os.path.basename(stick.rstrip("/"))
+    if follow:
+        return uid or os.path.basename(stick.rstrip("/"))
+    t = usbroles.tag(dir, uid)
+    if t:
+        rebase(dir, uid, os.path.basename(stick.rstrip("/")), t)
+    return t or os.path.basename(stick.rstrip("/"))
+
+
+def rebase(dir, uid, mount, tag):
+    """Once for each Main: its grid and genre baselines from before they were kept under its lasting tag (they were
+    under the name it was mounted by, "usb@DJ" for a "Lexar" renamed DJ) move to the tag, so the first run after
+    never takes them for none and writes over a grid or genre set on the decks since. One already under the tag is
+    kept as it is; a stick whose tag is its name has nothing to move."""
+    with usbroles.locked(dir):
+        rec = usbroles.load(dir)
+        s = rec["sticks"].get(uid)
+        if not isinstance(s, dict) or s.get("rebased") or rec.get("bad"):
+            return
+        # (never a name another stick's baselines are kept under: its tag, or its name while it has none yet. A
+        # second "Lexar" made Main, tagged "Lexar#<id>", never takes the first Lexar's)
+        theirs = {str(t.get("tag") or t.get("name") or "") for k, t in rec["sticks"].items()
+                  if k != uid and isinstance(t, dict)}
+        names = [n for n in dict.fromkeys((mount, str(s.get("name") or ""))) if n and n != tag and n not in theirs]
+        if names:
+            import gridedit
+
+            def move(store, kinds):  # (the first old name with any: never another stick's under the tag)
+                for n in names:
+                    if any(k + "@" + n in store for k in kinds):
+                        for k in kinds:
+                            if k + "@" + n in store and k + "@" + tag not in store:
+                                store[k + "@" + tag] = store.pop(k + "@" + n)
+                        return True
+                return False
+            with gridedit._lock(dir):
+                edits = gridedit.load(dir)
+                hit = [move(e["done"], ("usb", "engine", "serato")) for e in edits.values()
+                       if isinstance(e, dict) and isinstance(e.get("done"), dict)]
+                if any(hit):
+                    gridedit.save(dir, edits)
+            try:
+                with open(os.path.join(dir, WRITTEN)) as f:
+                    was = json.load(f)
+            except (OSError, ValueError):
+                was = None
+            if isinstance(was, dict) and move(was, ("rekordbox-usb", "engine")):
+                with open(os.path.join(dir, WRITTEN + ".tmp"), "w") as f:
+                    json.dump(was, f, ensure_ascii=False, indent=0, sort_keys=True)
+                os.replace(os.path.join(dir, WRITTEN + ".tmp"), os.path.join(dir, WRITTEN))
+        s["rebased"] = True
+        usbroles.save(dir, rec)
 
 
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False):

@@ -127,23 +127,29 @@ def checked(d, src):
             and r.lower().endswith(AUDIO) and r not in held and size(os.path.join(src, r)) > 0]
 
 
-def approved(d, src):
-    """checked(), each only while it is still the very file the safety check passed: the size and time (to the
-    second) safety.py noted for it. A song replaced at the same place since waits for the next safety check."""
+def approvals(d, src):
+    """checked(), each only while it is still the very file the safety check passed: {rel: (size, time)}, the size
+    and time (to the second) safety.py noted for it. A song replaced at the same place since waits for the next
+    safety check. A swap is made only from a file that still has these when it is copied (put_in(safe=))."""
     try:
         with open(os.path.join(d, CHECKED), errors="replace") as f:
             sigs = {c[0]: (c[1], c[2]) for c in (l.rstrip("\n").split("\t") for l in f) if len(c) >= 3}
     except OSError:
-        return set()
-    out = set()
+        return {}
+    out = {}
     for r in checked(d, src):
         try:
             st = os.lstat(os.path.join(src, r))
         except OSError:
             continue
         if sigs.get(r) == (str(st.st_size), str(int(st.st_mtime))):
-            out.add(r)
+            out[r] = (st.st_size, int(st.st_mtime))
     return out
+
+
+def approved(d, src):
+    """approvals(), the songs only."""
+    return set(approvals(d, src))
 
 
 SIGNS = {"\\": "＼", ":": "：", "*": "＊", "?": "？", '"': "＂", "<": "＜", ">": "＞", "|": "｜"}
@@ -250,8 +256,8 @@ def decks_open():
     out = set()
     for a in DECK_APPS:
         try:
-            if subprocess.run(["/usr/bin/pgrep", "-x", a], capture_output=True, timeout=10).returncode == 0:
-                out.add(a)
+            if subprocess.run(["/usr/bin/pgrep", "-x", a], capture_output=True, timeout=10).returncode != 1:
+                out.add(a)  # (0: open; only 1 says none is; any other is pgrep failing: can't tell, as if open)
         except (OSError, subprocess.SubprocessError):
             out.add(a)  # (can't tell: as if open)
     return out
@@ -498,7 +504,12 @@ class Kept(OSError):
     """Not swapped: Serato's cues and grid in the old copy couldn't go along, so the old copy stays as it is."""
 
 
-def put_in(dest, src_file, p, d=None, rel=None, keep=True):
+class Unchecked(OSError):
+    """Not swapped: the Mac's file isn't the very one the safety check passed (or the health check played through)
+    any more: it was replaced since. Looked at again once the safety check has passed the new one."""
+
+
+def put_in(dest, src_file, p, d=None, rel=None, keep=True, safe=None):
     """src_file in place of the file at p, never leaving p without a song:
       1. copied beside it (HALF), written through to the drive (fsync), its size and sha256 checked against src_file;
       2. Serato's cues and grid in the old copy's tag carried into it (carry()); keep: when they can't, Kept is raised
@@ -509,7 +520,10 @@ def put_in(dest, src_file, p, d=None, rel=None, keep=True):
       5. the record (usbcopy.put, d) says the new copy is The Crate's, made from src_file.
     Never while a DJ app is open (Open is raised, nothing made): asked before the copy and again last thing before
     the rename, so an app opened during a long batch or a long copy stops it.
-    Returns where the old copy is kept. Raises OSError (Kept, Open included) with p as it was; what was made is cleared.
+    safe: the Mac file's size and time as the safety check passed it (approvals()): copied only while it still has
+    them, read again around the copy itself (Unchecked is raised, nothing made, when it was replaced since).
+    Returns where the old copy is kept. Raises OSError (Kept, Open, Unchecked included) with p as it was; what was
+    made is cleared.
     A rename cut half way (FAT and exFAT take the old name away first): the checked new copy is put in p's place
     (usbcopy.mend), or, if that can't be done now (unplugged), left beside it for the next run; never deleted."""
     tmp = os.path.join(os.path.dirname(p), HALF + os.path.basename(p))
@@ -520,6 +534,8 @@ def put_in(dest, src_file, p, d=None, rel=None, keep=True):
 
     def fresh():  # (returns what the Mac's file was, as copied: the record and the swap's note say that one)
         was = usbcopy.signed(src_file)
+        if safe is not None and (not was or tuple(was["mac"]) != tuple(safe)):
+            raise Unchecked("the Mac's file isn't the one the safety check passed")
         shutil.copy2(src_file, tmp)
         sync(tmp)
         h = usbcopy.sha(tmp)
@@ -614,19 +630,23 @@ def keep_old(dest, p):
 
 KEPT = "kept"
 BUSY = "busy"
+WAIT = "wait"
 
 
-def swap(dest, src_file, p, d=None, rel=None, keep=True):
+def swap(dest, src_file, p, d=None, rel=None, keep=True, safe=None):
     """The library's file in place of the one at p (put_in(): the old one kept in the USB's Trash, p never without a
     song). True when swapped; KEPT when Serato's cues and grid in it can't go along (it stays as it is); BUSY when a
-    DJ app is open; False when it couldn't be (tried again next run)."""
+    DJ app is open; WAIT when the Mac's file was replaced since its safety check (safe); False when it couldn't be
+    (tried again next run)."""
     try:
-        put_in(dest, src_file, p, d, rel, keep)
+        put_in(dest, src_file, p, d, rel, keep, safe)
         return True
     except Kept:
         return KEPT
     except Open:
         return BUSY
+    except Unchecked:
+        return WAIT
     except OSError:
         return False
 
@@ -646,8 +666,11 @@ def doubles(src, dest, rels, changed=(), d=None, left=None):
     copy can be the same size and still the older file). Returns (files swapped for the library's own, doubles taken
     off, ones that couldn't be). d: the app folder: then only a file The Crate put there itself (usbcopy.py) is
     swapped or taken off; a file of his own under a song's name, or a song he keeps as another kind of file, stays.
-    left: a set, given the songs whose swap waits (a DJ app open, the Mac's file doesn't play, Serato's cues kept,
-    unreadable now, or it failed): their notes (details-changed.tsv) stay for the next run."""
+    left: a set, given the songs whose swap waits (a DJ app open, the Mac's file doesn't play or was replaced since
+    its safety check, Serato's cues kept, unreadable now, or it failed): their notes (details-changed.tsv) stay for
+    the next run. With d, a swap is made only from the very file the safety check passed (approvals()), and only
+    over a copy whose record says it is this very song (by its name now, or one it had before a move on the Mac:
+    another song's copy renamed to its name on the USB is never taken for it)."""
     import layout  # (it uses this module too)
     swapped = off = stuck = 0
     spots = layout.where(dest)  # where each song sits when the USB is laid out in folders (layout.py)
@@ -694,29 +717,34 @@ def doubles(src, dest, rels, changed=(), d=None, left=None):
         return rel if r and r == n(rel) else None
     sums = usbcopy.retired_sums(d) if d else {}
     moves = rows(d, MOVES) if d else []
+    ok = approvals(d, src) if d else None  # (only a file the safety check passed, as it is now, goes on the USB)
     left = set() if left is None else left
     for rel in rels:
         mine, p = os.path.join(src, rel), os.path.join(dest, layout.spot(spots, rel))
         due = False
         if size(p) >= 0 and size(mine) >= 0:
             if ours(p):
-                due = older(d, dest, mine, p, rel in changed, data, sums)
+                # (the record must be this song's: a copy of another song renamed to this name stays as it is)
+                due = older(d, dest, mine, p, rel in changed, data, sums) if not d or of(p, rel) else False
             elif proven(d, dest, p, rel, data, sums, moves):
                 due = alike(mine, p)
                 due = None if due is None else not due
         if due is None:
             left.add(rel)  # (unreadable now: looked at again next run)
         elif due:
-            if d and not sound(d, mine):
+            if ok is not None and rel not in ok:
+                left.add(rel)  # (replaced since its safety check: it waits for the next one)
+            elif d and not sound(d, mine):
                 left.add(rel)  # (the Mac's file doesn't play through: left as it is, looked at next run)
             else:
-                r = swap(dest, mine, p, d, rel)
+                r = swap(dest, mine, p, d, rel, safe=ok.get(rel) if ok is not None else None)
                 if r == KEPT:  # (not a problem with the USB: said as it is, looked at again next run)
                     left.add(rel)
                     print(f"{time.strftime('%F %R')}  USB: {os.path.basename(p)} not swapped for the Mac's newer "
                           "copy: Serato's cues and grid were changed on both, or can't go into it, so it stays as it is")
-                elif r == BUSY:
-                    left.add(rel)  # (a DJ app open: asked at each swap, so one opened during the batch stops the rest)
+                elif r in (BUSY, WAIT):
+                    left.add(rel)  # (a DJ app open: asked at each swap, so one opened during the batch stops the rest;
+                    # or the Mac's file was replaced since its safety check: it waits for the next one)
                 elif r:
                     swapped += 1
                     data = usbcopy.load(d) if d else None

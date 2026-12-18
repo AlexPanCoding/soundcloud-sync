@@ -4334,6 +4334,17 @@ def usb_renamed():
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def usb_again(mount):
+    """The sync's last copy waiting for Main at MOUNT (usb.sh's .usb-again: the id and mount it was asked for). One
+    left for another stick, or for Main at another mount, is moot: never that one's eject."""
+    uid, _, at = read(".usb-again").partition("\t")
+    try:
+        main = usbroles.main_id(usbroles.migrate(DIR))
+    except (OSError, ValueError):
+        main = ""
+    return bool(uid) and uid == main and bool(mount) and os.path.abspath(at) == os.path.abspath(mount)
+
+
 def usb_follow():
     """While a sync runs and the USB is plugged in, tracks that passed the safety check since the last copy go on it
     as they arrive (usb.sh doesn't eject mid-sync; the sync's own last copy does, or this once the sync is over)."""
@@ -4341,10 +4352,14 @@ def usb_follow():
     again = os.path.join(DIR, ".usb-again")
     if usb_copy():
         return
-    if not usb or not os.path.isdir(f"/Volumes/{usb}") or not usb_plugged():  # (your main one, by its id)
+    mount = usb and os.path.isdir(f"/Volumes/{usb}") and usb_plugged()  # (your main one, by its id)
+    if not mount:
         with contextlib.suppress(OSError):  # (Main went: the copy that waited is moot, and a left one would keep
             os.remove(again)                 # the next plug-in's copy from ejecting)
         return
+    if os.path.exists(again) and not usb_again(mount):  # (left for another stick or mount: moot)
+        with contextlib.suppress(OSError):
+            os.remove(again)
     if sync_running():
         if not newer("safety-ok.tsv", ".usb-done"):
             return
