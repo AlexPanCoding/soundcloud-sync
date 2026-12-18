@@ -627,7 +627,8 @@ class Sharing(unittest.TestCase):
 
     def test_a_song_thrown_away_frees_its_room_even_with_slskd_stopped(self):
         """A link is a song's second name: while it is there, throwing the song away frees nothing. The share
-        folder is tidied whether slskd runs or not, and what is held meanwhile counts as free room."""
+        folder is tidied whether slskd runs or not: the link, now the song's last copy, goes to the Trash (never
+        removed), so it never counts as free room."""
         on = [True]
         sh = self.sharer(on=lambda: on[0])
         self.song("gone.mp3", b"x" * 10000)
@@ -640,13 +641,15 @@ class Sharing(unittest.TestCase):
         sh.step()
         self.assertFalse(sh.running())
         os.remove(os.path.join(self.music, "gone.mp3"))
-        self.assertGreater(slskshare.held(self.dir), 0)
+        self.assertEqual(slskshare.held(self.dir), 0)
         import liked
         with mock.patch.object(liked.shutil, "disk_usage", lambda p: mock.Mock(free=10**9)):
-            self.assertEqual(liked.free_gb(self.dir, self.dir), (10**9 + slskshare.held(self.dir)) / 1e9)
+            self.assertEqual(liked.free_gb(self.dir, self.dir), 1.0)
             self.assertEqual(liked.free_gb(self.dir), 1.0)
         sh.pruned = 0  # (PRUNE_EVERY later)
-        sh.step()
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            sh.step()
+        self.assertEqual(list(self.trash().values()), [b"x" * 10000])
         self.assertEqual({os.path.relpath(os.path.join(r, f), sh.share) for r, _, fs in os.walk(sh.share)
                           for f in fs}, {"kept.mp3"})
         self.assertEqual(slskshare.held(self.dir), 0)
@@ -654,6 +657,35 @@ class Sharing(unittest.TestCase):
         self.approve("new.mp3")
         sh.step()  # (the list changed: looked at at once, but no link made while slskd is stopped)
         self.assertFalse(os.path.exists(os.path.join(sh.share, "new.mp3")))
+
+    def test_a_link_that_is_a_songs_last_copy_goes_to_the_trash_never_removed(self):
+        """The library's copy removed for good while its link is still shared: the link is now the song's last
+        copy, so it goes to the Trash whole, never removed, and is never counted as free room (the Trash still
+        holds it). When the Trash can't be reached it is left (not shared), never removed."""
+        self.song("gone.mp3", b"the last copy")
+        self.song("kept.mp3")
+        self.approve("gone.mp3", "kept.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 2)
+        os.remove(os.path.join(self.music, "gone.mp3"))
+        self.assertEqual(slskshare.held(self.dir), 0)
+        blocked = os.path.join(self.dir, "blocked")
+        open(blocked, "w").close()
+        with mock.patch.object(slskshare, "_trash_dir", lambda: os.path.join(blocked, ".Trash")), \
+                mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        self.assertEqual(self.shared(), {"kept.mp3"})
+        left = [os.path.join(r, f) for r, _, fs in os.walk(os.path.dirname(self.sh.share)) for f in fs
+                if f == "gone.mp3"]
+        self.assertEqual([open(p, "rb").read() for p in left], [b"the last copy"])
+        self.assertEqual(slskshare.held(self.dir), 0)
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        self.assertEqual(list(self.trash().values()), [b"the last copy"])
+        self.assertEqual(self.shared(), {"kept.mp3"})
+        self.assertEqual([f for _, _, fs in os.walk(os.path.dirname(self.sh.share)) for f in fs
+                          if f == "gone.mp3"], [])
+        self.assertTrue(slskshare.unshare(os.path.join(self.dir, slskshare.LINKS)))
+        self.assertEqual(list(self.trash().values()), [b"the last copy"])
+        self.assertTrue(os.path.exists(os.path.join(self.music, "kept.mp3")))
 
     def test_turning_sharing_off_empties_the_share_folder(self):
         on = [True]
@@ -886,8 +918,8 @@ class Sharing(unittest.TestCase):
         self.approve("gone.mp3")
         self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
         self.assertTrue(os.path.exists(os.path.join(self.home, ".Trash")))  # (mine.mp3 went there)
-        os.remove(os.path.join(self.music, "gone.mp3"))  # (its link is now the song's last: freed next look)
-        self.assertGreater(slskshare.held(self.dir), 0)
+        os.remove(os.path.join(self.music, "gone.mp3"))  # (its link is now the song's last: to the Trash next look)
+        self.assertEqual(slskshare.held(self.dir), 0)
 
     def trash(self):
         t = os.path.join(self.home, ".Trash")

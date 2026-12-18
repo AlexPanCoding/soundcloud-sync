@@ -709,7 +709,13 @@ def _clear(root, made, keep=lambda rel, st: False, aside=None):
             if keep(rel, have):
                 continue
             try:
-                if _made_here(p, rel, have, made):
+                if _made_here(p, rel, have, made) and stat.S_ISREG(have.st_mode) and have.st_nlink <= 1:
+                    # a link that is now the song's last copy (its library copy removed for good): to the Trash
+                    # whole, never removed; one that can't go there is left (skipped: never shared)
+                    to = _to_trash(p)
+                    made.discard(p, have)
+                    print(f"slskshare: {rel} was the song's last copy: moved to {to}", file=sys.stderr)
+                elif _made_here(p, rel, have, made):
                     os.unlink(p)  # only a link The Crate made here: the song stays where it is
                     made.discard(p, have)  # (its inode may be used again: never taken for ours)
                 elif _foreign(p, rel, have, made):
@@ -812,28 +818,10 @@ def unshare(root):
 
 
 def held(dir, dev=None):
-    """Bytes on the disk that only the share folder holds (its link is a song's last: the song itself is gone), on
-    disk `dev` only when given. That room is free in all but name: the next look at the share folder frees it
-    (Sharer, every PRUNE_EVERY), and what counts free room (liked.py) counts it as free."""
-    n, root = 0, os.path.join(dir, LINKS)
-    if not _own_dir(root):  # (a link there is never The Crate's share folder)
-        return 0
-    made = _made_load(root) or _Made(root)  # (a song put there by hand is never freed: it goes to the Trash)
-    for r, dirs, files in os.walk(root):
-        if r == root:  # (a folder moved aside holds what couldn't be removed: never counted as free)
-            dirs[:] = [d for d in dirs if not RETIRED_NAME.fullmatch(d)]
-        for fn in files:
-            p = os.path.join(r, fn)
-            try:
-                st = os.lstat(p)
-            except OSError:
-                continue
-            # only a link links() made that the next look removes (_made_here): anything else stays, or goes to the
-            # Trash, where its room is still taken
-            if (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and (dev is None or st.st_dev == dev)
-                    and _made_here(p, os.path.relpath(p, root), st, made)):
-                n += st.st_blocks * 512
-    return n
+    """Bytes on the disk the next look at the share folder frees: none. A link whose song is still in the library
+    frees nothing when removed, and one that is a song's last copy goes to the Trash (_clear(): never removed),
+    where its room is still taken. Kept for what counts free room (liked.py), so it never counts such room."""
+    return 0
 
 
 def config(music, home, daily=DAILY):
