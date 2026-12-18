@@ -399,6 +399,86 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
             self.assertEqual(len(json.load(f)), 1)
         self.assertFalse(os.path.exists(offs + self.rb.PENDING))
 
+    def test_a_clock_still_pending_survives_another_move_and_a_failed_write(self):
+        """clock-off.json can't be written two runs running, the second staging another song's move: the first
+        move's clock, still only in the pending note, is carried with it, so the old row never joins on the new
+        file's clock (Codex)."""
+        from unittest import mock
+        rows = [self.old_row("v.wav"), self.old_row("v.aiff")]
+        for c, at in zip(rows, (10000, 30000)):
+            self.cue(c, 0, at, f"Mine {at}")
+        self.grid(rows[0], 0.1)
+        self.grid(rows[1], 0.3)
+        p = self.lame("v.mp3")
+        moved = {os.path.join(self.src, "v.wav"): p, os.path.join(self.src, "v.aiff"): p}
+        offs = os.path.join(self.dir, self.rb.CLOCK_OFF)
+        real = os.replace
+
+        def full(a, b):
+            if b == offs:
+                raise OSError(28, "No space left on device")
+            return real(a, b)
+        with mock.patch.object(self.rb.os, "replace", full):
+            with self.assertRaises(OSError):
+                self.write(["v.mp3"], moved, dir=self.dir)
+        w = self.old_row("w.wav")
+        self.cue(w, 0, 20000, "Mine w")
+        self.grid(w, 0.2)
+        q = self.lame("w.mp3")
+        more = {**moved, os.path.join(self.src, "w.wav"): q}
+        with mock.patch.object(self.rb.os, "replace", full):
+            with self.assertRaises(OSError):
+                self.write(["v.mp3", "w.mp3"], more, dir=self.dir)
+        self.assertEqual(self.db.get_content(ID=w.ID).FolderPath, q)  # (that move is in too)
+        self.write(["v.mp3", "w.mp3"], more, dir=self.dir)
+        self.assertTrue(all(self.db.get_content(ID=c.ID) is not None for c in rows))
+        self.assertEqual(sorted(r[1] for c in rows for r in self.cues_of(c.ID)), [10000, 30000])
+        with open(offs) as f:
+            self.assertEqual(len(json.load(f)), 2)
+        self.assertFalse(os.path.exists(offs + self.rb.PENDING))
+
+    def test_a_pending_clock_that_cant_be_read_is_kept_and_nothing_joins(self):
+        """The pending note of a move whose clock-off.json couldn't be written can't be read on the next run: it
+        stays as it is, and no old row joins on a clock that may be another file's; once it reads, it is settled
+        (Codex)."""
+        from unittest import mock
+        rows = [self.old_row("v.wav"), self.old_row("v.aiff")]
+        for c, at in zip(rows, (10000, 30000)):
+            self.cue(c, 0, at, f"Mine {at}")
+        self.grid(rows[0], 0.1)
+        self.grid(rows[1], 0.3)
+        p = self.lame("v.mp3")
+        moved = {os.path.join(self.src, "v.wav"): p, os.path.join(self.src, "v.aiff"): p}
+        offs = os.path.join(self.dir, self.rb.CLOCK_OFF)
+        real = os.replace
+
+        def full(a, b):
+            if b == offs:
+                raise OSError(28, "No space left on device")
+            return real(a, b)
+        with mock.patch.object(self.rb.os, "replace", full):
+            with self.assertRaises(OSError):
+                self.write(["v.mp3"], moved, dir=self.dir)
+        with open(offs + self.rb.PENDING) as f:
+            note = f.read()
+        real_open = open
+
+        def busy(f, *a, **k):
+            if f == offs + self.rb.PENDING and not (a and "w" in a[0]):
+                raise OSError(5, "Input/output error")
+            return real_open(f, *a, **k)
+        with mock.patch.object(self.rb, "open", busy, create=True):
+            self.write(["v.mp3"], moved, dir=self.dir)
+        with open(offs + self.rb.PENDING) as f:
+            self.assertEqual(f.read(), note)
+        self.assertTrue(all(self.db.get_content(ID=c.ID) is not None for c in rows))
+        self.assertEqual(sorted(r[1] for c in rows for r in self.cues_of(c.ID)), [10000, 30000])
+        self.write(["v.mp3"], moved, dir=self.dir)
+        self.assertTrue(all(self.db.get_content(ID=c.ID) is not None for c in rows))
+        with open(offs) as f:
+            self.assertEqual(len(json.load(f)), 1)
+        self.assertFalse(os.path.exists(offs + self.rb.PENDING))
+
     def test_a_measured_start_kept_under_a_decomposed_name_still_counts(self):
         """mp3-clock.json keeps "Café.mp3" as macOS spells it (decomposed): the song's measured start (0 ms) still
         stands over its tag's 48 ms."""
