@@ -182,6 +182,11 @@ SCENARIOS = r"""
   const kept = Object.keys(taken);
   songs = [{f: 'x', v: P, v2: P + '.feedface'}]; await renewed();
   out.longerReplaced = {kept, after: Object.keys(taken), cached: cache.size};
+  // first saved from a Mac sending v whole (no v2): the whole kept, so another sound with the same intro still goes
+  reset(['w']); est = () => ({usage: used(), quota: 50 * GB}); songs = [{f: 'w', v: W}];
+  await fill(); const savedWhole = {kept: Object.keys(taken), v: store.kv.takenV, v2: store.kv.takenV2};
+  songs = [{f: 'w', v: P + '.feedface'}]; await renewed();
+  out.savedWhole = {...savedWhole, after: Object.keys(taken), cached: cache.size};
   // versions kept in the Mac's old form (size-mtime): taken as none yet, so no saved sound goes
   reset(['a', 'b'], ['a', 'b']); store.kv.takenV = {a: '4000000-1700000000', b: '5000-1'};
   songs = [{f: 'a', v: '0123456789abcdef'}, {f: 'b', v: 'fedcba9876543210'}]; await renewed();
@@ -279,6 +284,11 @@ class PhoneFill(unittest.TestCase):
 
     def test_a_sound_replaced_after_the_same_first_part_still_goes(self):
         self.assertEqual(self.out["longerReplaced"], {"kept": ["x"], "after": [], "cached": 0})
+
+    def test_a_whole_version_sent_in_v_is_kept_when_saved(self):
+        P = "0123456789abcdef"
+        self.assertEqual(self.out["savedWhole"], {"kept": ["w"], "v": {"w": P}, "v2": {"w": P + ".0badf00d"},
+                                                  "after": [], "cached": 0})
 
     def test_versions_in_the_macs_old_form_never_drop_a_saved_song(self):
         self.assertEqual(self.out["oldForm"], {"kept": ["a", "b"], "cached": 2,

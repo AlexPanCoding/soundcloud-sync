@@ -205,20 +205,25 @@ def sound_id(path):
     """The sound's own version, past its tags, so a tag edit (names, genre, cover, cues kept in the tags) never
     changes it and the phone keeps its saved copy: the first 64 KB of the sound (the form the phone already keeps),
     then, after a dot, the sound's length and 64 KB from its middle and its end, so a song with the same intro (or
-    the same seconds of silence) is still told apart. "" when it can't be read."""
+    the same seconds of silence) is still told apart. "" when it can't be read, or its sound's place makes no sense
+    (a damaged file: no version for now, so the phone keeps what it has and the rest of the list still comes).
+    The first part reads its 64 KB on past the sound's end, as it always has: a sound shorter than that (with tags or
+    chunks after it) keeps the version the phone already has, so its saved copy never goes."""
     import hashlib
     try:
         with open(path, "rb") as f:
             start, end = _sound_span(f)
+            if not 0 <= start <= end:
+                return ""
             f.seek(start)
-            first = hashlib.sha256(f.read(min(SOUND_READ, end - start))).hexdigest()[:16]
+            first = hashlib.sha256(f.read(SOUND_READ)).hexdigest()[:16]
             more = hashlib.sha256(str(end - start).encode())
             for at in (start + (end - start) // 2, end - SOUND_READ):
                 at = max(start, at)
                 f.seek(at)
                 more.update(f.read(min(SOUND_READ, end - at)))
             return first + "." + more.hexdigest()[:8]
-    except OSError:
+    except (OSError, ValueError):
         return ""
 
 

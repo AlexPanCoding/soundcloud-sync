@@ -408,6 +408,40 @@ class SoundVersion(unittest.TestCase):
         self.assertEqual(len(set(out)), 3)
         self.assertEqual(len({v[:16] for v in out}), 1)  # (the form the phone kept before: the same first part)
 
+    def test_a_damaged_file_has_no_version_for_now(self):
+        # (an AIFF sound chunk shorter than its own header, an MP4 mdat smaller than its header: no version, never an
+        # error that stops the whole list)
+        atom = lambda kind, body: (len(body) + 8).to_bytes(4, "big") + kind + body
+        d = tempfile.mkdtemp()
+        for i, body in enumerate((b"FORM\x00\x00\x00\x00AIFF" + b"SSND" + (4).to_bytes(4, "big") + b"\x00" * 100,
+                                  atom(b"ftyp", b"M4A ") + (4).to_bytes(4, "big") + b"mdat" + b"x" * 100,
+                                  atom(b"ftyp", b"M4A ") + (1).to_bytes(4, "big") + b"mdat" + (9).to_bytes(8, "big") +
+                                  b"x" * 100)):
+            p = os.path.join(d, f"bad{i}")
+            with open(p, "wb") as f:
+                f.write(body)
+            self.assertEqual(phone.sound_id(p), "", i)
+
+    def test_a_short_recording_keeps_the_version_the_phone_has(self):
+        # (before the sound's end was known, its first 64 KB read on past it, into what's kept after it: a sound shorter
+        # than that keeps that first part, or every page would let its saved sound go)
+        import hashlib
+        atom = lambda kind, body: (len(body) + 8).to_bytes(4, "big") + kind + body
+        sound = bytes(range(256)) * 117  # (under 64 KB)
+        d = tempfile.mkdtemp()
+        for i, (start, body) in enumerate((
+                (20, b"ID3\x04\x00\x00\x00\x00\x00\x0a" + b"T" * 10 + sound + b"TAG" + b"x" * 125),
+                (20, b"RIFF\x00\x00\x00\x00WAVE" + b"data" + len(sound).to_bytes(4, "little") + sound +
+                 b"LIST" + (8).to_bytes(4, "little") + b"y" * 8),
+                (20, atom(b"ftyp", b"M4A ") + atom(b"mdat", sound) + atom(b"moov", b"z" * 50)))):
+            p = os.path.join(d, f"short{i}")
+            with open(p, "wb") as f:
+                f.write(body)
+            with open(p, "rb") as f:  # (sound_id before the end was known, frozen here)
+                f.seek(start)
+                was = hashlib.sha256(f.read(phone.SOUND_READ)).hexdigest()[:16]
+            self.assertEqual(phone.sound_id(p).split(".")[0], was, i)
+
     def test_tags_after_the_sound_are_not_the_sound(self):
         d = tempfile.mkdtemp()
         sound = bytes(range(256)) * 1000
