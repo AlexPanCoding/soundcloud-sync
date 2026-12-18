@@ -776,6 +776,28 @@ class SameStickThroughout(MainOnly):
         self.assertEqual([open(os.path.join(self.dir, n), "rb").read() for n in ("grid-edits.json", "dj-written.json")],
                          before)
 
+    def test_a_second_stick_of_mains_name_made_main_never_takes_its_baselines(self):
+        import dj  # (his "Lexar" kept; another "Lexar" made Main: tagged "Lexar#<id>", it starts with none)
+        dj.label(self.dir, self.main)  # (the first Lexar's tag, "Lexar", kept for good)
+        grids = {"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@Lexar": [128, 10], "engine@Lexar": [128, 11]}}}
+        written = {"rekordbox-usb@Lexar": {"a.mp3": "Techno"}, "engine@Lexar": {"a.mp3": "Techno"}}
+        for name, data in (("grid-edits.json", grids), ("dj-written.json", written)):
+            with open(os.path.join(self.dir, name), "w") as f:
+                json.dump(data, f)
+        before = [open(os.path.join(self.dir, n), "rb").read() for n in ("grid-edits.json", "dj-written.json")]
+        old = usbroles.main_id(usbroles.load(self.dir))
+        self.unplug("Lexar")
+        new = self.plug("Lexar", "CCCC-3333")
+        rec = usbroles.load(self.dir)
+        rec["sticks"][old]["role"] = "keep"
+        rec["sticks"][usbroles.info(new, os.path.dirname(new))["id"]] = {"name": "Lexar", "role": "main"}
+        usbroles.save(self.dir, rec)
+        got = dj.label(self.dir, new)
+        self.assertNotEqual(got, "Lexar")
+        self.assertTrue(got.startswith("Lexar#"))
+        self.assertEqual([open(os.path.join(self.dir, n), "rb").read() for n in ("grid-edits.json", "dj-written.json")],
+                         before)  # (the first Lexar's baselines stay its own)
+
     def test_a_new_main_under_the_old_ones_name_gets_its_own_tag(self):
         rec = usbroles.load(self.dir)
         old = usbroles.main_id(rec)

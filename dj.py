@@ -1324,7 +1324,11 @@ def rebase(dir, uid, mount, tag):
         s = rec["sticks"].get(uid)
         if not isinstance(s, dict) or s.get("rebased") or rec.get("bad"):
             return
-        names = [n for n in dict.fromkeys((mount, str(s.get("name") or ""))) if n and n != tag]
+        # (never a name another stick's baselines are kept under: its tag, or its name while it has none yet. A
+        # second "Lexar" made Main, tagged "Lexar#<id>", never takes the first Lexar's)
+        theirs = {str(t.get("tag") or t.get("name") or "") for k, t in rec["sticks"].items()
+                  if k != uid and isinstance(t, dict)}
+        names = [n for n in dict.fromkeys((mount, str(s.get("name") or ""))) if n and n != tag and n not in theirs]
         if names:
             import gridedit
 
