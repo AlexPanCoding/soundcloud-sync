@@ -687,6 +687,9 @@ def _parent(root, rel):
     return True
 
 
+_STUCK = set()  # (disk, inode) of each file _clear() couldn't remove or move: logged once, and once when it goes
+
+
 def _clear(root, made, keep=lambda rel, st: False, aside=None):
     """Every entry links() made under root removed (_made_here()), but those keep() keeps, and every song it didn't
     make moved to the Trash (_foreign(): never removed); empty folders removed. The walk never follows a link (a
@@ -723,11 +726,18 @@ def _clear(root, made, keep=lambda rel, st: False, aside=None):
                     if to:
                         print(f"slskshare: {rel} wasn't put in the share folder by The Crate: moved to {to}",
                               file=sys.stderr)
+                if (have.st_dev, have.st_ino) in _STUCK and not os.path.lexists(p):
+                    _STUCK.discard((have.st_dev, have.st_ino))  # (gone now: a move above said where)
+                    if not stat.S_ISREG(have.st_mode) or have.st_nlink > 1:
+                        print(f"slskshare: {rel} is out of the share folder now", file=sys.stderr)
             except FileNotFoundError:
-                pass
+                _STUCK.discard((have.st_dev, have.st_ino))
             except OSError as e:
                 stuck.append(rel)
-                print(f"slskshare: couldn't remove {rel} from the share folder: {e.strerror or e}", file=sys.stderr)
+                if (have.st_dev, have.st_ino) not in _STUCK:  # (tried again every look: logged once)
+                    _STUCK.add((have.st_dev, have.st_ino))
+                    print(f"slskshare: couldn't remove {rel} from the share folder: {e.strerror or e}",
+                          file=sys.stderr)
         for d in dirs:
             if r == aside and RETIRED_NAME.fullmatch(d) and d not in made.retired:
                 continue
