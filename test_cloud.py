@@ -827,6 +827,20 @@ class Automatic(unittest.TestCase):
         with mock.patch.object(cloud, "URL", "http://localhost:8787"):
             self.assertEqual(cloud.find(d), "https://crate.example.workers.dev")
 
+    def test_a_token_stays_on_the_apps_own_address_with_a_port_or_slash(self):
+        for given, pinned in (("https://original.example:8443", "https://original.example:8443"),
+                              ("https://Original.example/", "https://original.example")):
+            d = tempfile.mkdtemp()
+            cloud._keep_token(d, "tok-" + "x" * 40)  # (connected before cloud.json kept the address)
+            with open(os.path.join(d, cloud.KEPT), "w") as f:
+                f.write("https://kept.example\n")
+            with mock.patch.object(cloud, "URL", given):
+                self.assertEqual(cloud.status(d)["url"], pinned)
+                self.assertEqual(cloud._base(d), pinned)
+            self.assertEqual(cloud.load(d)["url"], pinned)
+            with mock.patch.object(cloud, "URL", "https://kept.example"):
+                self.assertEqual(cloud._base(d), pinned)  # (a later address never gets this token)
+
     def test_a_git_installs_local_address_is_never_pinned_to_a_token(self):
         d = tempfile.mkdtemp()
         cloud._keep_token(d, "tok-" + "x" * 40)  # (a token, no address kept with it, none kept from the release)

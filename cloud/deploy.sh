@@ -103,7 +103,7 @@ r2_check() {  # r2_check [status]: deploy refuses on a problem; status lists it 
   fi
   # (R2's free amounts and its bill are the account's: another bucket's files and calls would come out of The Crate's
   # $ACCOUNT_USD, so the account holds crate-media alone)
-  names=$(sed -n 's/^[[:space:]]*name:[[:space:]]*//p' <<<"$out" | tr -d '\r' | grep -vx "$BUCKET" | tr '\n' ' ')
+  names=$(sed -n 's/^[[:space:]]*name:[[:space:]]*//p' <<<"$out" | tr -d '\r' | awk -v b="$BUCKET" '$0 != b' | tr '\n' ' ')
   [ -z "${names// /}" ] ||
     bad+=("other R2 buckets share this account's free amounts and bill: ${names% } (move them to another account, or delete them: dashboard > R2)")
   out=$(W r2 bucket dev-url get "$BUCKET" 2>&1) || die "Couldn't read $BUCKET's r2.dev setting: $out"
@@ -303,7 +303,7 @@ r2_check
 W d1 migrations apply "$DB" --remote -c "$GEN"
 npm run --silent build
 out=$(W deploy -c "$GEN" 2>&1 | tee /dev/stderr)
-url=$(printf '%s' "$out" | grep -Eo 'https://[a-z0-9.-]+\.workers\.dev' | head -1)
+url=$(printf '%s' "$out" | { grep -Eo 'https://[a-z0-9.-]+\.workers\.dev' || true; } | head -1)
 have=$(W secret list -c "$GEN" --format json 2>/dev/null || true)
 for k in SESSION_KEY MEDIA_KEY; do
   if ! printf '%s' "$have" | grep -q "\"$k\""; then

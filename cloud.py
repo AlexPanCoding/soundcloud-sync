@@ -63,6 +63,17 @@ def _published(url):
     return bool(re.fullmatch(r"https://[a-z0-9-]+(\.[a-z0-9-]+)+", url or ""))
 
 
+def _configured():
+    """The app's own cloud address (CRATE_CLOUD or the cloud-url.txt it came with), as one form (no trailing slash,
+    the host in lower case, a port kept): None when it is the local test one a git install falls back to."""
+    if not URL.startswith("https://"):
+        return None
+    u = urllib.parse.urlsplit(URL.strip())
+    if not u.hostname or "@" in u.netloc:
+        return None
+    return "https://" + u.netloc.lower() + u.path.rstrip("/")
+
+
 def find(dir, timeout=10):
     """The cloud's address with nothing to paste: the one that came with the app, else the one looked up before, else
     the published one (kept). None when there is none yet or no connection."""
@@ -90,20 +101,21 @@ def find(dir, timeout=10):
 def _base(dir):
     """The address this Mac's calls go to: the one its token came from. A Mac connected before that address was kept
     with its token (the app's own then, URL) keeps that one, pinned on first use, so an address found later never gets
-    its token. Only a published URL is pinned: a git install's own is the local test one (localhost), never pinned."""
+    its token. Any HTTPS one the app was given is pinned (a port or trailing slash too): a git install's own is the
+    local test one (localhost), never pinned."""
     c = load(dir)
     if c.get("url"):
         return c["url"]
-    if token(dir) and _published(URL):
+    if token(dir) and _configured():
         with change(dir) as c:
-            c.setdefault("url", URL)
+            c.setdefault("url", _configured())
             return c["url"]
     return _kept(dir) or URL
 
 
 def _shown(dir, c):
     """_base without pinning (for the page)."""
-    return c.get("url") or (URL if token(dir) and _published(URL) else _kept(dir) or URL)
+    return c.get("url") or (_configured() if token(dir) and _configured() else _kept(dir) or URL)
 BATCH = 20
 _lock = threading.Lock()   # one run at a time
 VERSION = ""                # the app's version (app.py sets it), carried by a shared cue style

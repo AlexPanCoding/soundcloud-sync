@@ -87,6 +87,9 @@ async function put(env, user, s, want, times) {
 export async function sync(req, env, user) {
   const b = await body(req, 2_000_000);
   if (!b || !Array.isArray(b.edits) || b.edits.length > MAX_EDITS) return fail(400, 'bad request');
+  // (made for the account the phone's list said (who): another one signed in here since, in another tab, takes none of
+  // them; the phone asks for its list again and keeps them for their own)
+  if (typeof b.who === 'string' && b.who && b.who !== user.id) return json({error: 'Signed in to another account.', account: user.id}, 409);
   const kept = (await env.DB.prepare('SELECT count(*) n FROM edits WHERE user_id = ?').bind(user.id).first()).n;
   if (kept + b.edits.length > MAX_KEPT) return fail(429, 'Too many changes are waiting for your Mac. Open The Crate on your Mac first.');
   if (env.LIMIT && !(await env.LIMIT.limit({key: `sync:${user.id}`})).success) return fail(429, 'Too many at once. Try again in a minute.');

@@ -135,8 +135,8 @@ export async function spend(env, who, a, b, at = new Date()) {
   const today = c => `CASE WHEN day = excluded.day THEN ${c} ELSE 0 END`;
   const take = () => env.DB.prepare(`INSERT INTO spend (period, who, a, b, day, da, db, peak)
         SELECT ?1, ?2, ?3, ?4, ?5, ?3, ?4, ${bytes}
-        WHERE ${open} AND NOT coalesce((SELECT paused FROM users WHERE id = ?2), 0) AND ${within('a', '?3', '?10')}
-          AND ${within('b', '?4', '?11')} AND ${within('da', '?3', '?12')} AND ${within('db', '?4', '?13')}
+        WHERE ${open} AND NOT coalesce((SELECT paused FROM users WHERE id = ?2), 0) AND ${within('a', '?3', '?10', a)}
+          AND ${within('b', '?4', '?11', b)} AND ${within('da', '?3', '?12', a)} AND ${within('db', '?4', '?13', b)}
           AND ?3 <= ?8 AND ?4 <= ?9 AND ${costSql(bytes, '?3', '?4', at)} <= ${cap}
       ON CONFLICT (period, who) DO UPDATE SET a = a + excluded.a, b = b + excluded.b, peak = max(peak, excluded.peak),
         da = ${today('da')} + excluded.da, db = ${today('db')} + excluded.db, day = excluded.day
@@ -158,9 +158,11 @@ const lo = c => c === 'da' || c === 'db' ? `CASE WHEN day = ?5 THEN ${c} ELSE 0 
 const exact = c => `(SELECT coalesce(sum(${c === 'da' || c === 'db' ? `CASE WHEN day = ?5 THEN ${c} END` : c}), 0)
     FROM spend WHERE period = ?1 AND who <> '*')`;
 const all = x => `coalesce((SELECT ${x} FROM spend_all WHERE period = ?1), 0)`;
-/** SQL: every account's `c` together, with `ask` more, within `max` (1) or not (0). */
+/** SQL: every account's `c` together, with `ask` (`n` of them) more, within `max` (1) or not (0). None more always is:
+ * a read never adds up the rows for the writes' budget, nor a write for the reads' (D1 Free's rows read a day). Its binds still
+ * named, with no rows read: D1 refuses a statement with a bind it doesn't use. */
 const rows = c => c === 'da' || c === 'db' ? 'CASE WHEN day = ?5 THEN nd ELSE 0 END' : 'n';
-const within = (c, ask, max) => `(CASE WHEN ${all(lo(c))} + ${ask} > ${max} THEN 0
+const within = (c, ask, max, n) => !n ? `(${ask} = 0 OR ${max} IS NULL)` : `(CASE WHEN ${all(lo(c))} + ${ask} > ${max} THEN 0
     WHEN ${all(`${lo(c)} + ${STEP - 1} * ${rows(c)}`)} + ${ask} <= ${max} THEN 1 ELSE ${exact(c)} + ${ask} <= ${max} END)`;
 
 /** Why `a`, `b` more calls for this account would be refused now (the answer to give), or null: one read. */
@@ -168,9 +170,9 @@ async function why(env, who, a, b, at = new Date()) {
   const B = budget(env), iso = at.toISOString(), month = iso.slice(0, 7), day = iso.slice(0, 10);
   const r = await env.DB.prepare(`SELECT h.mode, h.why, s.a, s.b, s.peak, s.day, s.da, s.db, u.paused,
         coalesce(u.bytes_used, 0) AS bytes, coalesce(u.cap_usd, ?4) AS cap,
-        ${within('a', '?6', '?8')} AS ta, ${within('b', '?7', '?9')} AS tb,
-        ${within('da', '?6', '?10')} AS tda, ${within('db', '?7', '?11')} AS tdb,
-        ${all(lo('a'))} + ?6 <= ?8 AND ${all(lo('b'))} + ?7 <= ?9 AS sa, ${all(lo('da'))} + ?6 <= ?10 AND ${all(lo('db'))} + ?7 <= ?11 AS sda
+        ${within('a', '?6', '?8', a)} AS ta, ${within('b', '?7', '?9', b)} AS tb,
+        ${within('da', '?6', '?10', a)} AS tda, ${within('db', '?7', '?11', b)} AS tdb,
+        ${all(lo('a'))} + ?6 <= ?8 AS sa, ${all(lo('b'))} + ?7 <= ?9 AS sb, ${all(lo('da'))} + ?6 <= ?10 AS sda, ${all(lo('db'))} + ?7 <= ?11 AS sdb
       FROM (SELECT 1) LEFT JOIN halt h ON h.id = 1 LEFT JOIN spend s ON s.period = ?1 AND s.who = ?2 LEFT JOIN users u ON u.id = ?2`)
     .bind(month, who, null, limits(env).perUser, day, a, b, B.a, B.b, B.allA, B.allB).first();
   if (r.paused) return paused();
@@ -178,20 +180,23 @@ async function why(env, who, a, b, at = new Date()) {
   const da = r.day === day ? r.da : 0, db = r.day === day ? r.db : 0;
   if (da + a > B.dayA || db + b > B.dayB) return tired(at);
   if (cost({peak: Math.max(r.peak || 0, r.bytes), a: (r.a || 0) + a, b: (r.b || 0) + b}, at) > r.cap + 1e-12) return limited(env, at);
-  // (refused from the rows added up, not from spend_all's one row alone: settled, so the next is)
-  if (!r.tda || !r.tdb) return (r.sda && await settle(env, month, day, 'day')), spent(at);
-  if (!r.ta || !r.tb) return (r.sa && await settle(env, month, day, 'month')), resting(at);
+  // (refused from the rows added up, not from spend_all's one row alone: that count settled, so the next is. Only the
+  // count that ran out: the other still steps on as it was, and settling it too would count it over, and refuse sooner)
+  const out = (...c) => c.filter(x => !r['t' + x] && r['s' + x]);
+  if (!r.tda || !r.tdb) return (out('da', 'db').length && await settle(env, month, day, 'day', out('da', 'db'))), spent(at);
+  if (!r.ta || !r.tb) return (out('a', 'b').length && await settle(env, month, day, 'month', out('a', 'b'))), resting(at);
   return null;
 }
 
 /** Every account's day's (or month's) budget used up: spend_all set to the true totals, once, so the refusals after
  * this one are decided from its one row (no more adding up every account's). It may count a little over from here
  * (each row's part under STEP once more as it steps on): only ever more, so it only ever refuses sooner. */
-function settle(env, month, day, span) {
-  const [x, y] = span === 'day' ? ['da', 'db'] : ['a', 'b'];
-  return env.DB.prepare(`UPDATE spend_all SET ${span === 'day' ? 'day = ?5, ' : ''}
-      ${x} = max(${lo(x)}, ${exact(x)}), ${y} = max(${lo(y)}, ${exact(y)})
-    WHERE period = ?1 AND (${exact(x)} > ${lo(x)} OR ${exact(y)} > ${lo(y)})`).bind(...span === 'day' ? [month, null, null, null, day] : [month]).run();
+function settle(env, month, day, span, cols) {
+  // (the day's other count kept as it steps, or 0 if spend_all's day was an earlier one)
+  const set = (span === 'day' ? ['da', 'db'] : ['a', 'b']).map(c => cols.includes(c) ? `${c} = max(${lo(c)}, ${exact(c)})`
+    : span === 'day' ? `${c} = ${lo(c)}` : null).filter(Boolean);
+  return env.DB.prepare(`UPDATE spend_all SET ${span === 'day' ? 'day = ?5, ' : ''}${set.join(', ')}
+    WHERE period = ?1 AND (${cols.map(c => `${exact(c)} > ${lo(c)}`).join(' OR ')})`).bind(...span === 'day' ? [month, null, null, null, day] : [month]).run();
 }
 
 /** The space every account holds together is rounded up to this for the month's peak between the watch's runs. */
