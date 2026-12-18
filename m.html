@@ -275,12 +275,13 @@ async function loadSongs() {
 async function takeSongs(d) {
   songs = d ? d.songs : []; likedName = d ? d.liked : likedName; if (d && d.cloud) HOME = 'the cloud';
   if (d) setAcct(d.who || '');
-  const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
-  for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
-  sizes.clear(); for (const s of songs) if (s.z > 0) sizes.set(s.f, s.z);
-  await renewed();
-  if (!lists) lists = (await kv('lists', null) || {}).lists || null;  // the kept ones first: no flash between two menus
-  fillFilter(); shown();
+  try {  // (the phone's store failing on the way: the list is still drawn, never left blank, and the error still told)
+    const rv = await kv('reviews', {});  // "looks good" pressed offline, not sent yet
+    for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
+    sizes.clear(); for (const s of songs) if (s.z > 0) sizes.set(s.f, s.z);
+    await renewed();
+    if (!lists) lists = (await kv('lists', null) || {}).lists || null;  // the kept ones first: no flash between two menus
+  } finally { fillFilter(); shown(); }
 }
 // cues held for a song gone: the list asked for again (every 5 minutes at most) so they go once the song is back
 let listTry = 0;

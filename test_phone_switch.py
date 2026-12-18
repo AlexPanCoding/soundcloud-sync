@@ -18,7 +18,7 @@ const render = () => log.push('render'), fillFilter = () => {}, sizes = new Map(
 const shown = () => document.body.classList.contains('song') ? 0 : render();
 let during = null;
 const renewed = async () => { log.push('renewed'); if (during) await during(); };
-const kv = async (k, d) => d, get = async () => null, savePack = async () => {}, online = () => {}, toast = () => {};
+let kvFail = false; const kv = async (k, d) => { if (kvFail) throw new Error('kv'); return d; }; const get = async () => null, savePack = async () => {}, online = () => {}, toast = () => {};
 const api = async () => ({cues: {pads: [], mem: []}, wave: null}), editsFor = async () => [], bandWave = () => null;
 const AUDIO = 'audio', aacUrl = f => '/a/' + f, enc = encodeURIComponent, API = '', PACK_WAIT = 1, notes = () => {}, draw = () => {};
 const drawPads = () => { if (!cur) throw new Error('no song open'); };
@@ -50,6 +50,15 @@ SCENARIOS = r"""
   during = async () => { tapped = {rows: $('#rows').innerHTML, view: view.length}; await openSong(0); };
   await takeSongs({who: 'C', songs: [{f: 'new.mp3'}]}); during = null;
   out.tap = {tapped, cur, src: A.src};
+  // the phone's own store failing while another account signs in: its list is still drawn (the error still told)
+  out.failed = [];
+  for (const how of ['kv', 'renewed']) {
+    acct = 'C'; cur = null; document.body.classList.remove('song'); log = [];
+    kvFail = how === 'kv'; during = how === 'renewed' ? async () => { throw new Error('renewed'); } : null;
+    let err = null; try { await takeSongs({who: how, songs: [{f: 'n.mp3'}]}); } catch (e) { err = e.message; }
+    kvFail = false; during = null;
+    out.failed.push([err, log.includes('render')]);
+  }
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e.stack); process.exit(1); });
 """
@@ -86,6 +95,9 @@ class PhoneSwitch(unittest.TestCase):
 
     def test_the_account_befores_rows_cant_be_opened_while_renewing(self):
         self.assertEqual(self.out["tap"], {"tapped": {"rows": "", "view": 0}, "cur": None, "src": ""})
+
+    def test_the_new_accounts_list_is_drawn_even_if_the_phones_store_fails(self):
+        self.assertEqual(self.out["failed"], [["kv", True], ["renewed", True]])
 
 
 if __name__ == "__main__":
