@@ -1123,8 +1123,15 @@ class FollowCues(unittest.TestCase):
         with mock.patch.object(cues, "FOLLOW", True):
             self.assertEqual(cues.undoable(hist), hist[:1])
         self.assertEqual(cues.undoable(hist), hist)
-        self.assertIn("hist = undoable(hist)\n        if hist or old_truth or redone:",
-                      open(os.path.join(HERE, "cues.py"), encoding="utf-8").read())
+        # (every run written to cues-history.json, the redo's own too, records only what undoable() keeps: each
+        # "changes": hist is just after a hist = undoable(...), with no other hist = between them)
+        import re
+        src = open(os.path.join(HERE, "cues.py"), encoding="utf-8").read()
+        runs = [m.start() for m in re.finditer(r'"changes": hist\b', src)]
+        self.assertEqual(len(runs), 2)
+        for at in runs:
+            last = list(re.finditer(r"\n\s*hist = ", src[:at]))[-1]
+            self.assertTrue(src[last.end():].startswith("undoable(hist"), src[last.start():at][:120])
 
 
 if __name__ == "__main__":
