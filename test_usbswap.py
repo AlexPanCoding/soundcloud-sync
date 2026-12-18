@@ -1170,6 +1170,28 @@ class TidyReview(Base):
         self.assertEqual(usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["b.mp3"]["mac"],
                          list(usbcopy.stat(b_mac)))
 
+    def test_a_later_usb_file_replaced_while_an_earlier_one_is_compared_is_never_taken_for_the_crates(self):
+        b_mac = self.write(os.path.join(self.src, "b.mp3"), b"\xff\xfb" + b"B" * 5000, T0 + MONTH)
+        b_usb = os.path.join(self.crate, "b.mp3")
+        shutil.copy2(self.mac, self.usbfile)  # (rsync copied both; a's time rounded by FAT, so its bytes are read)
+        os.utime(self.usbfile, (T0 + MONTH + 1, T0 + MONTH + 1))
+        shutil.copy2(b_mac, b_usb)
+        import filecmp
+        real = filecmp.cmp
+
+        def slow(a, b, shallow=True):  # (while a is read, b.mp3 on the USB is replaced in Finder: same size, 1 s off)
+            if a == self.usbfile:
+                self.write(b_usb + ".his", b"\xff\xfb" + b"H" * 5000, T0 + MONTH + 1)
+                os.replace(b_usb + ".his", b_usb)
+            return real(a, b, shallow=shallow)
+        with mock.patch.object(filecmp, "cmp", slow):
+            usbcopy.note(self.dir, self.src, self.crate, ["a.mp3", "b.mp3"])
+        self.assertFalse(usbcopy.mine(self.dir, self.crate, b_usb))  # (his file now: never noted as ours)
+        self.assertTrue(usbcopy.mine(self.dir, self.crate, self.usbfile))
+        with mock.patch.object(usb_tidy, "swap", side_effect=AssertionError("his file swapped")):
+            usb_tidy.tidy(self.dir, self.src, self.crate)
+        self.assertEqual(self.read(b_usb), b"\xff\xfb" + b"H" * 5000)
+
     def test_fats_rounding_alone_still_notes_the_mac_file(self):
         shutil.copy2(self.mac, self.usbfile)
         os.utime(self.usbfile, (T0 + MONTH + 1, T0 + MONTH + 1))  # (FAT keeps times to 2 s: the same bytes)

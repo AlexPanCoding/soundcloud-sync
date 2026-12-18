@@ -839,13 +839,33 @@ class SameStickThroughout(MainOnly):
         before = self.baselines({"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@DJ": [128, 10],
                                                                           "engine@DJ": [128, 11]}}},
                                 {"rekordbox-usb@DJ": {"a.mp3": "Techno"}})
-        dj.rebase(self.dir, "CCCC-3333", "DJ", "Backup")
-        self.assertEqual(self.files(), before)  # (never moved to "Backup": they may be the Lexar's)
-        dj.rebase(self.dir, "AAAA-1111", "DJ", "Lexar")  # (the Lexar's own run moves them to its tag)
+        for order in (("CCCC-3333", "AAAA-1111"), ("AAAA-1111", "CCCC-3333")):  # (whichever runs first)
+            rec = usbroles.load(self.dir)
+            for uid in order:
+                rec["sticks"][uid].pop("rebased", None)
+            usbroles.save(self.dir, rec)
+            for uid in order + order:
+                dj.rebase(self.dir, uid, "DJ", {"CCCC-3333": "Backup", "AAAA-1111": "Lexar"}[uid])
+                self.assertEqual(self.files(), before, order)  # (never moved to "Backup": they may be the Lexar's)
+            rec = usbroles.load(self.dir)  # (both still unsure whose "DJ" is: each keeps it reserved)
+            self.assertFalse(any(rec["sticks"][u].get("rebased") for u in order), order)
+
+    def test_a_name_no_other_stick_holds_still_moves_to_the_tag(self):
+        import dj  # (his "Lexar" last mounted as DJ; Backup's own last name was "Spare": "DJ" is the Lexar's alone)
+        rec = usbroles.load(self.dir)
+        lexar = rec["sticks"]["AAAA-1111"]
+        lexar.update({"tag": "Lexar", "name": "DJ", "role": "keep"})
+        lexar.pop("rebased", None)
+        rec["sticks"]["CCCC-3333"] = {"name": "Spare", "role": "main", "tag": "Backup"}
+        usbroles.save(self.dir, rec)
+        self.baselines({"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@DJ": [128, 10], "engine@DJ": [128, 11]}}},
+                       {"rekordbox-usb@DJ": {"a.mp3": "Techno"}})
+        dj.rebase(self.dir, "AAAA-1111", "DJ", "Lexar")
         got = json.load(open(os.path.join(self.dir, "grid-edits.json")))["a.mp3"]["done"]
         self.assertEqual(got, {"usb@Lexar": [128, 10], "engine@Lexar": [128, 11]})
         self.assertEqual(json.load(open(os.path.join(self.dir, "dj-written.json"))),
                          {"rekordbox-usb@Lexar": {"a.mp3": "Techno"}})
+        self.assertTrue(usbroles.load(self.dir)["sticks"]["AAAA-1111"].get("rebased"))
 
     def test_a_baseline_file_that_cant_be_read_is_moved_on_a_later_run(self):
         import dj  # (Main "Lexar" renamed DJ before tags: a first run that can't read a file doesn't settle it)
@@ -867,6 +887,44 @@ class SameStickThroughout(MainOnly):
             self.assertEqual(json.load(open(os.path.join(self.dir, "dj-written.json"))),
                              {"rekordbox-usb@Lexar": {"a.mp3": "Techno"}}, bad)
             self.assertTrue(usbroles.load(self.dir)["sticks"]["AAAA-1111"].get("rebased"), bad)
+
+    def test_a_run_whose_baselines_couldnt_move_goes_by_the_name_they_are_under(self):
+        import dj, engine, gridedit  # (Main "Lexar" renamed DJ before tags: grids and genres stay found this run)
+        grids = {"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@DJ": [128, 10]}}}
+        written = {"engine@DJ": {"a.mp3": "Techno"}}
+        self.unplug("Lexar")
+        dj_stick = self.plug("DJ", "AAAA-1111")
+        real_replace = os.replace
+
+        def written_fails(a, b):
+            if b.endswith("dj-written.json"):
+                raise OSError("disk full")
+            return real_replace(a, b)
+        for bad in ("grids unreadable", "written unreadable", "grids not saved", "written not saved"):
+            rec = usbroles.load(self.dir)
+            rec["sticks"]["AAAA-1111"].pop("rebased", None)
+            usbroles.save(self.dir, rec)
+            before = self.baselines("{half a file" if bad == "grids unreadable" else grids,
+                                    "{half a file" if bad == "written unreadable" else written)
+            jobs = []
+            run = lambda cmd, input=None, **k: jobs.append(json.loads(input)) or subprocess.CompletedProcess(cmd, 0, "", "")
+            with mock.patch.object(gridedit, "save", side_effect=OSError("disk full")) if bad == "grids not saved" \
+                    else mock.patch.object(os, "replace", written_fails) if bad == "written not saved" \
+                    else mock.patch.object(dj, "WRITTEN", "dj-written.json"):
+                with mock.patch.object(engine, "genres_there", lambda stick, songs: {"a.mp3": "Deep"}), \
+                        mock.patch.object(dj, "PY", os.path.join(self.dir, "no-python")):
+                    there = dj.seen(self.dir, self.dir, [], dj_stick)
+                with mock.patch.object(dj, "PY", sys.executable), mock.patch.object(dj.subprocess, "run", run):
+                    dj.grids(self.dir, self.dir, [], dj_stick, "DJ")
+                    dj.cues(self.dir, self.dir, dj_stick, "DJ", rels=[])
+                self.assertEqual([b if b.startswith(b"{half") else json.loads(b) for b in self.files()],
+                                 [b if b.startswith(b"{half") else json.loads(b) for b in before], bad)  # (none half moved)
+            self.assertEqual(list(there), ["engine@DJ"], bad)  # (compared with what it showed last: an edit is seen)
+            self.assertEqual([j["label"] for j in jobs], ["DJ", "Lexar"], bad)  # (grids by their old name; cues by
+            self.assertFalse(usbroles.load(self.dir)["sticks"]["AAAA-1111"].get("rebased"), bad)  # the tag as ever)
+        self.baselines(grids, written)  # (read and saved fine next time: under the tag from then on)
+        self.assertEqual(dj.label(self.dir, dj_stick, base=True), "Lexar")
+        self.assertEqual(json.load(open(os.path.join(self.dir, "dj-written.json"))), {"engine@Lexar": {"a.mp3": "Techno"}})
 
     def test_a_library_that_couldnt_take_the_cues_is_a_problem(self):
         import dj

@@ -543,7 +543,7 @@ def grids(dir, src, songs, stick, usb, follow=False):
     if not os.path.exists(PY) or not os.path.exists(os.path.join(dir, "grid-edits.json")):
         return
     job = {"dir": dir, "src": src, "usb": stick, "songs": songs, **({"follow": True} if follow else {}),
-           **({"label": label(dir, stick, follow)} if stick else {})}  # (its baselines under its lasting name)
+           **({"label": label(dir, stick, follow, base=True)} if stick else {})}  # (its baselines under its lasting name)
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gridedit.py")],
@@ -1300,9 +1300,10 @@ def relearn(dir, src, songs):
         pass
 
 
-def label(dir, stick, follow=False):
+def label(dir, stick, follow=False, base=False):
     """What a USB's deck baselines (cues, grids, genres) are kept under: a kept stick's its id alone, Main's its lasting
-    tag (usbroles.tag): the same stick under "Lexar 1" one day is still it. "" without a stick."""
+    tag (usbroles.tag): the same stick under "Lexar 1" one day is still it. "" without a stick. base: for its grid and
+    genre baselines, which stay under the old name they were kept by while they couldn't be moved to the tag yet."""
     if not stick:
         return ""
     uid = usbroles.info(stick, os.path.dirname(stick))["id"]
@@ -1310,31 +1311,37 @@ def label(dir, stick, follow=False):
         return uid or os.path.basename(stick.rstrip("/"))
     t = usbroles.tag(dir, uid)
     if t:
-        rebase(dir, uid, os.path.basename(stick.rstrip("/")), t)
-    return t or os.path.basename(stick.rstrip("/"))
+        at = rebase(dir, uid, os.path.basename(stick.rstrip("/")), t)
+        return at if base else t
+    return os.path.basename(stick.rstrip("/"))
 
 
 def rebase(dir, uid, mount, tag):
     """Once for each Main: its grid and genre baselines from before they were kept under its lasting tag (they were
     under the name it was mounted by, "usb@DJ" for a "Lexar" renamed DJ) move to the tag, so the first run after
     never takes them for none and writes over a grid or genre set on the decks since. One already under the tag is
-    kept as it is; a stick whose tag is its name has nothing to move."""
+    kept as it is; a stick whose tag is its name has nothing to move. Both files move together or not at all.
+    Returns the name its grid and genre baselines are under now: the tag, or, while they couldn't be moved (a file
+    unreadable or not saved), the old name, so this run still finds them there."""
     with usbroles.locked(dir):
         rec = usbroles.load(dir)
         s = rec["sticks"].get(uid)
         if not isinstance(s, dict) or s.get("rebased") or rec.get("bad"):
-            return
+            return tag
         # (never a name another stick's baselines are kept under: its tag, and its name too until its own were moved
         # to that tag (a "Lexar" last mounted as DJ may still have them under "DJ"). A second "Lexar" made Main,
-        # tagged "Lexar#<id>", never takes the first Lexar's)
-        theirs = set()
+        # tagged "Lexar#<id>", never takes the first Lexar's. A name two sticks not yet moved both had is neither's
+        # until one of them is gone: each keeps it reserved, never marked moved)
+        theirs, pending = set(), set()
         for k, t in rec["sticks"].items():
             if k != uid and isinstance(t, dict):
                 theirs.add(str(t.get("tag") or ""))
                 if not t.get("rebased"):
-                    theirs.add(str(t.get("name") or ""))
+                    pending.add(str(t.get("name") or ""))
+        theirs |= pending
         theirs.discard("")
-        names = [n for n in dict.fromkeys((mount, str(s.get("name") or ""))) if n and n != tag and n not in theirs]
+        olds = [n for n in dict.fromkeys((mount, str(s.get("name") or ""))) if n and n != tag]
+        names = [n for n in olds if n not in theirs]
         if names:
             import gridedit
 
@@ -1347,6 +1354,10 @@ def rebase(dir, uid, mount, tag):
                         return True
                 return False
 
+            def where(*stores):  # (the old name they're under, for this run, while they can't move)
+                return next((n for n in names for st in stores if isinstance(st, dict) and any(
+                    k.endswith("@" + n) for k in st)), names[0])
+
             def read(path):  # (None: not there, nothing to move; False: there but unreadable now, tried next run)
                 try:
                     with open(path) as f:
@@ -1356,26 +1367,35 @@ def rebase(dir, uid, mount, tag):
                 except (OSError, ValueError):
                     return False
                 return got if isinstance(got, dict) else False
-            try:
-                with gridedit._lock(dir):
-                    edits = read(os.path.join(dir, gridedit.EDITS))
-                    if edits is False:
-                        return
-                    hit = [move(e["done"], ("usb", "engine", "serato")) for e in (edits or {}).values()
-                           if isinstance(e, dict) and isinstance(e.get("done"), dict)]
+            with gridedit._lock(dir):
+                edits, was = read(os.path.join(dir, gridedit.EDITS)), read(os.path.join(dir, WRITTEN))
+                dones = [e["done"] for e in (edits or {}).values()
+                         if isinstance(e, dict) and isinstance(e.get("done"), dict)]
+                if edits is False or was is False:
+                    return where(*dones, was)
+                old = json.loads(json.dumps(edits))
+                hit = [move(d, ("usb", "engine", "serato")) for d in dones]
+                saved = False
+                try:
                     if any(hit):
                         gridedit.save(dir, edits)
-                was = read(os.path.join(dir, WRITTEN))
-                if was is False:
-                    return
-                if was and move(was, ("rekordbox-usb", "engine")):
-                    with open(os.path.join(dir, WRITTEN + ".tmp"), "w") as f:
-                        json.dump(was, f, ensure_ascii=False, indent=0, sort_keys=True)
-                    os.replace(os.path.join(dir, WRITTEN + ".tmp"), os.path.join(dir, WRITTEN))
-            except OSError:
-                return  # (a write that failed: not marked done, so the next run moves what is left)
-        s["rebased"] = True
-        usbroles.save(dir, rec)
+                        saved = True
+                    if was and move(was, ("rekordbox-usb", "engine")):
+                        with open(os.path.join(dir, WRITTEN + ".tmp"), "w") as f:
+                            json.dump(was, f, ensure_ascii=False, indent=0, sort_keys=True)
+                        os.replace(os.path.join(dir, WRITTEN + ".tmp"), os.path.join(dir, WRITTEN))
+                except OSError:  # (a write that failed: the grids go back, not marked done, moved on the next run)
+                    try:
+                        if saved:
+                            gridedit.save(dir, old)
+                    except OSError:
+                        return tag  # (the grids are under the tag now)
+                    return where(*[e["done"] for e in (old or {}).values() if isinstance(e, dict)
+                                   and isinstance(e.get("done"), dict)], read(os.path.join(dir, WRITTEN)))
+        if not any(n in pending for n in olds):  # (a name kept reserved for another stick: not settled yet)
+            s["rebased"] = True
+            usbroles.save(dir, rec)
+        return tag
 
 
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False):
@@ -1454,7 +1474,7 @@ def seen(dir, src, songs, stick):
         except (subprocess.TimeoutExpired, ValueError):
             got = None
         if isinstance(got, dict):
-            out["rekordbox-usb@" + label(dir, stick)] = got
+            out["rekordbox-usb@" + label(dir, stick, base=True)] = got
     if stick:
         import engine
         try:
@@ -1462,7 +1482,7 @@ def seen(dir, src, songs, stick):
         except Exception:
             got = None
         if got is not None:
-            out["engine@" + label(dir, stick)] = got
+            out["engine@" + label(dir, stick, base=True)] = got
     return out
 
 
