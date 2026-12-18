@@ -949,6 +949,26 @@ class Redo(unittest.TestCase):
             self.failed_serato_redo()
         self.assertEqual(len(calls), 1)
 
+    def test_a_new_redo_drops_an_older_redos_late_write(self):
+        """A redo stopped waiting on a USB, then the song is worked out again: the new redo starts clean, so its
+        Undo puts the song back one version, not two (reviewer)."""
+        from unittest import mock
+        run, mac = self.failed_serato_redo()
+        later = __import__("time").time() + 31 * 86400
+        with mock.patch.object(cues.time, "time", return_value=later):
+            run([mac], "")
+            self.assertTrue(smartcues.load(self.dir)["songs"]["pure.mp3"].get("latewas"))
+            self.due()
+            self.new = [dict(p, s=p["s"] + 4 * BAR) if p["label"] == "Breakdown" else dict(p) for p in self.new]
+            run([mac])  # (the USB in: the song is worked out again)
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        for k in ("redlate", "latewas", "latehist"):
+            self.assertNotIn(k, song)
+            self.assertNotIn(k, song.get("redid") or {})
+        cues.undo(self.dir, self.src, os.path.join(self.dir, "usb"), is_open=lambda: False)
+        song = smartcues.load(self.dir)["songs"]["pure.mp3"]
+        self.assertFalse(song.get("redlate") or song.get("latewas") or song.get("latehist"))
+
     def test_undo_after_a_redo_a_kept_sticks_run_went_into_finishes(self):
         """Cues not kept in step: a redo held on the Mac (rekordbox open), then a kept stick's run puts it in that
         stick's Serato tags: those are the stick's, never Main's to put back, so Main's Undo of the redo finishes
