@@ -44,7 +44,9 @@ OUT="$(echo "$OUT" | grep -v -i -E 'SongJob|search|download|transfer|upload|resu
 # The server turning every sign-in away for now (full, private, an old version) is never the password.
 SERVERSIDE='SVRFULL|SVRPRIVATE|INVALIDVERSION'
 NO="$(echo "$OUT" | grep -v -i -E "$SERVERSIDE" | grep -i -E "invalid ?pass|rejected login|logged out|unauthor")"
-if [ -z "$RAN" ] && { [ -n "$NO" ] || echo "$OUT" | grep -q -i -E "login failed|$SERVERSIDE"; }; then
+# No internet, or the server out of reach: never signed in, so no search made either.
+OFFLINE='failed to (connect|resolve)|resolve address|nodename nor servname|No such host|Name or service not known|unreachable|HostNotFound|Connection refused|Network is down|No route to host|Host is down|Temporary failure in name'
+if [ -z "$RAN" ] && { [ -n "$NO" ] || echo "$OUT" | grep -q -i -E "login failed|$SERVERSIDE|$OFFLINE"; }; then
   if [ -n "$WAS" ]; then printf '%s\n' "$WAS" >"$SEARCHED"; else rm -f "$SEARCHED"; fi
 else
   date +%s >"$SEARCHED"
@@ -53,7 +55,7 @@ if [ -n "$NO" ]; then
   echo "Soulseek said no: that name is taken with a different password. Run this again with another name."; exit 1
 elif echo "$OUT" | grep -q -i -E "$SERVERSIDE"; then
   echo "Soulseek's server isn't taking sign-ins right now. Run this again later."; exit 1
-elif echo "$OUT" | grep -q -i -E "login failed|failed to (connect|resolve)|resolve address|unreachable"; then
+elif echo "$OUT" | grep -q -i -E "login failed|$OFFLINE"; then
   echo "Soulseek didn't answer that sign-in. Check the internet, then run this again (or try another name)."; exit 1
 elif echo "$OUT" | grep -q -i -E "error|exception"; then
   echo "Couldn't check it right now:"; echo "$OUT" | grep -i -E "error|exception" | tail -2; exit 1
