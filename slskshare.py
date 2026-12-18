@@ -78,6 +78,11 @@ def _now():
     return time.time()
 
 
+def _mono():
+    """Time that runs only while the Mac is awake (never set back): how long slskd could have been uploading."""
+    return time.monotonic()
+
+
 def _dump(path, data):
     """Written whole or not at all, readable by this Mac's user only (mkstemp makes it 0600)."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=os.path.basename(path) + ".")
@@ -150,6 +155,14 @@ def managed(binary, dir):
     except (OSError, IndexError):
         return False
     return h.hexdigest() == want
+
+SEARCH_RAN = re.compile(r"SongJob|search|result", re.I)
+
+
+def search_ran(text):
+    """True when sockseek's output shows a search made (its lines about one), whatever else it says."""
+    return bool(SEARCH_RAN.search(text or ""))
+
 
 def auth_text(text):
     """The log's lines that could be about the sign-in: none about a song, a search, a transfer or a file, whose
@@ -321,9 +334,10 @@ def _made_here(rel, st):
 
 def _clear(root, keep=lambda rel, st: False):
     """Every entry links() could have made under root removed, but those keep() keeps; empty folders removed. The
-    walk never follows a link (a linked folder is removed as the link it is). A link that can't be removed is raised
-    once the rest are done (one that should stop being shared and can't: the caller stops slskd)."""
-    failed = None
+    walk never follows a link (a linked folder is removed as the link it is). One that can't be removed (a locked
+    file) is skipped and logged, and the rest go on: one stuck file never stops sharing as a whole. The paths
+    skipped are returned."""
+    stuck = []
     for r, dirs, files in os.walk(root, topdown=False):
         for fn in files + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
             p = os.path.join(r, fn)
@@ -338,14 +352,14 @@ def _clear(root, keep=lambda rel, st: False):
                 except FileNotFoundError:
                     pass
                 except OSError as e:
-                    failed = failed or e
+                    stuck.append(rel)
+                    print(f"slskshare: couldn't remove {rel} from the share folder: {e.strerror or e}", file=sys.stderr)
         for d in dirs:
             try:
                 os.rmdir(os.path.join(r, d))  # (only when empty)
             except OSError:
                 pass
-    if failed:
-        raise failed
+    return stuck
 
 
 def links(dir, music, root, make=True):
@@ -745,7 +759,7 @@ class Sharer:
         self.installed_at = 0.0
         self.need_install = False
         self.counted = 0.0  # when today's uploads were last counted
-        self.good = 0.0  # when they were last counted with an answer (or slskd started): charge() counts from it
+        self.good = 0.0  # _mono() when they were last counted with an answer (or slskd started): charge() counts from it
         self.unknown = 0.0  # since when they couldn't be (0: they could)
         self.api_down = 0.0  # since when slskd itself hasn't answered (0: it has)
         self.share = os.path.join(dir, LINKS, os.path.basename(os.path.normpath(music)) or "Music")
@@ -873,7 +887,7 @@ class Sharer:
                 self._set("missing")
                 return False
             log.close()
-            self.good = _now()  # (nothing went out before it started)
+            self.good = _mono()  # (nothing went out before it started)
             try:  # until it is watched, a slskd whose process id couldn't be kept or whose watcher couldn't start is ended
                 self._watch()
             except BaseException:
@@ -970,11 +984,11 @@ class Sharer:
     def charge(self):
         """slskd's uploads since the last count it answered can't be known: the most that could have gone out at
         SPEED since then, and until it has ended (STOP_WAIT), is added to today's (SENT). Over, never under: the
-        daily cap holds whatever slskd did meanwhile."""
-        since = self.good or self.started
-        if not since:
+        daily cap holds whatever slskd did meanwhile. Awake time only (_mono(): a Mac asleep uploads nothing), and
+        never more than WORST: slskd is always stopped within WORST of its last count (an outage, a hung API)."""
+        if not self.good:
             return
-        n = int(SPEED * 1024 * (max(0.0, _now() - since) + STOP_WAIT))
+        n = int(SPEED * 1024 * min(max(0.0, _mono() - self.good) + STOP_WAIT, WORST))
         path, day = os.path.join(self.dir, SENT), _day()
         got = _load(path, {})
         today = got.get("today", 0) if got.get("day") == day and isinstance(got.get("today"), int) else 0
@@ -983,7 +997,7 @@ class Sharer:
             _dump(path, {"day": day, "today": today + n, "ids": ids})
         except OSError:
             pass
-        self.good = _now()
+        self.good = _mono()
 
     def _backoff(self, wait):
         self.not_before = max(self.not_before, _now() + max(wait, GAP))
@@ -1109,7 +1123,7 @@ class Sharer:
             _dump(path, {"day": day, "today": today, "ids": ids})
         except OSError:
             pass
-        self.good = _now()
+        self.good = _mono()
         return today
 
     def step(self):

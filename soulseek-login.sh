@@ -37,12 +37,14 @@ LEFT=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + 220 - $(date +%s) ))
 WAS="$(cat "$SEARCHED" 2>/dev/null)"
 date +%s >"$SEARCHED"
 OUT="$("$SOCKSEEK" "Daft Punk - Around the World" -s --print results --config "$CONF" --no-progress 2>&1)"
+# A search made (its lines about one): its spacing stays, whatever the sign-in lines say.
+RAN="$(echo "$OUT" | grep -i -E 'SongJob|search|result')"
 # (only lines about the sign-in: a found file's name can say anything)
 OUT="$(echo "$OUT" | grep -v -i -E 'SongJob|search|download|transfer|upload|result|enqueue|\.(mp3|flac|wav|aiff?|m4a|ogg|opus|alac|aac)\b')"
 # The server turning every sign-in away for now (full, private, an old version) is never the password.
 SERVERSIDE='SVRFULL|SVRPRIVATE|INVALIDVERSION'
 NO="$(echo "$OUT" | grep -v -i -E "$SERVERSIDE" | grep -i -E "invalid ?pass|rejected login|logged out|unauthor")"
-if [ -n "$NO" ] || echo "$OUT" | grep -q -i -E "login failed|$SERVERSIDE"; then
+if [ -z "$RAN" ] && { [ -n "$NO" ] || echo "$OUT" | grep -q -i -E "login failed|$SERVERSIDE"; }; then
   if [ -n "$WAS" ]; then printf '%s\n' "$WAS" >"$SEARCHED"; else rm -f "$SEARCHED"; fi
 else
   date +%s >"$SEARCHED"

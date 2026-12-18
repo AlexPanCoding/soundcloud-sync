@@ -587,14 +587,15 @@ def _slsk_check(user, pw):
             os.remove(conf)
         except OSError:
             pass
+    ran = slskshare.search_ran(out)  # (a search made: its spacing stays, whatever the sign-in lines say)
     out = slskshare.auth_text(out)  # (the results' file names can say anything)
     server = slskshare.SERVER_SIDE.search(out)  # (the server turning sign-ins away for now: not the password)
     login_failed = re.search(r"login failed", out, re.I)
     if any(re.search(r"invalid ?pass|rejected login|logged out|unauthor", line, re.I)
            and not slskshare.SERVER_SIDE.search(line) for line in out.splitlines()):
-        slskshare.searched(DIR, was)  # (signed in never: no search made)
+        slskshare.searched(DIR) if ran else slskshare.searched(DIR, was)  # (put back unless a search was made)
         return "Soulseek said no: that name is taken with a different password. Try another name."
-    if server or login_failed:
+    if (server or login_failed) and not ran:
         slskshare.searched(DIR, was)  # (the sign-in itself failed: no search made)
     else:
         slskshare.searched(DIR)  # (one search, just now: the next sync's waits its turn after it)

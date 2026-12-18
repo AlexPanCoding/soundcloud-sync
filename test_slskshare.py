@@ -3,7 +3,7 @@
 Without slskd or a Soulseek account: a stand-in slskd (a shell script) and a stand-in of its web API. With
 CRATE_SLSKD=<path to slskd> the real slskd is also run against a pretend Soulseek server on this Mac (no account,
 no password, nothing sent to Soulseek)."""
-import hashlib, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, unittest
+import hashlib, io, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 
 import dj, slskshare
@@ -471,7 +471,9 @@ class Sharing(unittest.TestCase):
             sh.counted = 0
             sh.step()
             self.assertTrue(sh.running())  # (one miss: still sharing)
-        with mock.patch.object(slskshare, "_now", lambda: time.time() + 61):
+        later = time.monotonic() + 61
+        with mock.patch.object(slskshare, "_now", lambda: time.time() + 61), \
+                mock.patch.object(slskshare, "_mono", lambda: later):
             sh.counted = 0
             sh.step()
         self.assertFalse(sh.running())
@@ -747,7 +749,8 @@ class Sharing(unittest.TestCase):
         t = time.localtime()
         clock = [time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 9, 0, 0, 0, 0, -1))]  # (all in one day)
         unseen = 0.0
-        with mock.patch.object(slskshare, "_now", lambda: clock[0]):
+        with mock.patch.object(slskshare, "_now", lambda: clock[0]), \
+                mock.patch.object(slskshare, "_mono", lambda: clock[0]):
             for _ in range(200):
                 sh.not_before = 0
                 sh.step()
@@ -768,6 +771,53 @@ class Sharing(unittest.TestCase):
             self.assertEqual(sh.state["state"], "capped")
             self.assertGreaterEqual(slskshare.sent_today(self.dir), slskshare.SPEED * 1024 * unseen)
         self.assertLessEqual(slskshare.SPEED * 1024 * unseen, slskshare.DAILY)  # (the most that really went out)
+
+    def test_a_mac_that_slept_is_never_charged_for_its_sleep(self):
+        """The Mac sleeps 8 hours with slskd running, and on waking its uploads can't be counted: what is charged is
+        awake time only, and never more than WORST (slskd is always stopped within it), so sharing isn't capped
+        for the rest of the day."""
+        self.logged_in = True
+        awake = [1000.0]
+        with mock.patch.object(slskshare, "_mono", lambda: awake[0]):
+            self.sh.step()
+            self.assertTrue(self.sh.running())
+            awake[0] += 8 * 3600  # (as if the clock had run on through the sleep)
+            self.answer = lambda path: (_ for _ in ()).throw(OSError("no answer"))
+            self.want = False
+            self.sh.step()
+        self.assertFalse(self.sh.running())
+        self.assertLessEqual(slskshare.sent_today(self.dir), slskshare.SPEED * 1024 * slskshare.WORST)
+        self.assertGreater(slskshare.sent_today(self.dir), 0)
+        self.assertLess(slskshare.sent_today(self.dir), slskshare.limit(slskshare.DAILY))
+
+    def test_one_link_that_cant_be_removed_never_stops_sharing(self):
+        """A song thrown back whose link can't be removed (a locked file): that one is skipped and logged, the
+        others are still pruned, and sharing goes on (never an error every turn)."""
+        for rel in ("a.mp3", "b.mp3", "c.mp3"):
+            self.song(rel)
+        self.approve("a.mp3", "b.mp3", "c.mp3")
+        self.logged_in = True
+        self.sh.step()
+        self.assertEqual(self.shared(), {"a.mp3", "b.mp3", "c.mp3"})
+        os.remove(os.path.join(self.dir, "safety-ok.tsv"))
+        self.approve("c.mp3")  # a and b thrown back
+        real = os.unlink
+        def unlink(p, *a, **k):
+            if os.path.basename(p) == "a.mp3":
+                raise PermissionError(1, "Operation not permitted")
+            return real(p, *a, **k)
+        err = io.StringIO()
+        with mock.patch.object(slskshare.os, "unlink", unlink), mock.patch.object(sys, "stderr", err):
+            self.assertEqual(slskshare._clear(self.sh.share, lambda rel, st: rel == "c.mp3"), ["a.mp3"])
+            self.sh.pruned = 0
+            self.sh.step()
+        self.assertEqual(self.shared(), {"a.mp3", "c.mp3"})  # b pruned, a stuck
+        self.assertIn("a.mp3", err.getvalue())
+        self.assertTrue(self.sh.running())
+        self.assertNotEqual(self.sh.state.get("state"), "error")
+        self.sh.pruned = 0
+        self.sh.step()  # unlocked: it goes on the next look
+        self.assertEqual(self.shared(), {"c.mp3"})
 
     def test_a_stop_with_its_uploads_counted_charges_nothing_more(self):
         self.logged_in = True
@@ -1251,6 +1301,19 @@ class AppSide(unittest.TestCase):
         out_at = sh.index('OUT="$("$SOCKSEEK"')
         self.assertIn('date +%s >"$SEARCHED"', sh[out_at:])  # noted again once the search ended
         self.assertIn('printf \'%s\\n\' "$WAS" >"$SEARCHED"', sh[out_at:])  # put back when it never searched
+
+    def test_a_search_made_keeps_its_spacing_whatever_the_sign_in_lines_say(self):
+        """sockseek searched, then logged a lost sign-in: the search still counts, so the spacing is never put back."""
+        clock = [time.time()]
+        with mock.patch.object(slskshare, "_now", lambda: clock[0]):
+            for out in (TIMED_OUT + "Results: 3\n", "Searching: Daft Punk\n" + TIMED_OUT):
+                _, seen = self.check(out, searched=clock[0] - 300)
+                self.assertEqual(seen["searched"], slskshare.WINDOW, out)
+        with open(os.path.join(HERE, "soulseek-login.sh")) as f:
+            sh = f.read()
+        self.assertIn("RAN=\"$(echo \"$OUT\" | grep -i -E 'SongJob|search|result')\"", sh)
+        self.assertLess(sh.index("RAN="), sh.index('OUT="$(echo "$OUT" | grep -v'))  # (before the search lines go)
+        self.assertIn('if [ -z "$RAN" ] && {', sh)
 
     def test_a_full_server_is_not_a_wrong_password_at_the_sign_in_check(self):
         said, _ = self.check("The server rejected login attempt: SVRFULL")
