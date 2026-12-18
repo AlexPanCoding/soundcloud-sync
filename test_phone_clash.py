@@ -28,7 +28,8 @@ const fetch = async (u, o) => {
             json: async () => ({error: 'Signed in to another account.', account: signedIn})};
   return {ok: true, status: 200, headers: {get: h => h === 'Date' ? date : null}, json: async () => answer(body)};
 };
-let songs = [], listAt = 0, cur = null;
+let songs = [], listAt = 0, cur = null, view = [];
+const $ = (() => { const els = {}; return id => els[id] = els[id] || {innerHTML: ''}; })();
 const notes = () => {}, toast = () => {}, online = () => {}, takePacks = () => {};
 let listed = 0, relist = null, listTry = 0, rid = (() => { let i = 0; return () => 'r' + ++i; })();
 const freshList = async () => { listed++; if (relist) { songs = relist; listAt = Date.now() + 1;
