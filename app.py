@@ -2539,7 +2539,7 @@ def grid_save(body):
     if body.get("older"):  # (the grid of an old rekordbox row folded into this song: gridedit.keep_older)
         if gridedit.use_older(DIR, rel, was) is None:
             return "There's no older beat grid for this song."
-        dj_run(8)
+        dj_change("grid", 8)  # (noted as waiting for your main USB, like any grid edit)
         return None
     try:
         bpm, t0, b0 = float(body["bpm"]), float(body["t0"]), int(body.get("b0") or 1)

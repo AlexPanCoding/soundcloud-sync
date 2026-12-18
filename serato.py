@@ -159,7 +159,7 @@ def renamed(here, places, moves, follow, names):
     # place, which follow(here) finds. So "Album/01 Intro.mp3" renamed is never the line of another "01 Intro.mp3"
     # filed here, and "01 Intro.mp3" renamed "Album B/Outro.mp3" never settles "Album B/01 Intro.mp3")
     # (a record that leads elsewhere, or anywhere unsure, is evidence too: then the line stays, whatever names say)
-    if here in {n(a) for a in moves}:
+    if here.casefold() in {n(a).casefold() for a in moves}:  # (a USB's names, as the lookups here, by case alone too)
         return ""
     recs = [a for a in moves if "/" not in n(a) and n(a).casefold() == base]
     if recs:
@@ -175,7 +175,9 @@ def renamed(here, places, moves, follow, names):
     # another cut; and one source that names those artists with that title)
     named = lambda p: _fold((lambda t: t[2] if t[1] else t[0])(os.path.splitext(os.path.basename(p))[0].partition(" - ")))
     known = names()
-    fits = lambda k: bool(k) and k["now"] == {title} and (who, title) in k["pairs"]
+    # (a song's saved details, as the library had them when it left the Mac, never make a match alone: one that
+    # names another title, "Home (Extended Mix)", rules it out)
+    fits = lambda k: bool(k) and k["now"] == {title} and k["loose"]["now"] == {title} and (who, title) in k["pairs"]
     could = lambda k: bool(k) and title in k["loose"]["now"] and (who, title) in k["loose"]["pairs"]
     hit = [r for r, p in near.items() if os.path.splitext(p)[1].lower() == ext.lower() and named(p) == title
            and could(known.get(r))]
@@ -205,8 +207,18 @@ def settles(usb, app, src, f, memo=None):
     lib = ledger.one(led, ledger.find(led, library(usb), library(usb, old=True)))
     paths = lib.get("paths", {}) if isinstance(lib, dict) else {}
     full = dj.moves(app, src)
-    # (write() holds the line of a song whose file isn't on the USB now: settled only once its copy is there)
-    on_usb = lambda r: bool(usbcopy.where(app, crate, r)) or os.path.isfile(os.path.join(crate, r))
+    memo = {} if memo is None else memo
+
+    def deck():  # (the deck's songs where they sit on the USB, read once)
+        if "at" not in memo:
+            memo["at"], memo["kept"] = deck_at(app, src, crate)
+        return memo["at"]
+
+    def on_usb(r):  # (write()'s own "there": a kind of file Serato plays, a song of the deck, its file at its place
+        # on the USB; any other the writer leaves the line waiting for, so it isn't settled)
+        at = deck()
+        r = {unicodedata.normalize("NFC", k): k for k in at}.get(unicodedata.normalize("NFC", r or ""))
+        return bool(r) and r.lower().endswith(KINDS) and os.path.isfile(os.path.join(crate, at[r]))
 
     def follow(r, moved=False):  # the song r is, or "" (moved: only by a record of a step from r, never a name alone)
         r, hops = unicodedata.normalize("NFC", r or ""), 0
@@ -232,9 +244,7 @@ def settles(usb, app, src, f, memo=None):
         return True
     keep = follow(here, moved=True)
     if not keep:  # (renamed in its folder on the USB: write()'s own renamed(), the deck's songs where they sit)
-        memo = {} if memo is None else memo
-        if "at" not in memo:
-            memo["at"], memo["kept"] = deck_at(app, src, crate)
+        deck()
         nf = {unicodedata.normalize("NFC", r): r for r in memo["at"]}
 
         def to(r):  # (write()'s own follow: along the records to a song of the deck, its file on the Mac or not)
@@ -264,15 +274,22 @@ def deck_at(app, src, crate):
     rels = dj.tracks(app, src)
     have = {nfc(r) for r in rels}
     kept = [s for s in removed.kept(app) if nfc(s["rel"]) not in have]
-    at = layout.places(crate, rels + [s["rel"] for s in kept])
+    off = removed.off_usb(app)
+    rels = [r for r in rels if nfc(r) not in off]  # (kept off the USB: never looked for)
+    # (the copy the deck run picks, The Crate's own over one he put in another folder: layout.arrange)
+    at = layout.places(crate, rels + [s["rel"] for s in kept], d=app)
     at = {r: at.get(r, r) for r in rels + [s["rel"] for s in kept]}
+    by = None
     for r, p in at.items():
         if not os.path.isfile(os.path.join(crate, p)):
-            at[r] = usbcopy.where(app, crate, r) or p
-    off = removed.off_usb(app)
+            if by is None:  # (The Crate's record of its copies, read once: usbcopy.where for each song)
+                by = {}
+                for q, e in usbcopy.entry(usbcopy.load(app), crate).get("files", {}).items():
+                    if isinstance(e, dict) and e.get("rel"):
+                        by.setdefault(e["rel"], []).append((q, e))
+            at[r] = next((q for q, e in by.get(nfc(r), []) if usbcopy.matches(e, os.path.join(crate, q))), "") or p
     kept = [s for s in kept if os.path.isfile(os.path.join(crate, at[s["rel"]]))]
-    keep = {s["rel"] for s in kept} | {r for r in rels if nfc(r) not in off}
-    return {r: p for r, p in at.items() if r in keep}, kept
+    return {r: p for r, p in at.items() if r in set(rels) | {s["rel"] for s in kept}}, kept
 
 
 def deck_names(app, at, kept):
@@ -337,7 +354,17 @@ def write(usb, songs, lists, app=None, src=None):
     stays = []
     handed = lambda: stays[0] if stays else stays.append(twins.handed(app)) or stays[0]
 
+    swaps = {}  # (a line of The Crate's whose song it proved is another one now: the record follows it, ledger.plan)
+    wrote_for = lib.get("paths", {})
+
     def key(p):
+        k = place_key(p)
+        old = wrote_for.get(unicodedata.normalize("NFC", p))
+        if old and k not in (GONE, old) and not k.startswith("path:") and old not in at:
+            swaps[old] = k
+        return k
+
+    def place_key(p):
         p = unicodedata.normalize("NFC", p)
         if p in rel_of:
             return rel_of[p]
@@ -383,9 +410,10 @@ def write(usb, songs, lists, app=None, src=None):
                 keys.append(k)
         current.append((f, keys))
     seen = set(lib.get("seen", [])) if "seen" in lib else {k for _, ks in current for k in ks}
+    seen |= {swaps[k] for k in seen if k in swaps}  # (a song renamed: the same song, not new here)
     fresh = {r for _, rs in want for r in rs if r not in seen}  # a song no crate of The Crate's had: new here
     hold = {r for r in at if r not in there}  # its file isn't on the USB now: its line stays where it is
-    lists_now, delete = ledger.plan(lib, current, want, fresh, hold)
+    lists_now, delete = ledger.plan(lib, current, want, fresh, hold, swap=swaps)
     lib["seen"] = sorted(seen | {r for _, rs in want for r in rs})
     wrote = gone = 0
     for f in delete:  # a crate The Crate made that has nothing left in it, nothing of his

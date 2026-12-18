@@ -317,6 +317,14 @@ class UndoApart(unittest.TestCase):
         self.assertEqual(eng.mp3[self.REL]["cues"]["hot:A"], {"ms": 1000, "name": "Later"})
         self.assertEqual(mac.cues(self.REL)["hot:A"], {"ms": 4000, "name": "Mine"})
 
+    def test_a_newer_cue_before_engines_start_never_takes_your_cue_at_0(self):
+        """The newer one at 20 ms is before Engine's start (-20 ms there): The Crate never put it there, so Engine's
+        own cue at 0 of that name is yours, and stays (Codex)."""
+        mine = {"ms": 0, "name": "Deck"}
+        mac, eng, line = self.run_undo(dict(mine), new={"ms": 20, "name": "Deck"})
+        self.assertEqual(eng.mp3[self.REL]["cues"]["hot:A"], mine)
+        self.assertEqual(mac.cues(self.REL)["hot:A"], {"ms": 4000, "name": "Mine"})
+
     def test_engine_not_writable_waits(self):
         mac, eng, line = self.run_undo({"ms": 7960, "name": "Deck"}, writable=False)
         self.assertEqual(eng.mp3[self.REL]["cues"]["hot:A"], {"ms": 7960, "name": "Deck"})

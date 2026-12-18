@@ -25,6 +25,11 @@ class FixClears(dead_rows.DeadRows):
             p.start()
             self.addCleanup(p.stop)
 
+    def library(self, *rels):
+        """The songs of the library (safety-ok.tsv: dj.tracks), the ones a deck run hands the Serato step."""
+        with open(os.path.join(self.dir, "safety-ok.tsv"), "a") as f:
+            f.writelines(f"{r}\n" for r in rels)
+
     def check(self):
         """The health check's rows of the decks' libraries: {where: (fix, act)} (a look only: it writes nothing)."""
         self.db.session.commit()
@@ -85,6 +90,7 @@ class FixClears(dead_rows.DeadRows):
                 fh.write(serato.crate(lines))
         with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
             f.write(f"{old}\t{rel}\n")  # (its very place: the proof)
+        self.library(rel, "EDM/b.mp3")
         gone = os.path.join(self.usb, web, old)
         self.assertEqual(self.check()[gone][0], "fixable")
         songs = [{"rel": rel}, {"rel": "EDM/b.mp3"}]
@@ -293,6 +299,72 @@ class FixClears(dead_rows.DeadRows):
         for lines in after.values():
             self.assertIn("EDM/Electro/A - Home.mp3", lines)
 
+    def test_a_song_kept_on_the_usb_whose_saved_title_is_another_mix_never_settles_a_line(self):
+        """Kept on the USB only, "B & A - Home.mp3" was saved as "Home (Extended Mix)": its file name alone fits the
+        gone "A & B - Home.mp3", but its saved title names another mix, so the line stays (Codex)."""
+        gone, after, before = self._renamed(moved=False, first="Z - Other.mp3", old="A & B - Home.mp3",
+                                            kept=({"rel": "B & A - Home.mp3", "artist": "B & A",
+                                                   "title": "Home (Extended Mix)"},))
+        self.assertEqual(before, ("yours", ""))
+        for lines in after.values():
+            self.assertIn("EDM/Electro/A & B - Home.mp3", lines)
+
+    def test_a_record_from_the_lines_place_in_another_case_keeps_it(self):
+        """The Crate's record says the song at the line's place (spelled "edm/electro/...", the USB doesn't care)
+        went elsewhere: the line is that song's, never the one here whose names fit (Codex)."""
+        away = "House/Frostbite.mp3"
+        gone, after, before = self._renamed(moved=False, tags={self.NEW: self.TAGS}, elsewhere=(away,),
+                                            records=((f"edm/electro/{self.OLD}", away),))
+        self.assertEqual(before, ("yours", ""))
+        for lines in after.values():
+            self.assertIn(f"EDM/Electro/{self.OLD}", lines)
+
+    def test_health_sees_the_copy_the_deck_run_picks(self):
+        """A song twice on the USB: his own copy in a folder that sorts first, The Crate's in another. The deck run
+        uses The Crate's (layout.arrange), and so does Health's picture of it (Codex); the record of its copies is
+        read once, not once a song."""
+        import layout, usbcopy
+        self.put("EDM/House/x.mp3", 5, where=self.crate)
+        self.put("Other/x.mp3", 5, where=self.crate)
+        usbcopy.put(self.dir, self.crate, os.path.join(self.crate, "Other/x.mp3"), "x.mp3")
+        self.assertEqual(layout.places(self.crate, ["x.mp3"]), {"x.mp3": "EDM/House/x.mp3"})
+        self.assertEqual(layout.places(self.crate, ["x.mp3"], d=self.dir), {"x.mp3": "Other/x.mp3"})
+        for r in ("Album/a.mp3", "Album/b.mp3", "Album/c.mp3", "x.mp3"):
+            self.put(r, 6, where=self.src)
+        self.library("Album/a.mp3", "Album/b.mp3", "Album/c.mp3", "x.mp3")
+        real, n = usbcopy.load, []
+        with mock.patch.object(usbcopy, "load", lambda d: n.append(1) or real(d)):
+            at, _ = serato.deck_at(self.dir, self.src, self.crate)
+        self.assertEqual(at.get("x.mp3"), "Other/x.mp3")
+        self.assertLessEqual(len(n), 2)
+
+    def test_a_renamed_song_still_leaves_its_old_genre_crate(self):
+        """old.mp3 became new.mp3 (The Crate's record), then its genre changed: The Crate still owns its line, so it
+        leaves the old genre's crate rather than staying there as if he had put it in (Codex)."""
+        for where in (self.crate, self.src):
+            self.put("old.mp3", 3, where=where)
+        sub = os.path.join(self.usb, "_Serato_", "Subcrates")
+        web = serato.place.web(self.usb)
+
+        def crate(g):
+            try:
+                with open(os.path.join(sub, f"{serato.FOLDER}%%{g}.crate"), "rb") as fh:
+                    return [t[len(web) + 1:] for t in serato.tracks(fh.read())]
+            except OSError:
+                return []
+        serato.write(self.usb, [{"rel": "old.mp3"}], [["House", ["old.mp3"]]], self.dir, self.src)
+        self.assertEqual(crate("House"), ["old.mp3"])
+        for where in (self.crate, self.src):
+            os.rename(os.path.join(where, "old.mp3"), os.path.join(where, "new.mp3"))
+        with open(os.path.join(self.dir, "dj-moved.tsv"), "w") as f:
+            f.write("old.mp3\tnew.mp3\n")
+        self.library("new.mp3")
+        serato.write(self.usb, [{"rel": "new.mp3"}], [["House", ["new.mp3"]]], self.dir, self.src)
+        self.assertEqual(crate("House"), ["new.mp3"])
+        serato.write(self.usb, [{"rel": "new.mp3"}], [["Techno", ["new.mp3"]]], self.dir, self.src)
+        self.assertEqual(crate("Techno"), ["new.mp3"])
+        self.assertEqual(crate("House"), [])
+
     def test_a_title_tag_with_a_dash_of_its_own_is_the_whole_title(self):
         """Tagged A & B, "Home - Extended Mix", its file "B - Home - Extended Mix.mp3": the gone
         "A & B - Home - Extended Mix.mp3" line beside it is that song."""
@@ -440,6 +512,7 @@ class FixClears(dead_rows.DeadRows):
         """The record proves where y.mp3 went, but he took that song's copy off the USB: the Serato step holds its
         line (it can't point at a file that isn't there), so Health never calls it fixable."""
         self.put("z.mp3", 3, where=self.src)
+        self.library("z.mp3")
         folder = os.path.join(self.usb, "_Serato_", "Subcrates")
         os.makedirs(folder)
         web = serato.place.web(self.usb)
@@ -516,6 +589,7 @@ class FixClears(dead_rows.DeadRows):
             self.put("x.mp3", 3, where=where)
         for f in ("Old/x.mp3", "Spare/x.mp3", "gone.mp3"):
             self.put(f, 2, where=self.crate)
+        self.library("x.mp3")
         folder = os.path.join(self.usb, "_Serato_", "Subcrates")
         os.makedirs(folder)
         web = serato.place.web(self.usb)
