@@ -19,7 +19,7 @@ turned your downloads away ("Banned", "File not shared.": what Soulseek programs
 and sign-ins the server didn't answer (a blocked account gets no answer at all, see SLSKPROTOCOL.md). No internet,
 or Soulseek's server out of reach, is "offline" and never counts as blocked: "noanswer" only when the server could be
 reached (reachable()). The page shows one line from it (app.py's soulseekShare)."""
-import hashlib, json, os, re, secrets, signal, socket, stat, subprocess, sys, tempfile, threading, time, urllib.request
+import contextlib, fcntl, hashlib, json, os, re, secrets, signal, socket, stat, subprocess, sys, tempfile, threading, time, urllib.request
 
 def _pinned():
     """soulseek-share.sh's pinned slskd version ("" when it can't be read)."""
@@ -118,6 +118,14 @@ OFFLINE = re.compile(r"Connection refused|SVRFULL|SVRPRIVATE|INVALIDVERSION|Fail
                      r"Network is unreachable|Network is down|No route to host|Host is down|"
                      r"NetworkUnreachable|HostUnreachable|HostNotFound|TryAgain|Temporary failure in name", re.I)
 KICK = re.compile(r"Kicked from server|KickedFromServer|Relogged", re.I)
+# The server turning every sign-in away for a while (full, private, an old version): the same "rejected login" words,
+# but nothing to do with the name or password, so never "refused" (that one is not tried again until it changes).
+SERVER_SIDE = re.compile(r"SVRFULL|SVRPRIVATE|INVALIDVERSION", re.I)
+
+
+def refused(text):
+    """A line of text says Soulseek turned this name and password down (not a server-side reason: SERVER_SIDE)."""
+    return any(REFUSED.search(line) and not SERVER_SIDE.search(line) for line in text.splitlines())
 # Anything that only happens signed in: a file found, a download tried.
 SIGNED_IN = re.compile(r"SongJob: (?:succeeded|downloading):|download attempt failed:")
 
@@ -173,7 +181,7 @@ def read_run(text):
             if turned_away(r) and peer:
                 away.add(peer)
     signed_in, auth = bool(SIGNED_IN.search(text)), auth_text(text)
-    login = ("refused" if REFUSED.search(auth) else "kicked" if KICK.search(auth) else "ok" if signed_in
+    login = ("refused" if refused(auth) else "kicked" if KICK.search(auth) else "ok" if signed_in
              else "offline" if OFFLINE.search(text) else "noanswer" if NO_REPLY.search(text)
              else "ok" if "Logging in as" in text else "")
     return {"refused": reasons, "turnedAway": len(away), "login": login}
@@ -289,6 +297,57 @@ def approved(dir, music):
     return out
 
 
+def _own_dir(path, make=False):
+    """path is a folder of this Mac's user's own, never a link to one (os.walk would follow a link given as its top:
+    a link to a music library there, and turning sharing off would empty that library). make: made when missing."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        if not make:
+            return False
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        st = os.lstat(path)
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+
+
+def _made_here(rel, st):
+    """An entry of the share folder that links() could have made: a link, or a song's hard link (this user's file
+    with an audio name, nothing hidden). Anything else found there is never removed."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and re.search(r"\.(?:" + AUDIO + r")$", rel, re.I)
+            and not any(p.startswith(".") for p in rel.split(os.sep)))
+
+
+def _clear(root, keep=lambda rel, st: False):
+    """Every entry links() could have made under root removed, but those keep() keeps; empty folders removed. The
+    walk never follows a link (a linked folder is removed as the link it is). A link that can't be removed is raised
+    once the rest are done (one that should stop being shared and can't: the caller stops slskd)."""
+    failed = None
+    for r, dirs, files in os.walk(root, topdown=False):
+        for fn in files + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
+            p = os.path.join(r, fn)
+            rel = os.path.relpath(p, root)
+            try:
+                have = os.lstat(p)
+            except OSError:
+                continue
+            if _made_here(rel, have) and not keep(rel, have):
+                try:
+                    os.unlink(p)  # only a link The Crate made here: the song stays where it is
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    failed = failed or e
+        for d in dirs:
+            try:
+                os.rmdir(os.path.join(r, d))  # (only when empty)
+            except OSError:
+                pass
+    if failed:
+        raise failed
+
+
 def links(dir, music, root, make=True):
     """root (The Crate's own folder, LINKS) made to hold a hard link to each approved() song and nothing else: the
     same file, so no room is taken and the song is never changed, and what slskd shares. A song that is no longer
@@ -299,25 +358,17 @@ def links(dir, music, root, make=True):
     if (real_root == real_music or real_root.startswith(real_music + os.sep)
             or real_music.startswith(real_root + os.sep)):
         raise ValueError("the share folder must be apart from the music folder")
-    want = {rel: st for rel, st in approved(dir, music)}
-    if not make and not os.path.isdir(root):
+    if not make and not os.path.lexists(root):  # (nothing to prune: never a scan of the whole library for it)
         return 0
-    os.makedirs(root, mode=0o700, exist_ok=True)
-    for r, dirs, files in os.walk(root, topdown=False):
-        for fn in files + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
-            p = os.path.join(r, fn)
-            st, have = want.get(os.path.relpath(p, root)), None
-            try:
-                have = os.lstat(p)
-            except OSError:
-                continue
-            if st is None or not stat.S_ISREG(have.st_mode) or (have.st_dev, have.st_ino) != (st.st_dev, st.st_ino):
-                os.unlink(p)  # only a link The Crate made here: the song stays where it is
-        for d in dirs:
-            try:
-                os.rmdir(os.path.join(r, d))  # (only when empty)
-            except OSError:
-                pass
+    if not _own_dir(os.path.dirname(root), make) or not _own_dir(root, make):
+        raise ValueError("the share folder must be The Crate's own folder, not a link to another")
+    want = {rel: st for rel, st in approved(dir, music)}
+
+    def keep(rel, have):  # an approved song's own link, still its link
+        st = want.get(rel)
+        return (st is not None and stat.S_ISREG(have.st_mode)
+                and (have.st_dev, have.st_ino) == (st.st_dev, st.st_ino))
+    _clear(root, keep)
     n = 0
     for rel, st in want.items() if make else ():
         dst = os.path.join(root, rel)
@@ -342,19 +393,16 @@ def links(dir, music, root, make=True):
 
 
 def unshare(root):
-    """Everything in the share folder removed (sharing turned off): only links, so the songs stay where they are and
-    a song thrown away later frees its room."""
-    for r, dirs, files in os.walk(root, topdown=False):
-        for fn in files + [d for d in dirs if os.path.islink(os.path.join(r, d))]:
-            try:
-                os.unlink(os.path.join(r, fn))
-            except OSError:
-                pass
-        for d in dirs:
-            try:
-                os.rmdir(os.path.join(r, d))
-            except OSError:
-                pass
+    """Everything links() made in the share folder removed (sharing turned off): only links, so the songs stay where
+    they are and a song thrown away later frees its room. A share folder that is a link, or not this user's, is
+    never touched (False)."""
+    if not _own_dir(root):
+        return False
+    try:
+        _clear(root)
+    except OSError:
+        pass
+    return True
 
 
 def held(dir, dev=None):
@@ -362,6 +410,8 @@ def held(dir, dev=None):
     disk `dev` only when given. That room is free in all but name: the next look at the share folder frees it
     (Sharer, every PRUNE_EVERY), and what counts free room (liked.py) counts it as free."""
     n = 0
+    if not _own_dir(os.path.join(dir, LINKS)):  # (a link there is never The Crate's share folder)
+        return 0
     for r, _, files in os.walk(os.path.join(dir, LINKS)):
         for fn in files:
             try:
@@ -439,21 +489,52 @@ def _ours(pid):
     return bool(HOLDERS.search(r.stdout.strip())) if r.returncode in (0, 1) else True
 
 
+@contextlib.contextmanager
+def _busy_lock(dir):
+    """Every change to BUSY (a stale note cleared, a note taken, a note given back) happens under one lock shared by
+    every process: a stale note is cleared only if it is still the one found stale, never a newer claim."""
+    try:
+        fd = os.open(os.path.join(dir, BUSY + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:  # (a folder that can't hold it can't hold BUSY either)
+        fd = None
+    if fd is None:
+        yield
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # (the lock goes with it)
+
+
+def _read_busy(path):
+    """BUSY's text, None when there is none."""
+    try:
+        with open(path) as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
 def busy(dir):
     """soulseek.sh's process id while it searches (it is signed in then), else 0. A note left by one that died
     (or whose number is now another program's) is cleared."""
     path = os.path.join(dir, BUSY)
     try:
-        with open(path) as f:
-            pid = int(f.read().strip() or 0)
+        text = _read_busy(path)
+        if text is None:
+            return 0
+        pid = int(text.strip() or 0)
     except (OSError, ValueError):
         return 0
     if pid and _alive(pid) and _ours(pid):
         return pid
-    try:
-        os.remove(path)
-    except OSError:
-        pass
+    with _busy_lock(dir):
+        try:
+            if _read_busy(path) == text:  # (still the stale one: one taken meanwhile stays)
+                os.remove(path)
+        except OSError:
+            pass
     return 0
 
 
@@ -472,7 +553,8 @@ def claim(dir, pid, wait=0):
             try:
                 with os.fdopen(fd, "w") as f:
                     f.write(str(pid))
-                os.link(tmp, path)
+                with _busy_lock(dir):
+                    os.link(tmp, path)
                 return True
             except FileExistsError:
                 pass  # another took it just now
@@ -486,13 +568,14 @@ def claim(dir, pid, wait=0):
 def unclaim(dir, pid):
     """BUSY removed, only if `pid` holds it (a script never clears another's note)."""
     path = os.path.join(dir, BUSY)
-    try:
-        with open(path) as f:
-            if int(f.read().strip() or 0) != pid:
-                return
-        os.remove(path)
-    except (OSError, ValueError):
-        pass
+    with _busy_lock(dir):
+        try:
+            with open(path) as f:
+                if int(f.read().strip() or 0) != pid:
+                    return
+            os.remove(path)
+        except (OSError, ValueError):
+            pass
 
 
 
@@ -510,12 +593,27 @@ def search_wait(dir):
     return left if 0 < left <= WINDOW else 0
 
 
-def searched(dir):
+def searched(dir, was=False):
+    """SEARCHED now. was: what an earlier last_search() read, put back (a test search that never searched: its
+    sign-in failed); None, none was there."""
+    path = os.path.join(dir, SEARCHED)
     try:
-        with open(os.path.join(dir, SEARCHED), "w") as f:
-            f.write(f"{int(_now())}\n")
+        if was is None:
+            os.remove(path)
+            return
+        with open(path, "w") as f:
+            f.write(was if was is not False else f"{int(_now())}\n")
     except OSError:
         pass
+
+
+def last_search(dir):
+    """SEARCHED's text as it is (None: none), for searched(dir, was)."""
+    try:
+        with open(os.path.join(dir, SEARCHED)) as f:
+            return f.read()
+    except OSError:
+        return None
 
 def usable(user, pw):
     """A sign-in the settings files can hold as typed: no quote, backslash or line break (sockseek's settings file
@@ -647,6 +745,7 @@ class Sharer:
         self.installed_at = 0.0
         self.need_install = False
         self.counted = 0.0  # when today's uploads were last counted
+        self.good = 0.0  # when they were last counted with an answer (or slskd started): charge() counts from it
         self.unknown = 0.0  # since when they couldn't be (0: they could)
         self.api_down = 0.0  # since when slskd itself hasn't answered (0: it has)
         self.share = os.path.join(dir, LINKS, os.path.basename(os.path.normpath(music)) or "Music")
@@ -669,8 +768,8 @@ class Sharer:
     # -- what the page sees
     def _set(self, state, **kw):
         self.state = {"state": state, "at": int(_now()), **kw}
-        if "files" in kw and kw["files"]:
-            self.shared = [kw["files"], kw.get("folders", 0)]
+        if "files" in kw:  # (none shared: no counts kept for soulseek.sh to tell the server)
+            self.shared = [kw["files"], kw.get("folders", 0)] if kw["files"] else None
         self._save()
 
     def _save(self):
@@ -774,6 +873,7 @@ class Sharer:
                 self._set("missing")
                 return False
             log.close()
+            self.good = _now()  # (nothing went out before it started)
             try:  # until it is watched, a slskd whose process id couldn't be kept or whose watcher couldn't start is ended
                 self._watch()
             except BaseException:
@@ -808,6 +908,13 @@ class Sharer:
 
     def stop(self, state="off", **kw):
         with self.lock:
+            if self.proc:  # its last uploads counted (or charged) before it ends
+                try:
+                    got = self.count_uploads() if self.proc.poll() is None else None
+                except Exception:
+                    got = None
+                if got is None:
+                    self.charge()
             p, self.proc = self.proc, None
             if p and p.poll() is None:
                 p.terminate()
@@ -849,8 +956,9 @@ class Sharer:
             return ""
 
     def _uploads_unknown(self):
-        """Today's uploads couldn't be counted: sharing pauses after a minute of that (never past the daily cap
-        unseen), and tries again later."""
+        """Today's uploads couldn't be counted: sharing pauses after a minute of that, and tries again later. What
+        could have gone out meanwhile is charged to today (stop(): charge()), so outages one after another never
+        add up past the daily cap unseen."""
         self.unknown = self.unknown or _now()
         if _now() - self.unknown < 60:
             return False
@@ -858,6 +966,24 @@ class Sharer:
         self._backoff(15 * 60)
         self.stop("waiting", until=int(self.not_before))
         return True
+
+    def charge(self):
+        """slskd's uploads since the last count it answered can't be known: the most that could have gone out at
+        SPEED since then, and until it has ended (STOP_WAIT), is added to today's (SENT). Over, never under: the
+        daily cap holds whatever slskd did meanwhile."""
+        since = self.good or self.started
+        if not since:
+            return
+        n = int(SPEED * 1024 * (max(0.0, _now() - since) + STOP_WAIT))
+        path, day = os.path.join(self.dir, SENT), _day()
+        got = _load(path, {})
+        today = got.get("today", 0) if got.get("day") == day and isinstance(got.get("today"), int) else 0
+        ids = got.get("ids") if isinstance(got.get("ids"), dict) else {}
+        try:
+            _dump(path, {"day": day, "today": today + n, "ids": ids})
+        except OSError:
+            pass
+        self.good = _now()
 
     def _backoff(self, wait):
         self.not_before = max(self.not_before, _now() + max(wait, GAP))
@@ -867,7 +993,7 @@ class Sharer:
         text = self._new_log()
         self.tail = (self.tail + text)[-20000:]
         text = auth_text(text)  # (an upload's file name says nothing about the sign-in)
-        if REFUSED.search(text):
+        if refused(text):
             self.refused = self.who_now
             note(self.dir, {"login": "refused"}, "share")
             return self.stop("refused")
@@ -939,6 +1065,9 @@ class Sharer:
             if self.linked != "off":
                 unshare(os.path.join(self.dir, LINKS))
                 self.linked = "off"
+                if self.shared:  # (soulseek.sh no longer tells the server you share them)
+                    self.shared = None
+                    self._save()
             return
         try:
             st = os.stat(os.path.join(self.dir, "safety-ok.tsv"))
@@ -980,6 +1109,7 @@ class Sharer:
             _dump(path, {"day": day, "today": today, "ids": ids})
         except OSError:
             pass
+        self.good = _now()
         return today
 
     def step(self):
@@ -1024,11 +1154,16 @@ class Sharer:
                     self.need_install = False
                     self.install()
             except Exception as e:  # never lets the page's thread die; said in the state instead
-                try:
-                    self._set("error", problem=repr(e)[:200])
-                except Exception:
-                    pass
+                # slskd is stopped first: a turn that failed midway (a link that should have gone and couldn't) must
+                # never leave it sharing unwatched. The backoff then holds the next start.
                 self._backoff(300)
+                try:
+                    self.stop("error", problem=repr(e)[:200])
+                except Exception:
+                    try:
+                        self._set("error", problem=repr(e)[:200])
+                    except Exception:
+                        pass
             self.done.wait(self.tick)
         self.stop("off")
 
@@ -1065,10 +1200,23 @@ def sent_today(dir):
 
 def counts(dir):
     """What soulseek.sh tells the server you share while slskd is paused for its search (the last counts slskd
-    had), else nothing: "files folders"."""
+    had), else nothing: "files folders". Nothing once the share folder holds no song (sharing turned off)."""
+    if not _sharing_any(os.path.join(dir, LINKS)):
+        return ""
     got = _load(os.path.join(dir, STATE), {}).get("shared")
     f, d = got if isinstance(got, list) and len(got) == 2 else (0, 0)
     return f"{f} {d}" if isinstance(f, int) and isinstance(d, int) and f > 0 else ""
+
+
+def _sharing_any(root):
+    """The share folder holds at least one song (stops at the first)."""
+    if not _own_dir(root):
+        return False
+    for r, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        if any(not f.startswith(".") and re.search(r"\.(?:" + AUDIO + r")$", f, re.I) for f in files):
+            return True
+    return False
 
 
 def status(dir, on):

@@ -569,14 +569,18 @@ def _slsk_check(user, pw):
     """The test search. The sign-in goes to sockseek in a settings file only this Mac's user can read (removed
     after), never on its command line, where any program could see it."""
     fd, conf = tempfile.mkstemp(prefix=".slsk-check-", suffix=".conf", dir=DIR)  # (made readable by this user only)
+    # The searches' spacing counts from the test search itself: noted as it starts (should this stop midway), again
+    # once it ends (signing in can take a minute), and put back as it was when it never searched (sign-in failed).
+    was = slskshare.last_search(DIR)
     try:
         with os.fdopen(fd, "w") as f:
             f.write(f"username = {user}\npassword = {pw}\n")
-        slskshare.searched(DIR)  # (one search: the next sync's waits its turn after it)
+        slskshare.searched(DIR)
         r = subprocess.run([SOCKSEEK, "Daft Punk - Around the World", "-s", "--print", "results", "--config", conf,
                             "--no-progress"], capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
         out = r.stdout + r.stderr
     except subprocess.TimeoutExpired:
+        slskshare.searched(DIR)
         return "Soulseek didn't answer in time. Check the internet and try again."
     finally:
         try:
@@ -584,11 +588,22 @@ def _slsk_check(user, pw):
         except OSError:
             pass
     out = slskshare.auth_text(out)  # (the results' file names can say anything)
-    if re.search(r"invalid ?pass|rejected login|logged out|unauthor", out, re.I):
+    server = slskshare.SERVER_SIDE.search(out)  # (the server turning sign-ins away for now: not the password)
+    login_failed = re.search(r"login failed", out, re.I)
+    if any(re.search(r"invalid ?pass|rejected login|logged out|unauthor", line, re.I)
+           and not slskshare.SERVER_SIDE.search(line) for line in out.splitlines()):
+        slskshare.searched(DIR, was)  # (signed in never: no search made)
         return "Soulseek said no: that name is taken with a different password. Try another name."
-    if slskshare.OFFLINE.search(out) or (re.search(r"login failed", out, re.I) and not slskshare.reachable()):
-        return "Couldn't reach Soulseek. Check the internet, then try again."
-    if re.search(r"login failed", out, re.I):  # no answer to the sign-in, the server reachable: a blocked name
+    if server or login_failed:
+        slskshare.searched(DIR, was)  # (the sign-in itself failed: no search made)
+    else:
+        slskshare.searched(DIR)  # (one search, just now: the next sync's waits its turn after it)
+    if server or slskshare.OFFLINE.search(out) or login_failed:
+        if server:
+            return "Soulseek's server isn't taking sign-ins right now. Try again later."
+        if slskshare.OFFLINE.search(out) or not slskshare.reachable():
+            return "Couldn't reach Soulseek. Check the internet, then try again."
+        # no answer to the sign-in, the server reachable: a blocked name
         return "Soulseek didn't answer that sign-in. Try again in a minute, or try another name."
     if re.search(r"error|exception", out, re.I):
         return "Couldn't reach Soulseek right now. Try again in a minute."

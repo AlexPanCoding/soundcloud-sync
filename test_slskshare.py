@@ -63,6 +63,14 @@ class Account(unittest.TestCase):
         # A first sign-in that timed out, then got in on sockseek's own retry, is fine.
         self.assertEqual(slskshare.read_run(TIMED_OUT + RUN_LOG)["login"], "ok")
 
+    def test_a_server_turning_everyone_away_is_not_a_wrong_password(self):
+        for why in ("SVRFULL", "SVRPRIVATE", "INVALIDVERSION"):
+            log = f"Logging in as x..\nThe server rejected login attempt: {why}"
+            self.assertEqual(slskshare.read_run(log)["login"], "offline", why)
+            self.assertFalse(slskshare.refused(log), why)
+        self.assertTrue(slskshare.refused("The server rejected login attempt: SVRFULL\n"
+                                          "The server rejected login attempt: INVALIDPASS"))
+
     def test_the_page_says_blocked_only_after_two_unanswered_sign_ins(self):
         slskshare.note(self.dir, {"login": "noanswer"})
         self.assertEqual(slskshare.account(self.dir)["signin"], "")
@@ -247,6 +255,10 @@ class Sharing(unittest.TestCase):
         self.sh.not_before = 0
 
     def test_starts_shares_and_stops(self):
+        on = [True]
+        self.sh = self.sharer(on=lambda: on[0])  # (sharing on; want() says whether it shares right now)
+        self.song("a.mp3")
+        self.approve("a.mp3")
         self.sh.step()
         self.assertTrue(self.sh.running())
         pid = self.sh.proc.pid
@@ -268,6 +280,10 @@ class Sharing(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.dir, slskshare.PIDF)))
         self.assertEqual(slskshare.status(self.dir, False)["state"], "off")
         self.assertEqual(slskshare.counts(self.dir), "120 4")  # still told to the server while paused
+        on[0] = False  # sharing turned off: the share folder emptied, and nothing told to the server any more
+        self.sh.step()
+        self.assertEqual(slskshare.counts(self.dir), "")
+        self.assertNotIn("shared", slskshare._load(os.path.join(self.dir, slskshare.STATE), {}))
 
     def test_pauses_while_soulseek_searches_then_carries_on(self):
         self.sh.step()
@@ -462,7 +478,8 @@ class Sharing(unittest.TestCase):
         self.assertEqual(sh.state["state"], "waiting")
         self.assertIsNone(sh.count_uploads())
         self.answer = answer
-        self.assertEqual(sh.count_uploads(), 0)
+        # what could have gone out unseen is charged to today: the minute without a count, and the stop
+        self.assertGreaterEqual(sh.count_uploads(), slskshare.SPEED * 1024 * (61 + slskshare.STOP_WAIT))
 
     def test_only_the_pinned_slskd_is_ever_started(self):
         home = tempfile.mkdtemp()
@@ -648,6 +665,155 @@ class Sharing(unittest.TestCase):
         import app, inspect
         self.assertIn("on=share_on", inspect.getsource(app))
 
+    def library(self):
+        """A music library elsewhere on this Mac (in the test's folder): what a link in the share folder could point at."""
+        lib = os.path.join(self.dir, "Library")
+        os.makedirs(os.path.join(lib, "Sub"))
+        for rel in ("a.mp3", "Sub/b.flac", "notes.txt"):
+            with open(os.path.join(lib, rel), "wb") as f:
+                f.write(b"ID3 only copy")
+        return lib, lambda: sorted(os.path.relpath(os.path.join(r, f), lib) for r, _, fs in os.walk(lib) for f in fs)
+
+    def test_a_share_folder_that_is_a_link_is_never_emptied(self):
+        """Turning sharing off empties the share folder: never through a link to a library (os.walk follows a
+        link given as its top), and links() never works in one."""
+        lib, files = self.library()
+        before = files()
+        os.symlink(lib, os.path.join(self.dir, slskshare.LINKS))  # the whole share folder a link
+        self.assertFalse(slskshare.unshare(os.path.join(self.dir, slskshare.LINKS)))
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share, make=False), 0)
+        with self.assertRaises(ValueError):
+            slskshare.links(self.dir, self.music, self.sh.share)
+        self.assertEqual(slskshare.held(self.dir), 0)
+        sh = self.sharer(on=lambda: False)
+        self.want = False
+        sh.step()
+        self.assertEqual(files(), before)
+        os.remove(os.path.join(self.dir, slskshare.LINKS))
+        os.makedirs(os.path.join(self.dir, slskshare.LINKS))
+        os.symlink(lib, self.sh.share)  # the share's own folder a link
+        with self.assertRaises(ValueError):
+            slskshare.links(self.dir, self.music, self.sh.share, make=False)
+        self.assertTrue(slskshare.unshare(os.path.join(self.dir, slskshare.LINKS)))  # (only the link itself goes)
+        self.assertFalse(os.path.lexists(self.sh.share))
+        self.assertEqual(files(), before)
+
+    def test_only_what_links_made_leaves_the_share_folder(self):
+        """A file The Crate never makes there (not a song, hidden, someone else's) is never removed."""
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        self.sh.step()
+        self.assertTrue(self.sh.running())
+        for rel in ("notes.txt", ".hidden.mp3", ".DS_Store"):
+            with open(os.path.join(self.sh.share, rel), "w") as f:
+                f.write("x")
+        self.assertTrue(slskshare.unshare(os.path.join(self.dir, slskshare.LINKS)))
+        self.assertEqual(sorted(os.listdir(self.sh.share)), [".DS_Store", ".hidden.mp3", "notes.txt"])
+        self.assertTrue(os.path.exists(os.path.join(self.music, "a.mp3")))
+
+    def test_a_failed_turn_stops_slskd_at_once(self):
+        """A turn that fails (a link that should go and can't be removed) never leaves slskd sharing: it is stopped
+        before the wait, and not started again during it."""
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        self.logged_in = True
+        self.sh.step()
+        self.assertTrue(self.sh.running())
+        pid, seen = self.sh.proc.pid, {}
+        def once(t):
+            seen.update(running=self.sh.running(), state=dict(self.sh.state), alive=slskshare._alive(pid))
+            self.sh.done.set()
+        self.sh.done.wait = once
+        self.sh.pruned = 0
+        with mock.patch.object(slskshare, "links", side_effect=PermissionError("can't remove a.mp3")):
+            self.sh.run()
+        self.assertFalse(seen["running"])
+        self.assertFalse(seen["alive"])
+        self.assertEqual(seen["state"]["state"], "error")
+        self.assertIn("can't remove", seen["state"]["problem"])
+        self.assertGreater(self.sh.not_before, time.time() + 200)
+        self.sh.done.clear()
+        self.sh.step()  # (during the wait: never started again)
+        self.assertFalse(self.sh.running())
+
+    def test_outages_one_after_another_never_pass_the_daily_cap(self):
+        """slskd's uploads can't be counted for a minute: it stops, and the most that could have gone out unseen is
+        charged to today. Outage after outage, sharing stops for the day before the cap."""
+        sh = self.sh
+        self.logged_in = True
+        answer = self.answer
+        self.answer = lambda path: (_ for _ in ()).throw(OSError("no answer")) if path == "transfers/uploads" \
+            else answer(path)
+        t = time.localtime()
+        clock = [time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 9, 0, 0, 0, 0, -1))]  # (all in one day)
+        unseen = 0.0
+        with mock.patch.object(slskshare, "_now", lambda: clock[0]):
+            for _ in range(200):
+                sh.not_before = 0
+                sh.step()
+                if sh.state["state"] == "capped":
+                    break
+                self.assertTrue(sh.running())
+                start = clock[0]
+                for _ in range(10):  # a count every 30 s, none answered
+                    clock[0] += 31
+                    sh.counted = 0
+                    sh.step()
+                    if not sh.running():
+                        break
+                self.assertFalse(sh.running())
+                self.assertLessEqual(clock[0] - start, 2 * 60)  # (stopped after a minute or so)
+                unseen += clock[0] - start  # (all of it uploading at full speed, at worst)
+                clock[0] += 15 * 60
+            self.assertEqual(sh.state["state"], "capped")
+            self.assertGreaterEqual(slskshare.sent_today(self.dir), slskshare.SPEED * 1024 * unseen)
+        self.assertLessEqual(slskshare.SPEED * 1024 * unseen, slskshare.DAILY)  # (the most that really went out)
+
+    def test_a_stop_with_its_uploads_counted_charges_nothing_more(self):
+        self.logged_in = True
+        self.sh.step()
+        self.uploads = [("a", 1000)]
+        self.want = False
+        self.sh.step()
+        self.assertEqual(slskshare.sent_today(self.dir), 1000)
+
+    def test_a_server_turning_sign_ins_away_is_tried_again(self):
+        """"rejected login attempt: SVRFULL" is the server, not the password: never kept as refused."""
+        self.stub(say="The server rejected login attempt: SVRFULL")
+        self.sh.step()
+        self.settle()
+        self.assertIsNone(self.sh.refused)
+        self.assertNotEqual(self.sh.state["state"], "refused")
+
+    def test_nothing_is_scanned_before_sharing_has_started_once(self):
+        """With sharing on but never started (its notice unseen, no sign-in), there is no share folder: the turn's
+        tidy never reads the whole library for it."""
+        sh = self.sharer(on=lambda: True)
+        self.want = False
+        with mock.patch.object(slskshare, "approved", side_effect=AssertionError("scanned")):
+            for _ in range(3):
+                sh.pruned = 0
+                sh.step()
+        self.assertFalse(os.path.lexists(sh.share))
+
+    def test_a_stale_note_is_never_cleared_once_another_took_it(self):
+        """Two find the same stale BUSY: the second to clear it must not remove the claim the first made meanwhile."""
+        path = os.path.join(self.dir, slskshare.BUSY)
+        with open(path, "w") as f:
+            f.write("999999")
+        other, real = holder(self), slskshare._alive
+        time.sleep(0.2)
+        def alive(pid):
+            if pid == 999999:  # (meanwhile, another caller cleared the stale note and took BUSY)
+                os.remove(path)
+                self.assertTrue(slskshare.claim(self.dir, other.pid))
+                return False
+            return real(pid)
+        with mock.patch.object(slskshare, "_alive", alive):
+            self.assertEqual(slskshare.busy(self.dir), 0)  # (what it read was stale)
+        self.assertEqual(slskshare.busy(self.dir), other.pid)  # the new claim stays
+        slskshare.unclaim(self.dir, other.pid)
+
     def test_a_note_left_under_a_number_now_another_programs_is_cleared(self):
         """After a restart, BUSY's number can belong to any program: sharing would stay paused for ever."""
         other = holder(self, "something-else")
@@ -735,7 +901,8 @@ class Sharing(unittest.TestCase):
         self.assertTrue(slskshare.claim(self.dir, os.getpid()))  # (already its own)
         self.assertEqual(cli("unclaim").returncode, 0)
         self.assertEqual(slskshare.busy(self.dir), 0)
-        self.assertEqual([n for n in os.listdir(self.dir) if n.startswith(slskshare.BUSY)], [])
+        self.assertEqual([n for n in os.listdir(self.dir) if n.startswith(slskshare.BUSY)
+                          and n != slskshare.BUSY + ".lock"], [])  # (the lock alone stays: never a stale note)
 
     def test_a_sign_in_with_a_quote_or_line_break_is_never_used(self):
         for user, pw in (("someone", 'a"b'), ("some\none", "pw"), ("someone", "pw\nextra = 1"), ("someone", "a\\b"),
@@ -956,7 +1123,7 @@ class AppSide(unittest.TestCase):
             self.assertFalse(app.share_now())
         self.assertIs(app.SHARE.want, app.share_now)
 
-    def check(self, out, timeout=False, busy=None, searched=None):
+    def check(self, out, timeout=False, busy=None, searched=None, during=None):
         """soulseek_login with a stand-in sockseek and Keychain; what sockseek was given, and what came back.
         busy: the process id of a search already signed in (its note, BUSY)."""
         app, seen, real = self.app, {}, subprocess.run
@@ -972,6 +1139,8 @@ class AppSide(unittest.TestCase):
                 seen["conf_path"] = conf
                 seen["held"] = app.SHARE.held
                 seen["busy"] = app.slskshare.busy(app.DIR)
+                if seen.get("during"):
+                    seen["during"]()
                 if timeout:
                     raise subprocess.TimeoutExpired(args, 90)
                 return subprocess.CompletedProcess(args, 0, out, "")
@@ -985,6 +1154,8 @@ class AppSide(unittest.TestCase):
         if searched is not None:
             with open(os.path.join(d, slskshare.SEARCHED), "w") as f:
                 f.write(f"{int(searched)}\n")
+        if during:
+            seen["during"] = during
         with mock.patch.object(app.subprocess, "run", run), mock.patch.object(app, "DIR", d), \
                 mock.patch.object(app.os, "access", lambda p, m: True), \
                 mock.patch.object(app.slskshare, "reachable", lambda *a, **k: True), \
@@ -1057,6 +1228,38 @@ class AppSide(unittest.TestCase):
         said, seen = self.check("Results: 3\n", searched=time.time() - 300)
         self.assertEqual(said, "")
         self.assertGreater(seen["searched"], 200)  # the next sync's search waits for it
+
+    def test_the_searches_wait_counts_from_the_end_of_the_test_search(self):
+        """Signing in can take a minute: the next sync's searches wait WINDOW after the test search, not after it
+        began. A sign-in that failed made no search: the wait stays as it was."""
+        clock = [time.time()]
+        def slow():
+            clock[0] += 60
+        with mock.patch.object(slskshare, "_now", lambda: clock[0]):
+            said, seen = self.check("Results: 3\n", during=slow)
+            self.assertEqual(said, "")
+            self.assertEqual(seen["searched"], slskshare.WINDOW)  # (the clock is the one after the search)
+            for out in ("The server rejected login attempt: INVALIDPASS",
+                        "The server rejected login attempt: SVRFULL", TIMED_OUT):
+                said, seen = self.check(out, searched=clock[0] - 300)
+                self.assertNotEqual(said, "", out)
+                self.assertEqual(seen["searched"], 0, out)  # (the earlier search, 300 s ago: no wait)
+                said, seen = self.check(out)
+                self.assertEqual(seen["searched"], 0, out)
+        with open(os.path.join(HERE, "soulseek-login.sh")) as f:
+            sh = f.read()
+        out_at = sh.index('OUT="$("$SOCKSEEK"')
+        self.assertIn('date +%s >"$SEARCHED"', sh[out_at:])  # noted again once the search ended
+        self.assertIn('printf \'%s\\n\' "$WAS" >"$SEARCHED"', sh[out_at:])  # put back when it never searched
+
+    def test_a_full_server_is_not_a_wrong_password_at_the_sign_in_check(self):
+        said, _ = self.check("The server rejected login attempt: SVRFULL")
+        self.assertNotIn("different password", said)
+        self.assertIn("server", said)
+        with open(os.path.join(HERE, "soulseek-login.sh")) as f:
+            sh = f.read()
+        self.assertIn("SERVERSIDE='SVRFULL|SVRPRIVATE|INVALIDVERSION'", sh)
+        self.assertLess(sh.index('grep -v -i -E "$SERVERSIDE"'), sh.index("Soulseek said no"))
 
     def test_a_result_named_like_a_refusal_is_not_one(self):
         said, _ = self.check("Results: 1\nArtist - Unauthorized (Wrong Password Remix).mp3\n")
