@@ -819,6 +819,55 @@ class SameStickThroughout(MainOnly):
         usbroles.set_by_id(self.dir, "DDDD-4444", "main")
         self.assertEqual(usbroles.tag(self.dir, "DDDD-4444"), "Lexar#DDDD-444")
 
+    def baselines(self, grids, written):
+        for name, data in (("grid-edits.json", grids), ("dj-written.json", written)):
+            with open(os.path.join(self.dir, name), "w") as f:
+                f.write(data if isinstance(data, str) else json.dumps(data))
+        return [open(os.path.join(self.dir, n), "rb").read() for n in ("grid-edits.json", "dj-written.json")]
+
+    def files(self):
+        return [open(os.path.join(self.dir, n), "rb").read() for n in ("grid-edits.json", "dj-written.json")]
+
+    def test_another_sticks_baselines_under_its_last_mount_name_stay_its_own(self):
+        import dj  # (his "Lexar", tagged Lexar, last mounted as DJ before tags: its baselines still under "DJ")
+        rec = usbroles.load(self.dir)
+        lexar = rec["sticks"]["AAAA-1111"]
+        lexar.update({"tag": "Lexar", "name": "DJ", "role": "keep"})
+        lexar.pop("rebased", None)
+        rec["sticks"]["CCCC-3333"] = {"name": "DJ", "role": "main", "tag": "Backup"}  # (another made Main as "DJ")
+        usbroles.save(self.dir, rec)
+        before = self.baselines({"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@DJ": [128, 10],
+                                                                          "engine@DJ": [128, 11]}}},
+                                {"rekordbox-usb@DJ": {"a.mp3": "Techno"}})
+        dj.rebase(self.dir, "CCCC-3333", "DJ", "Backup")
+        self.assertEqual(self.files(), before)  # (never moved to "Backup": they may be the Lexar's)
+        dj.rebase(self.dir, "AAAA-1111", "DJ", "Lexar")  # (the Lexar's own run moves them to its tag)
+        got = json.load(open(os.path.join(self.dir, "grid-edits.json")))["a.mp3"]["done"]
+        self.assertEqual(got, {"usb@Lexar": [128, 10], "engine@Lexar": [128, 11]})
+        self.assertEqual(json.load(open(os.path.join(self.dir, "dj-written.json"))),
+                         {"rekordbox-usb@Lexar": {"a.mp3": "Techno"}})
+
+    def test_a_baseline_file_that_cant_be_read_is_moved_on_a_later_run(self):
+        import dj  # (Main "Lexar" renamed DJ before tags: a first run that can't read a file doesn't settle it)
+        grids = {"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@DJ": [128, 10]}}}
+        written = {"rekordbox-usb@DJ": {"a.mp3": "Techno"}}
+        self.unplug("Lexar")
+        dj_stick = self.plug("DJ", "AAAA-1111")
+        for bad in ("grids", "written"):
+            rec = usbroles.load(self.dir)
+            rec["sticks"]["AAAA-1111"].pop("rebased", None)
+            usbroles.save(self.dir, rec)
+            self.baselines("{half a file" if bad == "grids" else grids, "{half a file" if bad == "written" else written)
+            self.assertEqual(dj.label(self.dir, dj_stick), "Lexar")
+            self.assertFalse(usbroles.load(self.dir)["sticks"]["AAAA-1111"].get("rebased"), bad)
+            self.baselines(grids, written)  # (read fine next time)
+            dj.label(self.dir, dj_stick)
+            self.assertEqual(json.load(open(os.path.join(self.dir, "grid-edits.json")))["a.mp3"]["done"],
+                             {"usb@Lexar": [128, 10]}, bad)
+            self.assertEqual(json.load(open(os.path.join(self.dir, "dj-written.json"))),
+                             {"rekordbox-usb@Lexar": {"a.mp3": "Techno"}}, bad)
+            self.assertTrue(usbroles.load(self.dir)["sticks"]["AAAA-1111"].get("rebased"), bad)
+
     def test_a_library_that_couldnt_take_the_cues_is_a_problem(self):
         import dj
         out = "PROBLEM: the USB's rekordbox couldn't take the cues: locked\ncues: 3 set\n"

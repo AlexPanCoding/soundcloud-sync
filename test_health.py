@@ -758,7 +758,8 @@ class Banner(unittest.TestCase):
         # usb.sh: the run that is the waited-for copy ejects with nothing new; a kept stick's or a mid-sync one never
         with open(os.path.join(HERE_H, "usb.sh"), encoding="utf-8") as f:
             sh = f.read()
-        part = sh[sh.index('AGAIN="${CRATE_AGAIN:+1}"'):sh.index('[ -n "$KEEP" ] && AGAIN=""') + len('[ -n "$KEEP" ] && AGAIN=""')]
+        part = sh[sh.index("again_here() {"):sh.index("same() {")] + \
+            sh[sh.index('AGAIN=""; again_here && AGAIN=1'):sh.index('[ -n "$KEEP" ] && AGAIN=""') + len('[ -n "$KEEP" ] && AGAIN=""')]
         self.assertIn('|| [ -n "$AGAIN" ]; } && [ -z "$VOLUMES" ]; then', sh)
         zsh = shutil.which("zsh")
         if not zsh:
@@ -768,7 +769,14 @@ class Banner(unittest.TestCase):
                                            ({}, this, "1", "", ""), ({}, this, "", "1", ""), ({}, "", "", "", ""),
                                            ({}, "U-2\t/Volumes/Stick\n", "", "", ""),  # (another stick's: moot)
                                            ({}, "U-1\t/Volumes/Old\n", "", "", ""),  # (another mount's)
-                                           ({}, "\n", "", "", "")):  # (an older usb.sh's empty one)
+                                           ({}, "\n", "", "", ""),  # (an older usb.sh's empty one)
+                                           # (a retry after the backup's wait: only for the stick and mount it was
+                                           # queued for; an hour on, Main may be another stick)
+                                           ({"CRATE_AGAIN": "1", "CRATE_USB_TRY": "1"}, "", "", "", ""),
+                                           ({"CRATE_AGAIN": "U-1\t/Volumes/Stick", "CRATE_USB_TRY": "3"}, "", "", "", "1"),
+                                           ({"CRATE_AGAIN": "U-2\t/Volumes/Stick", "CRATE_USB_TRY": "1"}, "", "", "", ""),
+                                           ({"CRATE_AGAIN": "U-1\t/Volumes/Old", "CRATE_USB_TRY": "1"}, "", "", "", ""),
+                                           ({"CRATE_AGAIN": "1"}, "", "1", "", "")):  # (never a kept stick's)
             if left:
                 with open(again, "w") as f:
                     f.write(left)
@@ -780,6 +788,17 @@ class Banner(unittest.TestCase):
             self.assertEqual(os.path.exists(again), bool(left) and bool(keep or mid), (env, left, keep, mid))
             with contextlib.suppress(OSError):
                 os.remove(again)
+        # (the retry after the backup's wait carries the stick and mount the waited-for copy was for, never a bare 1)
+        retry = sh[sh.index('OTHER="$(cat "$DIR/.usb-retry"'):sh.index('>"$DIR/.usb-retry"')]
+        self.assertIn('CRATE_AGAIN="$(again_here && printf \'%s\\t%s\' "$USBID" "$DEST")" ', retry)
+        for env, keep, want in (({"CRATE_AGAIN": "1"}, "", "U-1\t/Volumes/Stick"), ({}, "", ""),
+                                ({"CRATE_AGAIN": "1"}, "1", ""),
+                                ({"CRATE_AGAIN": "U-2\t/Volumes/Stick", "CRATE_USB_TRY": "2"}, "", "")):
+            out = subprocess.run([zsh, "-fc", 'KEEP="$1"; USBID=U-1; DEST=/Volumes/Stick\n' +
+                                  sh[sh.index("again_here() {"):sh.index("same() {")] +
+                                  '\nprint -r -- "$(again_here && printf \'%s\\t%s\' "$USBID" "$DEST")"', "zsh", keep],
+                                 env={"PATH": "/usr/bin:/bin", **env}, capture_output=True, text=True).stdout.rstrip("\n")
+            self.assertEqual(out, want, (env, keep))
 
     HL = ("2026-12-15 17:08:52 HEALTH PROBLEM: 18 newly broken (rekordbox on the USB lists a song that isn't there: "
           "Volumes/Lexar/SoundCloud Sync/No genre yet/Billy Gillies - DNA (Loving You) [feat. Hannah Boleyn] "

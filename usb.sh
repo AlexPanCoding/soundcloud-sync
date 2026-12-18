@@ -44,6 +44,17 @@ USBID="$(python3 "$DIR/usbroles.py" ok "$DIR" "$DEST" "The copy" "$ROLE")" || {
   exit 0
 }
 export CRATE_USB_ID="$USBID" CRATE_USB_ROLE="$ROLE"
+# CRATE_AGAIN: the sync's last copy that waited is this run (app.usb_follow), so it ejects even with nothing new. It
+# counts only for that very stick and mount: "1" as app.py gives it (it checked both just before starting this run),
+# "<id><tab><mount>" as a retry after the backup's wait carries it on (an hour later Main may be another stick).
+again_here() {
+  [ -z "$KEEP" ] || return 1
+  case "${CRATE_AGAIN:-}" in
+    "") return 1 ;;
+    1) [ "${CRATE_USB_TRY:-0}" = 0 ] ;;
+    *) [ "$CRATE_AGAIN" = "$(printf '%s\t%s' "$USBID" "$DEST")" ] ;;
+  esac
+}
 same() {
   python3 "$DIR/usbroles.py" same "$DIR" "$DEST" "$USBID" "$ROLE" && return 0
   echo "$(date '+%F %R')  USB \"$NAME\" changed while it waited (another stick under its name): left alone" >> "$DIR/usb.log"
@@ -89,7 +100,7 @@ case $? in
     # stick (never this stick alone), so whichever stick queued it, every stick that waited gets its try.)
     OTHER="$(cat "$DIR/.usb-retry" 2>/dev/null)"
     { [ "$OTHER" != "$$" ] && [ "$OTHER" != "$PPID" ] && kill -0 "$OTHER" 2>/dev/null; } || \
-      CRATE_USB_TRY=$((TRIES + 1)) CRATE_USB_UNTIL=$UNTIL python3 -c 'import os, subprocess, sys; env = {k: v for k, v in os.environ.items() if k not in ("CRATE_USB", "CRATE_USB_KEEP", "CRATE_USB_MAIN", "CRATE_USB_ID", "CRATE_USB_ROLE")}; print(subprocess.Popen(["/bin/zsh", "-c", "sleep \"$1\"; exec \"$2\"", "usb.sh", sys.argv[1], sys.argv[2]], env=env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$RETRY" "$0" >"$DIR/.usb-retry"
+      CRATE_AGAIN="$(again_here && printf '%s\t%s' "$USBID" "$DEST")" CRATE_USB_TRY=$((TRIES + 1)) CRATE_USB_UNTIL=$UNTIL python3 -c 'import os, subprocess, sys; env = {k: v for k, v in os.environ.items() if k not in ("CRATE_USB", "CRATE_USB_KEEP", "CRATE_USB_MAIN", "CRATE_USB_ID", "CRATE_USB_ROLE")}; print(subprocess.Popen(["/bin/zsh", "-c", "sleep \"$1\"; exec \"$2\"", "usb.sh", sys.argv[1], sys.argv[2]], env=env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$RETRY" "$0" >"$DIR/.usb-retry"
     exit 75 ;;
   *) echo "$(date '+%F %R')  USB \"$NAME\": its backup stopped with a problem (said in dj.log); the copy goes on" >> "$DIR/usb.log" ;;
 esac
@@ -121,8 +132,9 @@ kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
 # the page copies them over as they arrive. The sync's last copy ejects once, at the end.
 MID=""; [ -z "$CRATE_FINAL" ] && kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && MID=1
 # (the sync's last copy that waited for another: this run is it, so it ejects even with no new tracks left to copy.
-# CRATE_AGAIN: app.usb_follow ran it for that; a .usb-again still here: the copy it waited for just ended)
-AGAIN="${CRATE_AGAIN:+1}"
+# CRATE_AGAIN: app.usb_follow ran it for that, for this stick and mount (again_here); a .usb-again still here: the
+# copy it waited for just ended)
+AGAIN=""; again_here && AGAIN=1
 # (one left for another stick, or this one at another mount: moot, dropped, never this one's eject)
 if [ -z "$KEEP" ] && [ -z "$MID" ] && [ -e "$DIR/.usb-again" ]; then
   [ "$(cat "$DIR/.usb-again" 2>/dev/null)" = "$(printf '%s\t%s' "$USBID" "$DEST")" ] && AGAIN=1

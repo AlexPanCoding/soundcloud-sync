@@ -841,11 +841,14 @@ def note(d, src, dest, rels):
     as the one copied only while it still is (rsync -a gives the copy its size and time; FAT keeps times to 2
     seconds): one changed during the batch is noted without it, so its newer file still follows. Where the times
     differ inside those 2 seconds (FAT's rounding, or a rewrite at the same size a second after the copy), the bytes
-    are compared: only the very file copied is noted."""
+    are compared: only the very file copied is noted. One whose bytes differ (or couldn't be compared) is noted as
+    made from an earlier Mac file than this one, so the next tidy compares them again and swaps it when they differ.
+    A USB file replaced while this looked (in Finder, say) is not noted at all: it is never taken for The Crate's."""
     import filecmp
-    sigs = {}
+    sigs, seen = {}, {}
     for rel in rels:  # (read before the record's lock is taken: comparing bytes can take a while)
         p, mac = os.path.join(dest, rel), os.path.join(src, rel)
+        seen[rel] = which_file(p)  # (the USB's file as first looked at: checked again under the lock)
         (a, at), sig = stat(p), signed(mac)
         if not sig or a < 0 or a != sig["mac"][0] or abs(at - sig["mac"][1]) > SLACK:
             continue
@@ -853,15 +856,30 @@ def note(d, src, dest, rels):
             try:
                 same = filecmp.cmp(p, mac, shallow=False)
             except OSError:
-                same = False
+                same = None
             if not same or list(stat(mac)) != sig["mac"]:
+                # (not the Mac's file as it is now, or not known to be: a copy of an earlier one, the copy's own size
+                # and time. usb_tidy.older then reads both again and swaps it if they differ)
+                sigs[rel] = {"mac": [a, at]}
                 continue
         sigs[rel] = sig  # (the Mac's file as it was when it was found to be the very file copied)
     with held(d):
         data = load(d)
         for rel in rels:
-            put(d, dest, os.path.join(dest, rel), rel, data, sig=sigs.get(rel))
+            p = os.path.join(dest, rel)
+            if seen[rel] is None or which_file(p) != seen[rel]:
+                continue  # (gone or replaced since it was looked at: not The Crate's copy to note)
+            put(d, dest, p, rel, data, sig=sigs.get(rel))
         save(d, data)
+
+
+def which_file(p):
+    """Which file is at p: its size, time to the nanosecond and file number (None: nothing readable there)."""
+    try:
+        st = os.stat(p)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev
 
 
 def lines(f):

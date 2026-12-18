@@ -505,8 +505,13 @@ class SeratoCarried(Base):
         import serato
         self.write(self.mac, b"\xff\xfb\x90\x00" + b"\x44" * 6000, T0 + MONTH)
         serato.add_cues(self.mac, {0: {"ms": 5000, "name": "Mac", "color": "#00cc00"}})
+        t = os.path.getmtime(self.usbfile) + MONTH  # (the Mac's the newer: its swap is due, so it gets to the cues)
+        os.utime(self.mac, (t, t))
+        self.checked("a.mp3")  # (the safety check passed the new file as it is now)
         usbcopy.put(self.dir, self.crate, self.usbfile, "a.mp3")  # (a record from before the sets were noted)
-        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[2:4], (0, 0))
+        with mock.patch.object(usb_tidy, "carry", wraps=usb_tidy.carry) as carry:
+            self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[2:4], (0, 0))
+        self.assertTrue(carry.called)  # (kept because the sets can't be told apart, not for want of an approval)
         self.assertEqual(serato.cues(self.usbfile)[0]["ms"], 9100)
 
     def test_a_frame_changed_on_both_sides_keeps_the_usbs_and_the_macs_goes_to_the_history(self):
@@ -1125,12 +1130,45 @@ class TidyReview(Base):
     def test_a_mac_file_rewritten_a_second_after_the_copy_isnt_noted_as_the_one_copied(self):
         shutil.copy2(self.mac, self.usbfile)  # (rsync copied it)
         self.write(self.mac, b"\xff\xfb" + b"Z" * 5000, T0 + MONTH + 1)  # (rewritten a second on, the same size)
-        usbcopy.note(self.dir, self.src, self.crate, ["a.mp3"])
-        self.assertNotIn("mac", usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["a.mp3"])
-        shutil.copy2(self.mac, self.usbfile)  # (the next sync copies the new one: that one is noted)
+        self.checked("a.mp3")  # (the safety check passed the new file)
         usbcopy.note(self.dir, self.src, self.crate, ["a.mp3"])
         e = usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["a.mp3"]
+        self.assertNotEqual(e.get("mac"), list(usbcopy.stat(self.mac)))
+        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 1)  # (the next tidy swaps the stale copy)
+        self.assertEqual(self.read(self.usbfile), self.read(self.mac))
+        e = usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["a.mp3"]
         self.assertEqual(e["mac"], list(usbcopy.stat(self.mac)))
+        self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 0)  # (once)
+
+    def test_a_copy_whose_bytes_couldnt_be_compared_is_compared_again_next_tidy(self):
+        shutil.copy2(self.mac, self.usbfile)
+        os.utime(self.usbfile, (T0 + MONTH + 1, T0 + MONTH + 1))  # (FAT's rounding: the same bytes)
+        import filecmp
+        with mock.patch.object(filecmp, "cmp", side_effect=OSError("unplugged a moment")):
+            usbcopy.note(self.dir, self.src, self.crate, ["a.mp3"])
+        with mock.patch.object(usb_tidy, "swap", side_effect=AssertionError("copied")):
+            self.assertEqual(usb_tidy.tidy(self.dir, self.src, self.crate)[3], 0)  # (the same bytes: nothing copied)
+        e = usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["a.mp3"]
+        self.assertEqual(e["mac"], list(usbcopy.stat(self.mac)))  # (and the record caught up)
+
+    def test_a_usb_file_replaced_while_the_copies_were_noted_is_never_taken_for_the_crates(self):
+        b_mac = self.write(os.path.join(self.src, "b.mp3"), b"\xff\xfb" + b"B" * 5000, T0 + MONTH)
+        b_usb = os.path.join(self.crate, "b.mp3")
+        shutil.copy2(self.mac, self.usbfile)  # (rsync copied both; b's time rounded by FAT, so its bytes are read)
+        shutil.copy2(b_mac, b_usb)
+        os.utime(b_usb, (T0 + MONTH + 1, T0 + MONTH + 1))
+        import filecmp
+        real = filecmp.cmp
+
+        def slow(a, b, shallow=True):  # (while b is read, a.mp3 on the USB is replaced in Finder)
+            self.write(self.usbfile, b"\xff\xfb" + b"H" * 7000, T0 + 3 * MONTH)
+            return real(a, b, shallow=shallow)
+        with mock.patch.object(filecmp, "cmp", slow):
+            usbcopy.note(self.dir, self.src, self.crate, ["a.mp3", "b.mp3"])
+        self.assertFalse(usbcopy.mine(self.dir, self.crate, self.usbfile))  # (his file now: never noted as ours)
+        self.assertTrue(usbcopy.mine(self.dir, self.crate, b_usb))
+        self.assertEqual(usbcopy.entry(usbcopy.load(self.dir), self.crate)["files"]["b.mp3"]["mac"],
+                         list(usbcopy.stat(b_mac)))
 
     def test_fats_rounding_alone_still_notes_the_mac_file(self):
         shutil.copy2(self.mac, self.usbfile)
