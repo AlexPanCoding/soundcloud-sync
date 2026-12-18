@@ -704,6 +704,100 @@ class Sharing(unittest.TestCase):
                 self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
         self.assertEqual(len([l for l in log.getvalue().splitlines() if "looked at" in l]), 1, log.getvalue())
 
+    def test_a_folder_that_came_in_where_the_look_saw_a_file_is_never_taken(self):
+        """No record, and a file named like a folder moved aside is swapped for such a folder (holding someone's
+        only copy) while the share is looked at: the look never went in it, so it is never taken, never tidied."""
+        parent = os.path.join(self.dir, slskshare.LINKS)
+        os.makedirs(os.path.join(parent, "Music"))
+        box = os.path.join(parent, "Not shared 0123abcd")
+        real = os.walk
+
+        def walk(top, *a, **k):
+            for r, dirs, fs in real(top, *a, **k):
+                if os.path.normpath(r) == os.path.normpath(parent) and not os.path.lexists(box):
+                    os.makedirs(box)
+                    with open(os.path.join(box, "mine.mp3"), "wb") as f:
+                        f.write(b"only copy")
+                    fs = fs + ["Not shared 0123abcd"]  # (listed as the file it was)
+                yield r, dirs, fs
+        with mock.patch.object(slskshare.os, "walk", walk), mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertTrue(slskshare.unshare(parent))
+        self.assertTrue(os.path.exists(os.path.join(box, "mine.mp3")))
+        self.assertEqual(self.trash(), {})
+
+    def test_a_folder_moved_aside_in_a_look_that_couldnt_see_everything_is_still_tidied(self):
+        """No record, a look that can't see everything, and the Trash out of reach: someone's song put in the
+        share goes into a new folder moved aside. That folder is still known as The Crate's at the next look, so
+        once the Trash is back the song goes there and the folder goes, never left behind for good."""
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        with open(os.path.join(self.sh.share, "mine.mp3"), "wb") as f:
+            f.write(b"mine")
+        os.remove(slskshare._made_path(os.path.dirname(self.sh.share)))
+        blocked = os.path.join(self.dir, "blocked")
+        open(blocked, "w").close()
+        with mock.patch.object(slskshare, "_inventory", lambda base: None), \
+                mock.patch.object(slskshare, "_trash_dir", lambda: os.path.join(blocked, ".Trash")), \
+                mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        self.assertEqual(self.shared(), {"a.mp3"})
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            for _ in range(2):
+                self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        self.assertEqual(list(self.trash().values()), [b"mine"])
+        parent = os.path.dirname(self.sh.share)
+        self.assertEqual([n for n in os.listdir(parent) if slskshare.RETIRED_NAME.fullmatch(n)], [])
+
+    def test_a_folder_moved_aside_that_couldnt_be_looked_at_again_is_tried_again(self):
+        """No record, and a file in a folder moved aside can't be looked at again just before it is taken: it
+        isn't taken then, and the record isn't kept as if it had been seen, so the next look tidies it."""
+        self.song("a.mp3")
+        self.approve("a.mp3")
+        parent = os.path.join(self.dir, slskshare.LINKS)
+        box = os.path.join(parent, "Not shared 0123abcd")
+        os.makedirs(box)
+        os.link(os.path.join(self.music, "a.mp3"), os.path.join(box, "a.mp3"))
+        real, n = os.lstat, []
+
+        def lstat(p, *a, **k):
+            if os.fspath(p) == os.path.join(box, "a.mp3"):
+                n.append(p)
+                if len(n) > 1:
+                    raise PermissionError(1, "busy", p)
+            return real(p, *a, **k)
+        with mock.patch.object(slskshare.os, "lstat", lstat), mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        self.assertGreater(len(n), 1)
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        self.assertFalse(os.path.lexists(box))
+        self.assertEqual(self.trash(), {})
+        self.assertTrue(os.path.exists(os.path.join(self.music, "a.mp3")))
+
+    def test_a_last_copy_moved_aside_is_said_to_be_one_when_it_goes(self):
+        """A last copy moved aside while the Trash is out of reach is still known as The Crate's: when it goes
+        to the Trash, it is said once to be the song's last copy, never someone else's song."""
+        slskshare._STUCK.clear()
+        self.song("gone.mp3", b"the last copy")
+        self.song("kept.mp3")
+        self.approve("gone.mp3", "kept.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 2)
+        os.remove(os.path.join(self.music, "gone.mp3"))
+        blocked = os.path.join(self.dir, "blocked")
+        open(blocked, "w").close()
+        with mock.patch.object(slskshare, "_trash_dir", lambda: os.path.join(blocked, ".Trash")), \
+                mock.patch.object(sys, "stderr", io.StringIO()):
+            slskshare.links(self.dir, self.music, self.sh.share, make=False)
+        log = io.StringIO()
+        with mock.patch.object(sys, "stderr", log):
+            for _ in range(2):
+                slskshare.links(self.dir, self.music, self.sh.share)
+        said = [l for l in log.getvalue().splitlines() if "gone.mp3" in l]
+        self.assertEqual(len(said), 1, log.getvalue())
+        self.assertIn("last copy", said[0])
+        self.assertEqual(list(self.trash().values()), [b"the last copy"])
+
     def test_a_look_that_couldnt_see_everything_is_tried_again(self):
         """No record, and one entry can't be looked at for a moment: nothing is taken then, and the record isn't
         kept as if the share folder had been seen whole, so the next look finds the folder moved aside and tidies
