@@ -658,6 +658,28 @@ class Sharing(unittest.TestCase):
         sh.step()  # (the list changed: looked at at once, but no link made while slskd is stopped)
         self.assertFalse(os.path.exists(os.path.join(sh.share, "new.mp3")))
 
+    def test_a_song_stuck_in_the_share_folder_is_logged_once_and_once_when_it_goes(self):
+        """The Trash out of reach for a while: the last copy that can't go there is tried again every look, but
+        logged once (not every 30 s), and once more when it finally goes."""
+        self.song("gone.mp3", b"the last copy")
+        self.approve("gone.mp3")
+        self.assertEqual(slskshare.links(self.dir, self.music, self.sh.share), 1)
+        os.remove(os.path.join(self.music, "gone.mp3"))
+        blocked = os.path.join(self.dir, "blocked")
+        open(blocked, "w").close()
+        log = io.StringIO()
+        with mock.patch.object(slskshare, "_trash_dir", lambda: os.path.join(blocked, ".Trash")), \
+                mock.patch.object(sys, "stderr", log):
+            for _ in range(5):
+                slskshare.links(self.dir, self.music, self.sh.share)
+        self.assertEqual(len([l for l in log.getvalue().splitlines() if "gone.mp3" in l]), 1, log.getvalue())
+        log = io.StringIO()
+        with mock.patch.object(sys, "stderr", log):
+            for _ in range(3):
+                slskshare.links(self.dir, self.music, self.sh.share)
+        self.assertEqual(len([l for l in log.getvalue().splitlines() if "gone.mp3" in l]), 1, log.getvalue())
+        self.assertEqual(list(self.trash().values()), [b"the last copy"])
+
     def test_a_link_that_is_a_songs_last_copy_goes_to_the_trash_never_removed(self):
         """The library's copy removed for good while its link is still shared: the link is now the song's last
         copy, so it goes to the Trash whole, never removed, and is never counted as free room (the Trash still
