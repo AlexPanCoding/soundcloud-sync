@@ -38,6 +38,7 @@ his press of the one confirm button on the page, never by itself.
 
 Standard library only."""
 import contextlib, fcntl, hashlib, json, os, plistlib, re, shutil, subprocess, sys, tempfile, time, unicodedata, uuid
+from xml.parsers.expat import ExpatError  # (a cut-off list from the disk tool: plistlib's own error for it)
 
 import backup, decklock, selfcheck, usb_ask, usb_tidy, usbsafe
 
@@ -85,7 +86,7 @@ def serial(whole):
     try:
         r = RUN([IOREG, "-r", "-c", "IOUSBHostDevice", "-l", "-a"], capture_output=True, timeout=60)
         devs = plistlib.loads(r.stdout) if not r.returncode and r.stdout else []
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, ExpatError, subprocess.SubprocessError):
         return None
 
     def find(node, got):
@@ -140,6 +141,9 @@ def state(dir):
         return st | {"stage": "failed", "why": CUT}
     if st.get("stage") == "starting" and not alive(dir) and time.time() - (st.get("at") or 0) > STALE:
         return st | {"stage": "refused", "why": "it didn't start"}
+    if st.get("stage") == "ready" and not st.get("token"):  # (readied before the update that gave each check its
+        # token: its confirm can't go, so its Try again makes a new check, a cut-short rebuild's way back included)
+        return st | {"stage": "refused", "why": "it was checked before The Crate was updated, so check it again"}
     if st.get("stage") == "securing" and not busy(dir):  # (its check or rebuild stopped before it was all safe)
         return st | {"stage": "refused", "why": "it stopped before everything on it was safe: nothing on it was changed"}
     return st
@@ -199,7 +203,7 @@ def info(usb):
             raise ValueError("not a dict")
     except subprocess.TimeoutExpired:
         raise Refused("macOS took too long to say what this USB is (unplug it and plug it in again)") from None
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, ExpatError, subprocess.SubprocessError):
         raise Refused("macOS couldn't say how it is formatted") from None
     kind = FORMATS.get((d.get("FilesystemType") or "").lower())
     if kind == "MS-DOS FAT32" and "32" not in (d.get("FilesystemName") or "FAT32"):
@@ -641,7 +645,7 @@ def put_back(dir, plan, missing=False, expect=None):
     def proven():  # (anything that keeps the disk from being proven: not proven, so nothing goes on it)
         try:
             return bool(expect) and same(info(usb)["disk"], expect, VOLUME)
-        except (Refused, OSError, ValueError, subprocess.SubprocessError):
+        except (Refused, OSError, ValueError, ExpatError, subprocess.SubprocessError):
             return False
     if not proven():  # (another disk mounted in its place since it was proven: nothing goes on it, not even the mark)
         return every_one
@@ -826,7 +830,8 @@ def _go(dir, usb, src, shown, st):
             plan = plan | {"usb": back["mount"]}
             usbroles.rekey(dir, was, plan["usb"])
         say(dir, stage="restoring", usb=shown, songs=plan["songs"])
-        bad = put_back(dir, plan, missing, d["disk"] if cut else back["disk"])
+        proof = d["disk"] if cut else back["disk"]  # (the disk put_back proved before each write)
+        bad = put_back(dir, plan, missing, proof)
     usb = plan["usb"]
     stamp = selfcheck.mount_id(usb) or str(int(time.time()))
     with open(os.path.join(dir, selfcheck.PLUG), "w") as f:
@@ -839,13 +844,13 @@ def _go(dir, usb, src, shown, st):
         return False, True
     # (every file back, each read back: what's held stays on this Mac until that USB's full check, read afresh off
     # the stick, finds it gig ready, or a week (tidy): a read straight after a write may be the Mac's memory of it.
-    # Its id is the one the erase gave it: only that very stick's check counts)
+    # Its id is the one the erase gave it, as put_back proved it (never read again off the path: another stick
+    # swapped in under its name since would be given its held copies): only that very stick's check counts)
     with contextlib.suppress(OSError, ValueError, TypeError):
-        import usbroles
         p = os.path.join(held_at(dir, plan), "plan.json")
         with open(p) as f:
             kept = json.load(f)
-        _write(p, kept | {"id": usbroles.info(usb)["id"]})
+        _write(p, kept | {"id": (proof or {}).get("VolumeUUID") or (proof or {}).get("DiskUUID") or ""})
     with contextlib.suppress(OSError):
         os.remove(os.path.join(dir, HOLD, GOING))
     now = os.path.basename(os.path.normpath(usb))

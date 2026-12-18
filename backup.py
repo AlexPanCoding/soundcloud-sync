@@ -424,7 +424,11 @@ def named(dir, usb):
         return got["ids"][i]
     if got["names"].get(key(here)):  # (with no id yet when it took over: its name till then)
         return got["names"][key(here)]
-    if not i and not any(key(v) == key(here) for v in got["ids"].values()):
+    # (names another USB's backups carry: by its id, or by its name for one with no id yet, "Lexar 2" given to an
+    # unmarked "Lexar" included, so a second unmarked stick mounted as "Lexar 2" never takes that one's history)
+    others = {key(v) for k, v in got["ids"].items() if k != i} | \
+             {key(v) for k, v in got["names"].items() if k != key(here)}
+    if not i and key(here) not in others:
         return here
     # (a stick with no id yet whose name another USB's backups carry, by that one's id: not that one, so never its
     # history (a new stick under Main's name, kept up to date while Main is out). It starts its own, below.)
@@ -439,7 +443,7 @@ def named(dir, usb):
                 return was
     # another USB's backups already carry this name (it was called this before it was renamed): this one starts its
     # own, as "<name> 2" (and so on), never sharing the other's (only a Repair hands backups over: restore())
-    taken = {key(v) for k, v in got["ids"].items() if k != i}
+    taken = others
     n, mine = 1, here
     while key(mine) in taken or (n > 1 and snaps(dir, mine)):
         n += 1

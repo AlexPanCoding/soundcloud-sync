@@ -744,6 +744,38 @@ class SameStickThroughout(MainOnly):
                    src.index("    place(dir, songs + kept, stick, usb, file=True)")]
         self.assertIn("    if gone():", body)  # (after the long reads, before anything on it is filed)
 
+    def test_mains_baselines_from_before_its_tag_move_to_it_once(self):
+        import dj
+        grids = {"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@DJ": [128, 10], "engine@DJ": [128, 11],
+                                                         "mac": [128, 10]}}}
+        written = {"rekordbox": {"a.mp3": "House"}, "rekordbox-usb@DJ": {"a.mp3": "Techno"}}
+        for name, data in (("grid-edits.json", grids), ("dj-written.json", written)):
+            with open(os.path.join(self.dir, name), "w") as f:
+                json.dump(data, f)
+        self.unplug("Lexar")  # Main ("Lexar" its tag) renamed DJ before this update: its baselines under "DJ"
+        dj_stick = self.plug("DJ", "AAAA-1111")
+        self.assertEqual(dj.label(self.dir, dj_stick), "Lexar")
+        got = json.load(open(os.path.join(self.dir, "grid-edits.json")))["a.mp3"]["done"]
+        self.assertEqual(got, {"usb@Lexar": [128, 10], "engine@Lexar": [128, 11], "mac": [128, 10]})
+        got = json.load(open(os.path.join(self.dir, "dj-written.json")))
+        self.assertEqual(got, {"rekordbox": {"a.mp3": "House"}, "rekordbox-usb@Lexar": {"a.mp3": "Techno"}})
+        with open(os.path.join(self.dir, "dj-written.json"), "w") as f:  # (once: never again after)
+            json.dump(written, f)
+        dj.label(self.dir, dj_stick)
+        self.assertEqual(json.load(open(os.path.join(self.dir, "dj-written.json"))), written)
+
+    def test_a_main_whose_tag_is_its_name_keeps_its_baselines_as_they_are(self):
+        import dj  # (his "Lexar": usb@Lexar, engine@Lexar, rekordbox-usb@Lexar stay just so)
+        grids = {"a.mp3": {"bpm": 128, "ms": 10, "done": {"usb@Lexar": [128, 10], "engine@Lexar": [128, 11]}}}
+        written = {"rekordbox-usb@Lexar": {"a.mp3": "Techno"}, "engine@Lexar": {"a.mp3": "Techno"}}
+        for name, data in (("grid-edits.json", grids), ("dj-written.json", written)):
+            with open(os.path.join(self.dir, name), "w") as f:
+                json.dump(data, f)
+        before = [open(os.path.join(self.dir, n), "rb").read() for n in ("grid-edits.json", "dj-written.json")]
+        self.assertEqual(dj.label(self.dir, self.main), "Lexar")
+        self.assertEqual([open(os.path.join(self.dir, n), "rb").read() for n in ("grid-edits.json", "dj-written.json")],
+                         before)
+
     def test_a_new_main_under_the_old_ones_name_gets_its_own_tag(self):
         rec = usbroles.load(self.dir)
         old = usbroles.main_id(rec)

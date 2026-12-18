@@ -227,9 +227,16 @@ def same(was, k):
     return bool(was) and was[:2] == k[:2] and (len(was) == 2 or was[2] == k[2])  # (older entries: no inode)
 
 
-def files(root, ends, skip=()):
+def files(root, ends, skip=(), missed=None):
+    """The files under root with these endings. A folder that couldn't be listed (unreadable, damaged) goes into
+    missed: a check that couldn't see what's in it isn't a whole one (Cache.missed_in). root itself not there is
+    nothing missed (a stick with no rekordbox library)."""
     out, ends = [], tuple(e.lower() for e in ends)
-    for d, dirs, names in os.walk(root):
+
+    def stuck(e):
+        if missed is not None and not (e.filename == root and isinstance(e, FileNotFoundError)):
+            missed.add(os.path.join(str(e.filename or root), ""))
+    for d, dirs, names in os.walk(root, onerror=stuck):
         dirs[:] = [x for x in dirs if x not in SKIP and not x.startswith(".") and os.path.join(d, x) not in skip]
         out += [os.path.join(d, n) for n in names if n.lower().endswith(ends) and not n.startswith("._")]
     return sorted(out)
@@ -548,7 +555,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
 
     # 1. every song plays from start to end: the Mac's music folder and every song on the USB
     mac_songs = files(src, AUDIO)
-    usb_songs = files(usb, AUDIO, skip={os.path.join(crate, "All songs")}) if usb else []
+    usb_songs = files(usb, AUDIO, skip={os.path.join(crate, "All songs")}, missed=cache.missed) if usb else []
     played, names, looked = {}, {}, set()
     damaged, mended = set(), set()  # (USB songs that don't play while the Mac's copy does: selfcheck.wear)
     for p in mac_songs:
@@ -756,7 +763,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
 
     # 2. every rekordbox analysis file reads: on the USB, and rekordbox's own on this Mac
     share = os.path.join(os.path.dirname(master_db or MASTER), "share", "PIONEER", "USBANLZ")
-    anlz = [p for p in (files(os.path.join(usb, "PIONEER", "USBANLZ"), ANLZ) if usb else []) +
+    anlz = [p for p in (files(os.path.join(usb, "PIONEER", "USBANLZ"), ANLZ, missed=cache.missed) if usb else []) +
             (files(share, ANLZ) if os.path.isdir(share) else [])
             if os.path.basename(p).upper().startswith("ANLZ")]  # (not USBMNG.DAT: rekordbox's own list of the USB)
     broken_anlz = {}
@@ -789,7 +796,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                     bad = "" if backup.pdb_ok(f) else "not whole pages"
                 libs.append(("rekordbox on the USB (older decks)", f, bad))
         eng = os.path.join(usb, "Engine Library", "Database2")
-        for f in files(eng, (".db",)) if os.path.isdir(eng) else []:
+        for f in files(eng, (".db",), missed=cache.missed) if os.path.isdir(eng) else []:
             libs.append(("Engine DJ on the USB", f, sqlite_check(f)))
             if os.path.basename(f) == "m.db":
                 try:
@@ -797,7 +804,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 except (OSError, sqlite3.Error):
                     blind = True
         ser = os.path.join(usb, "_Serato_")
-        for f in [os.path.join(ser, "database V2")] + files(os.path.join(ser, "Subcrates"), (".crate",)):
+        for f in [os.path.join(ser, "database V2")] + files(os.path.join(ser, "Subcrates"), (".crate",), missed=cache.missed):
             if os.path.isfile(f):
                 bad, rows = serato_file(f, usb)
                 libs.append(("Serato on the USB", f, bad))

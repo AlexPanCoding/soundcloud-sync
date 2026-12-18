@@ -107,7 +107,8 @@ STATE="$DIR/.usb-copy"
 if kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null; then
   # (the sync's last copy, asked while another copy or its full check still runs: kept for later, never lost. That
   # run doesn't eject while it waits, and app.usb_follow runs it as soon as that run is done: .usb-again)
-  [ -n "$CRATE_FINAL" ] && [ -z "$KEEP" ] && touch "$DIR/.usb-again"
+  # (it names the very stick and mount it waits for: another plugged in meanwhile never takes its eject)
+  [ -n "$CRATE_FINAL" ] && [ -z "$KEEP" ] && printf '%s\t%s\n' "$USBID" "$DEST" >"$DIR/.usb-again"
   exit 0
 fi
 # (a kept stick's copy marks itself "keep": the page's copy line, its result and .usb-done are Main's alone)
@@ -122,7 +123,11 @@ MID=""; [ -z "$CRATE_FINAL" ] && kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>
 # (the sync's last copy that waited for another: this run is it, so it ejects even with no new tracks left to copy.
 # CRATE_AGAIN: app.usb_follow ran it for that; a .usb-again still here: the copy it waited for just ended)
 AGAIN="${CRATE_AGAIN:+1}"
-[ -z "$KEEP" ] && [ -z "$MID" ] && [ -e "$DIR/.usb-again" ] && rm -f "$DIR/.usb-again" && AGAIN=1
+# (one left for another stick, or this one at another mount: moot, dropped, never this one's eject)
+if [ -z "$KEEP" ] && [ -z "$MID" ] && [ -e "$DIR/.usb-again" ]; then
+  [ "$(cat "$DIR/.usb-again" 2>/dev/null)" = "$(printf '%s\t%s' "$USBID" "$DEST")" ] && AGAIN=1
+  rm -f "$DIR/.usb-again"
+fi
 [ -n "$KEEP" ] && AGAIN=""
 fail() {
   if [ -n "$KEEP" ]; then echo "$(date '+%F %R')  USB \"$NAME\" (kept up to date): copy failed: $1" >> "$DIR/usb.log"

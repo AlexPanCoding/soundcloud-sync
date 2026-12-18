@@ -570,6 +570,29 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(self.everything(), before)
         self.assertFalse(self.going())
 
+    def test_a_cut_off_answer_from_the_disk_tool_is_a_plain_refusal(self):
+        cut = plistlib.dumps({"VolumeName": "LEXAR"} | self.disk)[:-40]
+
+        def bad(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 0, cut, b"")
+        with mock.patch.object(self.rebuild, "RUN", bad):
+            with self.assertRaises(self.rebuild.Refused):
+                self.rebuild.info(self.usb)
+            self.assertIsNone(self.rebuild.serial("disk9"))
+        import usbroles
+        with mock.patch.object(usbroles.subprocess, "run", bad), mock.patch.object(usbroles, "size", lambda p: 0):
+            self.assertEqual(usbroles.info("/Volumes/crate-test-none")["id"], "")  # (asked of the disk tool: none, no crash)
+
+    def test_a_confirm_readied_before_tokens_offers_a_new_check(self):
+        self.rebuild.check(self.dir, self.usb, self.src)
+        st = self.rebuild._state(self.dir)
+        self.rebuild.say(self.dir, **{k: v for k, v in st.items() if k not in ("at", "token")})  # (the old version's)
+        self.assertEqual(self.rebuild.state(self.dir)["stage"], "refused")  # (its Try again: a new check)
+        self.assertIn("check it again", self.rebuild.state(self.dir)["why"])
+        self.rebuild.check(self.dir, self.usb, self.src)
+        self.assertEqual(self.rebuild.state(self.dir)["stage"], "ready")
+        self.assertTrue(self.go(sh=lambda d: None))
+
     def test_cut_short_mid_restore_never_plans_again_and_puts_it_all_back(self):
         before = self.everything()
         self.rebuild.check(self.dir, self.usb, self.src)
@@ -1003,6 +1026,8 @@ class Rebuild(unittest.TestCase):
         self.assertTrue(self.go(sh=lambda d: None))
         held = os.path.join(self.dir, self.rebuild.HOLD, "LEXAR")
         self.assertTrue(os.path.isfile(os.path.join(held, "plan.json")))  # (the only copy till the stick is read)
+        # (the id put_back proved, never the path read again: a stick swapped in under its name since isn't it)
+        self.assertEqual(json.load(open(os.path.join(held, "plan.json")))["id"], "V-2")
         self.assertFalse(self.going())
         import time
         now = time.time() + 60
@@ -1010,14 +1035,15 @@ class Rebuild(unittest.TestCase):
             json.dump({"at": int(now), "usb": "LEXAR", "gig": {"usb": "LEXAR", "ready": True}, "full": {}}, f)
         self.assertEqual(self.rebuild.tidy(self.dir, now + 60), [])
         import usbroles
-        for uid in ("", "path:/another/LEXAR"):  # (another stick of that name checked gig ready: never proof)
+        for uid in ("", "path:/another/LEXAR", usbroles.info(self.usb)["id"]):  # (another stick of that name
+            # checked gig ready, the one at its path now included: never proof)
             with open(os.path.join(self.dir, "health.json"), "w") as f:
                 json.dump({"at": int(now), "usb": "LEXAR", "gig": {"usb": "LEXAR", "ready": True},
                            "full": {"LEXAR": int(now)}, "uid": uid}, f)
             self.assertEqual(self.rebuild.tidy(self.dir, now + 60), [])
         with open(os.path.join(self.dir, "health.json"), "w") as f:  # (its full check, every file read afresh)
             json.dump({"at": int(now), "usb": "LEXAR", "gig": {"usb": "LEXAR", "ready": True},
-                       "full": {"LEXAR": int(now)}, "uid": usbroles.info(self.usb)["id"]}, f)
+                       "full": {"LEXAR": int(now)}, "uid": "V-2"}, f)  # (the erased stick's own volume id)
         self.assertEqual(len(self.rebuild.tidy(self.dir, now + 60)), 1)
         self.assertFalse(os.path.exists(held))
 

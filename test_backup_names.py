@@ -141,6 +141,19 @@ class Names(unittest.TestCase):
         self.assertEqual(backup.names(self.dir)["ids"], {"a" * 32: "Lexar", "e" * 32: "Lexar 2"})
         self.assertEqual(backup.named(self.dir, os.path.join(self.vol, "away")), "Lexar")
 
+    def test_a_second_unmarked_stick_under_the_name_given_to_the_first_starts_its_own(self):
+        self.allow(self.usb, "a" * 32)
+        backup.run(self.dir, self.usb, self.src)  # (Main: "Lexar", by its id)
+        os.rename(self.usb, os.path.join(self.vol, "away"))
+        first = os.path.join(self.vol, "Lexar")  # an unmarked stick under Main's name: "Lexar 2"
+        self.put(first, "PIONEER/rekordbox/export.pdb", b"n" * 100)
+        backup.run(self.dir, first, self.src)
+        self.assertEqual(backup.named(self.dir, first), "Lexar 2")
+        second = os.path.join(self.vol, "Lexar 2")  # another unmarked stick, mounted under that very name
+        self.put(second, "PIONEER/rekordbox/export.pdb", b"s" * 100)
+        self.assertEqual(backup.named(self.dir, second), "Lexar 2 2")  # (never the first one's history)
+        self.assertEqual(backup.named(self.dir, first), "Lexar 2")  # (its own kept)
+
     def test_a_pass_left_with_the_old_path_is_taken_over(self):
         m = os.path.join(self.dir, ".backup-songs-" + backup.safe("Lexar"))
         dj = self.rename("DJ")
