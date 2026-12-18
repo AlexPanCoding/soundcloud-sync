@@ -845,10 +845,12 @@ def note(d, src, dest, rels):
     made from an earlier Mac file than this one, so the next tidy compares them again and swaps it when they differ.
     A USB file replaced while this looked (in Finder, say) is not noted at all: it is never taken for The Crate's."""
     import filecmp
-    sigs, seen = {}, {}
+    sigs = {}
+    # (every USB file as first looked at, all before any bytes are compared: one replaced while an earlier one is
+    # read is then seen as replaced. Checked again under the lock)
+    seen = {rel: which_file(os.path.join(dest, rel)) for rel in rels}
     for rel in rels:  # (read before the record's lock is taken: comparing bytes can take a while)
         p, mac = os.path.join(dest, rel), os.path.join(src, rel)
-        seen[rel] = which_file(p)  # (the USB's file as first looked at: checked again under the lock)
         (a, at), sig = stat(p), signed(mac)
         if not sig or a < 0 or a != sig["mac"][0] or abs(at - sig["mac"][1]) > SLACK:
             continue
