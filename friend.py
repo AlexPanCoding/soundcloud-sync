@@ -389,14 +389,19 @@ def songs_on(dir, vol, fresh=False):
         return got
 
 
-def _keep(key, songs, plugged=None):
-    """Keeps a USB's songs (under _songs_lock), and lets go of every list older than SONGS_KEEP, and with plugged
-    (the keys of every USB plugged in now) of every other USB's: a long-running app never holds the songs of USBs
+def _keep(key, songs):
+    """Keeps a USB's songs (under _songs_lock), and lets go of every list older than SONGS_KEEP."""
+    _songs[key] = (time.time(), songs)
+    _let_go(key[0])
+
+
+def _let_go(dir, plugged=None):
+    """Lets go (under _songs_lock) of every USB's songs older than SONGS_KEEP, and with plugged (the keys of every
+    USB plugged in now, none at all too) of every other USB's: a long-running app never holds the songs of USBs
     gone long ago."""
     now = time.time()
-    _songs[key] = (now, songs)
     for k in [k for k, v in _songs.items() if now - v[0] >= SONGS_KEEP or
-              (plugged is not None and k[0] == key[0] and k not in plugged)]:
+              (plugged is not None and k[0] == dir and k not in plugged)]:
         del _songs[k]
 
 
@@ -411,7 +416,7 @@ def scan(dir, src):
         key = _usb_key(dir, vol)
         if key:
             with _songs_lock:
-                _keep(key, songs, plugged)
+                _keep(key, songs)
         if shown:
             base = os.path.join(root(), vol)
             older = not any(s["id"].startswith("rb:") for s in shown) and \
@@ -419,6 +424,8 @@ def scan(dir, src):
             usbs.append({"usb": vol, "name": name, "own": own, "lists": shown, "older": older,
                          "songs": len(songs), "outside": sum(not s.get("all") for s in songs),
                          "rekordbox": any(s["id"].startswith("rb:") for s in shown)})
+    with _songs_lock:  # (also when the last USB was taken out: then there is none to keep)
+        _let_go(dir, plugged)
     try:
         free = shutil.disk_usage(src if os.path.isdir(src) else os.path.dirname(src)).free
     except OSError:
