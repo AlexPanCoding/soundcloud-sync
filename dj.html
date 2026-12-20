@@ -567,6 +567,7 @@
   @media (max-width: 520px) { .ceMeta { grid-column: 1 / -1; margin-top: 4px; } }
 .no-dl .dl-only, :root:not(.no-dl) .app-only { display: none !important; }  /* a paid edition (app.py no_dl) */
 </style>
+<meta name="crate-loading">
 <script src="/alive.js"></script>
 </head>
 <body>
@@ -2602,7 +2603,8 @@ $('pRb').onclick = async () => {
 $('recKey').onkeydown = e => { if (e.key === 'Enter') saveKey(); };
 $('addName').onkeydown = $('addWords').onkeydown = e => { if (e.key === 'Enter') addGenre(); };
 document.addEventListener('visibilitychange', load);
-load().then(() => { if (fixUsb) $('backup').scrollIntoView({ block: 'center' }); history.replaceState(null, '', location.pathname); }); setInterval(load, 4000);
+const firstLoad = load(); if (window.crateLoading) crateLoading.until(firstLoad, 'Preparing your decks…');
+firstLoad.then(() => { if (fixUsb) $('backup').scrollIntoView({ block: 'center' }); history.replaceState(null, '', location.pathname); }); setInterval(load, 4000);
 </script>
 <script src="/cueeditor.js"></script>
 <script src="/rbwait.js"></script>

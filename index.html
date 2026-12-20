@@ -58,9 +58,6 @@
   @keyframes slide { from { background-position: 100% 0; } to { background-position: 0 0; } }
   @media (prefers-reduced-motion: reduce) { progress#usbBar:indeterminate { animation: none; } }
   @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
-  .skel { display: inline-block; width: 100%; height: 14px; border-radius: 6px; background: linear-gradient(90deg, var(--line) 0 35%, #3a3a48 50%, var(--line) 65% 100%) 0 0 / 300% 100%; animation: slide 1.3s ease-in-out infinite; vertical-align: middle; }
-  .stat b .skel { width: 2ch; height: .8em; }
-  @media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
 
   /* Status is one calm line: counts, USB, sign-in. */
   .strip { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 28px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 20px; margin: var(--stack) 0; }
@@ -339,6 +336,7 @@
 .no-dl .dl-only, :root:not(.no-dl) .app-only { display: none !important; }
 .no-dl .cols, .no-dl .setup { grid-template-columns: 1fr; }
 </style>
+<meta name="crate-loading">
 <script src="/alive.js"></script>
 </head>
 <body>
@@ -419,8 +417,8 @@
     <button class="fix" id="slskSeenOk">Got it</button></div>
   <section class="usbask" id="usbAsk" aria-live="polite" hidden></section>
   <section class="strip" aria-live="polite">
-    <div class="stat"><b id="nHave"><i class="skel"></i></b><small>On your Mac</small></div>
-    <div class="stat dl-only"><b id="nBuy"><i class="skel"></i></b><small>Left to find</small></div>
+    <div class="stat"><b id="nHave"></b><small>On your Mac</small></div>
+    <div class="stat dl-only"><b id="nBuy"></b><small>Left to find</small></div>
     <div class="stat"><span class="word" id="usbWord"><i class="dot"></i>No USB chosen</span><small>USB</small></div>
     <div class="stat dl-only"><span class="word" id="signWord"><i class="dot"></i>Checking</span><small>SoundCloud sign-in</small></div>
   </section>
@@ -541,7 +539,7 @@
     <div>
       <h2>On your Mac <em id="cHave"></em></h2>
       <div id="haveBar" hidden></div>
-      <ul id="have"><li aria-hidden="true"><i class="skel"></i></li><li aria-hidden="true"><i class="skel"></i></li><li aria-hidden="true"><i class="skel"></i></li></ul>
+      <ul id="have"></ul>
     </div>
     <div class="dl-only">
       <div id="nowBox" hidden>
@@ -557,7 +555,7 @@
       </div>
       <div class="note" id="viewNote"></div>
       <div class="note" id="unread" hidden></div>
-      <ul id="buy"><li aria-hidden="true"><i class="skel"></i></li><li aria-hidden="true"><i class="skel"></i></li><li aria-hidden="true"><i class="skel"></i></li></ul>
+      <ul id="buy"></ul>
     </div>
   </section>
   <footer id="foot"></footer>
@@ -1671,10 +1669,10 @@ function problemFix(p) {
 
 $('q').oninput = draw;
 $('q').onkeydown = e => { if (e.key === 'Escape') { e.target.value = ''; draw(); } };
-const tick = () => call('/api/state').catch(() => {
-  if (!last) document.querySelectorAll('.skel').forEach(n => n.closest('li') ? n.closest('li').remove() : n.remove());  // never a placeholder that stays
-});
-tick(); setInterval(tick, 3000);
+const tick = () => call('/api/state').catch(() => {});  // (the app restarting: the next round gets it)
+// The loading screen (alive.js) covers the page until your library is in, so it never shows half drawn.
+const firstLoad = tick(); if (window.crateLoading) crateLoading.until(firstLoad, 'Reading your library…');
+setInterval(tick, 3000);
 </script>
 <script src="/review.js" defer></script>
 <script src="/tour.js" defer></script>

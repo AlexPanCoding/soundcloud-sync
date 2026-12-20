@@ -143,10 +143,23 @@ _auth = {"at": 0.0, "ok": False}
 
 
 def claude_ready():
-    """claude_signed_in for the page, asked at most once a minute."""
+    """claude_signed_in for the page, asked at most once a minute: the first time at once (start-up, behind the
+    loading screen), then in the background, so the page's answer never waits on claude (a second or so)."""
     if time.time() - _auth["at"] > 60:
-        app = agent_app("claude")
-        _auth.update(at=time.time(), ok=bool(app) and claude_signed_in(app, strict=True))
+        def ask():
+            app = agent_app("claude")
+            _auth.update(at=time.time(), ok=bool(app) and claude_signed_in(app, strict=True))
+        if not _auth["at"]:
+            ask()
+        elif not _auth.get("busy"):
+            _auth.update(busy=True, at=time.time() - 50)  # (a refresh that fails is tried again 10 s on)
+
+            def run():
+                try:
+                    ask()
+                finally:
+                    _auth["busy"] = False
+            threading.Thread(target=run, daemon=True).start()
     return _auth["ok"]
 
 
@@ -1378,19 +1391,123 @@ def song_of():
     return _names[1], _names[2], by_path
 
 
+# The page's answer (state) asks each plugged-in volume for its id: usbroles.info, a diskutil run of about 0.25 s,
+# several times per answer (Main, the kept ones, the USB list). Those answers can only change when what's mounted
+# changes, so inside state() they're reused while /Volumes stays the same: a watcher looks every second, and any
+# volume out, in or renamed there starts them afresh. Everywhere else (a copy, a role change) info is asked fresh.
+_vols = {"key": None, "gen": 0, "at": 0.0, "seen": {}, "on": False}
+_vlock = threading.Lock()
+_quick = threading.local()
+_fresh_info = usbroles.info
+
+
+def _vol_key(base="/Volumes"):
+    out = []
+    for v in sorted(os.listdir(base)):
+        try:
+            st = os.stat(os.path.join(base, v))
+            out.append((v, st.st_dev, st.st_ino))
+        except OSError:
+            out.append((v, None, None))
+    return tuple(out)
+
+
+def _vol_tick():
+    """One look at /Volumes: a change there forgets every id kept."""
+    try:
+        k = _vol_key()
+    except OSError:
+        k = None
+    with _vlock:
+        if k != _vols["key"]:
+            _vols.update(key=k, gen=_vols["gen"] + 1, seen={})
+        _vols["at"] = time.time()
+
+
+def _vol_watch():
+    with _vlock:
+        if _vols["on"]:
+            return
+        _vols["on"] = True
+
+    def run():
+        while True:
+            _vol_tick()
+            time.sleep(1)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _info(path, vol=None):
+    """usbroles.info, kept for state() while the volumes stay the same (above)."""
+    r = usbroles.root(path, vol)
+    if not getattr(_quick, "on", False) or not r.startswith("/Volumes/") or os.environ.get("CRATE_UUIDS"):
+        return _fresh_info(path, vol)
+    try:
+        dev = os.stat(r).st_dev
+    except OSError:
+        return _fresh_info(path, vol)
+    with _vlock:
+        gen, live = _vols["gen"], time.time() - _vols["at"] < 3  # (a watcher that stopped looking: never kept)
+        got = _vols["seen"].get(r)
+    if live and got and got[0] == gen and got[1] == dev:
+        return dict(got[2])
+    i = _fresh_info(path, vol)
+    if live and i.get("id"):
+        with _vlock:
+            if _vols["gen"] == gen:
+                _vols["seen"][r] = (gen, dev, dict(i))
+    return i
+
+
+usbroles.info = _info
+
+_sus = {"key": None, "out": {}}
+
+
+def _suspects(folders):
+    """soulseek.suspects, worked out again only when what it reads changed (its files, the song folders): about a
+    quarter of a second each time otherwise. A file gone since is never listed."""
+    key = [soulseek.suspects, DIR]
+    for n in ("recognised.json", "soulseek.tsv", soulseek.NAMES, soulseek.CHECKED, okmark.FILE):
+        try:
+            st = os.stat(os.path.join(DIR, n))
+            key.append((st.st_mtime_ns, st.st_size, st.st_ino))
+        except OSError:
+            key.append(None)
+    for folder, _ in folders:
+        try:
+            key.append(os.stat(folder).st_mtime_ns)
+        except OSError:
+            key.append(None)
+    if key != _sus["key"]:
+        _sus.update(key=key, out=soulseek.suspects(DIR))
+    return {p: why for p, why in _sus["out"].items() if os.path.exists(p)}
+
+
 def state():
+    """The main page's answer (/api/state). The volumes' ids are reused inside it while nothing is plugged in or out
+    (_info), so it comes back in well under half a second."""
+    _vol_watch()
+    _quick.on = True
+    try:
+        return _state()
+    finally:
+        _quick.on = False
+
+
+def _state():
     rb_open = rb_running()
     update_check()
     apply_sync_time()  # a time picked while a sync ran goes in once it's done
     acct = account()
     have = []
     free = {l.split("\t")[2] for l in read("free.tsv").splitlines() if l.count("\t") == 2}
-    wrong = soulseek.suspects(DIR)  # Soulseek files that don't look like their playlist song, and why
+    folders = song_folders()
+    wrong = _suspects(folders)  # Soulseek files that don't look like their playlist song, and why
     oks = okmark.rels(DIR)  # songs you marked OK: no warning on them
     slsk = soulseek.ours(DIR, SLSK)
     by_name, by_link, by_path = song_of()
     came, spot = soulseek.load_from(DIR), {}
-    folders = song_folders()
     _qfill(folder_songs(folders))
     for folder, old in folders:
         if os.path.isdir(folder):
