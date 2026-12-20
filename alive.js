@@ -97,7 +97,7 @@
   // Opening a page: the same screen covers it until its first data is in, so it never shows half drawn. A page asks
   // for this with <meta name="crate-loading"> before this script, then crateLoading.until(its first load). The screen
   // shows only once that takes longer than HOLD (a quick open never flashes it), then fades away.
-  const HOLD = 300;
+  const HOLD = 300, MOST = 20000;  // MOST: a first load that never answers (a hung request) never hides the page for good
   let held = false, asked = false, holdTimer = 0;
   function hold() {
     held = true;
@@ -109,6 +109,7 @@
       screen(); since = opened; say();  // (the line counts from the page opening)
       setTimeout(say, SLOW - HOLD); setTimeout(say, SLOWER - HOLD);
     }, HOLD);
+    setTimeout(release, MOST);
     document.addEventListener('DOMContentLoaded', () => { if (!asked) release(); });  // (a page that never asked)
   }
   function release() {
