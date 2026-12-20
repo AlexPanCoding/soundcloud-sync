@@ -76,7 +76,11 @@
     mk('p', { textContent: 'It only reads: no playlist, song or file is changed here. Sorting is just this view; # puts the playlist order back.' }),
     mk('p', { textContent: '' }));
   q.onclick = () => { help.hidden = !help.hidden; q.setAttribute('aria-expanded', !help.hidden); };
-  const top = mk('div', { className: 'cePlTop' }, pick, count, spin, mk('span', { className: 'cePlNav' }, up, down, mk('span', { className: 'ceDim', textContent: 'to deck' }), seg), q);
+  // the playlist's ⋯: Redo auto cues on its songs (dj.html redoCues; All songs: every song)
+  const more = window.songMenu ? window.songMenu('cue-playlist', 'Playlist', () => [{ label: 'Redo auto cues',
+    run: () => { setTimeout(() => window.crateRedo && window.crateRedo(name === ALL ? { scope: 'all' } : { scope: 'list', list: name })); } }]) : null;
+  if (more) more.title = 'Playlist options';
+  const top = mk('div', { className: 'cePlTop' }, pick, count, spin, more, mk('span', { className: 'cePlNav' }, up, down, mk('span', { className: 'ceDim', textContent: 'to deck' }), seg), q);
   const COLS = [['#', '#', 'pN'], [null, '', 'pCov'], ['title', 'Title', 'pT'], ['artist', 'Artist', 'pA'], ['bpm', 'BPM', 'pB'], ['key', 'Key', 'pK'], ['genre', 'Genre', 'pG'], [null, '', 'pW']];
   const head = mk('div', { className: 'cePlHead' }); head.setAttribute('role', 'row');
   for (const [k, label, cls] of COLS) {
