@@ -449,6 +449,12 @@
   .ceGroup + .ceGroup { margin-left: 8px; }
   #cueEditor .ceMini { padding: 4px 8px; background: #23232e; color: var(--text); border: 1px solid var(--line); }
   #cueEditor .ceBar { width: 54px; }
+  .ceSync { display: inline-flex; align-items: center; gap: 4px; }  /* rekordbox's keys: beat sync, master, tempo */
+  #cueEditor .ceTempo { font-family: var(--mono); min-width: 7ch; color: var(--dim); }
+  #cueEditor .ceTempo.on { color: #ffb347; }
+  #cueEditor .ceKeysBtn { color: var(--dim); }
+  .ceDeck.ceDrop, .ceWave.ceDrop { outline: 2px dashed var(--hot); outline-offset: -2px; }  /* a song dragged from the playlist box */
+  .ceDeck.ceDrop { background: #2a1520; }
   .cePads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
   .cePads[inert], .ceTools[inert] { opacity: .5; }
   #cueEditor .cePad { --c: #3a3a48; position: relative; min-width: 0; overflow: hidden; height: 60px; padding: 5px 8px; border-radius: 6px; background: color-mix(in srgb, var(--c) 82%, #000); color: #fff; text-align: left; display: flex; flex-direction: column; justify-content: space-between; border: 2px solid transparent; box-shadow: inset 0 -3px 0 #0004; }
@@ -2604,6 +2610,7 @@ $('addName').onkeydown = $('addWords').onkeydown = e => { if (e.key === 'Enter')
 document.addEventListener('visibilitychange', load);
 load().then(() => { if (fixUsb) $('backup').scrollIntoView({ block: 'center' }); history.replaceState(null, '', location.pathname); }); setInterval(load, 4000);
 </script>
+<script src="/keys.js"></script>
 <script src="/cueeditor.js"></script>
 <script src="/rbwait.js"></script>
 <script src="/cueplaylist.js"></script>
