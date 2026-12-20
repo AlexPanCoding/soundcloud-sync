@@ -335,6 +335,10 @@
   .setup > *, .cols > * { min-width: 0; }  /* a long row wraps instead of pushing the card off the screen */
   @media (max-width: 820px) { main { padding: 32px 16px 72px; } .setup, .setup.more, .cols { grid-template-columns: 1fr; } .setup.more > :first-child { grid-row: auto; } h1 { font-size: 40px; } .brand img { width: 44px; height: 44px; }
     .row { flex-wrap: wrap; } .row input, .row .pre { min-width: 150px; } }
+  #hypedditDialog { color: var(--text, inherit); background: var(--panel, #181824); border: 1px solid #777; border-radius: 1rem; max-width: min(28rem, 92vw); }
+  #hypedditDialog::backdrop { background: #0009; }
+  #hypedditDialog label, #hypedditDialog input { display: block; }
+  #hypedditDialog input { width: 100%; margin: .25rem 0 .75rem; }
   #downloadTracks li { flex-wrap: wrap; }
   #downloadTracks progress { width: 7rem; max-width: 100%; }
   #downloadTracks button { white-space: nowrap; }
@@ -360,9 +364,14 @@
     </div>
     <div class="acts">
       <button class="lib" id="djOpen" title="Your songs, ready for the decks: genres, AIFF, covers, cues and the club check."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M8 8v12M12 6v14M16 6l4 14"/></svg>Library Manager</button>
+      <button class="ghost dl-only" id="hypedditAll" disabled>Auto Hypeddit Download</button>
       <button class="big dl-only" id="sync" title="Gets new songs now, then updates your USB and DJ lists. Deletes nothing.">Sync Now</button>
     </div>
   </header>
+  <div class="note dl-only" id="hypedditProgress" hidden>
+    <span id="hypedditStatus" role="status"></span>
+    <button type="button" class="ghost" id="hypedditStop" hidden>Stop after current track</button>
+  </div>
 
   <dialog id="faq" aria-labelledby="faqHead">
     <div class="faqTop"><h2 id="faqHead">How it works</h2><button class="ghost" id="faqClose" aria-label="Close">&times;</button></div>
@@ -568,6 +577,18 @@
     <p id="downloadSummary" class="note"></p>
     <ul id="downloadTracks"></ul>
   </section>
+  <dialog id="hypedditDialog" aria-labelledby="hypedditHeading">
+    <form id="hypedditForm">
+      <h2 id="hypedditHeading">Open Hypeddit helper</h2>
+      <p id="hypedditTrack"></p>
+      <p class="note" id="hypedditConsent"></p>
+      <label>First name <input name="first" maxlength="100" autocomplete="off"></label>
+      <label>Email address <input name="email" type="email" maxlength="254" autocomplete="off"></label>
+      <p id="hypedditError" class="note bad" role="alert"></p>
+      <button type="button" class="ghost" id="hypedditCancel">Cancel</button>
+      <button type="submit">Open in Chrome</button>
+    </form>
+  </dialog>
   <footer id="foot"></footer>
 </main>
 <script src="/songmenu.js"></script>
@@ -732,6 +753,7 @@ function render(s) {
       : '', false, true);
   for (const [k, v] of Object.entries(s.custom || {})) searchMemo.set(k, { ...searchMemo.get(k), ...v });
   paintDownloads(s);
+  paintHypeddit(s.hypeddit);
   paintSetup(s); last = s; draw(); paintStart(s); paintHelper(); scplLine(s);
   adoptOldPick(s);  // (an old browser pick saved once, whichever tab is open)
 }
@@ -971,11 +993,65 @@ const STATE = { downloading: 'Downloading', searching: 'Searching Soulseek', que
 
 const SERVICE = { 'open.spotify.com': 'Spotify', 'music.apple.com': 'Apple Music' };
 const host = u => { try { return new URL(u).hostname; } catch (e) { return ''; } };
+const hypedditHosts = new Set(['hypeddit.com', 'www.hypeddit.com', 'gate.hypeddit.com']);
+const hypedditDialog = $('hypedditDialog'), hypedditForm = $('hypedditForm');
+let hypedditLink = '';
+function paintHypeddit(helper) {
+  if (!helper) return;
+  $('hypedditAll').disabled = helper.running || !helper.available;
+  $('hypedditStop').hidden = !helper.running || !helper.batch;
+  $('hypedditStop').disabled = helper.stopping;
+  $('hypedditStop').textContent = helper.stopping ? 'Stopping after current track' : 'Stop after current track';
+  const prefix = helper.batch ? `${helper.checked} of ${helper.total} checked · ${helper.saved} saved · ${helper.skipped} skipped. ` : '';
+  const progress = [prefix.trim(), helper.track, helper.message].filter(Boolean).join(' ');
+  $('hypedditProgress').hidden = !progress;
+  if ($('hypedditStatus').textContent !== progress) $('hypedditStatus').textContent = progress;
+}
+function openHypeddit(track) {
+  hypedditLink = track?.link || '';
+  hypedditForm.reset();
+  $('hypedditHeading').textContent = track ? 'Open Hypeddit helper' : 'Auto Hypeddit Download';
+  $('hypedditTrack').textContent = track ? track.name
+    : `Open ${last.hypeddit.available} available Hypeddit links one at a time. Review the terms and click Download at each unlocked gate. Close a window to skip that track.`;
+  $('hypedditConsent').textContent = track
+    ? 'If this gate asks, Hypeddit shares these details with the artist. Leave both blank to handle that step yourself.'
+    : 'If a gate asks, Hypeddit shares these details with that track’s artist. Leave both blank to handle email steps yourself.';
+  $('hypedditError').textContent = '';
+  hypedditDialog.showModal();
+}
+$('hypedditAll').onclick = () => openHypeddit();
+$('hypedditStop').onclick = async () => {
+  try {
+    await call('/api/hypeddit/stop', {});
+    await call('/api/state');
+  } catch (error) {
+    alert(error.message);
+  }
+};
+$('hypedditCancel').onclick = () => hypedditDialog.close();
+hypedditDialog.addEventListener('close', () => { hypedditForm.reset(); hypedditLink = ''; });
+hypedditForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  const button = e.submitter;
+  button.disabled = true;
+  try {
+    await call('/api/hypeddit', { link: hypedditLink, batch: !hypedditLink, name: hypedditForm.elements.first.value.trim(),
+      email: hypedditForm.elements.email.value.trim() });
+    hypedditDialog.close();
+    call('/api/state').catch(() => {});
+  } catch (error) {
+    $('hypedditError').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 function shopLinks(t) {
   return [
     ...(/^https?:\/\//.test(t.free) ? [el('a', notFree(t) ? { title: 'The artist\'s link (not free: see the note above)', href: t.free, target: '_blank', rel: 'noopener', textContent: 'Artist\'s link' }
       : { className: 'free', title: 'The artist\'s own free download (often asks you to follow or repost first)', href: t.free, target: '_blank', rel: 'noopener', textContent: 'Free Download',
       onclick: e => fetchNow(t, e.target.closest('li')) })] : []),
+    ...(!notFree(t) && hypedditHosts.has(host(t.free)) ? [el('button', {
+      className: 'ghost', textContent: 'Hypeddit helper', onclick: () => openHypeddit(t) })] : []),
     el('a', { href: t.link, target: '_blank', rel: 'noopener', title: SERVICE[host(t.link)] ? 'The song on ' + SERVICE[host(t.link)] + ' (it only streams: the file comes from ' + (NODL ? 'a shop)' : 'Soulseek or a shop)') : 'The track on SoundCloud: look for a Download or Buy link under it', textContent: SERVICE[host(t.link)] || 'SoundCloud' }),
     el('span', { className: 'shops', title: 'Searches in each shop. Not every track is sold everywhere: try Bandcamp and Beatport first', textContent: 'Buy:' }),
     el('a', { href: search('https://bandcamp.com/search?q=', t.name), target: '_blank', rel: 'noopener', textContent: 'Bandcamp' }),

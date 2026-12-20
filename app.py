@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
 import searchname
-import download_status
+import download_status, hypeddit
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -354,6 +354,95 @@ def agent_task(who="claude", gates=None, alone=False):
                               else COMMENT_OFF) if gates else GATES_ASK, allowed="(follow, like, repost)" if gates else "I allowed",
         needs=NEEDS_PAGE if alone else NEEDS_TELL, cant="stop" if alone else "tell me and stop",
         end="write" if alone else "tell me"), n
+
+
+_hypeddit_lock = threading.Lock()
+_hypeddit_stop = threading.Event()
+_hypeddit_status = {"status": "", "track": "", "running": False}
+_hypeddit_runtime = os.path.expanduser("~/.local/share/crate-hypeddit/bin/python")
+
+
+def hypeddit_rows():
+    """Available gates keyed by track, in the order shown on the dashboard."""
+    got = soulseek.got_links(DIR, SLSK)
+    return {track: (name, url) for name, track, url in free_rows()
+            if track not in got and hypeddit.gate_url(url)}
+
+
+def run_hypeddit(link, url, name, email):
+    result = "failed"
+    try:
+        freedl.claim(DIR, link)
+        with subprocess.Popen([_hypeddit_runtime, os.path.join(DIR, "hypeddit.py")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True) as proc:
+            proc.stdin.write(json.dumps({"url": url, "name": name, "email": email}))
+            proc.stdin.close()
+            for line in proc.stdout:
+                status = line.strip()
+                if status in hypeddit.MESSAGES:
+                    _hypeddit_status["status"] = result = status
+            if result == "saved":
+                _watch.set()
+    except (OSError, ValueError):
+        return "failed"
+    return result if result in {"saved", "closed", "failed"} else "failed"
+
+
+def start_hypeddit(body):
+    rows = hypeddit_rows()
+    batch = body.get("batch") is True
+    link = body.get("link", "")
+    if not batch and (not isinstance(link, str) or link not in rows):
+        return "That track has no available Hypeddit link."
+    queue = list(rows) if batch else [link]
+    if not queue:
+        return "No available Hypeddit links."
+    name, email = (str(body.get(key, "")).strip() for key in ("name", "email"))
+    if bool(name) != bool(email) or len(name) > 100 or len(email) > 254:
+        return "Enter both your first name and email address, or leave both blank."
+    if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        return "Enter a valid email address."
+    if not chrome_app() or not os.access(_hypeddit_runtime, os.X_OK):
+        return "The Hypeddit helper needs Google Chrome and the optional runtime from hypeddit-setup.sh."
+    if not _hypeddit_lock.acquire(blocking=False):
+        return "A Hypeddit run is already open. Finish it or stop after the current track."
+    _hypeddit_stop.clear()
+    _hypeddit_status.update(status="opening", track=rows[queue[0]][0], running=True, batch=batch,
+                            total=len(queue), checked=0, saved=0, skipped=0)
+
+    def worker():
+        try:
+            for track in queue:
+                if _hypeddit_stop.is_set():
+                    break
+                row = hypeddit_rows().get(track)
+                if row:
+                    title, url = row
+                    _hypeddit_status.update(track=title, status="opening")
+                    result = run_hypeddit(track, url, name, email)
+                else:
+                    result = "closed"
+                _hypeddit_status["saved" if result == "saved" else "skipped"] += 1
+                _hypeddit_status.update(status=result, checked=_hypeddit_status["checked"] + 1)
+            if batch:
+                _hypeddit_status.update(track="", status="stopped" if _hypeddit_stop.is_set() else "finished")
+        finally:
+            _hypeddit_status["running"] = False
+            _hypeddit_lock.release()
+
+    threading.Thread(target=worker, daemon=True).start()
+    return None
+
+
+def hypeddit_state(buy):
+    status = dict(_hypeddit_status)
+    status["stopping"] = status["running"] and _hypeddit_stop.is_set()
+    status["available"] = len({t["link"] for t in buy if hypeddit.gate_url(t["free"])
+                               and t.get("needs", {}).get("kind") not in links.NOT_FREE})
+    status["message"] = {"finished": "Batch finished.", "stopped": "Batch stopped."}.get(
+        status["status"], hypeddit.MESSAGES.get(status["status"], ""))
+    return status
 
 
 def free_page():
@@ -1489,6 +1578,7 @@ def state():
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"], "agent": dj.options(DIR)["helper"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
+        "hypeddit": hypeddit_state(buy),
         "downloadTracks": download_status.rows(DIR, read("playlist.txt").strip(), have, buy, phase, read, by_link),
         "inboxWhy": {k: v.get("text", "") for k, v in freedl.load_json(DIR, freedl.WHY).items() if isinstance(v, dict)},
         "inboxFile": {k: os.path.basename(v["file"]) for k, v in freedl.load_json(DIR, freedl.WHY).items()
@@ -4242,6 +4332,12 @@ class Handler(BaseHTTPRequestHandler):
             better_back(file)  # (a better copy asked for on the Library Manager page keeps its own list)
             dj_change("playlist", 0)  # the decks' playlists follow, and its copy on the USB goes too (now, or when the USB is next in)
             search_again()  # and Soulseek is asked for another copy now, not at the next sync
+        elif self.path == "/api/hypeddit/stop":
+            _hypeddit_stop.set()
+            return self.send(200, {})
+        elif self.path == "/api/hypeddit":
+            bad = start_hypeddit(body) if isinstance(body, dict) else "Invalid request."
+            return self.send(400, {"error": bad}) if bad else self.send(200, {})
         elif self.path == "/api/unskip":  # Undo of "Don't get this song" or "Wrong or bad file" (skipped.py)
             err = unskip(body.get("id"))
             if err:
