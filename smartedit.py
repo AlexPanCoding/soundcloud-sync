@@ -391,15 +391,50 @@ VERSION = 5  # smartcues.VERSION (kept here: dj.py and app.py read it without nu
 
 
 def his(song, p):
-    """True when a smart point The Crate put is yours now, from the data alone: renamed or moved on the page ("you",
-    or "name" before "you" was noted), or, from before then, moved with no work-out since (rev past "moved": only a
-    remap sets "moved" to "rev"; the page's edits and a name switch count on). Cues renamed or moved on a deck are
-    told there (cues.smart_lock)."""
-    if p.get("you") or p.get("name"):
+    """True when a smart point The Crate put is yours now, from the data alone: renamed on the page ("name"), or
+    moved there ("you", with where it was before the move in "was"), or, from before "you" was noted, moved with no
+    work-out since (rev past "moved": only a remap sets "moved" to "rev"; the page's edits and a name switch count
+    on). A point never moved from where The Crate had it is not yours by the data: the page can't move a cue onto
+    its own place, and a rename sets "name". A deck's word is "deck" (smartcues.rerun, from cues.smart_lock): yours.
+    "you" alone on a point never moved is from a redo before that (Dec 17), when a deck's word took The Crate's own
+    changes for yours (its start cue under your "1.1Bars", a memory cue Engine can't hold, a colour from a part it
+    marked before): the decks tell it again at the redo (cues.smart_lock), and one you changed there leaves the
+    song as it is ("again": "mine")."""
+    if p.get("name") or p.get("deck"):
         return True
-    if "re" in song or not p.get("was"):
+    if not moved(p):
+        return False
+    if p.get("you"):
+        return True
+    if "re" in song:
         return False
     return not song.get("moved") or int(song.get("rev") or 0) > int(song["moved"])
+
+
+def labels(song, p):
+    """Every part a point has marked (its "label" now, and the ones its earlier names in "was" say, under any of
+    your phrase names, the bar left off): a work-out may have made a Drop Hit a Build-up, its cue keeping the colour
+    The Crate gave it then."""
+    import re
+    looks = [song.get("look")] + list(song.get("looks") or []) + [None]
+    out = {p["label"]}
+    for w in p.get("was") or []:
+        nm = re.sub(r" \(\d+\.\d+\)$", "", str(w[1]) if isinstance(w, (list, tuple)) and len(w) > 1 else "")
+        if nm == START:
+            out.add("Start")
+            continue
+        for lk in looks:
+            for head in COLORS:
+                shown = ((lk or {}).get(head) or {}).get("name") or head
+                if nm == shown or nm.startswith(shown + " "):
+                    out.add(head + nm[len(shown):])
+    return out
+
+
+def moved(p):
+    """The point was somewhere else before (its "was"): moved by a work-out or on the page."""
+    return any(isinstance(w, (list, tuple)) and w and isinstance(w[0], (int, float)) and abs(w[0] - p["s"]) > 0.0005
+               for w in p.get("was") or [])
 
 
 def redo_due(song):
