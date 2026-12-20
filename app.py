@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
 import searchname
+import download_status
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1488,6 +1489,7 @@ def state():
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"], "agent": dj.options(DIR)["helper"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
+        "downloadTracks": download_status.rows(DIR, read("playlist.txt").strip(), have, buy, phase, read, by_link),
         "inboxWhy": {k: v.get("text", "") for k, v in freedl.load_json(DIR, freedl.WHY).items() if isinstance(v, dict)},
         "inboxFile": {k: os.path.basename(v["file"]) for k, v in freedl.load_json(DIR, freedl.WHY).items()
                       if isinstance(v, dict) and v.get("file") and os.path.exists(v["file"])},
@@ -2810,8 +2812,8 @@ def same_song():
 
 def song_path(rel):
     """Where a song of the music folder is ("" for anything that isn't one: the page only ever plays or shows those)."""
-    root = os.path.normpath(OUT)
-    p = os.path.normpath(os.path.join(root, str(rel)))
+    root = os.path.realpath(OUT)
+    p = os.path.realpath(os.path.join(root, str(rel)))
     ok = rel and p.startswith(root + os.sep) and os.path.splitext(p)[1].lower() in TYPES and os.path.isfile(p)
     return p if ok else ""
 
@@ -3990,6 +3992,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad request"})
             bad = review_post(body)
             return self.send(400, {"error": bad}) if bad else self.send(200, review_list())
+        if self.path == "/api/dj/show":
+            bad = dj_post(self.path, body if isinstance(body, dict) else {})
+            return self.send(400, {"error": bad}) if bad else self.send(200, {})
         if self.path == "/api/cloud/call":
             return self.send(*cloud_call(body))
         if self.path.startswith("/api/dj/"):
