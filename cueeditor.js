@@ -38,12 +38,17 @@
     const el = new Audio(src); el.preload = 'auto';
     const me = { onplay: null, onpause: null, onended: null, onloadedmetadata: null, onerror: null };
     let buf = null, next = null, on = false, pos = 0, t0 = 0, node = null, gone = false, rate = 1, loopA = 0, loopB = null;
+    let rev = false, lock = false, ke = null, kOn = false;  // reverse; key lock (master tempo): an <audio> element keeps the pitch
     const fire = k => { if (!gone && me[k]) me[k](); }, quit = new AbortController();
     el.onplay = () => { if (!buf) fire('onplay'); }; el.onpause = () => { if (!buf) fire('onpause'); };
     el.onended = () => { if (!buf) fire('onended'); }; el.onerror = () => { if (!buf) fire('onerror'); };
     el.onloadedmetadata = () => { fire('onloadedmetadata'); if (!gone && !(el.duration > LONGEST)) decode(); };
     const lag = () => (AC.outputLatency || 0) + (AC.baseLatency || 0);  // (the time shown is the time heard)
     const clock = () => { if (!on) return pos;  // (the tempo moves it faster or slower; a loop wraps it back)
+      if (kOn) { let t = ke.currentTime || 0;  // (key lock: the element's own time, the loop wrapped as it goes round)
+        if (loopB != null && pos < loopB && t >= loopB) { t = loopA + (t - loopA) % (loopB - loopA); ke.currentTime = t; }
+        return Math.min(buf.duration, t); }
+      if (rev) return Math.max(0, pos - Math.max(0, AC.currentTime - t0 - lag()) * rate);
       let t = pos + Math.max(0, AC.currentTime - t0 - lag()) * rate;
       if (loopB != null && pos < loopB && t >= loopB) t = loopA + (t - loopA) % (loopB - loopA);
       return Math.min(buf.duration, t); };
@@ -51,9 +56,20 @@
       if (!node) return; const { s, g } = node, t = AC.currentTime; node = null; s.onended = () => { s.disconnect(); g.disconnect(); };
       g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0, t + len); s.stop(t + len + 0.002);
     }
+    // key lock with the tempo moved: Web Audio would change the pitch, so the <audio> element plays (it keeps it)
+    const viaKe = () => lock && !rev && Math.abs(rate - 1) > 1e-4;
+    function kStop() { if (kOn) { kOn = false; ke.pause(); } }
+    function kPlay(at) {
+      if (!ke) { ke = new Audio(src); ke.preload = 'auto';
+        ke.onended = () => { if (kOn) { kOn = false; on = false; pos = buf.duration; fire('onpause'); fire('onended'); } }; }
+      ke.preservesPitch = true; ke.playbackRate = rate; ke.currentTime = at; kOn = true; pos = at; ke.play().catch(() => {});
+    }
     function start(at) {  // play from `at`, fading in over 5 ms as the sound before fades out
-      const c = context(), s = c.createBufferSource(), g = c.createGain(), t = c.currentTime;
       at = Math.max(0, Math.min(buf.duration, at));
+      if (viaKe()) { fade(); kPlay(at); return; }
+      kStop();
+      const c = context(), s = c.createBufferSource(), g = c.createGain(), t = c.currentTime;
+      if (rev) return back(at, c, s, g, t);
       s.buffer = buf; s.connect(g); g.connect(c.destination);
       g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + FADE);
       if (s.playbackRate) s.playbackRate.value = rate;
@@ -61,18 +77,35 @@
       fade(); s.start(t, at); node = { s, g }; pos = at; t0 = t;
       s.onended = () => { if (node && node.s === s) { node = null; s.disconnect(); g.disconnect(); on = false; pos = buf.duration; fire('onpause'); fire('onended'); } };
     }
+    // reverse: the 20 s before `at`, turned round, then the 20 s before that (at the start: paused there)
+    function back(at, c, s, g, t) {
+      const from = Math.max(0, at - 20), sr = buf.sampleRate, a = Math.floor(from * sr), n = Math.floor(at * sr) - a;
+      if (n < 2) { fade(); on = false; pos = 0; fire('onpause'); return; }
+      const r = c.createBuffer(buf.numberOfChannels, n, sr);
+      for (let ch = 0; ch < buf.numberOfChannels; ch++) { const d = buf.getChannelData(ch), out = r.getChannelData(ch);
+        for (let i = 0; i < n; i++) out[i] = d[a + n - 1 - i]; }
+      s.buffer = r; s.connect(g); g.connect(c.destination);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + FADE);
+      if (s.playbackRate) s.playbackRate.value = rate;
+      fade(); s.start(t, 0); node = { s, g }; pos = at; t0 = t;
+      s.onended = () => { if (node && node.s === s) { node = null; s.disconnect(); g.disconnect();
+        if (on && rev && from > 0) start(from); else { on = false; pos = 0; fire('onpause'); } } };
+    }
     function take() {  // the decoded song takes over from the <audio> element
       if (!next || buf) return; buf = next; next = null; pos = Math.min(el.currentTime || 0, buf.duration); el.pause();
       el.removeAttribute('src'); el.load();  // (its own copy of the song is let go)
     }
     function decode() {
       fetch(src, { signal: quit.signal }).then(r => r.ok ? r.arrayBuffer() : null).then(b => b && !gone ? context().decodeAudioData(b) : null)
-        .then(d => { if (!d || gone) return; next = d; if (el.paused) take(); }).catch(() => {});  // (else the <audio> element plays on)
+        .then(d => { if (!d || gone) return; next = d; if (el.paused) take(); fire('ondecoded'); }).catch(() => {});  // (else the <audio> element plays on)
     }
     const rebase = () => { if (on && buf) { pos = clock(); t0 = AC.currentTime - lag(); } };  // (the time so far kept, before a change)
+    const own = () => { if (!buf && next) { const was = !el.paused; take(); if (was) { on = true; start(pos); } } return !!buf; };  // (the decoded song takes over now)
     Object.defineProperties(me, {
-      playbackRate: { get: () => rate, set: v => { v = Math.max(0.25, Math.min(4, +v || 1)); if (v === rate) return; rebase(); rate = v;
-        if (node && node.s.playbackRate) node.s.playbackRate.value = v; el.preservesPitch = false; el.playbackRate = v; } },
+      playbackRate: { get: () => rate, set: v => { v = Math.max(0.25, Math.min(4, +v || 1)); if (v === rate) return; rebase(); const was = kOn; rate = v;
+        el.preservesPitch = lock; el.playbackRate = v;
+        if (on && buf && viaKe() !== was) return start(pos);  // (key lock: on or off the element as the tempo leaves or reaches ±0)
+        if (kOn) ke.playbackRate = v; else if (node && node.s.playbackRate) node.s.playbackRate.value = v; } },
       paused: { get: () => buf ? !on : el.paused },
       duration: { get: () => buf ? buf.duration : el.duration },
       currentTime: {
@@ -97,15 +130,18 @@
     me.pause = () => {
       if (!buf && next) { const was = !el.paused; take(); if (was) fire('onpause'); return; }
       if (!buf) return el.pause();
-      if (!on) return; pos = clock(); on = false; fade(STOP); fire('onpause');
+      if (!on) return; pos = clock(); on = false; fade(STOP); kStop(); fire('onpause');
     };
-    me.close = () => { gone = true; on = false; quit.abort(); if (AC) fade(); buf = next = null; el.pause(); el.removeAttribute('src'); el.load(); };
+    me.close = () => { gone = true; on = false; quit.abort(); if (AC) fade(); kStop(); buf = next = null; el.pause(); el.removeAttribute('src'); el.load();
+      if (ke) { ke.removeAttribute('src'); ke.load(); } };
     me.decoded = () => !!buf;
+    // reverse (on the decoded song only: false until it is) and key lock (the pitch kept as the tempo moves)
+    me.setReverse = v => { if (!own()) return !v; if (!!v === rev) return true; rebase(); if (kOn) pos = clock(); rev = !!v; if (on) start(pos); return true; };
+    me.setLock = v => { lock = !!v; el.preservesPitch = lock; if (on && buf && viaKe() !== kOn) { pos = clock(); start(pos); } };
     // a loop from a to b (b null: none), as a deck's: seamless, on the decoded song only (false until it is)
     me.setLoop = (a, b) => {
-      if (!buf && next) { const was = !el.paused; take(); if (was) { on = true; start(pos); } }
-      if (!buf) return b == null;
-      rebase(); loopA = a; loopB = b;
+      if (!own()) return b == null;
+      rebase(); if (kOn) pos = clock(); loopA = a; loopB = b;
       if (node) { node.s.loop = b != null; if (b != null) { node.s.loopStart = a; node.s.loopEnd = b; } }
       return true;
     };
@@ -236,7 +272,7 @@
     press(back, () => jump(D, -1)); press(fwd, () => jump(D, 1));
     D.jumpSel = mk('select', { className: 'ceSmall' }); D.jumpSel.setAttribute('aria-label', 'How far to jump');
     JUMPS.forEach(n => D.jumpSel.append(mk('option', { value: n, textContent: jumpName(n), selected: n === D.jump })));
-    D.jumpSel.onchange = () => { D.jump = +D.jumpSel.value; };
+    D.jumpSel.onchange = () => { D.jump = +D.jumpSel.value; D.jumpSel.blur(); };  // (picked: the deck's keys work again)
     D.bar = mk('input', { type: 'number', min: 1, step: 1, className: 'ceBar', placeholder: '9' });
     D.bar.setAttribute('aria-label', 'Go to bar (its first beat)');
     D.bar.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); goBar(D); } };
@@ -311,8 +347,10 @@
     if (D.gridT) sendGrid(D);  // (a grid change still waiting goes out for the song it was made on)
     Object.assign(D, { song: s, wave: null, ovKey: '', scrub: null, glide: null, resume: false, vt: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [], saved: Array(8).fill(null), savedMem: [],
       sel: -1, undo: [], notes: [], naming: -1, dirty: true, ready: false, gridEdited: false, gridUndo: false, taps: null,  // ready: its cues have come (no edits before)
-      cue: null, cueHeld: false, loopIn: null, loopOut: null, looping: false, tempo: 0, bend: 0 });  // (sync and master stay with the deck)
+      cue: null, cueHeld: false, loopIn: null, loopOut: null, looping: false, tempo: 0, bend: 0, reverse: false, slip: null, metroAt: null });  // (sync and key lock stay with the deck)
+    handOver(D);
     const a = D.audio = deckAudio('/play?f=' + encodeURIComponent(s.file));
+    if (D.keylock) a.setLock(true);
     a.onplay = a.onpause = a.onended = () => { drawTrans(D); loop(); };
     a.onloadedmetadata = () => { D.dirty = true; drawTrans(D); };
     a.onerror = () => { D.note.textContent = 'This kind of file doesn\'t play here.'; };
@@ -373,17 +411,20 @@
       if (m) { load(D, m); say(D, 'Its file changed (' + m.file.split('.').pop().toUpperCase() + '): loaded again on deck ' + (D.n + 1) + '.'); } else { unload(D); D.gone = s; } }
     else if (!D.song && D.gone) { const s = onMac(D.gone.file); if (s) { D.gone = null; load(D, s); say(D, 'Back on deck ' + (D.n + 1) + '.'); } }
   }
+  // a new song (or none) on the deck that leads the sync: the other deck leads now, as rekordbox does
+  function handOver(D) { if (!D.master) return; D.master = false; const O = other(D); if (O.song) O.master = true; follow(); decks.forEach(drawSync); }
   function unload(D) {
     if (D.gridT) sendGrid(D);
     if (D.audio) D.audio.close();
     clearTimeout(D.letGo);
     Object.assign(D, { song: null, audio: null, wave: null, ovKey: '', grid: null, scrub: null, glide: null, resume: false, vt: null, pads: Array(8).fill(null),
-      mem: [], sel: -1, undo: [], notes: [], naming: -1, fill: null, dirty: true, ready: false });
+      mem: [], sel: -1, undo: [], notes: [], naming: -1, fill: null, dirty: true, ready: false, reverse: false, slip: null, bend: 0, bendKey: null, cueKey: null, cueHeld: false });
+    handOver(D);
     drawHead(D); drawPads(D); drawTools(D); drawTrans(D); busy();
   }
   function drawTrans(D) {
     const on = D.audio && !D.audio.paused;
-    D.play.textContent = on ? '❚❚' : '▶'; D.play.setAttribute('aria-label', on ? 'Pause' : 'Play');
+    D.play.textContent = on ? '❚❚' : D.reverse ? '◀' : '▶'; D.play.setAttribute('aria-label', on ? 'Pause' : D.reverse ? 'Play in reverse' : 'Play');
     D.play.disabled = D.stopB.disabled = !D.song;
     const t = now(D), bb = barBeat(t, D.grid);
     D.time.textContent = D.song ? clock(t, true) + (bb ? '  ' + bb : '') + '   −' + clock(length(D) - t, true) : '';
@@ -1034,6 +1075,7 @@
   // drag or swipe has got to.
   function at(D) { return D.scrub != null ? D.scrub : D.audio && !D.audio.paused && D.vt != null ? D.vt : now(D); }
   function advance(D, ms) {
+    if (D.reverse || D.slip) { D.vt = null; return; }  // (backwards: drawn from the player's own time)
     const on = D.audio && !D.audio.paused && D.scrub == null, a = now(D);
     if (!on || D.vt == null) { D.vt = on ? a : null; D.wait = a; D.vms = ms; return; }  // (just started or moved: wait)
     if (D.wait != null) { if (a <= D.wait + 1e-4) { D.vms = ms; return; } D.wait = null; }  // (then eased on from there)
@@ -1041,7 +1083,7 @@
     if (err > 0.12) D.vt = a;  // (far behind the player: catch up at once)
     else if (err > -0.12) D.vt = Math.max(D.vt, est + err * 0.08);
   }
-  const retime = D => { D.vt = null; };  // a jump: the time drawn starts again from the player's
+  const retime = D => { D.vt = null; D.metroAt = null; };  // a jump: the time drawn starts again from the player's
   // The beat grid as rekordbox draws it: a line on every beat, the bar's first beat stronger (every 16th bar the
   // strongest), each beat named bar.beat (5.1, 5.2...) on the waveform (at `ly`), the way the pads count bars.
   // Further out only the bars' first beats are named, then every 4th, 8th or 16th bar, so names never run together.
@@ -1210,7 +1252,7 @@
     raf = requestAnimationFrame(tick);
   }
 
-  // ---- keys: rekordbox's own (keys.js: Performance 1, deck 1 under the left hand, deck 2 under the right), and
+  // ---- keys: rekordbox's own (keys.js: Performance 1 or 2, deck 1 under the left hand, deck 2 under the right), and
   // Space plays the deck you last touched; ← → beat jump; Enter renames the picked pad; Delete; ⌘Z; ? the Shortcuts
   function keys(e) {
     if (tab !== 'cues') return;
@@ -1227,9 +1269,11 @@
     else if (e.altKey && D.gridOn && D.grid && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) { e.preventDefault(); setGrid(D, retempo(D.grid, D.grid.bpm * (e.code === 'ArrowUp' ? 2 : 0.5))); }
   }
   const openKeys = () => window.open('/keys', 'crateKeys');
-  const RB = window.crateKeys, BIND = new Map();  // a key pressed → [what it does, the deck (−1: the one you last touched)]
-  if (RB) RB.P1.forEach(r => { if (r.a) [].concat(r.k).forEach((k, d) => k.split('|').forEach(one => {
-    if (!RB.kept(one)) BIND.set(RB.id(RB.parse(one)), [r.a, Array.isArray(r.k) ? d : -1]); })); });
+  // a key pressed → [what it does, the deck (−1: the one you last touched)], from the set picked on the Shortcuts
+  // page (Performance 1 unless Performance 2 was picked; picked there while this page is open: used at once)
+  const RB = window.crateKeys;
+  let SET = RB ? RB.using() : 'P1', BIND = RB ? RB.binds(SET) : new Map();
+  addEventListener('storage', e => { if (!RB || e.key !== RB.PICK) return; SET = RB.using(); BIND = RB.binds(SET); decks.forEach(titles); });
   const AGAIN = new Set(['jump', 'tempo', 'gshift', 'gwide', 'zoom', 'mcall', 'track']);  // held down: again and again
   function rb(e) {
     if (!RB) return false;
@@ -1250,9 +1294,13 @@
     load: D => { const s = window.cratePlaylist && window.cratePlaylist.cursor();
       if (!s) return say(D, 'Pick a song in the playlist first.', true);
       if (!D.song || D.song.file !== s.file) { D.gone = null; load(D, s); } },
+    // INSTANT DOUBLES: the other deck's song, at its place, tempo, key lock and loop, playing if it plays
     double: D => { const O = other(D); if (!O.song) return say(D, 'Deck ' + (O.n + 1) + ' has no song.', true);
-      const t = now(O), play = O.audio && !O.audio.paused; D.gone = null; load(D, O.song);
-      if (D.audio) { D.audio.currentTime = t; if (play) D.audio.play().then(() => { D.audio.currentTime = now(O); }).catch(() => {}); } },
+      const t = now(O), play = O.audio && !O.audio.paused; D.gone = null; D.keylock = !!O.keylock; load(D, O.song);
+      Object.assign(D, { tempo: O.tempo || 0, cue: O.cue, loopIn: O.loopIn, loopOut: O.loopOut, loopBeats: O.loopBeats });
+      const a = D.audio; if (!a) return; rate(D); drawSync(D);
+      if (O.looping) a.ondecoded = () => { if (D.audio === a && D.loopIn != null && D.loopOut != null) { D.looping = true; setLoop(D); } };
+      a.currentTime = t; if (play) a.play().then(() => { if (D.audio === a) a.currentTime = now(O); }).catch(() => {}); },
     unload: D => { if (D.undo.length) return undo(D);
       const u = lastLoad; if (!u || Date.now() - u.t > 10 * 60000) return; const E = decks[u.n]; lastLoad = null; active = u.n;
       if (u.s) { undoing = true; E.gone = null; load(E, u.s); undoing = false; } else unload(E); },
@@ -1299,11 +1347,66 @@
     gwide: (D, dir, e, n) => gridFirst(D) && widen(D, dir * 0.01 * n),
     zoom: (D, dir) => decks.forEach(E => { E.zoom = dir ? Math.max(0, Math.min(ZOOM.length - 1, E.zoom - dir)) : 1; E.dirty = true; }),
     find: D => { D.find.focus(); D.find.select(); },
+    bpm: (D, dir) => gridFirst(D) && setGrid(D, retempo(D.grid, D.grid.bpm * (dir > 0 ? 2 : 0.5))),
+    rev: D => { if (!D.audio) return; if (!D.audio.setReverse(!D.reverse)) return say(D, 'Still loading this song: try again in a moment.');
+      D.reverse = !D.reverse; retime(D); drawTrans(D); },
+    slip: (D, arg, e) => slipDown(D, e),
+    keylock: D => { D.keylock = !D.keylock; if (D.audio) D.audio.setLock(D.keylock); drawSync(D); },
+    metro: D => { D.metro = ((D.metro || 0) + 1) % 4; D.metroAt = null; metronome();
+      say(D, 'Metronome on deck ' + (D.n + 1) + ': ' + ['off', 'quiet', 'medium', 'loud'][D.metro] + '.'); },
+    bold: () => { const P = window.cratePlaylist; if (P && P.bold) P.bold(); },
+    reveal: D => { const P = window.cratePlaylist, s = P && P.cursor() || D.song; if (!s || isUsb(s.file)) return;
+      fetch('/api/dj/show', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: s.file }) }).catch(() => {}); },
   };
-  const gridFirst = D => { if (!D.grid) { noGrid(D); return false; } if (!D.gridOn) { say(D, 'Open Grid first (⌥G).'); return false; } return true; };
-  document.addEventListener('keyup', e => decks.forEach(D => {  // a held key let go: pitch bend ends, CUE goes back
-    if (D.bendKey === e.code) { D.bend = 0; D.bendKey = null; rate(D); }
-    if (D.cueKey === e.code) cueUp(D); }));
+  const gridFirst = D => { if (!D.grid) { noGrid(D); return false; } if (!D.gridOn) { say(D, 'Open Grid first (' + keyOf(['grid'], D.n) + ').'); return false; } return true; };
+  // SLIP REVERSE, held: the song plays backwards while its place runs on underneath; let go, it plays from there
+  function slipDown(D, e) {
+    if (!D.audio || D.audio.paused || D.slip) return;
+    if (!D.audio.setReverse(!D.reverse)) return say(D, 'Still loading this song: try again in a moment.');
+    D.slip = { t: now(D), ms: performance.now(), key: e && e.code, rate: D.audio.playbackRate * (D.reverse ? -1 : 1) }; retime(D); drawTrans(D);
+  }
+  function slipUp(D) {
+    const p = D.slip; D.slip = null; if (!p || !D.audio) return;
+    D.audio.setReverse(D.reverse);
+    seek(D, Math.max(0, p.t + (performance.now() - p.ms) / 1000 * p.rate)); drawTrans(D);
+  }
+  // a held key let go: pitch bend ends, CUE goes back, slip reverse plays on from where the song would be
+  const letGo = (D, code) => {
+    if (D.bendKey && (code == null || D.bendKey === code)) { D.bend = 0; D.bendKey = null; rate(D); }
+    if (D.cueKey && (code == null || D.cueKey === code)) cueUp(D);
+    if (D.slip && (code == null || D.slip.key === code)) slipUp(D);
+  };
+  document.addEventListener('keyup', e => decks.forEach(D => letGo(D, e.code)));
+  // the window left with a key still down (⌘Tab, a click in another app): its key-up never comes here, so let go now
+  addEventListener('blur', () => decks.forEach(D => letGo(D)));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) decks.forEach(D => letGo(D)); });
+  // the METRONOME: a click on every beat of the grid while the deck plays (the bar's first beat higher), at the
+  // loudness picked (rekordbox's off, then three levels)
+  let metroT = 0;
+  function metronome() {
+    const on = decks.some(D => D.metro);
+    if (!on) { clearInterval(metroT); metroT = 0; return; }
+    if (!metroT) metroT = setInterval(metronome, 100);
+    const c = AC; if (!c || c.state !== 'running') return;
+    for (const D of decks) {
+      if (!D.metro || !D.grid || !D.audio || D.audio.paused || D.reverse || D.slip || D.scrub != null) { D.metroAt = null; continue; }
+      const g = D.grid, p = per(g), t = now(D), r = D.audio.playbackRate || 1, f = firstDown(g);
+      let k = Math.ceil((t - g.t0) / p - 1e-6);
+      if (D.metroAt != null && D.metroAt >= k && D.metroAt <= k + 4) k = D.metroAt;  // (the ones booked already aren't booked twice)
+      for (; ; k++) {
+        const b = g.t0 + k * p, when = c.currentTime + (b - t) / r - ((c.outputLatency || 0) + (c.baseLatency || 0));
+        if (b - t > 0.25 * r) break;
+        if (when > c.currentTime) click(c, when, Math.round((b - f) / p) % 4 === 0, [0, 0.15, 0.3, 0.6][D.metro]);
+      }
+      D.metroAt = k;
+    }
+  }
+  function click(c, when, down, vol) {
+    const o = c.createOscillator(), g = c.createGain();
+    o.frequency.value = down ? 1760 : 1320; o.connect(g); g.connect(c.destination);
+    g.gain.setValueAtTime(vol, when); g.gain.exponentialRampToValueAtTime(0.0001, when + 0.03);
+    o.start(when); o.stop(when + 0.04);
+  }
   let lastLoad = null, undoing = false;  // the song a deck had before (⌘Z puts it back, as rekordbox's Undo track load)
 
   // CUE, as a CDJ's: playing, back to the cue point and paused; paused, the cue point set there (on the beat);
@@ -1371,17 +1474,32 @@
     const t = Math.round((D.tempo || 0) * 1000) / 10;
     D.tempoB.textContent = (t > 0 ? '+' : t < 0 ? '−' : '±') + Math.abs(t).toFixed(1) + '%';
     D.tempoB.classList.toggle('on', !!t || !!D.bend);
+    D.lockB.setAttribute('aria-pressed', !!D.keylock);
   }
   function syncRow(D) {
-    D.syncB = mk('button', { className: 'ceTog ceMini', textContent: 'Sync', title: 'Beat sync (' + keyOf('sync', D.n) + ')' });
-    D.masterB = mk('button', { className: 'ceTog ceMini', textContent: 'Master', title: 'Beat sync master (' + keyOf('master', D.n) + ')' });
-    D.tempoB = mk('button', { className: 'ceMini ceTempo', title: 'Tempo (' + keyOf('tempo:1', D.n) + ' ' + keyOf('tempo:-1', D.n) + '): click for ±0' });
-    D.syncB.onclick = () => ACT.sync(D); D.masterB.onclick = () => ACT.master(D);
+    D.syncB = mk('button', { className: 'ceTog ceMini', textContent: 'Sync' });
+    D.masterB = mk('button', { className: 'ceTog ceMini', textContent: 'Master' });
+    D.tempoB = mk('button', { className: 'ceMini ceTempo' });
+    D.lockB = mk('button', { className: 'ceTog ceMini', textContent: 'Key' }); D.lockB.setAttribute('aria-label', 'Master tempo: keep the key');
+    D.syncB.onclick = () => ACT.sync(D); D.masterB.onclick = () => ACT.master(D); D.lockB.onclick = () => ACT.keylock(D);
     D.tempoB.onclick = () => { const T = D.sync && leader(D) || D; T.tempo = 0; rate(T); follow(); decks.forEach(drawSync); };
-    drawSync(D);
-    return mk('span', { className: 'ceSync' }, D.syncB, D.masterB, D.tempoB);
+    titles(D); drawSync(D);
+    return mk('span', { className: 'ceSync' }, D.syncB, D.masterB, D.tempoB, D.lockB);
   }
-  const keyOf = (a, n) => { const r = RB && RB.P1.find(x => x.a === a); return r ? RB.label([].concat(r.k)[Array.isArray(r.k) ? n : 0]) : ''; };
+  // the keys named on the buttons follow the set in use
+  function titles(D) {
+    if (!D.syncB) return;
+    const k = (a, n) => { const x = keyOf(a, n); return x ? ' (' + x + ')' : ''; };
+    D.syncB.title = 'Beat sync' + k(['sync'], D.n); D.masterB.title = 'Beat sync master' + k(['master'], D.n);
+    D.lockB.title = 'Master tempo: the key stays as the tempo moves' + k(['keylock'], D.n);
+    const up = keyOf(['tempo:1', 'tempo:0.2'], D.n), down = keyOf(['tempo:-1', 'tempo:-0.2'], D.n);
+    D.tempoB.title = 'Tempo' + (up ? ' (' + up + ' ' + down + ')' : '') + ': click for ±0';
+  }
+  // the key for the first of these actions the set in use has, on deck n (a key that does something else here: none)
+  const keyOf = (acts, n) => { if (!RB) return '';
+    for (const a of acts) for (const r of RB[SET]) { const keys = [].concat(r.k), k = keys[Array.isArray(r.k) ? n : 0];
+      const one = k && k.split('|').find(x => RB.act(SET, r, x) === a); if (one) return RB.label(one); }
+    return ''; };
 
   // ---- a song dragged from the playlist box onto a deck: loaded there ----------------------------------------
   const SONG = 'application/x-crate-song';
@@ -1431,6 +1549,7 @@
   window.crateDeckAudio = deckAudio;  // (tests)
   // the playlist box (cueplaylist.js): which deck a song goes to, and putting it there
   window.crateCue = { load: (n, s) => { const D = decks[n]; active = n; D.gone = null; load(D, s); }, song: n => decks[n].song,
+    playing: n => !!(decks[n].audio && !decks[n].audio.paused),
     get active() { return active; }, set active(n) { active = n; } };
   build();
   $('tabLib').onclick = () => show('lib'); $('tabCues').onclick = () => show('cues');

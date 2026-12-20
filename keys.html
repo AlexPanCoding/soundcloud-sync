@@ -30,6 +30,7 @@
   .bar { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin: 1.25rem 0 0.5rem; }
   .bar input { flex: 1 1 10rem; min-width: 0; background: #09090e; border: 1px solid var(--line); border-radius: 999px; padding: 0.35rem 0.85rem; }
   .bar .n { color: var(--dim); font-size: 0.8125rem; white-space: nowrap; }
+  .chip { font-size: 0.75rem; color: var(--ok); border: 1px solid #2f4f22; border-radius: 999px; padding: 0.15rem 0.6rem; white-space: nowrap; }
   h2 { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); margin: 1.5rem 0 0.25rem; font-weight: 600; }
   table { width: 100%; border-collapse: collapse; table-layout: fixed; }
   col.f { width: auto; } col.k { width: 7.5rem; } col.m { width: 1.75rem; }
@@ -63,6 +64,8 @@
   <div class="bar">
     <button type="button" data-tab="P1" aria-pressed="true">Performance 1</button>
     <button type="button" data-tab="P2" aria-pressed="false">Performance 2</button>
+    <span class="chip" id="inuse">In use</span>
+    <button type="button" id="use" hidden>Use these</button>
     <input id="find" type="search" placeholder="Find a shortcut" aria-label="Find a shortcut">
     <span class="n" id="n"></span>
     <button type="button" class="go" id="practise">Practise</button>
@@ -82,12 +85,15 @@
 <script>
 (() => {
   const K = window.crateKeys, $ = s => document.querySelector(s);
-  let tab = 'P1', q = '';
+  let tab = K.using(), q = '';
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   // a key; one the browser or the Mac keeps for itself is struck through (the page never gets it)
-  const kbd = (spec, live) => spec.split('|').map(one => { const kept = live && K.kept(one);
-    return '<kbd' + (kept ? ' class="kept" title="The ' + kept + ' keeps this key"' : '') + '>' + esc(K.label(one)) + '</kbd>'; }).join(' ');
-  const works = (r, spec) => tab === 'P1' && !!r.a && spec.split('|').some(one => !K.kept(one));
+  // (a key rekordbox gives to two rows: the other row's name)
+  const owner = one => { const r = K[tab].find(x => [].concat(x.k).some(k => k.split('|').includes(one)) && K.act(tab, x, one)); return r ? r.f : ''; };
+  const kbd = (spec, r) => spec.split('|').map(one => { const kept = r && r.a && K.kept(one), other = r && r.a && !kept && !K.act(tab, r, one) && owner(one);
+    const t = kept ? 'The ' + kept + ' keeps this key' : other ? 'This key does ' + other + ' here' : '';
+    return '<kbd' + (t ? ' class="kept" title="' + esc(t) + '"' : '') + '>' + esc(K.label(one)) + '</kbd>'; }).join(' ');
+  const works = (r, spec) => spec.split('|').some(one => K.act(tab, r, one));
   function draw() {
     const rows = K[tab], groups = new Map();
     let shown = 0;
@@ -103,30 +109,31 @@
     $('#list').innerHTML = [...groups].map(([g, list]) => '<h2>' + esc(g) + '</h2><table><colgroup><col class="f"><col class="k"><col class="k"><col class="m"></colgroup>'
       + '<thead><tr><td></td><td>Deck 1</td><td>Deck 2</td><td></td></tr></thead><tbody>'
       + list.map(([r, i, keys]) => {
-        const any = keys.some(k => works(r, k)), live = tab === 'P1' && !!r.a;
-        const note = r.f === 'Master tempo' && tab === 'P1' ? ' title="rekordbox\'s own list gives ⇧O here and for Delete memory cue"' : '';
-        const cells = keys.length === 1 ? '<td colspan="2">' + kbd(keys[0], live) + '</td>' : keys.map(k => '<td>' + kbd(k, live) + '</td>').join('');
-        return '<tr data-i="' + i + '" class="' + (any ? '' : 'off') + '"><td' + note + '>' + esc(r.f) + '</td>' + cells
+        const any = keys.some(k => works(r, k));
+        const cells = keys.length === 1 ? '<td colspan="2">' + kbd(keys[0], r) + '</td>' : keys.map(k => '<td>' + kbd(k, r) + '</td>').join('');
+        return '<tr data-i="' + i + '" class="' + (any ? '' : 'off') + '"><td>' + esc(r.f) + '</td>' + cells
           + '<td class="m' + (any ? ' ok" title="Works in the Cue Editor">✓' : '" title="Not in The Crate yet">—') + '</td></tr>';
       }).join('') + '</tbody></table>').join('');
   }
-  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
-    tab = b.dataset.tab;
-    document.querySelectorAll('[data-tab]').forEach(x => x.setAttribute('aria-pressed', x === b));
-    $('#practise').hidden = tab !== 'P1';
-    stop(); draw();
-  });
+  // the set shown; "Use these" makes it the Cue Editor's (an open Cue Editor switches at once)
+  function tabs() {
+    document.querySelectorAll('[data-tab]').forEach(x => x.setAttribute('aria-pressed', x.dataset.tab === tab));
+    const mine = K.using() === tab; $('#inuse').hidden = !mine; $('#use').hidden = mine;
+  }
+  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; tabs(); stop(); draw(); });
+  $('#use').onclick = () => { K.use(tab); tabs(); };
+  addEventListener('storage', e => { if (e.key === K.PICK) tabs(); });
   $('#find').oninput = e => { q = e.target.value.trim().toLowerCase(); draw(); };
 
   // Practise: one working key at a time; press it to move on
   let deck = [], at = 0, right = 0, timer = 0;
   function cards() {
     const out = [];
-    K.P1.forEach((r, i) => {
+    K[tab].forEach((r, i) => {
       if (!r.a) return;
       const keys = Array.isArray(r.k) ? r.k : [r.k];
       keys.forEach((spec, d) => {
-        const ok = spec.split('|').filter(s => !K.kept(s));
+        const ok = spec.split('|').filter(s => K.act(tab, r, s));
         if (ok.length) out.push({ i, f: r.f, d: keys.length === 1 ? 0 : d + 1, spec: ok.join('|'), ids: ok.map(s => K.id(K.parse(s))) });
       });
     });
@@ -143,7 +150,6 @@
     if (tr) { tr.classList.add('now'); tr.scrollIntoView({ block: 'nearest' }); }
   }
   function start() {
-    if (tab !== 'P1') return;
     $('#find').value = ''; q = ''; draw();
     deck = cards(); at = 0; right = 0;
     $('#prac').hidden = false; $('#practise').hidden = true;
@@ -151,7 +157,7 @@
   }
   function stop() {
     clearTimeout(timer);
-    $('#prac').hidden = true; $('#practise').hidden = tab !== 'P1';
+    $('#prac').hidden = true; $('#practise').hidden = false;
     document.querySelectorAll('tr.now').forEach(t => t.classList.remove('now'));
   }
   const next = () => { at++; ask(); };
@@ -180,7 +186,7 @@
     const k = e.code.replace(/^Key|^Digit/, '').replace(/^Arrow/, '');
     return [e.ctrlKey && 'Ctrl', e.altKey && 'Opt', e.shiftKey && 'Shift', e.metaKey && 'Cmd', k].filter(Boolean).join('+');
   }
-  draw();
+  tabs(); draw();
   if (/[?&]practi[cs]e\b/.test(location.search)) start();
 })();
 </script>

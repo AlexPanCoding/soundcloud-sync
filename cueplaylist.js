@@ -24,7 +24,8 @@
   let lists = null, got = 0, asking = null, failed = false, name = kept.list || ALL, by = kept.sort || '#', dir = kept.dir === -1 ? -1 : 1;
   let view = null, shownKey = null, at = -1, shown = new Map(), was = null, files = new Map(), settle = 0, going = 0;
   const save = () => { if (list.offsetHeight) kept.h = list.offsetHeight;  // (hidden on the Library tab: the height kept stays)
-    try { localStorage.setItem(KEEP, JSON.stringify({ list: name, sort: by, dir, h: kept.h })); } catch (e) { /* private window */ } };
+    try { localStorage.setItem(KEEP, JSON.stringify({ list: name, sort: by, dir, h: kept.h, bold: [...bold] })); } catch (e) { /* private window */ } };
+  const bold = new Set(Array.isArray(kept.bold) ? kept.bold : []);  // songs shown in bold (rekordbox's ⌘B: marked to come back to)
 
   // ---- what's in the list ----------------------------------------------------------------------------------------
   const songs = () => (typeof S !== 'undefined' && S && S.songs) || null;
@@ -182,7 +183,7 @@
       mk('span', { className: 'pG', textContent: g[0] || '', title: g.join(', ') }), w);
     el.style.transform = `translateY(${i * row()}px)`;
     el.dataset.i = i; el.setAttribute('role', 'option');
-    el.onclick = () => choose(i, true);
+    el.onclick = () => choose(i, true); el.ondblclick = () => choose(i, true, true);
     el.draggable = true;  // onto a deck: loaded there (cueeditor.js)
     el.ondragstart = e => { e.dataTransfer.setData('application/x-crate-song', s.file); e.dataTransfer.setData('text/plain', s.title || '');
       e.dataTransfer.effectAllowed = 'copy'; window.crateDragSong = s; };
@@ -211,7 +212,7 @@
     const d0 = C.song(0), d1 = C.song(1);
     to.forEach((b, n) => b.setAttribute('aria-pressed', C.active === n));
     shown.forEach((el, i) => { const s = view[i].s, on = i === at;
-      el.classList.toggle('on', on); el.setAttribute('aria-selected', on);
+      el.classList.toggle('on', on); el.setAttribute('aria-selected', on); el.classList.toggle('bold', bold.has(s.file));
       const deck = [d0, d1].map((d, n) => d && d.file === s.file ? n + 1 : 0).filter(Boolean);
       const nb = el.firstChild; nb.textContent = deck.length ? '▶' + deck.join('') : view[i].n + 1; nb.classList.toggle('deck', !!deck.length); });
   }
@@ -260,11 +261,12 @@
 
   // ---- one song at a time ----------------------------------------------------------------------------------------
   let soon = 0;
-  function choose(i, now) {  // row i onto the deck: at once for a click, a moment after the last ↑ ↓ (held down: not each)
+  function choose(i, now, force) {  // row i onto the deck: at once for a click, a moment after the last ↑ ↓ (held down: not each)
     if (!view || !view[i]) return;
     at = i; mark(); into(i);
     const s = view[i].s, n = C.active;
     clearTimeout(soon);
+    if (!force && C.playing && C.playing(n)) return;  // (the deck is playing: picked only, as rekordbox's browser; a double-click, ⇧← ⇧→ or a drag puts it on)
     soon = setTimeout(() => { const d = C.song(n); if (!d || d.file !== s.file) C.load(n, s); }, now ? 0 : 160);
   }
   function step(d) {
@@ -314,5 +316,7 @@
       if (k !== known) { if (known !== null && lists) ask(true); known = k; } fill(false); } return r; }; }
   let known = null;
   fill(false);
-  window.cratePlaylist = { fill, step, view: () => view, ask, order, cursor, near, locate };  // (tests; the iPhone page)
+  // ⌘B: the song under the cursor in bold, or back to plain
+  function toBold() { const s = cursor(); if (!s) return null; const on = !bold.has(s.file); on ? bold.add(s.file) : bold.delete(s.file); save(); mark(); return on; }
+  window.cratePlaylist = { fill, step, view: () => view, ask, order, cursor, near, locate, bold: toBold };  // (tests; the iPhone page)
 })();
