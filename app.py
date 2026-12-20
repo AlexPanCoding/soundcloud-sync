@@ -4492,6 +4492,8 @@ class Handler(BaseHTTPRequestHandler):
                     with open(os.path.join(DIR, ".agent-current.json"), "w") as f:
                         json.dump({"link": link, "at": time.time()}, f)
             _watch.set()
+        elif self.path == "/api/unwatch":  # the gray X on a song waiting for its download
+            freedl.unclaim(DIR, str(body.get("link", "")))
         elif self.path in ("/api/scpl/settings", "/api/scpl/start", "/api/scpl/mark", "/api/scpl/made",
                            "/api/scpl/forget"):  # USB songs into private SoundCloud playlists
             try:
