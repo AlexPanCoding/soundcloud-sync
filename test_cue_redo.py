@@ -1223,6 +1223,62 @@ class Redo(unittest.TestCase):
         self.assertFalse(cues.smart_recolored(song, p, "mac", "hot:C", "pure.mp3", v))
         self.assertTrue(cues.smart_recolored(song, p, "mac", "hot:C", "pure.mp3", dict(v, color="#28e214")))
 
+    def test_the_crates_take_off_after_its_move_is_no_edit_of_his(self):
+        """From before "you": the one count past "moved" from The Crate's own take-off next to a cue of his
+        (cues.smart_clear: "gone", no "pst") isn't his; a page edit leaves "pst", a take-off "cut", both count on."""
+        p = {"id": "0", "s": 1, "label": "Drop", "was": [[3, "Drop"]]}
+        song = {"points": [p], "put": ["0"], "rev": 3, "moved": 2, "gone": [[5, "Intro"]]}
+        self.assertFalse(smartedit.his(song, p))
+        self.assertTrue(smartedit.redo_ok(song))
+        self.assertTrue(smartedit.his({**song, "pst": ""}, p))  # (a move of his after The Crate's)
+        self.assertTrue(smartedit.his({**song, "rev": 4}, p))  # (one count more: his)
+        self.assertTrue(smartedit.his({**song, "cut": [[5, "Intro"]]}, p))
+        self.assertTrue(smartedit.his({k: v for k, v in song.items() if k != "gone"}, p))
+
+    def test_settle_proves_a_redos_you_from_the_song_before_it(self):
+        """A redo before Dec 19 kept a moved point as yours for a deck's word; the song before it, moved by The
+        Crate with no edit since and no "you", proves it The Crate's ("crate"): Redo works it out again. Anything
+        else, or a move on the page since, stays his."""
+        was = [[30.2, "Build-up"], [30.2, "Build-up (17.1)"]]
+        def make(**kw):
+            pt = {"id": "0", "s": 32.6, "label": "Build-up", "was": [list(w) for w in was], "you": True}
+            return {"points": [pt], "put": ["0"], "rev": 7, "moved": 7, "re": 5, **kw}
+        before = {"points": [{"id": "0", "s": 32.6, "label": "Build-up", "was": [list(w) for w in was]}],
+                  "put": ["0"], "rev": 2, "moved": 2, "pst": ""}
+        runs = [{"changes": []}, {"redone": {"a.mp3": before, "b.mp3": {**before, "rev": 3},
+                                             "c.mp3": {**before, "points": [dict(before["points"][0], you=True)]},
+                                             "d.mp3": before, "e.mp3": {**before, "rev": 3, "pst": None, "gone": [[1, "x"]]}}},
+                {"redone": {"a.mp3": {**before, "re": 5, "points": [dict(before["points"][0], you=True)]}}}]
+        data = {"songs": {r: make() for r in ("a.mp3", "b.mp3", "c.mp3", "d.mp3", "e.mp3")}}
+        data["songs"]["d.mp3"]["points"][0]["s"] = 34.0  # (moved since)
+        runs[1]["redone"]["e.mp3"].pop("pst")
+        self.assertEqual(smartedit.settle(data, []), 0)
+        self.assertNotIn("settled", data)
+        self.assertEqual(smartedit.settle(data, runs), 2)
+        got = {r: smartedit.his(s, s["points"][0]) for r, s in data["songs"].items()}
+        self.assertEqual(got, {"a.mp3": False, "b.mp3": True, "c.mp3": True, "d.mp3": True, "e.mp3": False})
+        self.assertTrue(smartedit.redo_ok(data["songs"]["a.mp3"]))
+        self.assertEqual(smartedit.settle(data, runs), 0)  # (once)
+        smartedit.apply(data, [{"op": "move", "f": "a.mp3", "id": "0", "s": 40.0}])
+        song = data["songs"]["a.mp3"]
+        self.assertTrue(smartedit.his(song, song["points"][0]))  # (moved on the page since: his)
+        self.assertNotIn("crate", song["points"][0])
+        data["songs"]["a.mp3"] = make(points=[dict(make()["points"][0], crate=32.6, deck=True)])
+        self.assertTrue(smartedit.his(data["songs"]["a.mp3"], data["songs"]["a.mp3"]["points"][0]))  # (a deck's word)
+
+    def test_the_page_count_settles_as_the_next_run_will(self):
+        song = {"points": [{"id": "0", "s": 32.6, "label": "Drop", "was": [[30.2, "Drop"]], "you": True}],
+                "put": ["0"], "placed": 1, "rev": 7, "moved": 7, "re": 5}
+        before = {"points": [{"id": "0", "s": 32.6, "label": "Drop", "was": [[30.2, "Drop"]]}], "rev": 2,
+                  "moved": 2, "pst": ""}
+        with open(os.path.join(self.dir, "smart-cues.json"), "w") as f:
+            json.dump({"songs": {"a.mp3": song}}, f)
+        with open(os.path.join(self.dir, "cues-history.json"), "w") as f:
+            json.dump([{"redone": {"a.mp3": before}}], f)
+        self.assertEqual(smartedit.redo_pick(smartedit.view(self.dir), ["a.mp3"]), (["a.mp3"], []))
+        os.remove(os.path.join(self.dir, "cues-history.json"))
+        self.assertEqual(smartedit.redo_pick(smartedit.view(self.dir), ["a.mp3"]), ([], ["a.mp3"]))
+
     def test_rerun_keeps_locked_points(self):
         have = {"points": [dict(p, id=str(i)) for i, p in enumerate(OLD)], "put": ["0", "1", "2", "3"],
                 "bar": round(BAR, 4), "down": DOWN}

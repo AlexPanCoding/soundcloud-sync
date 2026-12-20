@@ -2149,6 +2149,8 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     import smartcues, smartedit
     how = "all" if smart is True else smartedit.mode(smart) if smart else "off"
     data = smartcues.load(dir)
+    if not data.get("settled"):  # (once: the points an earlier redo kept as yours that were The Crate's own moves)
+        smartedit.settle(data, load(os.path.join(dir, "cues-history.json"), []))
     smartedit.take(dir, data, lambda d: smartcues.save(dir, d))
     if data.get("bars", False) != bool(bars):  # "Show the bar" switched: The Crate's smart cues are renamed everywhere
         data["bars"] = bool(bars)
