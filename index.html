@@ -1026,7 +1026,7 @@ function fetchRow(x, s) {
   row.dataset.link = x.link;
   if (x.kind === 'done' && !greeted.has(x.link)) { greeted.add(x.link); row.classList.add('enter'); }
   if (x.kind === 'wait') row.append(el('button', { className: 'x', title: 'Stop waiting', ariaLabel: 'Stop waiting', textContent: '×',
-    onclick: () => { crateFetch.cancel(fetchMemo, x.link); call('/api/unwatch', { link: x.link }).catch(() => {}); draw(); } }));
+    onclick: () => { crateFetch.cancel(fetchMemo, x.link, Date.now()); call('/api/unwatch', { link: x.link }).catch(() => {}); draw(); } }));
   if (x.kind === 'fail' || x.kind === 'out') {
     const file = (s.inboxFile || {})[x.link], again = /^https?:\/\//.test(t.free) && !notFree(t);
     const msg = x.kind === 'out' ? 'Nothing came in Downloads.' : (s.inboxWhy || {})[x.link] || 'The file that came wasn\'t taken.';

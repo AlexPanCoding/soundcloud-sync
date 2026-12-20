@@ -48,6 +48,7 @@ class Links(unittest.TestCase):
         with mock.patch.object(links.urllib.request, "urlopen", side_effect=AssertionError("read a Hypeddit page")):
             self.assertIsNone(links.check(GATE))
         self.assertEqual(links.status({}, SONG, GATE)["kind"], "gate")  # its note comes from the address alone
+        self.assertIsNone(freedl.direct("https://hypeddit.com/dj/song.mp3"))  # never fetched as a "direct" file
 
 
 class Pickup(unittest.TestCase):
@@ -116,6 +117,28 @@ class Pickup(unittest.TestCase):
         self.assertEqual(freedl.inbox_(self.dir, self.out, self.dl, 30), [])    # an unnamed file no longer counts
         self.assertIn(SONG, self.todo())
 
+    def test_a_download_still_in_safari_is_not_taken(self):
+        self.click()
+        os.mkdir(os.path.join(self.dl, "hypeddit_8f3a1.wav.download"))
+        part = self.landed(os.path.join("hypeddit_8f3a1.wav.download", "hypeddit_8f3a1.wav"))  # stalled, half there
+        self.assertEqual(freedl.inbox_(self.dir, self.out, self.dl, 30), [])
+        self.assertTrue(os.path.isfile(part))
+        self.assertIn(SONG, self.todo())
+        os.mkdir(os.path.join(self.dl, "in a folder"))
+        self.landed(os.path.join("in a folder", "DJ - Song.wav"))
+        self.assertEqual(len(freedl.inbox_(self.dir, self.out, self.dl, 30)), 1)  # one folder in still counts
+
+    def test_never_over_a_song_already_there(self):
+        for n in ("DJ - Song.wav", "DJ - Song (download).wav"):
+            with open(os.path.join(self.out, n), "w") as f:
+                f.write("mine")
+        self.click()
+        self.landed("hypeddit_8f3a1.wav")
+        got = freedl.inbox_(self.dir, self.out, self.dl, 30)
+        self.assertEqual(os.path.basename(got[0][2]), "DJ - Song (download 2).wav")
+        for n in ("DJ - Song.wav", "DJ - Song (download).wav"):
+            self.assertEqual(open(os.path.join(self.out, n)).read(), "mine")
+
 
 @unittest.skipUnless(NODE, "needs node")
 class Page(unittest.TestCase):
@@ -150,11 +173,18 @@ console.log(JSON.stringify({
 const buy = [{name: 'A', link: 'a', free: 'https://hypeddit.com/x'}], memo = {}, now = 1e9;
 f.clicked(memo, 'a', 'A', now);
 const before = f.plan({buy, fetch: {}}, memo, now + 1000, true).map(x => x.kind);
-f.cancel(memo, 'a');
+f.cancel(memo, 'a', now + 1500);
 const after = f.plan({buy, fetch: {}}, memo, now + 2000, true).map(x => x.kind);
-console.log(JSON.stringify({before, after}));
+f.cancel(memo, 'a', now + 2500);
+// a reply sent before the X still says waiting (its claim made at the click): it stays off
+const stale = f.plan({buy, fetch: {a: {age: 3, state: 'wait'}}}, memo, now + 3000, true).map(x => x.kind);
+const gone = f.plan({buy, fetch: {}}, memo, now + 4000, true).map(x => x.kind);
+const left = Object.keys(memo).length;
+f.clicked(memo, 'a', 'A', now + 9000);   // tapped again: back on top
+const again = f.plan({buy, fetch: {a: {age: 0, state: 'wait'}}}, memo, now + 9500, true).map(x => x.kind);
+console.log(JSON.stringify({before, after, stale, gone, left, again}));
 """)
-        self.assertEqual(out, {"before": ["wait"], "after": []})
+        self.assertEqual(out, {"before": ["wait"], "after": [], "stale": [], "gone": [], "left": 0, "again": ["wait"]})
 
 
 if __name__ == "__main__":
