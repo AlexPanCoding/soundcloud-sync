@@ -14,6 +14,7 @@
     animation: cwSlide 1.3s ease-in-out infinite; }
   #crateWait p { height: 20px; margin: 14px 0 0; font-size: 13px; line-height: 20px; color: #9a98a8; transition: opacity .4s; }
   #crateWait p:empty { opacity: 0; }
+  #crateWait.cwGone { opacity: 0; pointer-events: none; transition: opacity .25s; }
   @media (prefers-color-scheme: light) {
     #crateWait { background: #f6f5f9; color: #15151d; }
     #crateWait i { background-image: linear-gradient(90deg, #e2e0ea 0 35%, #c9c6d6 50%, #e2e0ea 65% 100%); }
@@ -21,7 +22,7 @@
   }
   @keyframes cwSlide { from { background-position: 100% 0; } to { background-position: 0 0; } }
   @keyframes cwFade { from { opacity: 0; } }
-  @media (prefers-reduced-motion: reduce) { #crateWait i, #crateWait > div { animation: none; } #crateWait p { transition: none; } }`;
+  @media (prefers-reduced-motion: reduce) { #crateWait i, #crateWait > div { animation: none; } #crateWait p, #crateWait.cwGone { transition: none; } }`;
   // The app's red icon (icon.svg), here whole: the screen also shows when The Crate is away and can't serve it.
   const LOGO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-hidden="true">'
     + '<rect width="512" height="512" rx="114" fill="#c8102e"/>'
@@ -46,8 +47,13 @@
   }
 
   function screen() {  // the loading screen, over whatever the page shows
-    if (document.getElementById('crateWait')) return;
-    const style = document.createElement('style'); style.textContent = CSS;
+    const old = document.getElementById('crateWait');
+    if (old && !old.gone) return;
+    if (old) old.remove();  // (one fading out: this one takes its place)
+    if (!document.getElementById('crateWaitCss')) {
+      const style = document.createElement('style'); style.id = 'crateWaitCss'; style.textContent = CSS;
+      (document.head || document.documentElement).append(style);
+    }
     const d = document.createElement('div'); d.id = 'crateWait'; d.setAttribute('role', 'status');
     d.setAttribute('aria-label', 'The Crate is loading');
     const logo = document.createElement('div'); logo.innerHTML = LOGO;
@@ -55,7 +61,6 @@
     hint = document.createElement('p'); hint.setAttribute('aria-live', 'polite');
     const box = document.createElement('div'); box.append(logo.firstChild || logo, name, document.createElement('i'), hint);
     d.append(box);
-    (document.head || document.documentElement).append(style);
     (document.body || document.documentElement).append(d);
     since = Date.now(); say();
   }
@@ -88,6 +93,44 @@
   }
   W.crateWait = wait;
   W.crateReload = () => location.reload();
+
+  // Opening a page: the same screen covers it until its first data is in, so it never shows half drawn. A page asks
+  // for this with <meta name="crate-loading"> before this script, then crateLoading.until(its first load). The screen
+  // shows only once that takes longer than HOLD (a quick open never flashes it), then fades away.
+  const HOLD = 300, MOST = 20000;  // MOST: a first load that never answers (a hung request) never hides the page for good
+  let held = false, asked = false, holdTimer = 0;
+  function hold() {
+    held = true;
+    const opened = Date.now(), s = document.createElement('style');
+    s.textContent = 'html.crateHold body > :not(#crateWait) { visibility: hidden !important; }';
+    document.head.append(s); document.documentElement.classList.add('crateHold');
+    holdTimer = setTimeout(() => {
+      if (!held) return;
+      screen(); since = opened; say();  // (the line counts from the page opening)
+      setTimeout(say, SLOW - HOLD); setTimeout(say, SLOWER - HOLD);
+    }, HOLD);
+    setTimeout(release, MOST);
+    document.addEventListener('DOMContentLoaded', () => { if (!asked) release(); });  // (a page that never asked)
+  }
+  function release() {
+    if (!held) return;
+    held = false; clearTimeout(holdTimer);
+    document.documentElement.classList.remove('crateHold');
+    if (waiting) return;  // The Crate restarted meanwhile: its screen stays until the reload
+    doing = '';
+    const d = document.getElementById('crateWait');
+    if (!d) return;
+    d.gone = true; d.classList.add('cwGone'); hint = null;
+    setTimeout(() => { if (d.gone) d.remove(); }, 260);
+  }
+  W.crateLoading = {
+    until(p, words) {  // the page's first load (a promise); words: what it's doing, said once that takes a while
+      asked = true;
+      if (held && words) { doing = words; say(); }
+      return Promise.resolve(p).finally(release);
+    },
+  };
+  if (typeof document.querySelector === 'function' && document.querySelector('meta[name="crate-loading"]')) hold();
 
   function seen(b) {  // every answer says which run of The Crate gave it: another run means it restarted
     if (!b) return;
