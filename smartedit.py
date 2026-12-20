@@ -221,6 +221,18 @@ def apply(data, ops):
         elif kind == "since":  # "New songs only" picked: songs from now on
             data["since"] = op.get("t", time.time())
             n += 1
+        elif kind == "redo":  # Redo auto cues: worked out again at the next run with the USB in, as after a new
+            # VERSION (redo_due), only songs whose cues are all still The Crate's (redo_ok)
+            for rel in files:
+                song = songs.get(rel)
+                if song and redo_ok(song) and song.get("again") is not True:
+                    song["again"] = True
+                    n += 1
+        elif kind == "unredo":  # its Undo, for the songs not redone yet
+            for rel in files:
+                if (songs.get(rel) or {}).get("again") is True:
+                    songs[rel].pop("again")
+                    n += 1
         elif kind == "add":
             for rel in files:
                 song = songs.setdefault(rel, {})
@@ -395,10 +407,40 @@ def redo_due(song):
     one still as The Crate put it (his()): the next run with the USB in works it out once more, as upgrade() does,
     and only those follow. Not one taken off, nor one given up on ("old"), nor one still before FIX (upgrade())."""
     if not (bool(song.get("placed") or song.get("put") or song.get("done")) and song.get("points")) or \
-            song.get("off") or song.get("old") or int(song.get("re") or 0) >= VERSION or upgrade(song):
+            song.get("off") or song.get("old") or upgrade(song) or \
+            (int(song.get("re") or 0) >= VERSION and song.get("again") is not True):  # (again: Redo auto cues)
         return False
     mine = placed(song)
     return any(p["id"] in mine and not his(song, p) for p in ids(song))
+
+
+def redo_ok(song):
+    """A song Redo auto cues works out again: its smart cues are on a deck and every one is still as The Crate put
+    it (none renamed, moved or taken off on the page, his()), nor seen with cues of yours on a deck ("again":
+    "mine", smartcues.find). Not one taken off ("off") nor given up on ("old")."""
+    if not (bool(song.get("placed") or song.get("put") or song.get("done")) and song.get("points")) or \
+            song.get("off") or song.get("old") or song.get("own") or song.get("cut") or song.get("again") == "mine":
+        return False
+    return not any(his(song, p) for p in ids(song))
+
+
+def redo_pick(data, rels, seen=None):
+    """Redo auto cues on these songs: (the ones it works out again, the ones left as they are as they have cues of
+    yours). seen: cues-seen.json, {rel: [[seconds, name, colour]]}, your own cues on the decks at the last run (one
+    where the song starts counts as none, none_own). Songs with no smart cues on a deck, or with them off, are in
+    neither."""
+    todo, mine = [], []
+    for rel in rels:
+        song = (data.get("songs") or {}).get(rel)
+        if not isinstance(song, dict) or not (song.get("placed") or song.get("put") or song.get("done")) or \
+                not song.get("points") or song.get("off") or song.get("old"):
+            continue
+        own = [c[0] for c in (seen or {}).get(rel) or [] if isinstance(c, list) and c and isinstance(c[0], (int, float))]
+        if redo_ok(song) and none_own(own, song["points"], song.get("down")):
+            todo.append(rel)
+        else:
+            mine.append(rel)
+    return todo, mine
 
 
 def due(song):

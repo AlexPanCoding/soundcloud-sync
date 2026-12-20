@@ -819,6 +819,7 @@
       <button class="ghost" id="bulkAdd" title="Keeps their other genres">Add to genre</button>
       <button class="ghost go" id="bulkMove" title="Becomes their only genre">Move to genre</button>
       <button class="ghost" id="bulkSmart" title="In their empty pads, even where they have cues of yours">Add smart cues</button>
+      <button class="ghost" id="bulkRedo">Redo auto cues</button>
       <button class="ghost" id="bulkUsb">Remove from USB</button>
       <button class="ghost" id="bulkMac">Remove from Mac</button>
       <button class="ghost" id="bulkAll">Delete everywhere</button>
@@ -1204,15 +1205,43 @@ function drawSmart() {
   $('smSeg').replaceChildren(smartSeg(how, true));
   $('smSay').textContent = how === 'off' ? (sm[0] ? 'Off · ' + num(sm[0]) + ' songs keep theirs' : 'Off')
     : sm[0] ? num(sm[0]) + ' songs cued' + (sm[1] ? ' · ' + num(sm[1]) + ' had no room' : '') : 'Starting with the next update';
+  // Redo auto cues: how far it is while the USB is in (away: it waits for the next plug-in), then done, with Undo
+  const R = (S.fix || {}).redo;
+  if (R && !R.undone && R.left && S.usbIn) $('smSay').replaceChildren(el('span', { className: 'spin' }), 'Redoing cues · ' + num(R.n - R.left) + ' of ' + num(R.n));
+  if (R && R.t === redoWatch && (R.undone || !R.left)) {
+    redoWatch = 0;
+    if (!R.undone) toast('Cues redone on ' + num(R.n - R.mine) + (R.n - R.mine === 1 ? ' song' : ' songs'), false, el('button', { onclick: redoUndo }));
+  }
   const more = songMenu('smart-cues', 'Smart cues', () => [
     { label: 'Bar number in names: ' + (bars ? 'On' : 'Off'), hint: phrase('Drop').name + ' (17.1)',
       run: () => setOpt({ smartBars: !bars }, bars ? 'Smart cues lose their bar number at the next update.' : 'Smart cues get their bar number at the next update.') },
     { label: 'Rename and recolour…', run: customize },
+    { label: 'Redo auto cues', run: () => { setTimeout(() => redoCues({ scope: 'all' })); } },
+    R && !R.undone ? { label: 'Undo Redo auto cues', run: redoUndo } : null,
     { label: 'Remove all', yes: 'Remove all', ask: 'Take every smart cue off? Only the ones The Crate put in and you haven\'t changed on a deck. Yours stay.',
       run: () => post('/api/dj/smart', { op: 'removeall' }).then(ok => ok && say('Smart cues come off at the next update.')) }]);
   more.title = 'Smart cues options'; $('smMore').replaceChildren(more);
 }
 $('smLearn').onclick = () => { $('tabCues').click(); scrollTo(0, 0); };
+// Redo auto cues (app.py redo_*): every song, the ticked ones or a playlist's (cueplaylist.js) worked out again with
+// today's rules and the style learnt. Only songs whose cues are all still The Crate's; songs with cues of yours stay.
+let redoWatch = 0;  // (the redo started here: its done line once it's through)
+async function redoCues(scope, then) {
+  let c = null;
+  try { const r = await fetch('/api/dj/redo-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
+    c = r.ok ? await r.json() : null; } catch (e) { c = null; }
+  if (!c) { const why = 'The app didn\'t answer. Try again in a moment.'; say(why, true); toast(why, true); return; }
+  if (!c.n) { const why = c.skipped ? 'No songs to redo: ' + (c.skipped === 1 ? 'it has' : 'they all have') + ' cues of yours.' : 'No songs with auto cues there.'; say(why); toast(why); return; }
+  const songs = n => num(n) + (n === 1 ? ' song' : ' songs');
+  if (!await askFirst({ title: 'Redo cues on ' + songs(c.n) + (c.skipped ? '; ' + num(c.skipped) + ' skipped (your own cues)' : ''), yes: 'Redo cues' })) return;
+  if (await post('/api/dj/redo', scope)) { redoWatch = ((S.fix || {}).redo || {}).t || 0; if (then) then(); draw(); }
+}
+async function redoUndo() {
+  const R = (S.fix || {}).redo || {}, n = R.n - (R.mine || 0);
+  say('Putting the auto cues back.');
+  if (await post('/api/dj/redo-undo', {})) say('Auto cues put back on ' + num(n) + (n === 1 ? ' song.' : ' songs.'));
+}
+window.crateRedo = redoCues;
 // Which songs get smart cues: none, songs that come from now on, or every song with no cues of its own.
 function smartSeg(how, short) {
   const opts = [['off', 'Off', 'No new smart cues. The ones placed stay.'], ['new', short ? 'New songs' : 'New songs only', 'Smart cues go on new songs.'],
@@ -2131,6 +2160,7 @@ function drawDoit(rows, songs) {
   };
   $('bulkAdd').onclick = bulk('add');
   $('bulkMove').onclick = bulk('move');
+  $('bulkRedo').onclick = () => redoCues({ scope: 'files', files: on.map(s => s.file) }, () => { picks.clear(); draw(); });
   $('bulkSmart').onclick = async () => {
     const n = on.length;
     if (await post('/api/dj/smart', { op: 'add', files: on.map(s => s.file) })) { picks.clear(); draw(); say('Smart cues go on ' + num(n) + (n === 1 ? ' song' : ' songs') + ' at the next update.'); }

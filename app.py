@@ -2123,7 +2123,7 @@ def dj_state():
                     "naming": progress(".naming-progress"), "lastNames": last("names: ", "NAMES PROBLEM"),
                     "lastAiff": last("AIFF: ", "AIFF PROBLEM"), "lastDetails": last("details: ", "DETAILS PROBLEM"),
                     "lastCues": last("cues: ", "cues put back: ", "CUES PROBLEM"),
-                    "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm),
+                    "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm), "redo": redo_state(sm),
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
@@ -2684,6 +2684,102 @@ def smart_do(body):
         smartedit.queue(DIR, o)
     dj_change("smart", 3)
     return None
+
+
+REDO = "cue-redo.json"  # the last Redo auto cues: {"t", "files": the songs it marked, "skipped", "undone"}
+
+
+def redo_songs(body):
+    """Redo auto cues' songs: every song ("all"), the ticked ones ("files") or a playlist's ("list": its name, as
+    the decks have it). None when there's no such choice."""
+    have = [s["rel"] for s in dj.library(DIR, OUT)]
+    scope, ok = body.get("scope"), set(have)
+    if scope == "all":
+        return have
+    if scope == "files" and isinstance(body.get("files"), list):
+        return [r for r in dict.fromkeys(body["files"]) if isinstance(r, str) and r in ok]
+    if scope == "list" and isinstance(body.get("list"), str):
+        lst = next((x for x in deck_lists() if x["name"] == body["list"]), None)
+        return None if lst is None else [r for r in dict.fromkeys(lst["files"]) if r in ok]
+    return None
+
+
+def redo_count(body):
+    """Redo auto cues, before it starts: {"n": songs it works out again, "skipped": songs left as they are, as they
+    have cues of yours} (smartedit.redo_pick, on the smart cues with the edits not run yet), or None."""
+    rels = redo_songs(body)
+    if rels is None:
+        return None
+    todo, mine = smartedit.redo_pick(smartedit.view(DIR), rels, jload("cues-seen.json"))
+    return {"n": len(todo), "skipped": len(mine), "files": todo}
+
+
+def redo_do(body):
+    """Redo auto cues: the songs whose cues are all still The Crate's are worked out again with today's rules (and
+    the style learnt), through the same once-only redo as a new smartcues.VERSION (smartedit "redo"), at the next
+    update with your USB in: now when it's plugged in. Songs with cues of yours are never touched."""
+    got = redo_count(body)
+    if got is None:
+        return "Pick the songs first."
+    if not got["n"]:
+        return "No songs to redo: every one has cues of yours." if got["skipped"] else "No songs with auto cues there."
+    smartedit.queue(DIR, {"op": "redo", "files": got["files"]})
+    rec = {"t": time.time(), "files": got["files"], "skipped": got["skipped"]}
+    with open(os.path.join(DIR, REDO + ".tmp"), "w") as f:
+        json.dump(rec, f, ensure_ascii=False)
+    os.replace(os.path.join(DIR, REDO + ".tmp"), os.path.join(DIR, REDO))
+    try:
+        autodecks.mark(DIR, "smart")
+    except OSError as e:
+        dj.log(DIR, f"DECKS PROBLEM: a change wasn't noted ({e!r})"[:300])
+    dj_run(0)  # (the button is the yes: no quiet minute to wait for; the USB away, its next plug-in)
+    return None
+
+
+def redo_undo():
+    """Undo of the last Redo auto cues, those songs alone: the ones not worked out again yet stay as they are; the
+    ones that were go back to the auto cues they had (cues.undo, only), yours never touched."""
+    rec = jload(REDO)
+    if not rec.get("files") or rec.get("undone"):
+        return "Nothing to undo."
+    files = [r for r in rec["files"] if isinstance(r, str)]
+    sm = smartedit.view(DIR)["songs"]
+    smartedit.queue(DIR, {"op": "unredo", "files": files})
+    done = [r for r in files if (sm.get(r) or {}).get("again") is not True]
+    said = None
+    if done:
+        try:
+            r = subprocess.run([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cues-back-only"],
+                               input=json.dumps(done), capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            return "That took too long. Try again in a moment."
+        said = (r.stderr.strip().splitlines() or [""])[-1][:200] or None
+        try:
+            with open(os.path.join(DIR, "cues-history.json")) as f:
+                runs = json.load(f)
+        except (OSError, ValueError):
+            runs = []
+        if said is None and any(set(run.get("redone") or {}) & set(done) for run in runs
+                                if isinstance(run, dict) and not run.get("undone")):
+            said = "Plug in your USB and close rekordbox, then press Undo again."  # (not every deck could take it)
+    if said is None:
+        rec["undone"] = time.time()
+        with open(os.path.join(DIR, REDO + ".tmp"), "w") as f:
+            json.dump(rec, f, ensure_ascii=False)
+        os.replace(os.path.join(DIR, REDO + ".tmp"), os.path.join(DIR, REDO))
+    return said
+
+
+def redo_state(sm):
+    """The last Redo auto cues for the page: songs marked, still to go, left as they are (a cue of yours seen on a
+    deck as it ran), and whether it was undone."""
+    rec = jload(REDO)
+    files = [r for r in rec.get("files") or [] if isinstance(r, str)]
+    if not files:
+        return None
+    again = [(sm["songs"].get(r) or {}).get("again") for r in files]
+    return {"t": rec.get("t", 0), "n": len(files), "left": again.count(True), "mine": again.count("mine"),
+            "skipped": rec.get("skipped", 0), "undone": bool(rec.get("undone"))}
 
 
 def one_copy(at, plugged):
@@ -3409,6 +3505,10 @@ def dj_post(path, body):
         return unskip(body.get("id"))
     if path == "/api/dj/smart":  # smart cues: added to ticked songs, renamed, moved, taken off (smartedit.py)
         return smart_do(body)
+    if path == "/api/dj/redo":  # Redo auto cues: all songs, the ticked ones or a playlist's
+        return redo_do(body)
+    if path == "/api/dj/redo-undo":  # its Undo
+        return redo_undo()
     if path == "/api/dj/grid":  # the Cue Editor's GRID: your beat grid for a song, Undo, Reset (gridedit.py)
         return usbedit.grid(DIR, body) if usbedit.mine(body.get("file")) else grid_save(body)
     if path == "/api/dj/padcues":  # the Cue Editor tab: a song's hot cues as you left them (cueedit.py)
@@ -3968,7 +4068,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             # a pasted song list is ~55 bytes a song; the playlists and folders ticked to copy from another USB; a
             # song's cues as they were and as you left them (Cue Editor: memory cues can be many)
-            cap = 600_000 if self.path in ("/api/spotify-songs", "/api/liked", "/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/review") else \
+            cap = 600_000 if self.path in ("/api/spotify-songs", "/api/liked", "/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/review",
+                                 "/api/dj/redo", "/api/dj/redo-count") else \
                 200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start", "/api/dj/padcues") else \
                 2_000_000 if self.path == "/m/api/sync" else 4096
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
@@ -3992,6 +4093,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, {"error": bad}) if bad else self.send(200, review_list())
         if self.path == "/api/cloud/call":
             return self.send(*cloud_call(body))
+        if self.path == "/api/dj/redo-count":  # Redo auto cues' confirm: how many songs, how many left as they are
+            got = redo_count(body) if isinstance(body, dict) else None
+            return self.send(200, {k: got[k] for k in ("n", "skipped")}) if got else self.send(400, {"error": "bad request"})
         if self.path.startswith("/api/dj/"):
             if not isinstance(body, dict):
                 return self.send(400, {"error": "bad request"})
