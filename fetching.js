@@ -47,6 +47,20 @@
     memo[link] = { ...(memo[link] || {}), name, clicked: now, at: now, kind: 'wait' };
     delete memo[link].done;
   }
+  // The gray X on a song waiting for its download: off the top at once (the server stops watching, /api/unwatch).
+  function cancel(memo, link) { delete memo[link]; }
+  // A free link pasted in the one box: the song still to get behind that same gate (Hypeddit and the like), however
+  // it was written (no https://, www., a query or a trailing slash, any case), else null.
+  function gateKey(u) {
+    const m = /^(?:https?:\/\/)?(?:www\.)?([^\/?#\s]+)(\/[^?#\s]*)?/i.exec(String(u || '').trim());
+    const path = m && (m[2] || '').replace(/\/+$/, '');
+    return m && path ? m[1].toLowerCase() + path.toLowerCase() : '';
+  }
+  const isHypeddit = u => /^hypeddit\.com?\//.test(gateKey(u));
+  function gateFor(buy, url) {
+    const k = gateKey(url);
+    return (k && (buy || []).find(t => /^https?:\/\//.test(t.free || '') && gateKey(t.free) === k)) || null;
+  }
   // While a sync re-reads SoundCloud the list can come back for a moment without a song's free link (and the file
   // is briefly being rewritten): a free link seen before is kept until the sync is over, so "Free links" never
   // drops to 0 and comes back. Once nothing runs, the server's word is final.
@@ -71,6 +85,6 @@
     const shown = open || rows.length <= SHOW + 1 ? rows : rows.slice(0, SHOW);
     return { key, head: list.length > 1 ? list.length + ' new songs' : 'New song', rows: shown, more: rows.length - shown.length };
   }
-  const api = { plan, clicked, keepFree, gotNote, ACTIVE, DONE_MS };
+  const api = { plan, clicked, cancel, gateFor, isHypeddit, keepFree, gotNote, ACTIVE, DONE_MS };
   if (typeof module !== 'undefined') module.exports = api; else root.crateFetch = api;
 })(this);

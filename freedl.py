@@ -408,6 +408,15 @@ def claim(d, link):
         save_json(d, CLAIMS, c)
 
 
+def unclaim(d, link):
+    """The gray X on a song waiting for its download: stop watching Downloads for it (a file that comes later
+    is still taken when its name says it's the song, like any other download)."""
+    with locked(d, ".inbox-claims.lock"):
+        c = load_json(d, CLAIMS)
+        if c.pop(link, None) is not None:
+            save_json(d, CLAIMS, c)
+
+
 def inbox(d, out, folder=os.path.expanduser("~/Downloads"), days=30):
     """inbox_() with one pickup at a time (the sync and the app both call it)."""
     with locked(d, ".inbox.lock"):
