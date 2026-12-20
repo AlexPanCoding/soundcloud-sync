@@ -2123,7 +2123,7 @@ def dj_state():
                     "naming": progress(".naming-progress"), "lastNames": last("names: ", "NAMES PROBLEM"),
                     "lastAiff": last("AIFF: ", "AIFF PROBLEM"), "lastDetails": last("details: ", "DETAILS PROBLEM"),
                     "lastCues": last("cues: ", "cues put back: ", "CUES PROBLEM"),
-                    "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm), "redo": redo_state(sm),
+                    "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm), "redo": redo_state(sm, {s["rel"] for s in lib}),
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
@@ -2746,7 +2746,7 @@ def redo_undo():
         return "Nothing to undo."
     since = rec.get("t") or 0
     sm = smartedit.view(DIR)["songs"]
-    files = [r for r in rec["files"] if isinstance(r, str) and (sm.get(r) or {}).get("again") != "mine"]
+    files = [r for r in rec["files"] if isinstance(r, str) and (sm.get(r) or {}).get("again") not in ("mine", "gone")]
     smartedit.queue(DIR, {"op": "unredo", "files": files})
 
     def history():
@@ -2777,16 +2777,19 @@ def redo_undo():
     return said
 
 
-def redo_state(sm):
-    """The last Redo auto cues for the page: songs marked, still to go, left as they are (a cue of yours seen on a
-    deck as it ran), and whether it was undone."""
+def redo_state(sm, have=None):
+    """The last Redo auto cues for the page, kept until the next one: songs marked, still to go, done (worked out
+    again), left as they are (a cue of yours seen on a deck as it ran: "mine"; its file or deck copy gone: "gone",
+    with any no longer in the library, have), and whether it was undone."""
     rec = jload(REDO)
     files = [r for r in rec.get("files") or [] if isinstance(r, str)]
     if not files:
         return None
-    again = [(sm["songs"].get(r) or {}).get("again") for r in files]
-    return {"t": rec.get("t", 0), "n": len(files), "left": again.count(True), "mine": again.count("mine"),
-            "skipped": rec.get("skipped", 0), "undone": bool(rec.get("undone"))}
+    again = [(sm["songs"].get(r) or {}).get("again") if have is None or r in have else "gone" for r in files]
+    left, mine, gone = again.count(True), again.count("mine"), again.count("gone")
+    return {"t": rec.get("t", 0), "n": len(files), "left": left, "mine": mine, "gone": gone,
+            "done": len(files) - left - mine - gone, "skipped": rec.get("skipped", 0) + mine + gone,
+            "undone": bool(rec.get("undone"))}
 
 
 def one_copy(at, plugged):

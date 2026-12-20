@@ -918,6 +918,9 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
         try:
             st = os.stat(path)
         except OSError:
+            if (songs.get(rel) or {}).get("again") is True:  # (Redo auto cues: its file gone, it's skipped, so the
+                songs[rel]["again"] = "gone"  # redo can finish; a later Redo can take it again)
+                changed = True
             continue
         have = songs.get(rel) or {}
         rb, gs = bool(pssi.get(rel)), gridtag(grid.get(rel), path)
@@ -937,6 +940,12 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
             again = not upgrade(have)  # (smartedit.redo_due)
             lock = ahead(rel, have) if ahead is not None else None
             lock, his = lock if isinstance(lock, tuple) else (lock, ())  # (and your own cues on the decks)
+            if have.get("again") is True and lock is None:  # (Redo auto cues: on no deck here any more, it's
+                have["again"] = "gone"  # skipped, so the redo can finish; a later Redo can take it again)
+                songs[rel] = have
+                changed = True
+                if not due(have):
+                    continue
             if again and lock is None:  # (its cues on the decks couldn't be read: not now)
                 continue
             if have.get("again") is True and (lock or any(smartedit.his(have, p) for p in smartedit.ids(have)) or

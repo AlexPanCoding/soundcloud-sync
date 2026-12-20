@@ -141,6 +141,30 @@ class RedoAuto(Songs):
                          "nothing to undo")
 
 
+class Gone(Songs):
+    """A marked song whose file or deck copy is gone is dropped from the redo, counted as skipped, so it finishes."""
+    def test_a_song_gone_is_skipped_and_the_redo_finishes(self):
+        mac, usb = self.mixed()
+        smartedit.queue(self.dir, {"op": "redo", "files": ["pure.mp3", "mix.mp3"]})
+        os.remove(os.path.join(self.src, "pure.mp3"))  # (its file gone from the Mac)
+        for p in (mac, usb):  # (and mix.mp3 off every deck, nothing of it kept in step)
+            p.have.pop("mix.mp3")
+        path = os.path.join(self.dir, "cues-state.json")
+        with open(path) as f:
+            state = json.load(f)
+        state["tracks"].pop("mix.mp3", None)
+        with open(path, "w") as f:
+            json.dump(state, f)
+        self.sync([mac, usb])
+        songs = smartcues.load(self.dir)["songs"]
+        self.assertEqual((songs["pure.mp3"].get("again"), songs["mix.mp3"].get("again")), ("gone", "gone"))
+        self.assertFalse(smartedit.due(songs["pure.mp3"]) or smartedit.due(songs["mix.mp3"]))
+        with open(os.path.join(self.dir, "lib", "pure.mp3"), "wb"):  # (back again: a later Redo takes it)
+            pass
+        smartedit.queue(self.dir, {"op": "redo", "files": ["pure.mp3"]})
+        self.assertIs(smartedit.view(self.dir)["songs"]["pure.mp3"].get("again"), True)
+
+
 class Scopes(Songs):
     """app.py: the three scopes, the count the confirm shows, the redo's record, and Undo before it has run."""
     def setUp(self):
@@ -232,6 +256,27 @@ class Scopes(Songs):
             self.assertEqual(back[n]["pure.mp3"], first[n]["pure.mp3"])  # (as after the older redo, not before it)
             self.assertEqual(back[n]["mix.mp3"], second[n]["mix.mp3"])
         self.assertTrue(app.redo_state(smartedit.view(self.dir))["undone"])
+
+    def test_the_result_stays_for_the_page_with_songs_gone_skipped(self):
+        mac, usb = self.mixed()
+        self.assertIsNone(app.redo_do({"scope": "all"}))  # (mix.mp3 and pure.mp3; his.mp3 and pad.mp3 skipped)
+        self.sync([mac, usb])
+        for _ in range(2):  # (the page opened again later, the USB out: the same result, with its Undo)
+            state = app.redo_state(smartedit.view(self.dir), set(self.rels))
+            self.assertEqual({k: state[k] for k in ("n", "left", "done", "gone", "skipped", "undone")},
+                             {"n": 2, "left": 0, "done": 2, "gone": 0, "skipped": 2, "undone": False})
+        state = app.redo_state(smartedit.view(self.dir), set(self.rels) - {"mix.mp3"})  # (taken out of the library)
+        self.assertEqual((state["done"], state["gone"], state["skipped"]), (1, 1, 3))
+        self.assertIsNone(self.undo())
+        self.assertTrue(app.redo_state(smartedit.view(self.dir), set(self.rels))["undone"])
+
+    def test_the_page_shows_waiting_progress_and_the_kept_result(self):
+        html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8").read()
+        draw = html[html.index("function drawSmart()"):html.index("const more = songMenu('smart-cues'")]
+        for words in ("Waiting for rekordbox to close", "S.rbOpen", "Redo waits for your USB", "Redoing cues",
+                      "'Cues redone on ' + songs(R.done)", "textContent: 'Undo', onclick: redoUndo"):
+            self.assertIn(words, draw)
+        self.assertLess(draw.index("S.rbOpen"), draw.index("Redoing cues"))  # (rekordbox open: no x of N)
 
     def test_nothing_to_redo_says_why(self):
         self.mixed()
