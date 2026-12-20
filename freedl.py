@@ -13,6 +13,7 @@ opened and only its audio is taken. A link that gave a non-audio or low-quality 
 """
 import json, os, re, shutil, stat, sys, tempfile, time, urllib.parse, urllib.request, zipfile
 import safety
+from file_convert import BATCH_NAME, is_single
 import soulseek
 from soulseek import CUT, locked, split, version_words
 from audio import info, top_quality
@@ -443,8 +444,10 @@ def inbox_(d, out, folder, days):
     now, files = time.time(), []
     try:
         for root, dirs, names in os.walk(folder):
-            dirs[:] = [x for x in dirs if not x.startswith(".") and root == folder]  # Downloads and one level in
+            dirs[:] = [x for x in dirs if not x.startswith(".") and not BATCH_NAME.fullmatch(x) and root == folder]  # Downloads and one level in
             for n in names:
+                if root == folder and is_single(n):
+                    continue
                 p = os.path.join(root, n)
                 try:
                     st = os.lstat(p)

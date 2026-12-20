@@ -24,6 +24,7 @@ zsh "$DIR/clamav.sh"
 # The DJ library's analyser (dj-setup.sh: its own Python with tempo, key and rekordbox support, pinned and checked).
 # Without it songs still reach the decks, which analyse them on load; every sync tries it again.
 zsh "$DIR/dj-setup.sh"
+zsh "$DIR/file-convert-setup.sh" || echo "File Convert setup failed. Run file-convert-setup.sh again to retry."
 # The MP3 switch's tools (mp3tools.py: ffmpeg and LAME, pinned and checked), when it is on; a no-op once they're here.
 grep -q '"on": true' "$DIR/mp3.json" 2>/dev/null && python3 "$DIR/mp3tools.py" setup "$DIR"
 chmod +x "$DIR"/*.sh
