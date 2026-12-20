@@ -159,6 +159,17 @@ class Scopes(Songs):
             p.stop()
         Songs.tearDown(self)
 
+    def undo(self):
+        """app.redo_undo with its dj.py --cues-back-only run in this process (cues.undo, as cues_back passes it)."""
+        def run(cmd, input=None, **k):
+            job = json.loads(input)
+            self.ran.append(job)
+            cues.undo(self.dir, self.src, "", is_open=lambda: False, only=job["files"], since=job["since"])
+            return mock.Mock(stderr="", returncode=0)
+        self.ran = []
+        with mock.patch.object(app.subprocess, "run", side_effect=run):
+            return app.redo_undo()
+
     def count(self, body):
         got = app.redo_count(body)
         return got and (got["files"], got["n"], got["skipped"])
@@ -187,11 +198,40 @@ class Scopes(Songs):
         self.assertEqual({k: state[k] for k in ("n", "left", "mine", "skipped", "undone")},
                          {"n": 1, "left": 1, "mine": 0, "skipped": 1, "undone": False})
         before = self.decks([mac, usb])
-        self.assertIsNone(app.redo_undo())  # (the USB still out: nothing redone yet, so nothing on a deck to put back)
+        self.assertIsNone(self.undo())  # (the USB still out: nothing redone yet, so nothing on a deck to put back)
         self.assertTrue(app.redo_state(smartedit.view(self.dir))["undone"])
         self.sync([mac, usb])
         self.assertEqual(self.decks([mac, usb]), before)
         self.assertEqual(app.redo_undo(), "Nothing to undo.")
+
+    def test_undo_leaves_an_older_redo_and_a_song_he_cued_after_the_count(self):
+        mac, usb = self.mixed()
+        self.assertIsNone(app.redo_do({"scope": "files", "files": ["pure.mp3", "mix.mp3"]}))
+        self.sync([mac, usb])
+        first = self.decks([mac, usb])
+        with open(os.path.join(self.dir, "cues-history.json")) as f:  # (that redo was yesterday)
+            runs = json.load(f)
+        for run in runs:
+            run["time"] = "2020-01-01 00:00:00"
+        with open(os.path.join(self.dir, "cues-history.json"), "w") as f:
+            json.dump(runs, f)
+        self.new[3] = {"s": at(49), "label": "Breakdown"}  # (today's rules put it elsewhere)
+        self.assertIsNone(app.redo_do({"scope": "files", "files": ["pure.mp3", "mix.mp3"]}))
+        mac.have["mix.mp3"]["cues"]["hot:F"] = dict(HIS_PAD)  # (his pad on a deck after the count was shown)
+        self.sync([mac, usb])
+        second = self.decks([mac, usb])
+        self.assertEqual(smartcues.load(self.dir)["songs"]["mix.mp3"].get("again"), "mine")
+        for n in second:
+            self.assertNotEqual(second[n]["pure.mp3"], first[n]["pure.mp3"])  # (redone again)
+            self.assertEqual({k: v for k, v in second[n]["mix.mp3"].items() if k != "hot:F"},
+                             first[n]["mix.mp3"])  # (his: The Crate's left as they were)
+        self.assertIsNone(self.undo())
+        self.assertEqual([j["files"] for j in self.ran], [["pure.mp3"]])  # (mix.mp3, his now: not asked)
+        back = self.decks([mac, usb])
+        for n in back:
+            self.assertEqual(back[n]["pure.mp3"], first[n]["pure.mp3"])  # (as after the older redo, not before it)
+            self.assertEqual(back[n]["mix.mp3"], second[n]["mix.mp3"])
+        self.assertTrue(app.redo_state(smartedit.view(self.dir))["undone"])
 
     def test_nothing_to_redo_says_why(self):
         self.mixed()

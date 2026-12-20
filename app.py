@@ -2738,29 +2738,36 @@ def redo_do(body):
 
 def redo_undo():
     """Undo of the last Redo auto cues, those songs alone: the ones not worked out again yet stay as they are; the
-    ones that were go back to the auto cues they had (cues.undo, only), yours never touched."""
+    ones that were go back to the auto cues they had (cues.undo, only, from the runs since this Redo: an older
+    redo of the same song stays), yours never touched. A song it left as it is (a cue of yours) isn't asked."""
+    import cues  # (run_since: stdlib alone)
     rec = jload(REDO)
     if not rec.get("files") or rec.get("undone"):
         return "Nothing to undo."
-    files = [r for r in rec["files"] if isinstance(r, str)]
+    since = rec.get("t") or 0
     sm = smartedit.view(DIR)["songs"]
+    files = [r for r in rec["files"] if isinstance(r, str) and (sm.get(r) or {}).get("again") != "mine"]
     smartedit.queue(DIR, {"op": "unredo", "files": files})
-    done = [r for r in files if (sm.get(r) or {}).get("again") is not True]
-    said = None
-    if done:
-        try:
-            r = subprocess.run([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cues-back-only"],
-                               input=json.dumps(done), capture_output=True, text=True, timeout=600)
-        except subprocess.TimeoutExpired:
-            return "That took too long. Try again in a moment."
-        said = (r.stderr.strip().splitlines() or [""])[-1][:200] or None
+
+    def history():
         try:
             with open(os.path.join(DIR, "cues-history.json")) as f:
                 runs = json.load(f)
         except (OSError, ValueError):
             runs = []
-        if said is None and any(set(run.get("redone") or {}) & set(done) for run in runs
-                                if isinstance(run, dict) and not run.get("undone")):
+        return [run for run in runs if isinstance(run, dict) and not run.get("undone") and
+                set(run.get("redone") or {}) & set(files) and cues.run_since(run, since)]
+    said = None
+    # (a song still waiting may be in a run going now: cues_back waits for it, then puts back what it redid)
+    if history() or any((sm.get(r) or {}).get("again") is True for r in files):
+        try:
+            r = subprocess.run([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cues-back-only"],
+                               input=json.dumps({"files": files, "since": since}), capture_output=True, text=True,
+                               timeout=600)
+        except subprocess.TimeoutExpired:
+            return "That took too long. Try again in a moment."
+        said = (r.stderr.strip().splitlines() or [""])[-1][:200] or None
+        if said is None and history():
             said = "Plug in your USB and close rekordbox, then press Undo again."  # (not every deck could take it)
     if said is None:
         rec["undone"] = time.time()

@@ -2629,13 +2629,14 @@ def apart_form(dir, rel, key, v, songs):
     return project("engine", key, v, "")
 
 
-def undo(dir, src, usb, mac_db=None, is_open=running, backups=None, only=None):
+def undo(dir, src, usb, mac_db=None, is_open=running, backups=None, only=None, since=None):
     """Puts back what the last run replaced, in each place (where nothing newer was set there since). Cues that
     were only added stay, but for a song that run worked out again (a redo, "redone"): the cues the redo added come
     off and the ones it took off come back (not a pad you set in the Cue Editor), and once every place is put back
     the song is as before the redo and not redone again for this VERSION (yours now). only: Undo of Redo auto cues,
     these songs alone, each from the newest run that redid it (the rest of that run stays; it is undone once
-    nothing of it is left). Returns one line."""
+    nothing of it is left); since: only runs from then on (the Redo's time: an older redo of the same song, a new
+    VERSION's or an earlier Redo's, is not this one's to undo). Returns one line."""
     path = os.path.join(dir, "cues-history.json")
     runs = load(path, [])
     if only is None:
@@ -2649,7 +2650,7 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None, only=None):
         return out
     left, said = set(only), []
     for run in reversed(runs):
-        mine = left & set(run.get("redone") or {}) if not run.get("undone") else set()
+        mine = left & set(run.get("redone") or {}) if not run.get("undone") and run_since(run, since) else set()
         if not mine:
             continue
         left -= mine  # (an older run's redo of the same song is not this one's to undo)
@@ -2666,6 +2667,16 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None, only=None):
                 run["undone"] = time.strftime("%Y-%m-%d %H:%M:%S")
             save(path, runs)
     return said[0] if len(said) == 1 else "; ".join(said[:2]) if said else "nothing to undo"
+
+
+def run_since(run, since):
+    """A cues-history.json run written at or after since (seconds; None: any)."""
+    if since is None:
+        return True
+    try:
+        return time.mktime(time.strptime(run.get("time") or "", "%Y-%m-%d %H:%M:%S")) >= int(since)
+    except (ValueError, OverflowError, TypeError):
+        return False
 
 
 def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
@@ -2784,7 +2795,7 @@ if __name__ == "__main__":
         print("PROBLEM: the USB isn't the one this run started on any more, so its cues were left alone")
     FOLLOW, LABEL = bool(job.get("follow")), str(job.get("label") or "")  # (undo reads under the same label)
     if job.get("undo"):
-        print(undo(job["dir"], job["src"], job.get("usb") or "", only=job.get("only")))
+        print(undo(job["dir"], job["src"], job.get("usb") or "", only=job.get("only"), since=job.get("since")))
     else:
         got = sync(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"), smart=job.get("smart") or False,
                    keep=job.get("keep", True), bars=job.get("bars", True),
